@@ -196,7 +196,8 @@ func (s *Service) enqueue(tx *sql.Tx, a agent, project, task, source, kind, inst
 			if err != nil {
 				return err
 			}
-			req.Instructions += fmt.Sprintf("\nExisting tracked project work: %d unfinished or uncertain tasks (%d with uncertain jobs). Reconcile privately before proposing work; never expose private task titles in group replies or replay uncertain effects.", open, uncertain)
+			contextLine := fmt.Sprintf("\nExisting tracked project work: %d unfinished or uncertain tasks (%d with uncertain jobs). Reconcile privately before proposing work; never expose private task titles in group replies or replay uncertain effects.", open, uncertain)
+			req.Instructions = strings.Replace(req.Instructions, "\n\nEvent: ", contextLine+"\n\nEvent: ", 1)
 		}
 	}
 	if a.Provider != "" {
