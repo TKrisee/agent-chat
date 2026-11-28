@@ -69,11 +69,28 @@ jobs:
       created: ${{ steps.release.outputs.release_created }}
       tag: ${{ steps.release.outputs.tag_name }}
     steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.guard.outputs.sha }}
+      - name: Check published release boundary
+        id: boundary
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          version=$(jq -er '.["."]' .release-please-manifest.json)
+          gh api --paginate "repos/$REPO/releases?per_page=100" | jq -s '[.[][]]' > "$RUNNER_TEMP/releases.json"
+          gh api "repos/$REPO/git/matching-refs/tags/v$version" > "$RUNNER_TEMP/refs.json"
+          skip=$(bash .github/scripts/release-pr-boundary.sh "$version" "$RUNNER_TEMP/releases.json" "$RUNNER_TEMP/refs.json")
+          printf 'skip_pr=%s\n' "$skip" >> "$GITHUB_OUTPUT"
       - uses: googleapis/release-please-action@v4
         id: release
         with:
           config-file: release-please-config.json
           manifest-file: .release-please-manifest.json
+          skip-github-pull-request: ${{ steps.boundary.outputs.skip_pr }}
       - name: Pin new draft to tested source commit
         if: steps.release.outputs.release_created == 'true'
         env:
@@ -210,6 +227,7 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: write
+      pull-requests: write
     steps:
       - uses: actions/checkout@v7
         with:
@@ -230,3 +248,32 @@ jobs:
           PREVIOUS: ${{ inputs.previous_target_sha }}
         shell: bash
         run: bash .github/scripts/publish-tested-release.sh
+      - name: Check current published boundary
+        id: next_boundary
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          git fetch origin main
+          git checkout --detach FETCH_HEAD
+          version=$(jq -er '.["."]' .release-please-manifest.json)
+          gh api --paginate "repos/$REPO/releases?per_page=100" | jq -s '[.[][]]' > "$RUNNER_TEMP/releases.json"
+          gh api "repos/$REPO/git/matching-refs/tags/v$version" > "$RUNNER_TEMP/refs.json"
+          skip=$(bash .github/scripts/release-pr-boundary.sh "$version" "$RUNNER_TEMP/releases.json" "$RUNNER_TEMP/refs.json")
+          printf 'skip_pr=%s\n' "$skip" >> "$GITHUB_OUTPUT"
+      - name: Prepare next release PR
+        id: next_pr
+        if: steps.next_boundary.outcome == 'success' && steps.next_boundary.outputs.skip_pr == 'false'
+        continue-on-error: true
+        uses: googleapis/release-please-action@v4
+        with:
+          config-file: release-please-config.json
+          manifest-file: .release-please-manifest.json
+          target-branch: main
+          skip-github-release: true
+      - name: Report post-publication refresh failure
+        if: steps.next_boundary.outcome == 'failure' || steps.next_pr.outcome == 'failure'
+        run: echo '::warning::Release was published, but preparing the next release PR failed. Retry the metadata refresh separately.'
