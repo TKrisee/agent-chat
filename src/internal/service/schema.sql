@@ -317,3 +317,8 @@ CREATE TABLE IF NOT EXISTS scope_draft_confirmations (
  effects_unknown_ack INTEGER NOT NULL CHECK(effects_unknown_ack=1),
  created_at INTEGER NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS po_operator_intakes (
+ source_id TEXT PRIMARY KEY REFERENCES messages(id), task_id TEXT NOT NULL UNIQUE REFERENCES tasks(id),
+ assignment_id TEXT NOT NULL UNIQUE REFERENCES messages(id), po_id TEXT NOT NULL REFERENCES agents(id), project_id TEXT NOT NULL REFERENCES projects(id)
+);

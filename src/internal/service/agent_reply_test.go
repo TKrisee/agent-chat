@@ -70,7 +70,7 @@ func TestAddressedGroupResponseRepliesToExactSource(t *testing.T) {
 				t.Fatal(err)
 			}
 			if err := s.write(func(tx *sql.Tx) error {
-				return groupMessageResult(tx, agent{ID: id, Role: role, Project: "alpha"}, job{Source: source, Project: "alpha", Kind: groupMessageKind}, runtimeapi.Result{Text: "Answer"}, nil)
+				return s.groupMessageResult(tx, agent{ID: id, Role: role, Project: "alpha"}, job{Source: source, Project: "alpha", Kind: groupMessageKind}, runtimeapi.Result{Text: "Answer"}, nil)
 			}); err != nil {
 				t.Fatal(err)
 			}
