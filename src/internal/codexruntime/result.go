@@ -32,7 +32,7 @@ var errValidationUnavailable = errors.New("native output validator was unavailab
 // actionTypes is the single role allowlist used for new schemas and decoding.
 var actionTypes = map[string][]string{
 	"root":   {"create_project", "delegate", "stop_project", "resume_project", "set_project_goal", "set_project_goal_status", "request_approval", "resolve_hold", "handoff_evidence", "investigate_hold"},
-	"po":     {"queue_worker", "create_worker", "create_one_shot_worker", "queue_work_item", "accept_result", "report", "report_progress", "request_approval", "post_group", "hold_task"},
+	"po":     {"queue_worker", "create_worker", "create_one_shot_worker", "queue_work_item", "accept_result", "report", "report_progress", "request_approval", "post_group", "hold_task", "propose_work"},
 	"worker": {"post_group", "send_operator_previews", "share_with_po"},
 }
 
@@ -58,6 +58,10 @@ func newJobSchema(req runtimeapi.Request) string {
 	for _, action := range actionTypes[req.Role] {
 		ok := true
 		switch {
+		case req.POIntake:
+			ok = action == "propose_work"
+		case action == "propose_work":
+			ok = false
 		case req.LocalHoldSupervisor:
 			ok = action == "delegate" || action == "investigate_hold"
 		case action == "investigate_hold":
@@ -106,7 +110,7 @@ func newJobSchema(req runtimeapi.Request) string {
 		schema = strings.Replace(schema, `"actions":{"type":"array","items":`, `"actions":{"type":"array","maxItems":0,"items":`, 1)
 		return schema
 	}
-	if (req.Role == "root" && (req.Kind == "task_blocked" || req.Kind == "root_backlog")) || (req.Role == "worker" && req.Kind == "operator_message") {
+	if req.POIntake || (req.Role == "root" && (req.Kind == "task_blocked" || req.Kind == "root_backlog")) || (req.Role == "worker" && req.Kind == "operator_message") {
 		schema = strings.Replace(schema, `"actions":{"type":"array","items":`, `"actions":{"type":"array","maxItems":1,"items":`, 1)
 	}
 	return strings.Replace(schema, oldEnum, `"enum":[`+strings.Join(allowed, ",")+`]`, 1)
@@ -283,6 +287,12 @@ func (r *Runner) readResult(ctx context.Context, dir string, req runtimeapi.Requ
 				}
 				return result, errRoleAction
 			}
+			if values[0] == "propose_work" && (!req.POIntake || req.Role != "po" || (req.Kind != "operator_message" && req.Kind != "project_message") || req.TaskID != "" || values[1] != req.ProjectID || strings.TrimSpace(values[2]) == "" || strings.TrimSpace(values[3]) == "" || values[4] != "" || values[5] != "" || values[6] != "") {
+				return result, errRoleAction
+			}
+			if req.POIntake && values[0] != "propose_work" {
+				return result, errRoleAction
+			}
 			if values[5] != "" && values[0] != "resolve_hold" && values[0] != "investigate_hold" {
 				return result, errRoleAction
 			}
@@ -370,10 +380,10 @@ func (r *Runner) readResult(ctx context.Context, dir string, req runtimeapi.Requ
 			return result, errors.New("unknown structured result row")
 		}
 	}
-	if (req.LocalHoldSupervisor || req.Kind == "root_backlog" || (req.Role == "worker" && req.Kind == "operator_message")) && len(result.Actions) > 1 {
+	if (req.POIntake || req.LocalHoldSupervisor || req.Kind == "root_backlog" || (req.Role == "worker" && req.Kind == "operator_message")) && len(result.Actions) > 1 {
 		return result, errRoleAction
 	}
-	if req.Kind == "root_backlog" && len(result.Attachments) != 0 {
+	if (req.Kind == "root_backlog" || (req.POIntake && len(result.Actions) != 0)) && len(result.Attachments) != 0 {
 		return result, errRoleAction
 	}
 	return result, nil

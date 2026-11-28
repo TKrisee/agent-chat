@@ -39,6 +39,11 @@ func (s *Service) poAssignmentSource(tx *sql.Tx, j job, po string) (string, erro
 		}
 	}
 	if count == 0 {
+		if source, ok, err := operatorAssignmentSource(tx, assignmentTask, j.Project, po, j.ID); err != nil {
+			return "", err
+		} else if ok {
+			return source, nil
+		}
 		_, recovered, ok, err := s.recoveredTitledAssignment(tx, assignmentTask, j.Project, po)
 		if err != nil {
 			return "", err
@@ -190,7 +195,7 @@ func (s *Service) poFollowThrough(tx *sql.Tx, j job, a agent, result runtimeapi.
 	case "accepted":
 		instruction += " The worker result is already accepted: report to Root; do not call accept_result again or dispatch more work."
 	}
-	return s.enqueue(tx, a, j.Project, j.Task, id, "po_followup", instruction)
+	return s.enqueue(tx, a, j.Project, j.Task, id, "po_followup", instruction, j.ID)
 }
 func (s *Service) escalatePOHold(tx *sql.Tx, j job, a agent, phase, reason string, explicit, rootOwned bool) error {
 	if err := moveTask(tx, j, phase, "blocked", a.ID, a.ID); err != nil {

@@ -51,6 +51,7 @@ type DiagnosticReader interface {
 }
 
 type Request struct {
+	POIntake                 bool      `json:"po_intake,omitempty"`
 	Provider                 string    `json:"provider,omitempty"`
 	ProviderID               string    `json:"provider_id,omitempty"`
 	ProviderPort             int       `json:"provider_port,omitempty"`

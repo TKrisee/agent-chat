@@ -61,7 +61,7 @@ func agentGuide(role, kind string, shared bool) string {
 	return guide + "\n\n" + workflowDefaults
 }
 
-func (s *Service) enqueue(tx *sql.Tx, a agent, project, task, source, kind, instructions string) error {
+func (s *Service) enqueue(tx *sql.Tx, a agent, project, task, source, kind, instructions string, applying ...string) error {
 	if !s.runtimeReady() {
 		return fmt.Errorf("%w: Codex setup is not ready", errConflict)
 	}
@@ -156,7 +156,11 @@ func (s *Service) enqueue(tx *sql.Tx, a agent, project, task, source, kind, inst
 			guide += "\nThe source message replied to message " + parent + ". Its exact text and attachments are included in the context."
 		}
 	}
-	history, err := s.runtimeContext(tx, a, project, task, parent, kind, source)
+	applyingID := ""
+	if len(applying) > 0 {
+		applyingID = applying[0]
+	}
+	history, err := s.runtimeContextForApplying(tx, a, project, task, parent, kind, applyingID, source)
 	if err != nil {
 		return err
 	}
@@ -178,6 +182,23 @@ func (s *Service) enqueue(tx *sql.Tx, a agent, project, task, source, kind, inst
 	req := runtimeapi.Request{ID: id, AgentID: a.ID, Role: a.Role, ProjectID: project, TaskID: task, Kind: kind,
 		Workspace: workspace, Model: a.Model, Effort: a.Effort, Context: history, ModelSelection: modelSelection,
 		Instructions: guide + "\n\nEvent: " + kind + "\n" + instructions}
+	if a.Role == "po" && task == "" && (kind == "operator_message" || kind == groupMessageKind) {
+		req.POIntake, err = poIntakeSource(tx, a, project, source, kind)
+		if err != nil {
+			return err
+		}
+		if req.POIntake && kind == groupMessageKind {
+			req.Instructions = strings.Replace(req.Instructions, "Answer without orchestration actions or relays.", "Answer ordinary questions without actions; only an explicit current operator work instruction may use propose_work. Do not dispatch workers from chat or relay private content.", 1)
+		}
+		if req.POIntake {
+			var open, uncertain int
+			err = tx.QueryRow(`SELECT count(*),COALESCE(sum(EXISTS(SELECT 1 FROM jobs j WHERE j.task_id=t.id AND j.status='uncertain')),0) FROM tasks t WHERE t.project_id=? AND (t.status!='completed' OR EXISTS(SELECT 1 FROM jobs j WHERE j.task_id=t.id AND j.status='uncertain'))`, project).Scan(&open, &uncertain)
+			if err != nil {
+				return err
+			}
+			req.Instructions += fmt.Sprintf("\nExisting tracked project work: %d unfinished or uncertain tasks (%d with uncertain jobs). Reconcile privately before proposing work; never expose private task titles in group replies or replay uncertain effects.", open, uncertain)
+		}
+	}
 	if a.Provider != "" {
 		req.Provider = "agentchat-local"
 		req.ProviderID = a.Provider
@@ -212,6 +233,9 @@ func (s *Service) enqueue(tx *sql.Tx, a agent, project, task, source, kind, inst
 }
 
 func (s *Service) runtimeContext(tx *sql.Tx, a agent, project, task, parent, kind string, source ...string) ([]runtimeapi.Message, error) {
+	return s.runtimeContextForApplying(tx, a, project, task, parent, kind, "", source...)
+}
+func (s *Service) runtimeContextForApplying(tx *sql.Tx, a agent, project, task, parent, kind, applyingID string, source ...string) ([]runtimeapi.Message, error) {
 	if kind == "po_evidence" {
 		if len(source) != 1 {
 			return nil, fmt.Errorf("%w: evidence context unavailable", errWorkflow)
@@ -313,6 +337,10 @@ func (s *Service) runtimeContext(tx *sql.Tx, a agent, project, task, parent, kin
 		}
 	}
 	pinLatestReceipt := false
+	if a.Role == "po" && task != "" && project == a.Project {
+		query += ` UNION SELECT m.id,m.sender,m.role,m.text,m.seq,CASE WHEN m.recipient=? THEN m.recipient ELSE '' END,m.recipient,m.room_id FROM messages m JOIN po_operator_intakes i ON i.source_id=m.id WHERE i.project_id=? AND i.po_id=? AND (i.task_id=? OR i.task_id=(SELECT parent_task_id FROM po_work_items WHERE child_task_id=?)) AND m.sender=? AND m.role='operator' AND m.project_id=i.project_id`
+		args = append(args, groupRecipient, project, a.ID, task, task, operator)
+	}
 	if kind == "po_continue" {
 		p, po, assignment, eligible, err := poContinuation(tx, task)
 		if err != nil {
@@ -340,8 +368,24 @@ func (s *Service) runtimeContext(tx *sql.Tx, a agent, project, task, parent, kin
 		}
 		var valid int
 		err = tx.QueryRow(`SELECT count(*) FROM messages m WHERE m.id=? AND m.project_id=? AND m.sender=? AND m.recipient=? AND m.role='root' AND m.room_id=? AND (m.task_id=? OR EXISTS(SELECT 1 FROM po_work_items i WHERE i.child_task_id=? AND i.parent_task_id=m.task_id))`, assignment, project, root, a.ID, directRoom(root, a.ID), task, task).Scan(&valid)
-		if err != nil || valid != 1 {
-			return nil, fmt.Errorf("%w: held assignment unavailable", errWorkflow)
+		if err != nil {
+			return nil, err
+		}
+		if valid != 1 {
+			assignmentTask := task
+			var parentTask string
+			if e := tx.QueryRow(`SELECT parent_task_id FROM po_work_items WHERE child_task_id=?`, task).Scan(&parentTask); e == nil {
+				assignmentTask = parentTask
+			} else if !errors.Is(e, sql.ErrNoRows) {
+				return nil, e
+			}
+			id, ok, e := operatorAssignmentSource(tx, assignmentTask, project, a.ID, "")
+			if e != nil {
+				return nil, e
+			}
+			if !ok || id != assignment {
+				return nil, fmt.Errorf("%w: held assignment unavailable", errWorkflow)
+			}
 		}
 		if note != "" {
 			err = tx.QueryRow(`SELECT count(*) FROM messages WHERE id=? AND task_id=? AND project_id=? AND sender=? AND recipient=? AND role='operator' AND room_id=?`, note, task, project, operator, a.ID, directRoom(operator, a.ID)).Scan(&valid)
@@ -381,7 +425,26 @@ func (s *Service) runtimeContext(tx *sql.Tx, a agent, project, task, parent, kin
 			return nil, err
 		}
 		if valid != 1 {
-			return nil, fmt.Errorf("%w: follow-up assignment unavailable", errWorkflow)
+			assignmentTask := task
+			var parentTask string
+			if e := tx.QueryRow(`SELECT parent_task_id FROM po_work_items WHERE child_task_id=?`, task).Scan(&parentTask); e == nil {
+				assignmentTask = parentTask
+			} else if !errors.Is(e, sql.ErrNoRows) {
+				return nil, e
+			}
+			id, ok, e := operatorAssignmentSource(tx, assignmentTask, project, a.ID, f.trigger)
+			if e != nil {
+				return nil, e
+			}
+			if !ok && applyingID != "" {
+				id, ok, e = operatorAssignmentSource(tx, assignmentTask, project, a.ID, applyingID)
+				if e != nil {
+					return nil, e
+				}
+			}
+			if !ok || id != f.assignment {
+				return nil, fmt.Errorf("%w: follow-up assignment unavailable", errWorkflow)
+			}
 		}
 		if f.note != "" {
 			err = tx.QueryRow(`SELECT count(*) FROM messages WHERE id=? AND task_id=? AND project_id=? AND sender=? AND recipient=? AND role='operator' AND room_id=?`, f.note, task, project, operator, a.ID, directRoom(operator, a.ID)).Scan(&valid)
@@ -787,7 +850,25 @@ func (s *Service) applyResult(tx *sql.Tx, j job, result runtimeapi.Result, files
 		}
 	}
 	if j.Kind == groupMessageKind {
-		return groupMessageResult(tx, a, j, result, files)
+		return s.groupMessageResult(tx, a, j, result, files)
+	}
+	if j.Request.POIntake && j.Kind == "operator_message" && len(result.Actions) > 0 {
+		if len(result.Actions) > 1 || len(files) != 0 || len(result.Attachments) != 0 {
+			return fmt.Errorf("%w: operator work proposal must be separate", errWorkflow)
+		}
+		if len(result.Actions) == 1 {
+			if err := s.proposeOperatorWork(tx, a, j, result.Actions[0]); err != nil {
+				if !errors.Is(err, errMatchingOperatorWork) {
+					return err
+				}
+				result.Text = "Matching tracked work already exists. Review its status before creating another task."
+			}
+		}
+		if strings.TrimSpace(result.Text) != "" {
+			_, err := outputMessage(tx, a, operator, j, result.Text, nil)
+			return err
+		}
+		return nil
 	}
 	if j.Kind == "po_evidence" {
 		return s.consumePOEvidence(tx, j, a, result, files)
@@ -984,9 +1065,9 @@ func (s *Service) applyResult(tx *sql.Tx, j job, result runtimeapi.Result, files
 	return s.poFollowThrough(tx, j, a, result)
 }
 
-func groupMessageResult(tx *sql.Tx, a agent, j job, result runtimeapi.Result, files []attachmentData) error {
-	if (a.Role != "po" && a.Role != "worker") || j.Task != "" || len(result.Actions) != 0 ||
-		(strings.TrimSpace(result.Text) == "" && len(files) == 0) {
+func (s *Service) groupMessageResult(tx *sql.Tx, a agent, j job, result runtimeapi.Result, files []attachmentData) error {
+	if (a.Role != "po" && a.Role != "worker") || j.Task != "" || (len(result.Actions) != 0 && (!j.Request.POIntake || len(result.Actions) != 1 || len(files) != 0 || len(result.Attachments) != 0)) ||
+		(strings.TrimSpace(result.Text) == "" && len(files) == 0 && len(result.Actions) == 0) {
 		return fmt.Errorf("%w: project group response requires an addressed agent and text or attachments without orchestration actions", errWorkflow)
 	}
 	recipient := groupPrefix + j.Project
@@ -1000,6 +1081,17 @@ func groupMessageResult(tx *sql.Tx, a agent, j job, result runtimeapi.Result, fi
 	}
 	if err != nil {
 		return err
+	}
+	if len(result.Actions) == 1 {
+		if err := s.proposeOperatorWork(tx, a, j, result.Actions[0]); err != nil {
+			if !errors.Is(err, errMatchingOperatorWork) {
+				return err
+			}
+			result.Text = "Matching tracked work already exists. Review its status before creating another task."
+		}
+	}
+	if strings.TrimSpace(result.Text) == "" && len(files) == 0 {
+		return nil
 	}
 	id, err := outputMessage(tx, a, recipient, j, result.Text, files)
 	if err != nil {

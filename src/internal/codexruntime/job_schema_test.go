@@ -1,7 +1,11 @@
 package codexruntime
 
 import (
+	"context"
+	"fmt"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -75,6 +79,66 @@ func TestReportRecoverySchemaAndFingerprint(t *testing.T) {
 		if out, err := cmd.CombinedOutput(); err != nil {
 			t.Fatalf("schema: %v %s", err, out)
 		}
+	}
+}
+
+func TestPOIntakeSchemaAndLegacyFingerprint(t *testing.T) {
+	req := runtimeapi.Request{ID: "id", AgentID: "po", Role: "po", ProjectID: "alpha", Kind: "project_message", Workspace: t.TempDir(), Instructions: "inspect"}
+	ordinary := fingerprint(req)
+	if err := validate(req); err != nil {
+		t.Fatal(err)
+	}
+	req.POIntake = true
+	if err := validate(req); err != nil {
+		t.Fatal(err)
+	}
+	if fingerprint(req) == ordinary {
+		t.Fatal("intake capability must be bound to journal")
+	}
+	cmd := exec.Command("jq", "-e", `.properties.actions.items.properties.type.enum == ["propose_work"] and .properties.actions.maxItems == 1 and (.properties.attachments | has("maxItems") | not)`)
+	cmd.Stdin = strings.NewReader(newJobSchema(req))
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("intake schema: %s %v", out, err)
+	}
+	req.Role = "worker"
+	if validate(req) == nil {
+		t.Fatal("worker intake accepted")
+	}
+	req.Role = "po"
+	req.TaskID = "existing"
+	if validate(req) == nil {
+		t.Fatal("task-bound intake accepted")
+	}
+}
+
+func TestPOIntakeReplyAttachments(t *testing.T) {
+	workspace := t.TempDir()
+	file := filepath.Join(workspace, "reply.txt")
+	if err := os.WriteFile(file, []byte("reply"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	req := runtimeapi.Request{Role: "po", Kind: "project_message", ProjectID: "alpha", Workspace: workspace, POIntake: true}
+	runner := &Runner{cfg: Config{JQPath: "jq", MaxOutputBytes: 1 << 20}}
+	for _, tc := range []struct {
+		name, actions string
+		wantError     bool
+	}{
+		{"ordinary reply", `[]`, false},
+		{"proposal with attachment", `[{"type":"propose_work","project":"alpha","title":"Work","body":"Do work","recipient":""}]`, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			raw := fmt.Sprintf(`{"text":"reply","actions":%s,"attachments":[{"path":%q,"name":"reply.txt","media_type":"text/plain"}]}`, tc.actions, file)
+			if err := os.WriteFile(filepath.Join(workspace, "result.json"), []byte(raw), 0600); err != nil {
+				t.Fatal(err)
+			}
+			result, err := runner.readResult(context.Background(), workspace, req)
+			if (err != nil) != tc.wantError {
+				t.Fatalf("readResult error = %v", err)
+			}
+			if !tc.wantError && len(result.Attachments) != 1 {
+				t.Fatalf("attachments = %d", len(result.Attachments))
+			}
+		})
 	}
 }
 

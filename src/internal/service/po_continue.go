@@ -31,7 +31,19 @@ func poContinuation(tx *sql.Tx, task string) (project, po, assignment string, el
  (SELECT count(*) FROM approvals WHERE task_id=? AND status='pending'),
  (SELECT count(*) FROM jobs WHERE task_id=? AND kind='work'),
  (SELECT count(*) FROM messages m JOIN agents a ON a.id=m.recipient AND a.role='worker' WHERE m.task_id=? AND m.sender=? AND m.project_id=?)`, task, project, po, root, po, directRoom(root, po), task, task, task, task, po, project).Scan(&assignments, &active, &approvals, &workers, &messages)
-	if err != nil || assignments != 1 || active != 0 || approvals != 0 || workers != 0 || messages != 0 {
+	if err != nil || active != 0 || approvals != 0 || workers != 0 || messages != 0 {
+		return
+	}
+	if assignments == 0 {
+		var ok bool
+		assignment, ok, err = operatorAssignmentSource(tx, task, project, po, "")
+		if err != nil || !ok {
+			return
+		}
+		eligible = true
+		return
+	}
+	if assignments != 1 {
 		return
 	}
 	err = tx.QueryRow(`SELECT m.id FROM jobs j JOIN messages m ON m.id=j.source_id WHERE j.task_id=? AND j.project_id=? AND j.agent_id=? AND j.kind='assignment' AND j.status='completed' AND COALESCE(j.diagnostic,'')='' AND m.task_id=j.task_id AND m.project_id=j.project_id AND m.sender=? AND m.recipient=? AND m.role='root' AND m.room_id=? AND length(trim(m.text))>0`, task, project, po, root, po, directRoom(root, po)).Scan(&assignment)
