@@ -89,15 +89,15 @@ function numberHeader(r:Response,key:string):number|null {const raw=r.headers.ge
 async function loadWeeklyUsage(body?:URLSearchParams):Promise<void> {
  try {
   const r=await fetch(body?'/api/usage/settings':'/api/usage',{method:body?'POST':'GET',...(body?{body}:{}),cache:'no-store'});
-  if(!r.ok)throw new Error(body?(await r.text()) || 'Could not save settings.':'Weekly allowance unavailable.');
+  if(!r.ok)throw new Error(body?(await r.text()) || 'Could not save settings.':'Codex weekly allowance unavailable.');
   const remaining=numberHeader(r,'X-AgentChat-Weekly-Remaining');const warn=numberHeader(r,'X-AgentChat-Guard-Warn');const reserve=numberHeader(r,'X-AgentChat-Guard-Reserve');const enabled=r.headers.get('X-AgentChat-Guard-Enabled');
-  if(warn===null || reserve===null || (enabled!=='true' && enabled!=='false'))throw new Error('Weekly allowance unavailable.');
+  if(warn===null || reserve===null || (enabled!=='true' && enabled!=='false'))throw new Error('Codex weekly allowance unavailable.');
   weeklyUsage={known:r.headers.get('X-AgentChat-Usage-State')==='known' && remaining!==null,remaining,reset:numberHeader(r,'X-AgentChat-Weekly-Reset'),observed:numberHeader(r,'X-AgentChat-Usage-Observed'),enabled:enabled==='true',warn,reserve,paused:r.headers.get('X-AgentChat-Guard-Paused')==='true'};weeklyError='';
   if(!settingsDirty || body){guardEnabled=weeklyUsage.enabled;guardWarn=String(warn);guardReserve=String(reserve);if(body)settingsDirty=false;}
- } catch(e) {weeklyError=e instanceof Error?e.message:'Weekly allowance unavailable.';if(!body)weeklyUsage=null;}
+ } catch(e) {weeklyError=e instanceof Error?e.message:'Codex weekly allowance unavailable.';if(!body)weeklyUsage=null;}
  render();
 }
-function weeklyLabel():string {return weeklyUsage?.known?`Weekly · ${weeklyUsage.remaining}% left`:'Weekly · unavailable';}
+function weeklyLabel():string {return weeklyUsage?.known?`Codex weekly · ${weeklyUsage.remaining}% left`:'Codex weekly · unavailable';}
 type SetupState='checking'|'downloading'|'ready'|'error'|'not_required';
 let pendingSourceReload:'managed'|'override'|null=null;
 let setupState:SetupState='checking';let setupSource='';let setupVersion='';let setupError='';let setupReady=false;let setupBlocked=false;let setupBusy=false;let setupCanRetry=false;let setupCanManaged=false;let setupCanOverride=false;let setupSwitchError='';let dataStarted=false;
@@ -132,14 +132,14 @@ async function checkSetup(retry=false, source?:'managed'|'override'):Promise<voi
 }
 function usageSettingsMarkup():string {
  const u=weeklyUsage;
- return `<h2>Weekly allowance</h2><p>${esc(weeklyLabel())}${u?.paused?' · New work held':''}</p>
+ return `<h2>Codex weekly allowance</h2><p>${esc(weeklyLabel())}${u?.paused?' · Default Codex queue paused':''}</p>
   ${u?.reset?`<p class="settings-muted">Resets ${esc(new Date(u.reset*1000).toLocaleString())}</p>`:''}
   ${weeklyError?`<p role="alert" class="settings-error">${esc(weeklyError)}</p>`:''}
   ${!u?'<p class="settings-muted">Allowance settings are unavailable right now.</p>':`<form id="guard-settings">
-   <label class="guard-switch"><input id="guard-enabled" type="checkbox" name="enabled" ${guardEnabled?'checked':''} ${savingGuard?'disabled':''}> Pause new work when the weekly reserve is reached</label>
+   <label class="guard-switch"><input id="guard-enabled" type="checkbox" name="enabled" ${guardEnabled?'checked':''} ${savingGuard?'disabled':''}> Pause default Codex jobs at the weekly reserve</label>
    <label>Warn when remaining allowance is at or below <span><input id="guard-warn" name="warn" type="number" min="0" max="100" step="1" value="${esc(guardWarn)}" ${savingGuard?'disabled':''} required> %</span></label>
-   <label>Pause new work when remaining allowance is at or below <span><input id="guard-reserve" name="reserve" type="number" min="0" max="100" step="1" value="${esc(guardReserve)}" ${savingGuard?'disabled':''} required> %</span></label>
-   <p class="settings-muted">When enabled, queued work waits if allowance information is unavailable or reaches the reserve. It resumes when enough allowance is available; work already running can finish.</p>
+   <label>Pause when remaining allowance is at or below <span><input id="guard-reserve" name="reserve" type="number" min="0" max="100" step="1" value="${esc(guardReserve)}" ${savingGuard?'disabled':''} required> %</span></label>
+   <p class="settings-muted">When enabled, jobs queued for the default Codex provider wait until the allowance is known and above the reserve. Eligible local jobs can still start, and running jobs can finish.</p>
    <button type="submit" ${savingGuard?'disabled':''}>${savingGuard?'Saving…':'Save settings'}</button>
   </form>`}`;
 }

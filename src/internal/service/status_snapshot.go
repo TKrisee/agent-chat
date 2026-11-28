@@ -27,6 +27,7 @@ func (s *Service) statusSnapshot(tx *sql.Tx) (string, error) {
 		}
 	}
 	fmt.Fprintf(&out, "weekly_guard=%s\n", guard)
+	out.WriteString("weekly_guard_scope=default_codex; explicit local provider work remains subject to its own and other workflow gates.\n")
 
 	var pending, submitted, running, uncertain, stopped int
 	if err := tx.QueryRow(`SELECT COALESCE(SUM(status='pending'),0),COALESCE(SUM(status='submitted'),0),COALESCE(SUM(status='running'),0),COALESCE(SUM(status='uncertain'),0) FROM jobs`).Scan(&pending, &submitted, &running, &uncertain); err != nil {

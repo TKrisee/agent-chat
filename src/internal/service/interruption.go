@@ -60,6 +60,13 @@ func (s *Service) startGate(ctx context.Context, j job, start func() error) erro
 	if ctx.Err() != nil {
 		return runtimeapi.StartCancellation(ctx)
 	}
+	hold, err := s.shouldHoldUsageFor(j)
+	if err != nil {
+		return errors.Join(runtimeapi.ErrStartWithheld, err)
+	}
+	if hold {
+		return runtimeapi.ErrStartWithheld
+	}
 	if j.Project != "" {
 		stopped, err := s.projectStopped(j.Project)
 		if err != nil {

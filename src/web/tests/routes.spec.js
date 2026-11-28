@@ -103,7 +103,7 @@ test('history and reload restore the destination and keep per-conversation draft
   await expect(page.getByRole('tab',{name:'Models'})).toHaveAttribute('aria-selected','true');
   await page.getByRole('tab',{name:'Usage limits'}).click();
   await expect(page).toHaveURL(serviceURL+'/settings/usage');
-  await expect(page.getByRole('heading',{name:'Weekly allowance'})).toBeVisible();
+  await expect(page.getByRole('heading',{name:'Codex weekly allowance'})).toBeVisible();
   await page.reload();
   await expect(page.getByRole('tab',{name:'Usage limits'})).toHaveAttribute('aria-selected','true');
   await page.goBack();
