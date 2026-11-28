@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.25.0](https://github.com/TKrisee/agent-chat/compare/v0.24.0...v0.25.0) (2026-11-28)
+
+
+### Features
+
+* scope the weekly quota guard to Codex jobs ([#92](https://github.com/TKrisee/agent-chat/issues/92)) ([2269612](https://github.com/TKrisee/agent-chat/commit/2269612575943762067dd91eeec03112c9b046a0))
+
 ## [0.24.0](https://github.com/TKrisee/agent-chat/compare/v0.23.0...v0.24.0) (2026-11-28)
 
 
