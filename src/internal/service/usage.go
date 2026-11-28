@@ -3,12 +3,17 @@ package service
 import (
 	"agentchat/src/internal/runtimeapi"
 	"context"
+	"database/sql"
+	"errors"
 	"net/http"
 	"strconv"
+	"strings"
 	"time"
 )
 
 const usageFreshness = 90 * time.Second
+
+var errQuotaRouteMismatch = errors.New("inference provider binding mismatch")
 
 type weeklySample struct {
 	value    runtimeapi.WeeklyUsage
@@ -121,4 +126,25 @@ func (s *Service) shouldHoldUsage() (bool, error) {
 		return false, err
 	}
 	return enabled && s.usageBlocked(reserve), nil
+}
+
+// Existing local workers have an immutable binding established at creation;
+// verify each durable job snapshot against it before treating it as local.
+func (s *Service) shouldHoldUsageFor(j job) (bool, error) {
+	var provider string
+	var port int
+	err := s.db.QueryRow(`SELECT provider,port FROM agent_model_providers WHERE agent_id=?`, j.Agent).Scan(&provider, &port)
+	if errors.Is(err, sql.ErrNoRows) {
+		if j.Request.Provider != "" || j.Request.ProviderID != "" || j.Request.ProviderPort != 0 {
+			return true, errQuotaRouteMismatch
+		}
+		return s.shouldHoldUsage()
+	}
+	if err != nil {
+		return true, err
+	}
+	if j.Request.Provider != "agentchat-local" || j.Request.ProviderID != provider || j.Request.ProviderPort != port || port < 1 || port > 65535 || !strings.HasPrefix(provider, "local:") || !clientID.MatchString(strings.TrimPrefix(provider, "local:")) {
+		return true, errQuotaRouteMismatch
+	}
+	return false, nil
 }

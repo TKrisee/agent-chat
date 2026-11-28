@@ -56,7 +56,7 @@ test('reloads once only after the expected update is committed and healthy', asy
   await composer.fill('');
   await pollOnce();
   expect(navigations).toBe(0); // The in-memory attachment alone still defers reload.
-  const weekly=page.getByRole('link',{name:'Weekly · 53% left, open settings'});
+  const weekly=page.getByRole('link',{name:'Codex weekly · 53% left, open settings'});
   const warning=page.getByLabel('Warn when remaining allowance is at or below');
   await weekly.click();
   await warning.fill('50');

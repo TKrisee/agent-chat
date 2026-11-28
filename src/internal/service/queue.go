@@ -112,7 +112,7 @@ func (s *Service) claim(active map[string]bool) (*job, error) {
 }
 
 // pendingClaimPredicate uses job alias j and one paused boolean parameter.
-const pendingClaimPredicate = `j.status='pending' AND ?=0 AND NOT EXISTS
+const pendingClaimPredicate = `j.status='pending' AND ((?=0 AND NOT EXISTS (SELECT 1 FROM agent_model_providers route WHERE route.agent_id=j.agent_id)) OR EXISTS (SELECT 1 FROM agent_model_providers route WHERE route.agent_id=j.agent_id AND route.provider LIKE 'local:%')) AND NOT EXISTS
 			        (SELECT 1 FROM projects p WHERE p.id=j.project_id AND p.stopped=1) AND
 			        NOT EXISTS (SELECT 1 FROM agent_model_providers b WHERE b.agent_id=j.agent_id AND NOT EXISTS (SELECT 1 FROM local_model_providers lp WHERE lp.id=b.provider AND lp.enabled=1 AND lp.port=b.port)) AND
 			        (j.kind!='po_evidence' OR EXISTS (SELECT 1 FROM projects p WHERE p.id=j.project_id AND p.po_id=j.agent_id)) AND
@@ -339,8 +339,11 @@ func (s *Service) runJob(ctx context.Context, runner runtimeapi.Runner, j job) e
 		if err := s.materialize(j.Request); err != nil {
 			return s.disposition(j.ID, "pending", "prepare request: "+err.Error(), s.opts.Poll)
 		}
-		hold, err := s.shouldHoldUsage()
+		hold, err := s.shouldHoldUsageFor(j)
 		if err != nil {
+			if errors.Is(err, errQuotaRouteMismatch) {
+				return s.disposition(j.ID, "pending", "inference provider binding mismatch; execution withheld", s.opts.Poll)
+			}
 			return s.disposition(j.ID, "pending", "usage policy unavailable", s.opts.Poll)
 		}
 		if hold {

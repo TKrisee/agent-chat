@@ -10,16 +10,16 @@ test('channel header retains panel controls on desktop and mobile', async ({ pag
   await page.route('**/api/usage**', async route => {
     if (route.request().method() === 'POST') saved = route.request().postData() || '';
     await route.fulfill({status:200, headers:{
-      'X-AgentChat-Usage-State':'known', 'X-AgentChat-Weekly-Remaining':'53',
+      'X-AgentChat-Usage-State':'known', 'X-AgentChat-Weekly-Remaining':saved ? '30' : '53',
       'X-AgentChat-Guard-Enabled':saved ? 'true' : 'false',
-      'X-AgentChat-Guard-Warn':'40', 'X-AgentChat-Guard-Reserve':'30', 'X-AgentChat-Guard-Paused':'false',
+      'X-AgentChat-Guard-Warn':'40', 'X-AgentChat-Guard-Reserve':'30', 'X-AgentChat-Guard-Paused':saved ? 'true' : 'false',
     }});
   });
   await page.route('**/api/update', route => route.fulfill({status:200,headers:{
     'X-AgentChat-Update-Available':'true', 'X-AgentChat-Update-Current':'0.5.0', 'X-AgentChat-Update-State':'idle',
   }}));
   await page.goto(serviceURL);
-  const weekly=page.getByRole('link', {name:'Weekly · 53% left, open settings'});
+  const weekly=page.getByRole('link', {name:'Codex weekly · 53% left, open settings'});
   await expect(weekly).toBeVisible();
   for (const button of [weekly, page.getByRole('link', {name:'Settings', exact:true})]) {
     await expect.poll(() => button.evaluateAll(elements => {
@@ -55,23 +55,25 @@ test('channel header retains panel controls on desktop and mobile', async ({ pag
   expect(pie.right).toBeGreaterThan(pie.left);
   for(const edge of ['left','top','right','bottom']) expect(Math.abs(pie[edge]-cog[edge])).toBeLessThanOrEqual(1);
   await weekly.focus();
-  await expect(page.getByRole('tooltip')).toHaveText('Weekly · 53% left');
+  await expect(page.getByRole('tooltip')).toHaveText('Codex weekly · 53% left');
   await weekly.click();
   await expect(page.getByRole('heading', {name:'Settings'})).toBeVisible();
   await expect(page.getByRole('button', {name:'Back to chat'})).toHaveCount(0);
   await expect(page.getByRole('tab', {name:'Usage limits'})).toHaveAttribute('aria-selected','true');
-  await expect(page.getByRole('heading', {name:'Weekly allowance'})).toBeVisible();
+  await expect(page.getByRole('heading', {name:'Codex weekly allowance'})).toBeVisible();
   await expect(page.locator('.settings-page #update-panel')).toBeHidden();
   await expect(page.locator('#work-panel #update-panel')).toHaveCount(0);
-  await page.getByLabel('Pause new work when the weekly reserve is reached').check();
+  await page.getByLabel('Pause default Codex jobs at the weekly reserve').check();
   await page.getByRole('tab',{name:'Updates'}).click();
   await expect(page.locator('.settings-page #update-panel').getByRole('button', {name:'Check for updates'})).toBeVisible();
   await weekly.click();
-  await expect(page.getByLabel('Pause new work when the weekly reserve is reached')).toBeChecked();
+  await expect(page.getByLabel('Pause default Codex jobs at the weekly reserve')).toBeChecked();
   await page.getByRole('button', {name:'Save settings'}).click();
   await expect.poll(() => saved).toContain('enabled=true');
   await expect.poll(() => saved).toContain('warn_percent=40');
   await expect.poll(() => saved).toContain('reserve_percent=30');
+  await expect(page.getByText('Default Codex queue paused',{exact:false})).toBeVisible();
+  await expect(page.getByText('Eligible local jobs can still start',{exact:false})).toBeVisible();
   await page.getByRole('link', {name:/Root conversation/}).click();
   const header = page.locator('.channel-header');
   const left = header.locator('#rail-toggle');
