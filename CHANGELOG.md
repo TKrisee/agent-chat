@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.29.1](https://github.com/TKrisee/agent-chat/compare/v0.29.0...v0.29.1) (2026-11-29)
+
+
+### Bug Fixes
+
+* accept retained workspace receipts with later queued work ([#129](https://github.com/TKrisee/agent-chat/issues/129)) ([4236e90](https://github.com/TKrisee/agent-chat/commit/4236e90b2782dc0d55b2e3b30afe4c672df48a01))
+
 ## [0.29.0](https://github.com/TKrisee/agent-chat/compare/v0.28.4...v0.29.0) (2026-11-29)
 
 
