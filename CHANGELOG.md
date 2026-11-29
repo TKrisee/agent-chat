@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.28.2](https://github.com/TKrisee/agent-chat/compare/v0.28.1...v0.28.2) (2026-11-29)
+
+
+### Bug Fixes
+
+* improve approvals, PO recovery, updater retention, and archived agents ([#121](https://github.com/TKrisee/agent-chat/issues/121)) ([6601470](https://github.com/TKrisee/agent-chat/commit/66014708365c85a4ac4daf7000b4cdb8309ac55c))
+
 ## [0.28.1](https://github.com/TKrisee/agent-chat/compare/v0.28.0...v0.28.1) (2026-11-29)
 
 
