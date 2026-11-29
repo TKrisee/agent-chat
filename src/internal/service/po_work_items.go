@@ -169,7 +169,7 @@ func (s *Service) queuePOWorkItem(tx *sql.Tx, j job, po agent, action runtimeapi
 		return err
 	}
 	if busy != 0 {
-		return fmt.Errorf("%w: worker has unsettled work", errWorkflow)
+		return workItemPlanning(fmt.Sprintf("worker %s has an uncertain work outcome; choose another eligible worker for independent work and do not replay or replace the uncertain work", id))
 	}
 	if err := tx.QueryRow(`SELECT count(*) FROM workspace_receipt_recoveries r JOIN jobs old ON old.id=r.job_id JOIN tasks c ON c.id=old.task_id WHERE old.agent_id=? AND c.status<>'completed'`, id).Scan(&busy); err != nil {
 		return err

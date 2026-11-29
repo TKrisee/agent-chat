@@ -96,6 +96,13 @@ button.reply-quote:focus-visible{outline:2px solid #5149bc;outline-offset:2px}
 
 @media(max-width:760px) { .sidebar { top:52px; } .context:not(.collapsed) { top:52px; } }
 .sidebar.rail-collapsed:not(.open) .side-empty { display:none; }
+.archived-agents > summary { display:flex; align-items:center; gap:6px; min-height:30px; padding:6px; border-radius:7px; color:#52665a; font-size:12px; line-height:1.2; list-style:none; cursor:pointer; }
+.archived-agents > summary::-webkit-details-marker { display:none; }
+.archived-agents > summary::before { content:''; flex:none; width:6px; height:6px; margin-inline:2px 3px; border:solid currentColor; border-width:1.5px 1.5px 0 0; transform:rotate(45deg); }
+.archived-agents[open] > summary::before { transform:rotate(135deg); }
+.archived-agents > summary:hover { background:#e2eade; }
+.archived-agents > summary:focus-visible { outline:2px solid #315d49; outline-offset:-2px; }
+.archived-agents-count { margin-inline-start:auto; padding-inline-end:2px; color:#5f7164; font-variant-numeric:tabular-nums; }
 
 @media(hover:none) { .channel-header .rail-toggle,.channel-header .work-toggle { width:40px; height:40px; } }
 

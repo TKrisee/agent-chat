@@ -612,6 +612,9 @@ func (s *Service) finish(j job, result runtimeapi.Result) error {
 	}
 	uploads, err := s.uploadAttachments(s.db, j, result)
 	if err != nil {
+		if errors.Is(err, errWorkflow) {
+			return s.complete(j, result, nil, nil, err)
+		}
 		return err
 	}
 	var identity string

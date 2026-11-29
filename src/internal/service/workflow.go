@@ -546,6 +546,13 @@ func (s *Service) runtimeContextForApplying(tx *sql.Tx, a agent, project, task, 
 		query += ` UNION SELECT * FROM (SELECT m.id,m.sender,m.role,m.text,m.seq,'' AS group_recipient,m.recipient,m.room_id FROM messages m JOIN agents w ON w.id=m.sender AND w.role='worker' AND w.project_id=m.project_id WHERE m.task_id=? AND m.project_id=? AND m.recipient=? AND m.role='worker' AND m.room_id='dm:'||CASE WHEN m.sender<m.recipient THEN m.sender||':'||m.recipient ELSE m.recipient||':'||m.sender END AND EXISTS(SELECT 1 FROM jobs review JOIN jobs work ON work.id=(SELECT latest.id FROM jobs latest WHERE latest.task_id=m.task_id AND latest.project_id=m.project_id AND latest.kind='work' ORDER BY latest.rowid DESC LIMIT 1) WHERE review.source_id=m.id AND review.task_id=m.task_id AND review.project_id=m.project_id AND review.agent_id=m.recipient AND review.kind='review' AND review.rowid>work.rowid AND work.agent_id=m.sender AND work.status='completed' AND COALESCE(work.diagnostic,'')='') ORDER BY m.seq DESC LIMIT 1)`
 		args = append(args, task, project, a.ID)
 	}
+	if a.Role == "po" && task != "" && project == a.Project && (kind == "assignment" || kind == "po_continue" || kind == "po_followup" || kind == "approval_approved") {
+		// Direct-child receipts are private to this PO. Pin only completed,
+		// reviewed deliveries so their exact immutable attachment IDs can be
+		// nominated as evidence for a later operator decision.
+		query += ` UNION SELECT * FROM (SELECT m.id,m.sender,m.role,m.text,m.seq,'' AS group_recipient,m.recipient,m.room_id FROM messages m JOIN po_work_items i ON i.child_task_id=m.task_id JOIN tasks child ON child.id=i.child_task_id AND child.project_id=m.project_id AND child.status='completed' JOIN tasks parent ON parent.id=i.parent_task_id AND parent.project_id=m.project_id JOIN projects p ON p.id=parent.project_id AND p.po_id=parent.owner_id JOIN agents w ON w.id=m.sender AND w.role='worker' AND w.project_id=m.project_id WHERE i.parent_task_id=? AND m.project_id=? AND m.recipient=? AND p.po_id=? AND child.owner_id=p.po_id AND m.role='worker' AND EXISTS(SELECT 1 FROM jobs review JOIN jobs work ON work.id=(SELECT latest.id FROM jobs latest WHERE latest.task_id=child.id AND latest.project_id=m.project_id AND latest.kind='work' ORDER BY latest.rowid DESC LIMIT 1) WHERE review.source_id=m.id AND review.task_id=child.id AND review.project_id=m.project_id AND review.agent_id=p.po_id AND review.kind='review' AND review.status='completed' AND COALESCE(review.diagnostic,'')='' AND review.rowid>work.rowid AND work.agent_id=w.id AND work.status='completed' AND COALESCE(work.diagnostic,'')='' AND EXISTS(SELECT 1 FROM messages input WHERE input.id=work.source_id AND input.task_id=child.id AND input.project_id=m.project_id AND m.seq>input.seq)) AND (SELECT count(*) FROM jobs x WHERE x.task_id=child.id AND x.kind='work')=1 AND (SELECT count(*) FROM messages x WHERE x.task_id=child.id AND x.project_id=m.project_id AND x.sender=w.id AND x.recipient=p.po_id AND x.role='worker')=1 AND NOT EXISTS(SELECT 1 FROM project_team_retired r WHERE (r.kind='task' AND r.id IN (parent.id,child.id)) OR (r.kind='agent' AND r.id IN (w.id,p.po_id))) ORDER BY m.seq DESC LIMIT 24)`
+		args = append(args, task, project, a.ID, a.ID)
+	}
 	if kind == "operator_message" && len(source) == 1 && parent != "" {
 		// Root's operator DM can contain project-linked escalations alongside
 		// general messages. Worker and PO threads retain exact project scope.
@@ -626,10 +633,12 @@ func (s *Service) complete(j job, result runtimeapi.Result, uploads []runtimeapi
 		}
 		if invalid == nil {
 			current, err := s.uploadAttachments(tx, j, result)
-			if err != nil {
+			if errors.Is(err, errWorkflow) {
+				invalid = err
+			} else if err != nil {
 				return err
 			}
-			if !slices.Equal(uploads, current) {
+			if invalid == nil && !slices.Equal(uploads, current) {
 				invalid = fmt.Errorf("%w: attachment source changed before result commit", errWorkflow)
 			}
 		}
@@ -1137,8 +1146,18 @@ func (s *Service) applyResult(tx *sql.Tx, j job, result runtimeapi.Result, files
 					if err := s.reportPOProgress(tx, j, a, action, completedChildInResult, heldInResult); err != nil {
 						return err
 					}
-				} else if err := s.applyAction(tx, a, j, action, reportFiles...); err != nil {
-					return err
+				} else {
+					var approvalIDs []string
+					if a.Role == "po" && action.Type == "request_approval" {
+						var err error
+						approvalIDs, err = s.approvalAttachmentIDs(tx, j, result)
+						if err != nil {
+							return err
+						}
+					}
+					if err := s.applyActionWithApproval(tx, a, j, action, approvalIDs, reportFiles...); err != nil {
+						return err
+					}
 				}
 				if childParent != "" && action.Type == "report" {
 					completedChildInResult = true
@@ -1339,6 +1358,10 @@ func outputMessage(tx *sql.Tx, a agent, recipient string, j job, text string, fi
 }
 
 func (s *Service) applyAction(tx *sql.Tx, a agent, j job, action runtimeapi.Action, reportFiles ...attachmentData) error {
+	return s.applyActionWithApproval(tx, a, j, action, nil, reportFiles...)
+}
+
+func (s *Service) applyActionWithApproval(tx *sql.Tx, a agent, j job, action runtimeapi.Action, approvalIDs []string, reportFiles ...attachmentData) error {
 	if a.ID == root && action.Project != "" {
 		if err := requireCurrentProjectSource(tx, action.Project, j.Source); err != nil {
 			return err
@@ -1376,7 +1399,7 @@ func (s *Service) applyAction(tx *sql.Tx, a agent, j job, action runtimeapi.Acti
 			return err
 		}
 		if a.Role == "po" {
-			return deliverApproval(tx, id, j.Project, j.Task, action.Title, action.Body)
+			return deliverApprovalWithAttachments(tx, id, j.Project, j.Task, action.Title, action.Body, approvalIDs)
 		}
 		return nil
 	}

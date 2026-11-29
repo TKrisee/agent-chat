@@ -224,6 +224,28 @@ func exactInput(req runtimeapi.Request, path, name, mediaType string) (string, b
 	return canonical, canonical != ""
 }
 
+// For an explicit PO approval only, the exact managed path and MIME identify
+// the input; its display name is descriptive and comes from the stored record.
+// The service independently revalidates direct-child provenance at commit.
+func approvalInput(req runtimeapi.Request, path, mediaType string) (runtimeapi.Attachment, bool) {
+	if req.Role != "po" {
+		return runtimeapi.Attachment{}, false
+	}
+	var found runtimeapi.Attachment
+	for _, message := range req.Context {
+		for _, ref := range message.Attachments {
+			if ref.Path == path && ref.ID != "" && ref.MediaType != "" && ref.MediaType == mediaType {
+				candidate := runtimeapi.Attachment{Path: ref.Path, Name: ref.Name, MediaType: ref.MediaType}
+				if found.Path != "" && found != candidate {
+					return runtimeapi.Attachment{}, false
+				}
+				found = candidate
+			}
+		}
+	}
+	return found, found.Path != ""
+}
+
 func declaredSourceAlias(req runtimeapi.Request, path string) bool {
 	for _, message := range req.Context {
 		for _, ref := range message.Attachments {
@@ -374,6 +396,12 @@ func (r *Runner) readResult(ctx context.Context, dir string, req runtimeapi.Requ
 			}
 			if len(values) != 3 {
 				return result, errors.New("malformed attachment")
+			}
+			if len(result.Actions) == 1 && result.Actions[0].Type == "request_approval" {
+				if canonical, ok := approvalInput(req, values[0], values[2]); ok {
+					result.Attachments = append(result.Attachments, canonical)
+					continue
+				}
 			}
 			if canonical, ok := exactInput(req, values[0], values[1], values[2]); ok {
 				result.Attachments = append(result.Attachments, runtimeapi.Attachment{Path: canonical, Name: values[1], MediaType: values[2]})
