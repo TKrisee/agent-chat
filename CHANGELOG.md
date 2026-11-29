@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.29.2](https://github.com/TKrisee/agent-chat/compare/v0.29.1...v0.29.2) (2026-11-29)
+
+
+### Bug Fixes
+
+* wake project owners past uncertainty-fenced queued work ([#131](https://github.com/TKrisee/agent-chat/issues/131)) ([0236734](https://github.com/TKrisee/agent-chat/commit/0236734f8475d75d099948b3c8bb245ab7819983))
+
 ## [0.29.1](https://github.com/TKrisee/agent-chat/compare/v0.29.0...v0.29.1) (2026-11-29)
 
 
