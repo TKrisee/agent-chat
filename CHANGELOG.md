@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.27.0](https://github.com/TKrisee/agent-chat/compare/v0.26.9...v0.27.0) (2026-11-29)
+
+
+### Features
+
+* track managed workspace storage and budgets ([#115](https://github.com/TKrisee/agent-chat/issues/115)) ([73935bd](https://github.com/TKrisee/agent-chat/commit/73935bd1bc5aab3aa809bb14551132046893dfc9))
+
 ## [0.26.9](https://github.com/TKrisee/agent-chat/compare/v0.26.8...v0.26.9) (2026-11-29)
 
 
