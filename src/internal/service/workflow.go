@@ -243,6 +243,9 @@ func (s *Service) enqueue(tx *sql.Tx, a agent, project, task, source, kind, inst
 	if err == nil && kind == "work" {
 		_, err = tx.Exec("INSERT INTO job_scratch(job_id) VALUES(?)", id)
 	}
+	if err == nil && kind == "work" {
+		_, err = tx.Exec(`INSERT INTO fresh_workspace_notices(job_id) SELECT job_id FROM project_workspace_jobs WHERE job_id=?`, id)
+	}
 	if err == nil && a.Role == "po" && (kind == "review" || kind == "po_followup") {
 		_, err = tx.Exec("INSERT INTO attachment_alias_first_claim(job_id) VALUES(?)", id)
 	}
