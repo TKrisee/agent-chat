@@ -29,6 +29,9 @@ func (s *Service) Run(ctx context.Context, runner runtimeapi.Runner) error {
 	if err := s.ConfigureRuntime(ctx, runner); err != nil {
 		return err
 	}
+	if err := s.reconcileFencedParentOutcomes(); err != nil {
+		return err
+	}
 	go s.pollUsage(ctx, runner)
 	go s.pollModels(ctx)
 	tick := time.NewTicker(s.opts.Poll)
