@@ -35,7 +35,7 @@ func TestWorkspaceReuse(t *testing.T) {
 	for _, tc := range []struct {
 		name, fence string
 		ok          bool
-	}{{"same owner", "", true}, {"chained reuse", "chain", true}, {"receipt correction", "correction", true}, {"approval after launch", "laterapproval", true}, {"recover receipt", "recover", true}, {"no completed journal", "recoverunknown", true}, {"unsafe saved action", "recoveraction", true}, {"replacement directory", "recoveridentity", true}, {"foreign worker", "worker", false}, {"stopped", "stop", false}, {"source uncertain", "uncertain", false}, {"active hold", "hold", false}, {"competing work", "busy", false}, {"multiple attempts", "multi", false}} {
+	}{{"same owner", "", true}, {"pending future work", "future", true}, {"chained reuse", "chain", true}, {"receipt correction", "correction", true}, {"approval after launch", "laterapproval", true}, {"recover receipt", "recover", true}, {"recover with later pending", "recoverfuture", true}, {"recover with running competitor", "recoverrunning", true}, {"no completed journal", "recoverunknown", true}, {"unsafe saved action", "recoveraction", true}, {"replacement directory", "recoveridentity", true}, {"foreign worker", "worker", false}, {"stopped", "stop", false}, {"source uncertain", "uncertain", false}, {"active hold", "hold", false}, {"competing work", "busy", false}, {"multiple attempts", "multi", false}} {
 		t.Run(tc.name, func(t *testing.T) {
 			s, parent, child, worker := parentReportFixture(t)
 			defer s.Close()
@@ -177,6 +177,45 @@ func TestWorkspaceReuse(t *testing.T) {
 			if strings.Contains(claimed.Request.Instructions, "App-managed fresh workspace allocation") {
 				t.Fatal("reused workspace acquired fresh allocation notice")
 			}
+			if tc.fence == "future" {
+				future, futureSource := newID(), newID()
+				if e := s.write(func(tx *sql.Tx) error {
+					if e := addMessage(tx, futureSource, po, worker, "po", "later work", "alpha", claimed.Task); e != nil {
+						return e
+					}
+					_, e := tx.Exec(`INSERT INTO jobs(id,agent_id,project_id,task_id,source_id,kind,status,request,next_at) SELECT ?,agent_id,project_id,task_id,?,'work','pending',request,0 FROM jobs WHERE id=?`, future, futureSource, next)
+					return e
+				}); e != nil {
+					t.Fatal(e)
+				}
+				if _, e := s.validateWorkspaceReuse(next, path); e == nil {
+					t.Fatal("pending work did not fence launch")
+				}
+				if _, e := s.db.Exec(`UPDATE jobs SET status='running' WHERE id=?`, future); e != nil {
+					t.Fatal(e)
+				}
+				if _, e := s.validateWorkspaceReuseMode(next, path, true); e == nil {
+					t.Fatal("running competitor did not fence receipt")
+				}
+				if _, e := s.db.Exec(`UPDATE jobs SET status='pending' WHERE id=?`, future); e != nil {
+					t.Fatal(e)
+				}
+				if e := s.finish(*claimed, runtimeapi.Result{Text: "Completed evidence"}); e != nil {
+					t.Fatal(e)
+				}
+				var state string
+				var receipts int
+				if e := s.db.QueryRow(`SELECT status FROM jobs WHERE id=?`, next).Scan(&state); e != nil {
+					t.Fatal(e)
+				}
+				if e := s.db.QueryRow(`SELECT count(*) FROM messages WHERE task_id=? AND sender=? AND recipient=? AND role='worker'`, claimed.Task, worker, po).Scan(&receipts); e != nil {
+					t.Fatal(e)
+				}
+				if state != "completed" || receipts != 1 {
+					t.Fatalf("state=%s receipts=%d", state, receipts)
+				}
+				return
+			}
 			if tc.fence == "chain" {
 				if e := s.finish(*claimed, runtimeapi.Result{Text: "completed"}); e != nil {
 					t.Fatal(e)
@@ -250,6 +289,27 @@ func TestWorkspaceReuse(t *testing.T) {
 				if _, e := s.db.Exec(`UPDATE tasks SET status='blocked' WHERE id=?`, claimed.Task); e != nil {
 					t.Fatal(e)
 				}
+				future := ""
+				if tc.fence == "recoverfuture" || tc.fence == "recoverrunning" {
+					future = newID()
+					futureTask := newID()
+					futureSource := newID()
+					if _, e := s.db.Exec(`INSERT INTO tasks VALUES(?,'alpha','future','queued',?)`, futureTask, worker); e != nil {
+						t.Fatal(e)
+					}
+					if e := s.write(func(tx *sql.Tx) error {
+						return addMessage(tx, futureSource, po, worker, "po", "future", "alpha", futureTask)
+					}); e != nil {
+						t.Fatal(e)
+					}
+					status := "pending"
+					if tc.fence == "recoverrunning" {
+						status = "running"
+					}
+					if _, e := s.db.Exec(`INSERT INTO jobs(id,agent_id,project_id,task_id,source_id,kind,status,request,next_at) SELECT ?,agent_id,project_id,?,?,'work',?,request,0 FROM jobs WHERE id=?`, future, futureTask, futureSource, status, next); e != nil {
+						t.Fatal(e)
+					}
+				}
 				p := filepath.Join(path, "preflight.txt")
 				if e := os.WriteFile(p, []byte("verified evidence"), 0600); e != nil {
 					t.Fatal(e)
@@ -279,7 +339,7 @@ func TestWorkspaceReuse(t *testing.T) {
 					s.recoverRetainedReceiptWithRunner(w, r, runner)
 					return w.Code
 				}
-				if tc.fence != "recover" {
+				if tc.fence != "recover" && tc.fence != "recoverfuture" {
 					if got := request(); got != 409 {
 						t.Fatalf("unsafe recovery=%d", got)
 					}
@@ -307,6 +367,12 @@ func TestWorkspaceReuse(t *testing.T) {
 				if runner.execute != 0 || runner.recover != 1 {
 					t.Fatalf("execute=%d recover=%d", runner.execute, runner.recover)
 				}
+				if future != "" {
+					var status string
+					if e := s.db.QueryRow(`SELECT status FROM jobs WHERE id=?`, future).Scan(&status); e != nil || status != "pending" {
+						t.Fatalf("future work changed: %s %v", status, e)
+					}
+				}
 				var state, oldDiag string
 				var posts, holds, receipts, approvals int
 				_ = s.db.QueryRow(`SELECT status FROM jobs WHERE id=?`, next).Scan(&state)
@@ -317,6 +383,9 @@ func TestWorkspaceReuse(t *testing.T) {
 				_ = s.db.QueryRow(`SELECT count(*) FROM approvals WHERE task_id=? AND status='pending'`, parent).Scan(&approvals)
 				if state != "completed" || oldDiag != retainedReceiptDiagnostic || posts != 0 || holds != 0 || receipts != 1 || approvals != 1 {
 					t.Fatalf("state=%s diagnostic=%q posts=%d holds=%d receipts=%d approvals=%d", state, oldDiag, posts, holds, receipts, approvals)
+				}
+				if tc.fence == "recoverfuture" {
+					return
 				}
 				other := action
 				other.Title = "No work before review"
