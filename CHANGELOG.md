@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.30.7](https://github.com/TKrisee/agent-chat/compare/v0.30.6...v0.30.7) (2026-11-29)
+
+
+### Bug Fixes
+
+* keep independent PO lanes moving after rejection ([2c1b269](https://github.com/TKrisee/agent-chat/commit/2c1b2694c276db2cdee83f2927b23db8cbefec57))
+
 ## [0.30.6](https://github.com/TKrisee/agent-chat/compare/v0.30.5...v0.30.6) (2026-11-29)
 
 
