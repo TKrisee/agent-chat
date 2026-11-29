@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.30.1](https://github.com/TKrisee/agent-chat/compare/v0.30.0...v0.30.1) (2026-11-29)
+
+
+### Bug Fixes
+
+* shorten authorized Root-to-PO handoff ([8217ab4](https://github.com/TKrisee/agent-chat/commit/8217ab4b100109e0a55851789deba359c748dbf9))
+
 ## [0.30.0](https://github.com/TKrisee/agent-chat/compare/v0.29.3...v0.30.0) (2026-11-29)
 
 
