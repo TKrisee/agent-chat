@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.26.3](https://github.com/TKrisee/agent-chat/compare/v0.26.2...v0.26.3) (2026-11-29)
+
+
+### Bug Fixes
+
+* review retained evidence for an exact uncertain worker run ([1555ec9](https://github.com/TKrisee/agent-chat/commit/1555ec9754aa7738c31b8fa460ad06a1dd4acfb5))
+
 ## [0.26.2](https://github.com/TKrisee/agent-chat/compare/v0.26.1...v0.26.2) (2026-11-29)
 
 
