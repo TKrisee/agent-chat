@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.30.8](https://github.com/TKrisee/agent-chat/compare/v0.30.7...v0.30.8) (2026-11-29)
+
+
+### Bug Fixes
+
+* keep independent assignments moving across parents ([19e10e3](https://github.com/TKrisee/agent-chat/commit/19e10e32c05cd313dafc83394606ac2ab9854f88))
+
 ## [0.30.7](https://github.com/TKrisee/agent-chat/compare/v0.30.6...v0.30.7) (2026-11-29)
 
 
