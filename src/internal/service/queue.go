@@ -29,13 +29,11 @@ func (s *Service) Run(ctx context.Context, runner runtimeapi.Runner) error {
 	if err := s.ConfigureRuntime(ctx, runner); err != nil {
 		return err
 	}
-	if err := s.reconcileFencedParentOutcomes(); err != nil {
-		return err
-	}
 	go s.pollUsage(ctx, runner)
 	go s.pollModels(ctx)
 	tick := time.NewTicker(s.opts.Poll)
 	defer tick.Stop()
+	startupOutcomesReconciled := false
 	active := make(map[string]bool)
 	type attempt struct {
 		agent string
@@ -64,6 +62,19 @@ func (s *Service) Run(ctx context.Context, runner runtimeapi.Runner) error {
 		}
 		for ctx.Err() == nil {
 			s.startMu.Lock()
+			if !startupOutcomesReconciled {
+				// Managed setup becomes ready asynchronously. Leave durable outcomes
+				// untouched until the normal queue loop can admit their wake.
+				if s.updateDrain != nil || !s.runtimeReady() {
+					s.startMu.Unlock()
+					break
+				}
+				if err := s.reconcileFencedParentOutcomes(); err != nil {
+					s.startMu.Unlock()
+					return err
+				}
+				startupOutcomesReconciled = true
+			}
 			settings, err := s.concurrency()
 			if err != nil {
 				s.startMu.Unlock()
