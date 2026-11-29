@@ -31,8 +31,8 @@ var errValidationUnavailable = errors.New("native output validator was unavailab
 
 // actionTypes is the single role allowlist used for new schemas and decoding.
 var actionTypes = map[string][]string{
-	"root":   {"create_project", "delegate", "fast_delegate", "stop_project", "resume_project", "set_project_goal", "set_project_goal_status", "request_approval", "resolve_hold", "handoff_evidence", "investigate_hold"},
-	"po":     {"queue_worker", "create_worker", "create_one_shot_worker", "queue_work_item", "accept_result", "report", "report_progress", "request_approval", "post_group", "hold_task", "propose_work"},
+	"root":   {"create_project", "delegate", "fast_delegate", "stop_project", "resume_project", "set_project_goal", "set_project_goal_status", "request_approval", "resolve_hold", "handoff_evidence", "investigate_hold", "answer_po_decision"},
+	"po":     {"queue_worker", "create_worker", "create_one_shot_worker", "queue_work_item", "accept_result", "report", "report_progress", "request_approval", "post_group", "hold_task", "propose_work", "request_root_decision"},
 	"worker": {"post_group", "send_operator_previews", "share_with_po"},
 }
 
@@ -43,6 +43,10 @@ func actionAllowed(role, action string) bool {
 		}
 	}
 	return false
+}
+
+func coordinationRequestAllowed(req runtimeapi.Request) bool {
+	return req.POCoordination && req.Role == "po" && req.ProjectID != "" && req.TaskID != "" && (req.Kind == "assignment" || req.Kind == "po_continue" || req.Kind == "po_followup") && !req.FastHandoff && !req.POIntake && !req.LocalHoldSupervisor && !req.ParentHoldProgressReview && !req.ChildHoldReview && !req.ChildReceiptOnly && !req.ReportOnly && !req.ParentPlanning && len(req.ReviewBatch) == 0
 }
 
 func newJobSchema(req runtimeapi.Request) string {
@@ -64,6 +68,14 @@ func newJobSchema(req runtimeapi.Request) string {
 		switch {
 		case req.FastHandoff:
 			ok = action == "queue_work_item"
+		case req.Kind == "root_coordination":
+			ok = req.Role == "root" && action == "answer_po_decision"
+		case req.Kind == "po_coordination":
+			ok = req.Role == "po" && action == "queue_work_item"
+		case action == "answer_po_decision":
+			ok = false
+		case action == "request_root_decision":
+			ok = coordinationRequestAllowed(req)
 		case len(req.ReviewBatch) > 0:
 			ok = action == "accept_result" || action == "report" || action == "hold_task" || action == "request_approval"
 		case req.POIntake:
@@ -118,14 +130,14 @@ func newJobSchema(req runtimeapi.Request) string {
 	if len(req.ReviewBatch) > 0 || req.FastHandoff {
 		schema = strings.Replace(schema, `"attachments":{"type":"array","items":`, `"attachments":{"type":"array","maxItems":0,"items":`, 1)
 	}
-	if req.Kind == "root_backlog" || req.Kind == "po_hold_investigation" || req.Kind == "po_uncertain_evidence" {
+	if req.Kind == "root_backlog" || req.Kind == "root_coordination" || req.Kind == "po_coordination" || req.Kind == "po_hold_investigation" || req.Kind == "po_uncertain_evidence" {
 		schema = strings.Replace(schema, `"attachments":{"type":"array","items":`, `"attachments":{"type":"array","maxItems":0,"items":`, 1)
 	}
 	if len(allowed) == 0 {
 		schema = strings.Replace(schema, `"actions":{"type":"array","items":`, `"actions":{"type":"array","maxItems":0,"items":`, 1)
 		return schema
 	}
-	if req.POIntake || req.FastHandoff || (req.Role == "root" && (req.Kind == "task_blocked" || req.Kind == "root_backlog")) || (req.Role == "worker" && req.Kind == "operator_message") {
+	if req.POIntake || req.FastHandoff || req.Kind == "root_coordination" || req.Kind == "po_coordination" || (req.Role == "root" && (req.Kind == "task_blocked" || req.Kind == "root_backlog")) || (req.Role == "worker" && req.Kind == "operator_message") {
 		schema = strings.Replace(schema, `"actions":{"type":"array","items":`, `"actions":{"type":"array","maxItems":1,"items":`, 1)
 	}
 	return strings.Replace(schema, oldEnum, `"enum":[`+strings.Join(allowed, ",")+`]`, 1)
@@ -312,11 +324,20 @@ func (r *Runner) readResult(ctx context.Context, dir string, req runtimeapi.Requ
 			}
 			result.Text = values[0]
 		case "action":
+			if req.Kind == "root_coordination" && (req.Role != "root" || len(values) == 0 || values[0] != "answer_po_decision") {
+				return result, errRoleAction
+			}
+			if req.Kind == "po_coordination" && (req.Role != "po" || len(values) == 0 || values[0] != "queue_work_item") {
+				return result, errRoleAction
+			}
 			if req.Kind == "project_report_recovery" || req.Kind == "po_hold_investigation" || req.Kind == "po_uncertain_evidence" {
 				return result, errRoleAction
 			}
 			if len(values) != 14 {
 				return result, errors.New("malformed action")
+			}
+			if req.Kind == "po_coordination" && (values[7] != "" || values[13] != "") {
+				return result, errRoleAction
 			}
 			if req.FastHandoff && values[0] != "queue_work_item" {
 				return result, errRoleAction
@@ -344,7 +365,13 @@ func (r *Runner) readResult(ctx context.Context, dir string, req runtimeapi.Requ
 			if req.POIntake && values[0] != "propose_work" {
 				return result, errRoleAction
 			}
-			if values[5] != "" && values[0] != "resolve_hold" && values[0] != "investigate_hold" && values[0] != "fast_delegate" && !(len(req.ReviewBatch) > 0 && (values[0] == "accept_result" || values[0] == "report" || values[0] == "hold_task" || values[0] == "request_approval")) {
+			if values[5] != "" && values[0] != "resolve_hold" && values[0] != "investigate_hold" && values[0] != "fast_delegate" && values[0] != "answer_po_decision" && !(len(req.ReviewBatch) > 0 && (values[0] == "accept_result" || values[0] == "report" || values[0] == "hold_task" || values[0] == "request_approval")) {
+				return result, errRoleAction
+			}
+			if values[0] == "request_root_decision" && (!coordinationRequestAllowed(req) || values[1] != req.ProjectID || strings.TrimSpace(values[2]) == "" || strings.TrimSpace(values[3]) == "" || len(values[3]) > 65536 || strings.TrimSpace(values[4]) == "" || values[5] != "" || values[6] != "") {
+				return result, errRoleAction
+			}
+			if values[0] == "answer_po_decision" && (req.Role != "root" || req.Kind != "root_coordination" || req.ProjectID == "" || req.TaskID == "" || values[1] != req.ProjectID || values[5] != req.TaskID || values[2] != "" || (values[3] != "fresh_allocation" && values[3] != "defer") || values[4] != "" || values[6] != "") {
 				return result, errRoleAction
 			}
 			if values[6] != "" && values[0] != "post_group" {
@@ -410,11 +437,14 @@ func (r *Runner) readResult(ctx context.Context, dir string, req runtimeapi.Requ
 			if values[12] != "" && (!req.ModelSelection || req.Role != "po" || (values[0] != "create_worker" && values[0] != "create_one_shot_worker")) {
 				return result, errRoleAction
 			}
-			if values[13] != "" && (req.Role != "po" || values[0] != "queue_work_item") {
+			if values[13] != "" && (req.Role != "po" || (values[0] != "queue_work_item" && values[0] != "request_root_decision")) {
 				return result, errRoleAction
 			}
 			result.Actions = append(result.Actions, runtimeapi.Action{Type: values[0], Project: values[1], Title: values[2], Body: values[3], Recipient: values[4], Task: values[5], ReplyTo: values[6], DependsOn: dependencies, Model: values[8], Category: values[9], ModelReason: values[10], Provider: values[11], Effort: values[12], ReuseWorkspaceJob: values[13]})
 		case "attachment":
+			if req.Kind == "root_coordination" || req.Kind == "po_coordination" {
+				return result, errRoleAction
+			}
 			if len(req.ReviewBatch) > 0 {
 				return result, errRoleAction
 			}
@@ -446,7 +476,7 @@ func (r *Runner) readResult(ctx context.Context, dir string, req runtimeapi.Requ
 			return result, errors.New("unknown structured result row")
 		}
 	}
-	if (req.POIntake || req.FastHandoff || req.LocalHoldSupervisor || req.Kind == "root_backlog" || (req.Role == "worker" && req.Kind == "operator_message")) && len(result.Actions) > 1 {
+	if (req.POIntake || req.FastHandoff || req.LocalHoldSupervisor || req.Kind == "root_backlog" || req.Kind == "root_coordination" || req.Kind == "po_coordination" || (req.Role == "worker" && req.Kind == "operator_message")) && len(result.Actions) > 1 {
 		return result, errRoleAction
 	}
 	if (req.Kind == "root_backlog" || req.FastHandoff || (req.POIntake && len(result.Actions) != 0)) && len(result.Attachments) != 0 {

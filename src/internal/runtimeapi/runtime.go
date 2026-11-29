@@ -53,6 +53,7 @@ type DiagnosticReader interface {
 type Request struct {
 	ReviewBatch              []ReviewBatchItem `json:"review_batch,omitempty"`
 	POIntake                 bool              `json:"po_intake,omitempty"`
+	POCoordination           bool              `json:"po_coordination,omitempty"`
 	Provider                 string            `json:"provider,omitempty"`
 	ProviderID               string            `json:"provider_id,omitempty"`
 	ProviderPort             int               `json:"provider_port,omitempty"`

@@ -164,6 +164,21 @@ CREATE TABLE IF NOT EXISTS po_assignment_corrections (
  source_id TEXT PRIMARY KEY REFERENCES po_followups(source_id)
 );
 
+CREATE TABLE IF NOT EXISTS po_coordination_requests (
+ source_id TEXT PRIMARY KEY REFERENCES messages(id), source_job_id TEXT NOT NULL UNIQUE REFERENCES jobs(id),
+ project_id TEXT NOT NULL REFERENCES projects(id), task_id TEXT NOT NULL REFERENCES tasks(id),
+ po_id TEXT NOT NULL REFERENCES agents(id), assignment_id TEXT NOT NULL REFERENCES messages(id),
+ origin_id TEXT NOT NULL REFERENCES messages(id), goal_revision TEXT NOT NULL,
+ worker_id TEXT NOT NULL REFERENCES agents(id), title TEXT NOT NULL, body TEXT NOT NULL, prior_job_id TEXT NOT NULL,
+ response_id TEXT UNIQUE REFERENCES messages(id), decision TEXT NOT NULL DEFAULT ''
+);
+CREATE TABLE IF NOT EXISTS po_coordination_children (
+ job_id TEXT PRIMARY KEY REFERENCES jobs(id), response_id TEXT NOT NULL UNIQUE REFERENCES messages(id)
+);
+CREATE TABLE IF NOT EXISTS po_coordination_goal_snapshots (
+ job_id TEXT PRIMARY KEY REFERENCES jobs(id), goal_revision TEXT NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS po_parent_outcome_events (
  job_id TEXT PRIMARY KEY REFERENCES jobs(id),
  parent_task_id TEXT NOT NULL REFERENCES tasks(id),
