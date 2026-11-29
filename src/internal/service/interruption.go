@@ -91,9 +91,35 @@ func (s *Service) startGate(ctx context.Context, j job, start func() error) erro
 			return runtimeapi.ErrStartWithheld
 		}
 	}
+	if j.Kind == "root_coordination" || j.Kind == "po_coordination" {
+		var ok bool
+		err := s.write(func(tx *sql.Tx) error {
+			var e error
+			ok, e = coordinationValid(tx, j.Source, j.Project, j.Task)
+			return e
+		})
+		if err != nil {
+			return errors.Join(runtimeapi.ErrStartWithheld, err)
+		}
+		if !ok {
+			return runtimeapi.ErrStartWithheld
+		}
+	}
 	if j.Kind == "work" {
+		var bound, valid bool
+		err := s.write(func(tx *sql.Tx) error {
+			var e error
+			bound, valid, e = coordinationChildValid(tx, j.ID, true)
+			return e
+		})
+		if err != nil {
+			return errors.Join(runtimeapi.ErrStartWithheld, err)
+		}
+		if bound && !valid {
+			return runtimeapi.ErrStartWithheld
+		}
 		var fast, ok bool
-		err := s.write(func(tx *sql.Tx) error { var e error; fast, ok, e = validFastChild(tx, j.ID); return e })
+		err = s.write(func(tx *sql.Tx) error { var e error; fast, ok, e = validFastChild(tx, j.ID); return e })
 		if err != nil {
 			return errors.Join(runtimeapi.ErrStartWithheld, err)
 		}

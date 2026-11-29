@@ -252,12 +252,53 @@ func (s *Service) enqueue(tx *sql.Tx, a agent, project, task, source, kind, inst
 			return err
 		}
 	}
+	coordinationRevision := ""
+	if a.Role == "po" && !req.FastHandoff && !req.ReportOnly && !req.ParentHoldProgressReview && !req.ChildHoldReview && !req.ChildReceiptOnly && task != "" && (kind == "assignment" || kind == "po_continue" || kind == "po_followup") {
+		eligible := job{ID: applyingID, Agent: a.ID, Project: project, Task: task, Source: source, Kind: kind, Request: req}
+		parentErr := parentTaskOwned(tx, eligible, a)
+		if parentErr != nil && !errors.Is(parentErr, errWorkflow) {
+			return parentErr
+		}
+		if parentErr == nil {
+			private, e := poHasPrivateOperatorInput(tx, eligible, a)
+			if e != nil {
+				return e
+			}
+			if !private {
+				var count int
+				e = tx.QueryRow(`SELECT count(*),COALESCE(min(r.revision),'') FROM project_goal_revisions r JOIN project_goals g ON g.project_id=r.project_id AND g.status='active' JOIN task_origins o ON o.task_id=? JOIN messages origin ON origin.id=o.message_id AND origin.sender='operator' AND origin.recipient='root' AND origin.role='operator' WHERE r.project_id=?`, task, project).Scan(&count, &coordinationRevision)
+				if e != nil {
+					return e
+				}
+				if count == 1 {
+					if kind == "assignment" {
+						e = tx.QueryRow(`SELECT count(*) FROM messages WHERE id=? AND sender='root' AND recipient=? AND role='root' AND project_id=? AND task_id=?`, source, a.ID, project, task).Scan(&count)
+					} else {
+						_, e = s.poAssignmentSource(tx, eligible, a.ID)
+						if errors.Is(e, errWorkflow) {
+							count, e = 0, nil
+						}
+					}
+					if e != nil {
+						return e
+					}
+					if count != 1 {
+						coordinationRevision = ""
+					}
+				}
+			}
+		}
+	}
+	req.POCoordination = coordinationRevision != ""
 	body, err := json.Marshal(req)
 	if err != nil {
 		return err
 	}
 	_, err = tx.Exec("INSERT INTO jobs (id,agent_id,project_id,task_id,source_id,kind,status,request,next_at) VALUES (?,?,?,?,?,?,'pending',?,?)",
 		req.ID, a.ID, nullIfEmpty(project), nullIfEmpty(task), source, kind, body, now())
+	if err == nil && req.POCoordination {
+		_, err = tx.Exec(`INSERT INTO po_coordination_goal_snapshots(job_id,goal_revision) VALUES(?,?)`, id, coordinationRevision)
+	}
 	if err == nil && kind == "work" {
 		_, err = tx.Exec("INSERT INTO job_scratch(job_id) VALUES(?)", id)
 	}
@@ -274,6 +315,12 @@ func (s *Service) runtimeContext(tx *sql.Tx, a agent, project, task, parent, kin
 	return s.runtimeContextForApplying(tx, a, project, task, parent, kind, "", source...)
 }
 func (s *Service) runtimeContextForApplying(tx *sql.Tx, a agent, project, task, parent, kind, applyingID string, source ...string) ([]runtimeapi.Message, error) {
+	if kind == "root_coordination" || kind == "po_coordination" {
+		if len(source) != 1 {
+			return nil, fmt.Errorf("%w: coordination source unavailable", errWorkflow)
+		}
+		return coordinationContext(tx, a, project, task, source[0], kind)
+	}
 	fastCommand, fastSource := "", ""
 	if kind == "po_evidence" {
 		if len(source) != 1 {
@@ -702,6 +749,22 @@ func (s *Service) complete(j job, result runtimeapi.Result, uploads []runtimeapi
 		}
 		if invalid != nil {
 			diagnostic = invalid.Error()
+			var requestErr *coordinationRequestError
+			if j.Kind == "root_coordination" || j.Kind == "po_coordination" || errors.As(invalid, &requestErr) {
+				var po string
+				if requestErr != nil {
+					po = j.Agent
+				} else if err := tx.QueryRow(`SELECT po_id FROM po_coordination_requests WHERE source_id=? OR response_id=?`, j.Source, j.Source).Scan(&po); err != nil {
+					return err
+				}
+				if err := addMessage(tx, newID(), "service", po, "system", "The coordination result could not be applied; no actions from that result were committed. Review the job diagnostic before requesting a new decision.", j.Project, j.Task); err != nil {
+					return err
+				}
+				if _, err := tx.Exec(`UPDATE jobs SET status='completed',result=?,diagnostic=? WHERE id=?`, payload, diagnostic, j.ID); err != nil {
+					return err
+				}
+				return s.reconcileCoordinationWakes(tx, j.Project)
+			}
 			if j.Kind == "po_evidence" {
 				if err := rejectPOEvidence(tx, j); err != nil {
 					return err
@@ -988,7 +1051,7 @@ func (s *Service) applyResult(tx *sql.Tx, j job, result runtimeapi.Result, files
 		}
 	}
 	for _, action := range result.Actions {
-		if action.Task != "" && action.Type != "resolve_hold" && !(a.ID == root && j.Request.LocalHoldSupervisor && action.Type == "investigate_hold") && !(a.ID == root && action.Type == "fast_delegate" && j.Kind == "operator_message") {
+		if action.Task != "" && action.Type != "resolve_hold" && !(a.ID == root && j.Request.LocalHoldSupervisor && action.Type == "investigate_hold") && !(a.ID == root && action.Type == "fast_delegate" && j.Kind == "operator_message") && !(a.ID == root && j.Kind == "root_coordination" && action.Type == "answer_po_decision" && action.Task == j.Task) {
 			return fmt.Errorf("%w: task field is reserved for resolve_hold", errWorkflow)
 		}
 		if action.ReplyTo != "" && action.Type != "post_group" && !(a.Role == "root" && action.Type == "delegate") {
@@ -1072,6 +1135,12 @@ func (s *Service) applyResult(tx *sql.Tx, j job, result runtimeapi.Result, files
 	}
 	if j.Kind == "scope_decision" {
 		return s.finishScope(tx, a, j, result, files)
+	}
+	if j.Kind == "root_coordination" {
+		return s.answerPODecision(tx, j, a, result, files)
+	}
+	if j.Kind == "po_coordination" {
+		return s.applyPOCoordination(tx, j, a, result, files)
 	}
 
 	// Only an explicit PO report authorizes moving its declared files from
@@ -1432,7 +1501,7 @@ func (s *Service) applyActionWithApproval(tx *sql.Tx, a agent, j job, action run
 			return err
 		}
 	}
-	if action.ReuseWorkspaceJob != "" && action.Type != "queue_work_item" {
+	if action.ReuseWorkspaceJob != "" && action.Type != "queue_work_item" && action.Type != "request_root_decision" {
 		return fmt.Errorf("%w: workspace reuse is only valid for work items", errWorkflow)
 	}
 	if len(action.Title) > 250 || len(action.Body) > 64*1024 {
@@ -1504,6 +1573,12 @@ func (s *Service) applyActionWithApproval(tx *sql.Tx, a agent, j job, action run
 		return fmt.Errorf("%w: action %q outside role or task scope", errWorkflow, action.Type)
 	}
 	switch action.Type {
+	case "request_root_decision":
+		err := s.requestRootDecision(tx, j, a, action)
+		if errors.Is(err, errWorkflow) {
+			return &coordinationRequestError{cause: err}
+		}
+		return err
 	case "hold_task":
 		return s.poHoldAction(tx, j, a, action)
 	case "report_progress":
