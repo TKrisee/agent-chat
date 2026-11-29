@@ -24,8 +24,15 @@ test('retired team chats remain readable outside the active roster', async ({pag
   const archive = page.locator('[data-diagnostic="retired-team:atlas"]');
   const disclosure = archive.locator('summary');
   const previousWorker = archive.locator('[data-agent="old-worker"]');
+  const currentAgent = page.locator('.project-agents [data-agent="new-po"]');
   await expect(disclosure).toHaveAccessibleName('Archived agents 1');
   await expect(previousWorker).not.toBeVisible();
+  const restingBackground = await currentAgent.evaluate(row=>getComputedStyle(row).backgroundColor);
+  await disclosure.hover();
+  const hoverBackground = await disclosure.evaluate(row=>getComputedStyle(row).backgroundColor);
+  await currentAgent.hover();
+  await expect(currentAgent).toHaveCSS('background-color',hoverBackground);
+  expect(hoverBackground).not.toBe(restingBackground);
   // Reproduce a resize render occurring before the native close event is delivered.
   await archive.evaluate(details=>details.addEventListener('toggle',event=>{
     if(details.open)details.dataset.testOpenDelivered='true';
@@ -43,6 +50,8 @@ test('retired team chats remain readable outside the active roster', async ({pag
   await expect(disclosure).toBeVisible();
   await expect(previousWorker).not.toBeVisible();
   await disclosure.click();
+  await previousWorker.hover();
+  await expect(previousWorker).toHaveCSS('background-color',hoverBackground);
   await previousWorker.click();
   await expect(page.getByRole('region',{name:'Conversation with Previous worker'}).getByText('Archived chat evidence',{exact:true})).toBeVisible();
   await expect(page.locator('#composer')).not.toBeVisible();
