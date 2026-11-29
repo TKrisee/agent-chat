@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.26.5](https://github.com/TKrisee/agent-chat/compare/v0.26.4...v0.26.5) (2026-11-29)
+
+
+### Bug Fixes
+
+* give retained-workspace workers their reservation proof ([#105](https://github.com/TKrisee/agent-chat/issues/105)) ([b520a90](https://github.com/TKrisee/agent-chat/commit/b520a90d188f833a8b7cf730d470e88620c7184a))
+
 ## [0.26.4](https://github.com/TKrisee/agent-chat/compare/v0.26.3...v0.26.4) (2026-11-29)
 
 
