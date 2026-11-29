@@ -331,6 +331,15 @@ func (s *Service) runtimeContext(tx *sql.Tx, a agent, project, task, parent, kin
 	return s.runtimeContextForApplying(tx, a, project, task, parent, kind, "", source...)
 }
 func (s *Service) runtimeContextForApplying(tx *sql.Tx, a agent, project, task, parent, kind, applyingID string, source ...string) ([]runtimeapi.Message, error) {
+	if kind == "po_followup" && len(source) == 1 {
+		var n int
+		if err := tx.QueryRow(`SELECT count(*) FROM po_parent_attachment_corrections WHERE source_id=? AND task_id=?`, source[0], task).Scan(&n); err != nil {
+			return nil, err
+		}
+		if n == 1 {
+			return s.parentAttachmentCorrectionContext(tx, a, project, task, source[0], applyingID)
+		}
+	}
 	if kind == "root_coordination" || kind == "po_coordination" {
 		if len(source) != 1 {
 			return nil, fmt.Errorf("%w: coordination source unavailable", errWorkflow)
@@ -765,6 +774,21 @@ func (s *Service) complete(j job, result runtimeapi.Result, uploads []runtimeapi
 		}
 		if invalid != nil {
 			diagnostic = invalid.Error()
+			var attachmentCorrection int
+			if j.Kind == "po_followup" {
+				if err := tx.QueryRow(`SELECT count(*) FROM po_parent_attachment_corrections WHERE source_id=? AND task_id=?`, j.Source, j.Task).Scan(&attachmentCorrection); err != nil {
+					return err
+				}
+			}
+			if attachmentCorrection == 1 {
+				if err := addMessage(tx, newID(), "service", j.Agent, "system", "The selected-feedback correction could not be applied; no actions from that result were committed. Review its diagnostic before further action.", j.Project, j.Task); err != nil {
+					return err
+				}
+				if _, err := tx.Exec(`UPDATE jobs SET status='completed',result=?,diagnostic=? WHERE id=?`, payload, diagnostic, j.ID); err != nil {
+					return err
+				}
+				return s.reconcileCoordinationWakes(tx, j.Project)
+			}
 			var requestErr *coordinationRequestError
 			if j.Kind == "root_coordination" || j.Kind == "po_coordination" || errors.As(invalid, &requestErr) {
 				var po string
@@ -908,6 +932,39 @@ func (s *Service) complete(j job, result runtimeapi.Result, uploads []runtimeapi
 }
 
 func (s *Service) applyResult(tx *sql.Tx, j job, result runtimeapi.Result, files []attachmentData) error {
+	parentAttachmentCorrection := false
+	if j.Kind == "po_followup" {
+		bound, ok, err := s.parentAttachmentCorrectionValid(tx, j)
+		if err != nil {
+			return err
+		}
+		if bound && !ok {
+			return fmt.Errorf("%w: %w", errWorkflow, errParentAttachmentStale)
+		}
+		parentAttachmentCorrection = bound
+		if bound {
+			substantive := false
+			for _, action := range result.Actions {
+				if action.Type != "report_progress" {
+					substantive = true
+					break
+				}
+			}
+			if substantive {
+				res, err := tx.Exec(`UPDATE tasks SET status='assigned' WHERE id=? AND project_id=? AND owner_id=? AND status='blocked'`, j.Task, j.Project, j.Agent)
+				if err != nil {
+					return err
+				}
+				n, err := res.RowsAffected()
+				if err != nil {
+					return err
+				}
+				if n != 1 {
+					return fmt.Errorf("%w: %w", errWorkflow, errParentAttachmentStale)
+				}
+			}
+		}
+	}
 	if j.Request.FastHandoff {
 		if len(result.Actions) > 1 || len(result.Attachments) != 0 || len(files) != 0 || (len(result.Actions) == 1 && result.Actions[0].Type != "queue_work_item") {
 			return fmt.Errorf("%w: fast continuation permits at most one scoped work item", errWorkflow)
@@ -1292,8 +1349,8 @@ func (s *Service) applyResult(tx *sql.Tx, j job, result runtimeapi.Result, files
 					return err
 				}
 			} else {
-				if action.Type == "report_progress" && (completedChildInResult || heldInResult) {
-					if err := s.reportPOProgress(tx, j, a, action, completedChildInResult, heldInResult); err != nil {
+				if action.Type == "report_progress" && (completedChildInResult || heldInResult || parentAttachmentCorrection) {
+					if err := s.reportPOProgress(tx, j, a, action, completedChildInResult, heldInResult || parentAttachmentCorrection); err != nil {
 						return err
 					}
 				} else {
@@ -1331,6 +1388,15 @@ func (s *Service) applyResult(tx *sql.Tx, j job, result runtimeapi.Result, files
 					return s.followWorkPlanning(tx, j, a)
 				}
 			}
+		}
+	}
+	if j.Kind == "po_followup" {
+		var correction int
+		if err := tx.QueryRow(`SELECT count(*) FROM po_parent_attachment_corrections WHERE source_id=? AND task_id=?`, j.Source, j.Task).Scan(&correction); err != nil {
+			return err
+		}
+		if correction != 0 {
+			return nil
 		}
 	}
 	return s.poFollowThrough(tx, j, a, result)

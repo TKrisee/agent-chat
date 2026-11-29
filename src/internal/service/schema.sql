@@ -425,3 +425,8 @@ CREATE TABLE IF NOT EXISTS po_operator_intakes (
  source_id TEXT PRIMARY KEY REFERENCES messages(id), task_id TEXT NOT NULL UNIQUE REFERENCES tasks(id),
  assignment_id TEXT NOT NULL UNIQUE REFERENCES messages(id), po_id TEXT NOT NULL REFERENCES agents(id), project_id TEXT NOT NULL REFERENCES projects(id)
 );
+CREATE TABLE IF NOT EXISTS po_parent_attachment_corrections (
+ source_id TEXT PRIMARY KEY REFERENCES messages(id), task_id TEXT NOT NULL REFERENCES tasks(id),
+ failed_job_id TEXT NOT NULL UNIQUE REFERENCES jobs(id), evidence_id TEXT NOT NULL REFERENCES messages(id),
+ assignment_id TEXT NOT NULL REFERENCES messages(id), goal_revision TEXT NOT NULL
+);
