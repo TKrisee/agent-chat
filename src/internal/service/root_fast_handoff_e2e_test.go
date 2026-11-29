@@ -10,6 +10,8 @@ import (
 	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -141,6 +143,122 @@ func TestRootFastHandoffLaunchesThroughNormalOperatorIngress(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestRootFastHandoffResumedAdmissionReachesPO(t *testing.T) {
+	f := newFastHandoffE2E(t)
+	heldTask := addFastHandoffAssignment(t, f, "Awaiting operator scope decision", "blocked")
+	uncertainWorker, uncertainTask, uncertainJob := newID(), newID(), newID()
+	const oldNotice = "New dispatch is paused; 1 job is active or unresolved."
+	workspace, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.s.write(func(tx *sql.Tx) error {
+		if _, err := tx.Exec(`INSERT INTO project_workspace_roots VALUES('alpha',?)`, workspace); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(`INSERT INTO agents VALUES(?,'PriorWorker','worker','alpha','model','medium')`, uncertainWorker); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(`INSERT INTO tasks VALUES(?,'alpha','Unresolved prior execution','blocked',?)`, uncertainTask, uncertainWorker); err != nil {
+			return err
+		}
+		source := newID()
+		if err := addMessage(tx, source, f.po, uncertainWorker, "po", "Inspect the earlier sample.", "alpha", uncertainTask); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(`INSERT INTO jobs(id,agent_id,project_id,task_id,source_id,kind,status,request,next_at) VALUES(?,?,'alpha',?,?,'work','uncertain',?,0)`, uncertainJob, uncertainWorker, uncertainTask, source, []byte("{}")); err != nil {
+			return err
+		}
+		_, err := tx.Exec(`INSERT INTO task_holds(job_id,task_id,project_id,po_id,phase,assignment_id,root_source_id,status)
+			SELECT id,task_id,project_id,agent_id,'assigned',source_id,source_id,'active' FROM jobs WHERE task_id=? AND kind='assignment'`, heldTask)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	workerMayFinish := make(chan struct{})
+	var firstPORequest *runtimeapi.Request
+	stop := runTest(t, f.s, fastHandoffTestRunner(func(ctx context.Context, req runtimeapi.Request) (runtimeapi.Result, error) {
+		switch req.Kind {
+		case "operator_message":
+			return runtimeapi.Result{Actions: []runtimeapi.Action{
+				{Type: "fast_delegate", Project: "alpha", Task: f.task, Body: "Continue the approved read-only fixture comparison."},
+			}}, nil
+		case "po_continue":
+			if !req.FastHandoff || req.TaskID != f.task || req.AgentID != f.po ||
+				!strings.Contains(req.Instructions, "App-owned fast handoff dispatch snapshot v1 at") ||
+				!strings.Contains(req.Instructions, "Project admission: open") {
+				t.Error("fast PO turn did not receive current open admission for its exact assignment")
+			}
+			if !strings.Contains(req.Instructions, "Prior conversation and service notices are historical") ||
+				!slices.ContainsFunc(req.Context, func(m runtimeapi.Message) bool { return m.Role == "system" && m.Text == oldNotice }) {
+				t.Error("fast PO turn did not distinguish the previous pause notice from current admission")
+			}
+			if !strings.Contains(req.Instructions, "Active task holds: 1;") ||
+				!strings.Contains(req.Instructions, fmt.Sprintf("(%s): 0, 0, 1\n", uncertainWorker)) ||
+				!strings.Contains(req.Instructions, fmt.Sprintf("(%s): 0, 0, 0\n", f.worker)) {
+				t.Error("fast PO turn did not distinguish the scoped hold and unresolved worker from the independent worker")
+			}
+			if firstPORequest == nil {
+				firstPORequest = &req
+				return runtimeapi.Result{}, runtimeapi.CapacityError{RetryAfter: time.Millisecond, Reason: "fixture launch was withheld before execution"}
+			}
+			if !reflect.DeepEqual(*firstPORequest, req) || strings.Count(req.Instructions, "App-owned fast handoff dispatch snapshot v1 at") != 1 {
+				t.Error("safe PO retry changed its durable native request")
+			}
+			return runtimeapi.Result{Actions: []runtimeapi.Action{
+				{Type: "queue_work_item", Project: "alpha", Recipient: f.worker, Title: "Compare the authorized sample", Body: "Inspect the distinct sample read-only."},
+			}}, nil
+		case "work":
+			if req.AgentID != f.worker {
+				return runtimeapi.Result{}, fmt.Errorf("unexpected worker %s after project resume", req.AgentID)
+			}
+			if err := runtimeapi.StartThroughGate(ctx, func() error { return nil }); err != nil {
+				return runtimeapi.Result{}, err
+			}
+			runtimeapi.NotifyStart(ctx)
+			select {
+			case <-workerMayFinish:
+				return runtimeapi.Result{Text: "Independent comparison completed."}, nil
+			case <-ctx.Done():
+				return runtimeapi.Result{}, ctx.Err()
+			}
+		case "review":
+			return runtimeapi.Result{Actions: []runtimeapi.Action{
+				{Type: "accept_result", Recipient: f.worker}, {Type: "report", Body: "Independent comparison receipt reviewed."},
+			}}, nil
+		case "po_followup":
+			return runtimeapi.Result{Text: "The scoped comparison is complete."}, nil
+		default:
+			return runtimeapi.Result{}, fmt.Errorf("unexpected runner turn %q", req.Kind)
+		}
+	}))
+	defer stop()
+	server := httptest.NewServer(f.s.Handler(nil))
+	defer server.Close()
+
+	call(t, server.URL+"/api/projects/alpha/stop", http.MethodPost, nil, http.StatusOK)
+	call(t, server.URL+"/api/projects/alpha/resume", http.MethodPost, nil, http.StatusOK)
+	post(t, server.URL, newID(), root, "Continue "+f.task+".", http.StatusCreated)
+	await(t, server.URL, func(view State) bool {
+		return slices.ContainsFunc(view.Jobs, func(j Job) bool {
+			return j.Kind == "work" && j.Agent == f.worker && j.Status == "running"
+		})
+	})
+	var paused, started, poAttempts, preservedUncertain, preservedHold int
+	err = f.s.db.QueryRow(`SELECT
+		(SELECT count(*) FROM workflow_notices n JOIN messages m ON m.id=n.message_id WHERE n.event_key LIKE 'stop:%' AND m.project_id='alpha' AND m.text=?),
+		(SELECT count(*) FROM workflow_notices n JOIN jobs j ON n.event_key='start:'||j.id WHERE j.agent_id=? AND j.kind='work'),
+		(SELECT count(*) FROM job_attempt_timing a JOIN jobs j ON j.id=a.job_id WHERE j.task_id=? AND j.kind='po_continue'),
+		(SELECT count(*) FROM jobs WHERE id=? AND status='uncertain' AND agent_id=?),
+		(SELECT count(*) FROM task_holds h JOIN tasks t ON t.id=h.task_id WHERE h.task_id=? AND h.status='active' AND t.status='blocked')`,
+		oldNotice, f.worker, f.task, uncertainJob, uncertainWorker, heldTask).Scan(&paused, &started, &poAttempts, &preservedUncertain, &preservedHold)
+	if err != nil || paused != 1 || started != 1 || poAttempts != 2 || preservedUncertain != 1 || preservedHold != 1 {
+		t.Fatalf("old notice=%d, fresh start=%d, PO attempts=%d, original uncertainty=%d, original hold=%d: %v", paused, started, poAttempts, preservedUncertain, preservedHold, err)
+	}
+	close(workerMayFinish)
 }
 
 func TestRootFastHandoffOrdinaryIntakeKeepsItsRoute(t *testing.T) {
