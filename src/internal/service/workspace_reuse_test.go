@@ -143,6 +143,12 @@ func TestWorkspaceReuse(t *testing.T) {
 			if reused, e := s.prepareWorkWorkspace("alpha", next, path); !reused || e != nil {
 				t.Fatalf("prepare retained workspace: %v", e)
 			}
+			if e := s.persistPreparedWorkRequest(claimed, false); e != nil {
+				t.Fatal(e)
+			}
+			if strings.Contains(claimed.Request.Instructions, "App-managed fresh workspace allocation") {
+				t.Fatal("reused workspace acquired fresh allocation notice")
+			}
 			if tc.fence == "laterapproval" {
 				if _, e := s.db.Exec(`INSERT INTO approvals VALUES(?,'alpha',?,?,'decision','body','pending')`, newID(), parent, po); e != nil {
 					t.Fatal(e)

@@ -322,6 +322,7 @@ func (s *Service) runJob(ctx context.Context, runner runtimeapi.Runner, j job) e
 			return s.disposition(j.ID, "pending", "", 0)
 		}
 		if j.Kind == "work" {
+			rebound := false
 			var planned string
 			err := s.db.QueryRow(`SELECT path FROM project_workspace_jobs WHERE job_id=?`, j.ID).Scan(&planned)
 			if err != nil && !errors.Is(err, sql.ErrNoRows) {
@@ -358,6 +359,7 @@ func (s *Service) runJob(ctx context.Context, runner runtimeapi.Runner, j job) e
 				}
 				old := j.Request.Workspace
 				j.Request.Workspace = planned
+				rebound = true
 				j.Request.Instructions = strings.Replace(j.Request.Instructions, "Operator-authorized fresh job workspace: "+old+".", "Operator-authorized fresh job workspace: "+planned+".", 1)
 			}
 			if _, err := s.prepareWorkWorkspace(j.Project, j.ID, j.Request.Workspace); err != nil {
@@ -373,12 +375,8 @@ func (s *Service) runJob(ctx context.Context, runner runtimeapi.Runner, j job) e
 					j.Request.Scratch = filepath.Join(s.dir, "scratch", j.ID)
 				}
 			}
-			body, err := json.Marshal(j.Request)
-			if err != nil {
+			if err := s.persistPreparedWorkRequest(&j, rebound); err != nil {
 				return s.disposition(j.ID, "pending", "prepare request failed", s.opts.Poll)
-			}
-			if _, err = s.db.Exec("UPDATE jobs SET request=? WHERE id=? AND status='submitted'", body, j.ID); err != nil {
-				return err
 			}
 		}
 		if err := s.materialize(j.Request); err != nil {
