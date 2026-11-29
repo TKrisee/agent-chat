@@ -14,6 +14,38 @@ import (
 
 type workspaceProofQuery interface{ QueryRow(string, ...any) *sql.Row }
 
+// workspaceLineage verifies each durable reuse binding back to its original
+// app-created directory. Every link retains the same owner, parent and inode.
+func workspaceLineage(q workspaceProofQuery, source, project, worker, parent, root, path, identity string) error {
+	if !filepath.IsAbs(root) || filepath.Clean(root) != root || filepath.Dir(path) != root {
+		return fmt.Errorf("invalid allocation root")
+	}
+	seen := map[string]bool{}
+	for source != "" {
+		if seen[source] || len(seen) >= 256 {
+			return fmt.Errorf("cyclic or excessive workspace lineage")
+		}
+		seen[source] = true
+		var registered string
+		var previous, leasePath, leaseIdentity sql.NullString
+		err := q.QueryRow(`SELECT w.path,l.source_job_id,l.path,l.identity FROM jobs j JOIN project_workspace_jobs w ON w.job_id=j.id AND w.created=1 JOIN po_work_items i ON i.child_task_id=j.task_id AND i.parent_task_id=? LEFT JOIN workspace_reuse_leases l ON l.job_id=j.id WHERE j.id=? AND j.project_id=? AND j.agent_id=? AND j.kind='work' AND j.status='completed' AND COALESCE(j.diagnostic,'')=''`, parent, source, project, worker).Scan(&registered, &previous, &leasePath, &leaseIdentity)
+		if err != nil || registered != path {
+			return fmt.Errorf("workspace lineage binding unavailable")
+		}
+		if !previous.Valid {
+			if path != filepath.Join(root, source) {
+				return fmt.Errorf("workspace origin mismatch")
+			}
+			return nil
+		}
+		if previous.String == "" || !leasePath.Valid || leasePath.String != path || !leaseIdentity.Valid || leaseIdentity.String != identity {
+			return fmt.Errorf("workspace lineage lease mismatch")
+		}
+		source = previous.String
+	}
+	return fmt.Errorf("workspace lineage incomplete")
+}
+
 // Legacy worker receipts have no direct job foreign key. A single work
 // attempt and a single later reviewed receipt are required to avoid guessing.
 func workspaceSourceProven(q workspaceProofQuery, source string) (bool, error) {
@@ -50,9 +82,6 @@ func (s *Service) reserveWorkspaceReuse(tx *sql.Tx, parent job, po, worker, chil
 	if conflicts != 0 {
 		return workItemPlanning("parent has unsettled work; workspace reuse withheld")
 	}
-	if !filepath.IsAbs(root) || filepath.Clean(path) != filepath.Join(filepath.Clean(root), sourceJob) {
-		return workItemPlanning("prior workspace registry is invalid")
-	}
 	resolved, err := filepath.EvalSymlinks(root)
 	if err != nil || resolved != filepath.Clean(root) {
 		return workItemPlanning("workspace root is unavailable or changed")
@@ -60,6 +89,9 @@ func (s *Service) reserveWorkspaceReuse(tx *sql.Tx, parent job, po, worker, chil
 	identity, err := workspaceIdentity(path)
 	if err != nil {
 		return workItemPlanning("prior workspace identity unavailable: " + err.Error())
+	}
+	if err = workspaceLineage(tx, sourceJob, parent.Project, worker, parent.Task, root, path, identity); err != nil {
+		return workItemPlanning("prior workspace registry is invalid")
 	}
 	var id string
 	var raw []byte
@@ -136,6 +168,13 @@ func (s *Service) validateWorkspaceReuseMode(id, path string, receive bool) (boo
 		return true, fmt.Errorf("retained workspace source no longer eligible")
 	}
 	root := filepath.Dir(path)
+	var project, worker, parent string
+	if err = s.db.QueryRow(`SELECT j.project_id,j.agent_id,i.parent_task_id FROM jobs j JOIN po_work_items i ON i.child_task_id=j.task_id WHERE j.id=?`, id).Scan(&project, &worker, &parent); err != nil {
+		return true, err
+	}
+	if err = workspaceLineage(s.db, source, project, worker, parent, root, path, identity); err != nil {
+		return true, fmt.Errorf("retained workspace lineage changed: %w", err)
+	}
 	resolved, err := filepath.EvalSymlinks(root)
 	if err != nil || resolved != root {
 		return true, fmt.Errorf("retained workspace root changed")

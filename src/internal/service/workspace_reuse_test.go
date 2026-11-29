@@ -35,7 +35,7 @@ func TestWorkspaceReuse(t *testing.T) {
 	for _, tc := range []struct {
 		name, fence string
 		ok          bool
-	}{{"same owner", "", true}, {"receipt correction", "correction", true}, {"approval after launch", "laterapproval", true}, {"recover receipt", "recover", true}, {"no completed journal", "recoverunknown", true}, {"unsafe saved action", "recoveraction", true}, {"replacement directory", "recoveridentity", true}, {"foreign worker", "worker", false}, {"stopped", "stop", false}, {"source uncertain", "uncertain", false}, {"active hold", "hold", false}, {"competing work", "busy", false}, {"multiple attempts", "multi", false}} {
+	}{{"same owner", "", true}, {"chained reuse", "chain", true}, {"receipt correction", "correction", true}, {"approval after launch", "laterapproval", true}, {"recover receipt", "recover", true}, {"no completed journal", "recoverunknown", true}, {"unsafe saved action", "recoveraction", true}, {"replacement directory", "recoveridentity", true}, {"foreign worker", "worker", false}, {"stopped", "stop", false}, {"source uncertain", "uncertain", false}, {"active hold", "hold", false}, {"competing work", "busy", false}, {"multiple attempts", "multi", false}} {
 		t.Run(tc.name, func(t *testing.T) {
 			s, parent, child, worker := parentReportFixture(t)
 			defer s.Close()
@@ -176,6 +176,49 @@ func TestWorkspaceReuse(t *testing.T) {
 			}
 			if strings.Contains(claimed.Request.Instructions, "App-managed fresh workspace allocation") {
 				t.Fatal("reused workspace acquired fresh allocation notice")
+			}
+			if tc.fence == "chain" {
+				if e := s.finish(*claimed, runtimeapi.Result{Text: "completed"}); e != nil {
+					t.Fatal(e)
+				}
+				if _, e := s.db.Exec(`UPDATE tasks SET status='completed' WHERE id=?`, claimed.Task); e != nil {
+					t.Fatal(e)
+				}
+				var receipt string
+				if e := s.db.QueryRow(`SELECT id FROM messages WHERE task_id=? AND sender=? AND recipient=? AND role='worker'`, claimed.Task, worker, po).Scan(&receipt); e != nil {
+					t.Fatal(e)
+				}
+				if _, e := s.db.Exec(`UPDATE jobs SET status='completed',result=? WHERE agent_id=? AND task_id=? AND source_id=? AND kind='review'`, []byte("{}"), po, claimed.Task, receipt); e != nil {
+					t.Fatal(e)
+				}
+				action.ReuseWorkspaceJob = next
+				action.Title = "Third phase"
+				if e := s.write(func(tx *sql.Tx) error {
+					a, e := getAgent(tx, po)
+					if e != nil {
+						return e
+					}
+					return s.queuePOWorkItem(tx, j, a, action)
+				}); e != nil {
+					t.Fatalf("chain reservation: %v", e)
+				}
+				var third string
+				if e := s.db.QueryRow(`SELECT job_id FROM workspace_reuse_leases WHERE source_job_id=?`, next).Scan(&third); e != nil {
+					t.Fatal(e)
+				}
+				if _, e := s.validateWorkspaceReuse(third, path); e != nil {
+					t.Fatalf("chain validation: %v", e)
+				}
+				if reused, e := s.prepareWorkWorkspace("alpha", third, path); !reused || e != nil {
+					t.Fatalf("chain prepare: %v", e)
+				}
+				if _, e := s.db.Exec(`UPDATE workspace_reuse_leases SET identity='changed' WHERE job_id=?`, next); e != nil {
+					t.Fatal(e)
+				}
+				if _, e := s.validateWorkspaceReuse(third, path); e == nil {
+					t.Fatal("changed ancestor identity accepted")
+				}
+				return
 			}
 			if tc.fence == "laterapproval" {
 				if _, e := s.db.Exec(`INSERT INTO approvals VALUES(?,'alpha',?,?,'decision','body','pending')`, newID(), parent, po); e != nil {
