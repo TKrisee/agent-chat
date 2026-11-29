@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.29.0](https://github.com/TKrisee/agent-chat/compare/v0.28.4...v0.29.0) (2026-11-29)
+
+
+### Features
+
+* configure parallel agent turns and retain workspace reuse ([#127](https://github.com/TKrisee/agent-chat/issues/127)) ([88eb7d6](https://github.com/TKrisee/agent-chat/commit/88eb7d67131fed9f5a0792f9dbe2fe849b47b896))
+
 ## [0.28.4](https://github.com/TKrisee/agent-chat/compare/v0.28.3...v0.28.4) (2026-11-29)
 
 
