@@ -280,6 +280,12 @@ func (s *Service) materialize(req runtimeapi.Request) error {
 	}
 	for _, msg := range req.Context {
 		for _, ref := range msg.Attachments {
+			if selected, err := s.stageWorkerReference(s.db, req, msg, ref, false); selected || err != nil {
+				if err != nil {
+					return err
+				}
+				continue
+			}
 			var content []byte
 			if err := s.db.QueryRow(`SELECT a.content FROM message_attachments m
 				JOIN attachments a ON a.id=m.attachment_id WHERE a.id=? AND m.message_id=?`, ref.ID, msg.ID).
