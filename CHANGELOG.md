@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.30.2](https://github.com/TKrisee/agent-chat/compare/v0.30.1...v0.30.2) (2026-11-29)
+
+
+### Bug Fixes
+
+* give fast PO handoffs current dispatch state ([499070e](https://github.com/TKrisee/agent-chat/commit/499070ee7f60ab27b87431939ad8b355673bd239))
+
 ## [0.30.1](https://github.com/TKrisee/agent-chat/compare/v0.30.0...v0.30.1) (2026-11-29)
 
 
