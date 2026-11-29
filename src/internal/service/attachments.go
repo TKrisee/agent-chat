@@ -44,6 +44,25 @@ func (s *Service) uploadAttachments(db attachmentQuerier, j job, result runtimea
 	if len(refs) == 0 {
 		return refs, nil
 	}
+	if j.Request.Role == "po" && len(result.Actions) == 1 && result.Actions[0].Type == "request_approval" {
+		ids, err := s.approvalAttachmentIDs(db, j, result)
+		if err != nil {
+			return nil, err
+		}
+		if len(ids) > 0 {
+			allowed := make(map[string]bool, len(ids))
+			for _, id := range ids {
+				allowed[filepath.Join(s.dir, "attachments", id)] = true
+			}
+			uploads := make([]runtimeapi.Attachment, 0, len(refs))
+			for _, ref := range refs {
+				if !allowed[ref.Path] {
+					uploads = append(uploads, ref)
+				}
+			}
+			return uploads, nil
+		}
+	}
 	query := ""
 	switch {
 	case j.Request.Role == "po" && (j.Kind == "review" || j.Kind == "approval_approved" || j.Kind == "po_followup"):

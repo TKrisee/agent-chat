@@ -8,6 +8,11 @@ import (
 // deliverApproval uses the explicitly operator-addressed approval fields only.
 // The receipt and message are committed together with the approval.
 func deliverApproval(tx *sql.Tx, id, project, task, title, body string) error {
+	return deliverApprovalWithAttachments(tx, id, project, task, title, body, nil)
+}
+
+// attachmentIDs must already be authorized for this approval by the caller.
+func deliverApprovalWithAttachments(tx *sql.Tx, id, project, task, title, body string, attachmentIDs []string) error {
 	var existing string
 	err := tx.QueryRow(`SELECT message_id FROM approval_deliveries WHERE approval_id=?`, id).Scan(&existing)
 	if err == nil {
@@ -22,8 +27,15 @@ func deliverApproval(tx *sql.Tx, id, project, task, title, body string) error {
 	if err := addMessage(tx, existing, root, operator, "root", text, project, task); err != nil {
 		return err
 	}
-	_, err = tx.Exec(`INSERT INTO approval_deliveries(approval_id,message_id) VALUES(?,?)`, id, existing)
-	return err
+	if _, err = tx.Exec(`INSERT INTO approval_deliveries(approval_id,message_id) VALUES(?,?)`, id, existing); err != nil {
+		return err
+	}
+	for _, attachmentID := range attachmentIDs {
+		if _, err := tx.Exec(`INSERT INTO attachment_shares(message_id,attachment_id) VALUES(?,?) ON CONFLICT(message_id,attachment_id) DO NOTHING`, existing, attachmentID); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func deliverPendingApprovals(tx *sql.Tx) error {
