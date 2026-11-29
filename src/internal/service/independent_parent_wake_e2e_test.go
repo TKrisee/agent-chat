@@ -429,3 +429,104 @@ func TestIndependentWakeRejectsChangedAuthorityBeforeClaim(t *testing.T) {
 		})
 	}
 }
+
+func TestIndependentFallbackSuccessorDoesNotReuseGrant(t *testing.T) {
+	for _, distinct := range []bool{false, true} {
+		t.Run(fmt.Sprint(distinct), func(t *testing.T) {
+			f := newFastHandoffE2E(t)
+			source := addFastHandoffAssignment(t, f, "Held predecessor", "assigned")
+			var prior, msg string
+			if err := f.s.db.QueryRow(`SELECT id,source_id FROM jobs WHERE task_id=? AND kind='assignment'`, source).Scan(&prior, &msg); err != nil {
+				t.Fatal(err)
+			}
+			if err := f.s.write(func(tx *sql.Tx) error {
+				if _, e := tx.Exec(`UPDATE tasks SET status='blocked' WHERE id=?`, f.task); e != nil {
+					return e
+				}
+				if _, e := tx.Exec(`UPDATE messages SET text=? WHERE id=?`, testBacklogIntake, f.priorOrigin); e != nil {
+					return e
+				}
+				if e := recordRootBacklogGrant(tx, f.priorOrigin, testBacklogIntake); e != nil {
+					return e
+				}
+				_, e := tx.Exec(`UPDATE jobs SET status='submitted' WHERE id=?`, prior)
+				return e
+			}); err != nil {
+				t.Fatal(err)
+			}
+			if err := f.s.complete(job{ID: prior, Agent: f.po, Project: "alpha", Task: source, Source: msg, Kind: "assignment", Status: "submitted", Request: runtimeapi.Request{Role: "po"}}, runtimeapi.Result{Actions: []runtimeapi.Action{{Type: "hold_task", Project: "alpha", Body: "Held"}}}, nil, nil, nil); err != nil {
+				t.Fatal(err)
+			}
+			var successor, successorJob string
+			successor = addFastHandoffAssignment(t, f, "Fallback successor", "assigned")
+			if err := f.s.db.QueryRow(`SELECT id FROM jobs WHERE task_id=? AND kind='assignment'`, successor).Scan(&successorJob); err != nil {
+				t.Fatal(err)
+			}
+			if err := f.s.write(func(tx *sql.Tx) error {
+				if _, e := tx.Exec(`UPDATE independent_parent_wakes SET next_task_id=? WHERE source_job_id=?`, successor, prior); e != nil {
+					return e
+				}
+				if _, e := tx.Exec(`UPDATE tasks SET status='blocked' WHERE id=?`, successor); e != nil {
+					return e
+				}
+				if _, e := tx.Exec(`UPDATE jobs SET status='uncertain' WHERE id=?`, successorJob); e != nil {
+					return e
+				}
+				if distinct {
+					if _, e := tx.Exec(`UPDATE tasks SET status='assigned' WHERE id=?`, f.task); e != nil {
+						return e
+					}
+				}
+				if e := f.s.recordIndependentParentSource(tx, successorJob); e != nil {
+					return e
+				}
+				return f.s.dispatchIndependentParent(tx, successorJob)
+			}); err != nil {
+				t.Fatal(err)
+			}
+			var outcome, disposition, target string
+			if err := f.s.db.QueryRow(`SELECT outcome,COALESCE(root_disposition,''),COALESCE(target_task_id,'') FROM independent_parent_wakes WHERE source_job_id=?`, successorJob).Scan(&outcome, &disposition, &target); err != nil {
+				t.Fatal(err)
+			}
+			if distinct {
+				if outcome != "po" || target != f.task {
+					t.Fatalf("target=%q outcome=%q", target, outcome)
+				}
+				runner := fastHandoffTestRunner(func(ctx context.Context, req runtimeapi.Request) (runtimeapi.Result, error) {
+					if req.Kind == "po_followup" {
+						return runtimeapi.Result{Actions: []runtimeapi.Action{{Type: "queue_work_item", Project: "alpha", Recipient: f.worker, Title: "Independent successor work", Body: "Inspect this independently."}}}, nil
+					}
+					if req.Kind == "work" {
+						if err := runtimeapi.StartThroughGate(ctx, func() error { return nil }); err != nil {
+							return runtimeapi.Result{}, err
+						}
+						runtimeapi.NotifyStart(ctx)
+					}
+					return runtimeapi.Result{Text: "done"}, nil
+				})
+				stop := runTest(t, f.s, runner)
+				defer stop()
+				deadline := time.Now().Add(15 * time.Second)
+				for {
+					var started int
+					if err := f.s.db.QueryRow(`SELECT count(*) FROM workflow_notices n JOIN jobs j ON n.event_key='start:'||j.id JOIN po_work_items i ON i.child_task_id=j.task_id WHERE i.parent_task_id=?`, f.task).Scan(&started); err != nil {
+						t.Fatal(err)
+					}
+					if started == 1 {
+						break
+					}
+					if time.Now().After(deadline) {
+						t.Fatal("independent worker did not start")
+					}
+					time.Sleep(20 * time.Millisecond)
+				}
+			} else if outcome != "unavailable" || disposition == "" {
+				t.Fatalf("outcome=%q disposition=%q", outcome, disposition)
+			}
+			var n int
+			if err := f.s.db.QueryRow(`SELECT count(*) FROM jobs WHERE kind='root_independent_backlog'`).Scan(&n); err != nil || n != 1 {
+				t.Fatalf("fallback count=%d err=%v", n, err)
+			}
+		})
+	}
+}

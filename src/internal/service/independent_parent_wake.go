@@ -126,6 +126,19 @@ func (s *Service) dispatchIndependentParent(tx *sql.Tx, jobID string) error {
 	if err != nil {
 		return err
 	}
+	// A fallback-created successor is not a new grant to repeat the same
+	// assessment. Walk only durable successor links under this exact authority.
+	var inherited int
+	err = tx.QueryRow(`WITH RECURSIVE ancestors(task_id) AS (
+		SELECT ? UNION SELECT w.source_task_id FROM independent_parent_wakes w JOIN ancestors a ON w.next_task_id=a.task_id WHERE w.project_id=? AND w.po_id=? AND w.goal_revision=? AND w.grant_origin=?
+	) SELECT count(*) FROM independent_parent_wakes w JOIN ancestors a ON w.next_task_id=a.task_id WHERE w.project_id=? AND w.po_id=? AND w.goal_revision=? AND w.grant_origin=?`, sourceTask, project, po, revision, origin, project, po, revision, origin).Scan(&inherited)
+	if err != nil {
+		return err
+	}
+	if inherited != 0 {
+		_, err = tx.Exec(`UPDATE independent_parent_wakes SET outcome='unavailable',root_disposition='existing backlog grant already produced this successor; fresh authority required' WHERE source_job_id=? AND outcome='pending'`, jobID)
+		return err
+	}
 	source := newID()
 	if err = addMessage(tx, source, "service", root, "system", "Assess one distinct ready assignment within the exact existing backlog grant; do not repeat blocked or uncertain work.", project, ""); err != nil {
 		return err

@@ -63,7 +63,7 @@ func newJobSchema(req runtimeapi.Request) string {
 		schema = strings.Replace(schema, `"reply_to","depends_on"]`, `"reply_to","depends_on","reuse_workspace_job"]`, 1)
 	}
 	if referenceSelectionAllowed(req) {
-		schema = strings.Replace(schema, `"depends_on":{"type":"array"`, `"reference_ids":{"type":"array","maxItems":32,"uniqueItems":true,"items":{"type":"string","pattern":"^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"}},"depends_on":{"type":"array"`, 1)
+		schema = strings.Replace(schema, `"depends_on":{"type":"array"`, `"reference_ids":{"type":"array","maxItems":32,"items":{"type":"string","pattern":"^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"}},"depends_on":{"type":"array"`, 1)
 		schema = strings.Replace(schema, `"reply_to","depends_on","reuse_workspace_job"]`, `"reply_to","depends_on","reuse_workspace_job","reference_ids"]`, 1)
 	}
 	if req.Role == "worker" {
