@@ -228,6 +228,9 @@ type LegacyParentPairInspector interface {
 type LegacyApprovalPlanningInspector interface {
 	IsLegacyApprovalPlanning(context.Context, []byte, []byte, string) bool
 }
+type LegacyApprovedProgressInspector interface {
+	LegacyApprovedProgress(context.Context, []byte, string) (string, string, bool)
+}
 type LegacyReceiptCorrectionInspector interface {
 	IsLegacyReceiptCorrection(context.Context, []byte, string, string, string, string) bool
 }
