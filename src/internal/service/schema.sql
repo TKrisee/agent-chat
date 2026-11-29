@@ -103,6 +103,13 @@ CREATE INDEX IF NOT EXISTS jobs_ready ON jobs(status,next_at);
 CREATE TABLE IF NOT EXISTS project_workspace_roots (
  project_id TEXT PRIMARY KEY REFERENCES projects(id), path TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS workspace_budgets (
+ project_id TEXT PRIMARY KEY REFERENCES projects(id), limit_mib INTEGER NOT NULL CHECK(limit_mib>0)
+);
+CREATE TABLE IF NOT EXISTS workspace_storage_reports (
+ job_id TEXT PRIMARY KEY REFERENCES jobs(id), workspace_path TEXT NOT NULL, baseline_bytes INTEGER NOT NULL, total_bytes INTEGER NOT NULL,
+ changed_json TEXT NOT NULL, limited INTEGER NOT NULL DEFAULT 0, complete INTEGER NOT NULL DEFAULT 0
+);
 CREATE TABLE IF NOT EXISTS project_workspace_jobs (
  job_id TEXT PRIMARY KEY, path TEXT NOT NULL, created INTEGER NOT NULL DEFAULT 0 CHECK(created IN (0,1))
 );

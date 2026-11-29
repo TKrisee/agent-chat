@@ -1,7 +1,7 @@
 import './style.css';
 import {ReadReceipts} from './read-receipts';
 import {isPreviewableImage, previewAttachment} from './attachment-preview';
-import {renderProjectActivity} from './project-activity';
+import {maxWorkspaceBudgetMiB, renderProjectActivity, type ActivityJob, type ActivityProject, type WorkspaceBudgetEditor} from './project-activity';
 import './project-activity.css';
 import {renderMessageMarkdown, mentionsOperator} from './message-markdown';
 import {modelPreferencesDirty, mountModelPreferences} from './model-preferences';
@@ -9,14 +9,15 @@ import {agentPath, groupPath, routeAt, settingsPath, settingsSections, type AppR
 type Attachment = {id:string; name:string; media_type:string; url:string};
 type MessageCommand = {kind:'backlog'|'recover_report'; project_id?:string; task_id?:string};
 type Message = {id:string; position?:number; room_id:string; notice_detail?:'scope_request'; sender:string; recipient:string; role:string; text:string; at:string; task_id?:string; project_id?:string; attachments?:Attachment[]; reply_to?:string; operator_read_at?:string; mention_ids?:string[]; approval_id?:string; command?:MessageCommand};
-type Project = {id:string; name:string; status:string; po_id:string; goal_objective?:string; goal_status?:string};
+type Project = ActivityProject & {status:string};
 type Task = {id:string; position?:number; project_id:string; title:string; status:string; owner_id:string; waiting_on_dependencies?:boolean; retry_handoff_eligible?:boolean; continue_po_eligible?:boolean; resolve_hold_eligible?:boolean};
-type Job = {id:string; position?:number; agent_id:string; project_id:string; task_id:string; status:string; diagnostic?:string; kind?:string; source_id?:string; superseded?:boolean; provider_unavailable?:boolean};
+type Job = ActivityJob & {position?:number};
 type Agent = {id:string; position?:number; name:string; role:string; project_id:string; status:string; model:string; model_provider?:string; model_provider_label?:string; parent_id?:string; one_shot_retired?:boolean};
 type Approval = {id:string; position?:number;status:string;decision_note?:string};
 type State = {messages:Message[]; projects:Project[]; tasks:Task[]; agents:Agent[]; jobs:Job[]; approvals:Approval[]};
 const app = document.querySelector<HTMLDivElement>('#app')!;
 let state:State = {messages:[],projects:[],tasks:[],agents:[],jobs:[],approvals:[]};
+const workspaceBudgetEditors = new Map<string,WorkspaceBudgetEditor>();
 type UpdateInfo={available:boolean;current:string;version:string;state:string;error:string};
 let updateInfo:UpdateInfo|null=null;let updateBusy=false;let updateRestarting=false;
 let expectedUpdate:{version:string;started:number}|null=null;let updateUnconfirmed=false;let reloadTriggered=false;let updateDeferred=false;
@@ -58,6 +59,7 @@ async function updateRequest(action=''):Promise<void>{
 }
 function hasUnsentWork():boolean {
  if(sending || stopSending || settingsDirty || savingGuard || modelPreferencesDirty() || commandSending || [...filesByChannel.values()].some(files=>files.length>0) || [...drafts.values()].some(text=>text.trim().length>0))return true;
+ if([...workspaceBudgetEditors.values()].some(editor=>editor.saving || editor.draft!==undefined))return true;
  try {for(let i=0;i<sessionStorage.length;i++){const key=sessionStorage.key(i);if(key && (key.startsWith('draft-text:') || key.startsWith('pending-id:') || key.startsWith('draft-reply:')) && sessionStorage.getItem(key)?.trim())return true;}}
  catch{return true;}
  return false;
@@ -500,7 +502,53 @@ function agentActivity(target:string): {label:string; detail?:string; guidance?:
  return {label:'Idle',busy:false};
 }
 function activityMarkup(projectId:string):string {
- return renderProjectActivity(state,projectId,roomFor(recipient),openDetails,id=>{const agent=state.agents.find(a=>a.id===id);return agent?memberActivity(agent):{label:'Status unavailable',active:false};},taskDiagnostics);
+ const editor=workspaceBudgetEditors.get(projectId);
+ const budget=state.projects.find(p=>p.id===projectId)?.workspace_budget_mib || 0;
+ if(editor && !editor.saving && editor.draft!==undefined && Number(editor.draft)===budget)editor.draft=undefined;
+ return renderProjectActivity(state,projectId,roomFor(recipient),openDetails,id=>{const agent=state.agents.find(a=>a.id===id);return agent?memberActivity(agent):{label:'Status unavailable',active:false};},taskDiagnostics,editor);
+}
+function bindWorkspaceBudget(project:Project):void {
+ const form=app.querySelector<HTMLFormElement>('form[data-workspace-budget]');
+ const input=form?.querySelector<HTMLInputElement>('input[name="limit_mib"]');
+ if(!form || !input || form.dataset.workspaceBudget!==project.id)return;
+ const editor=workspaceBudgetEditors.get(project.id) || {};
+ const setDraft=()=>{
+  editor.draft=input.value;
+  workspaceBudgetEditors.set(project.id,editor);
+ };
+ input.addEventListener('input',()=>{
+  setDraft();
+  if(Number(input.value)===(project.workspace_budget_mib || 0))editor.draft=undefined;
+  editor.notice=undefined;
+  editor.error=false;
+  const notice=form.querySelector('.pa-budget-notice');
+  if(notice)notice.textContent='';
+ });
+ form.addEventListener('submit',async event=>{
+  event.preventDefault();
+  if(editor.saving)return;
+  const limit=Number(input.value);
+  if(!Number.isInteger(limit) || limit<0 || limit>maxWorkspaceBudgetMiB)return;
+  setDraft();
+  editor.saving=true;
+  editor.notice=undefined;
+  editor.error=false;
+  render();
+  try{
+   const response=await fetch(`/api/projects/${encodeURIComponent(project.id)}/workspace-budget`,{method:'POST',body:new URLSearchParams({limit_mib:String(limit)}),signal:AbortSignal.timeout(8000)});
+   if(!response.ok)throw new Error('Workspace budget update failed.');
+   if(refreshInFlight)await refreshInFlight;
+   await refresh();
+   editor.draft=undefined;
+   editor.notice=limit?'Budget saved.':'Budget turned off.';
+  }catch{
+   editor.notice='Could not confirm the workspace budget. Check and try again.';
+   editor.error=true;
+  }finally{
+   editor.saving=false;
+   render();
+  }
+ });
 }
 function bindPanelDetails():void {
  app.querySelectorAll<HTMLDetailsElement>('details[data-diagnostic]').forEach(details=>{const key=details.dataset.diagnostic!;details.ontoggle=()=>{if(details.open)openDetails.add(key);else openDetails.delete(key);};});
@@ -525,6 +573,7 @@ function render() {
  const attachmentOpen=attachmentMenuTarget===recipient;
  const activeAction = document.activeElement instanceof HTMLElement && app.contains(document.activeElement) ? document.activeElement : null;
  const settingsFocus=activeAction?.closest('.settings-page') ? activeAction.id : '';
+ const workspaceBudgetFocus=activeAction?.closest<HTMLFormElement>('[data-workspace-budget]')?.dataset.workspaceBudget;
  const settingsScroll=app.querySelector<HTMLElement>('.settings-page:not([hidden])')?.scrollTop || 0;
  const actionFocus = activeAction ? (['reply','copy','attachmentPreview','download','scope'] as const).map(key=>({key,value:activeAction.dataset[key]})).find(x=>x.value) : undefined;
  const attachmentFocus=activeAction?.id==='upload-file'?'upload':activeAction?.id==='attach-files'?'toggle':'';
@@ -616,6 +665,10 @@ function render() {
  toggle.onclick=()=>{workPanelVisible=!workPanelVisible;try{localStorage.setItem(workPanelKey,workPanelVisible?'visible':'hidden');}catch{};toggle.setAttribute('aria-expanded',String(workPanelVisible));const label=workPanelVisible?'Collapse work panel':'Expand work panel';toggle.setAttribute('aria-label',label);toggle.title=label;const panel=app.querySelector<HTMLElement>('#work-panel')!;panel.classList.toggle('collapsed',!workPanelVisible);panel.inert=!workPanelVisible;};
  if(toggleFocused) toggle.focus({preventScroll:true});
  bindPanelDetails();if(detailsFocused)app.querySelector<HTMLDetailsElement>(`details[data-diagnostic="${CSS.escape(detailsFocused)}"]`)?.querySelector<HTMLElement>('summary')?.focus({preventScroll:true});
+ if(p && !settingsOpen){
+  bindWorkspaceBudget(p);
+  if(workspaceBudgetFocus===p.id && activeAction?.id)document.getElementById(activeAction.id)?.focus({preventScroll:true});
+ }
  app.querySelectorAll<HTMLButtonElement>('[data-attachment-preview]').forEach(b=>b.onclick=()=>{const message=msgs.find(m=>(m.attachments||[]).some(a=>a.id===b.dataset.attachmentPreview));const a=message?.attachments?.find(x=>x.id===b.dataset.attachmentPreview);if(a){previewAttachment(a,b,message?.attachments||[]);document.querySelector('dialog.attachment-preview')?.addEventListener('close',()=>readReceipts.schedule(),{once:true});readReceipts.schedule();}});
  app.querySelectorAll<HTMLButtonElement>('[data-scope]').forEach(b=>b.onclick=()=>{
   const id=b.dataset.scope!;if(openScopes.has(id)){openScopes.delete(id);render();return;}openScopes.add(id);

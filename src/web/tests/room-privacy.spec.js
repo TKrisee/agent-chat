@@ -139,7 +139,7 @@ test('project panel shows current work once and preserves earlier uncertainty', 
   await expect(page.getByText('Recent work',{exact:true})).toHaveCount(0);
   await panel.getByText('PO goal',{exact:false}).click();
   await expect(panel.getByText('Deliver the full goal')).toBeVisible();
-  await panel.getByText('Work',{exact:false}).click();
+  await panel.locator('[data-diagnostic="panel:work:sample"] > summary').click();
   await expect(panel.getByText('Deliver launch',{exact:true})).toHaveCount(1);
   await expect(panel.locator('.pa-work li').filter({hasText:'Deliver launch'})).toContainText('Starting');
   await panel.getByText('Details',{exact:true}).click();
@@ -208,7 +208,7 @@ test('work panel distinguishes superseded attempts from current uncertainty', as
   await page.goto(serviceURL);
   await page.locator('[data-project="atlas"]').click();
   const panel=page.getByLabel('Atlas activity');
-  await panel.getByText('Work',{exact:false}).click();
+  await panel.locator('[data-diagnostic="panel:work:atlas"] > summary').click();
   const finished=panel.locator('.pa-work li').filter({hasText:'Finished review'});
   const blocked=panel.locator('.pa-work li').filter({hasText:'Blocked passage'});
   await expect(finished).toContainText('completed');
