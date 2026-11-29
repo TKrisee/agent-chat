@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.30.3](https://github.com/TKrisee/agent-chat/compare/v0.30.2...v0.30.3) (2026-11-29)
+
+
+### Bug Fixes
+
+* explain how to choose parallel agent turns ([dc33e67](https://github.com/TKrisee/agent-chat/commit/dc33e6788ebcfe823c8c93024b7bd550010fc9ad))
+
 ## [0.30.2](https://github.com/TKrisee/agent-chat/compare/v0.30.1...v0.30.2) (2026-11-29)
 
 
