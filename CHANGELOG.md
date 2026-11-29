@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.26.7](https://github.com/TKrisee/agent-chat/compare/v0.26.6...v0.26.7) (2026-11-29)
+
+
+### Bug Fixes
+
+* recover approved project work after rejected progress ([#109](https://github.com/TKrisee/agent-chat/issues/109)) ([4648eb8](https://github.com/TKrisee/agent-chat/commit/4648eb83568cc8ba55bfd5d26431143fa11289fe))
+
 ## [0.26.6](https://github.com/TKrisee/agent-chat/compare/v0.26.5...v0.26.6) (2026-11-29)
 
 
