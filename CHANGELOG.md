@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.30.0](https://github.com/TKrisee/agent-chat/compare/v0.29.3...v0.30.0) (2026-11-29)
+
+
+### Features
+
+* batch PO receipt reviews and record job timing ([#135](https://github.com/TKrisee/agent-chat/issues/135)) ([be48c71](https://github.com/TKrisee/agent-chat/commit/be48c71bc406ab5444777fb2ac1fcff71924777c))
+
 ## [0.29.3](https://github.com/TKrisee/agent-chat/compare/v0.29.2...v0.29.3) (2026-11-29)
 
 
