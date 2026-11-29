@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.28.1](https://github.com/TKrisee/agent-chat/compare/v0.28.0...v0.28.1) (2026-11-29)
+
+
+### Bug Fixes
+
+* stabilize chat scrolling and archive retired agents ([#119](https://github.com/TKrisee/agent-chat/issues/119)) ([aebf356](https://github.com/TKrisee/agent-chat/commit/aebf3565ba4a7eef195c05c04a969e6d51aed248))
+
 ## [0.28.0](https://github.com/TKrisee/agent-chat/compare/v0.27.0...v0.28.0) (2026-11-29)
 
 
