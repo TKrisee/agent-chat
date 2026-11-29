@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.30.5](https://github.com/TKrisee/agent-chat/compare/v0.30.4...v0.30.5) (2026-11-29)
+
+
+### Bug Fixes
+
+* show conversation label in composer placeholder ([abecc79](https://github.com/TKrisee/agent-chat/commit/abecc79436f6c1df77b351d470e6ec9b073518a9))
+
 ## [0.30.4](https://github.com/TKrisee/agent-chat/compare/v0.30.3...v0.30.4) (2026-11-29)
 
 
