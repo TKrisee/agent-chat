@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.28.4](https://github.com/TKrisee/agent-chat/compare/v0.28.3...v0.28.4) (2026-11-29)
+
+
+### Bug Fixes
+
+* align sidebar agent hover and archive chevron ([#125](https://github.com/TKrisee/agent-chat/issues/125)) ([91ded5a](https://github.com/TKrisee/agent-chat/commit/91ded5a511d166b265233b229c6e4a7601bba8ac))
+
 ## [0.28.3](https://github.com/TKrisee/agent-chat/compare/v0.28.2...v0.28.3) (2026-11-29)
 
 
