@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.26.2](https://github.com/TKrisee/agent-chat/compare/v0.26.1...v0.26.2) (2026-11-29)
+
+
+### Bug Fixes
+
+* apply PO holds and progress atomically ([#99](https://github.com/TKrisee/agent-chat/issues/99)) ([5d3a045](https://github.com/TKrisee/agent-chat/commit/5d3a045b85b56d4e390ef2f0d074575c000759c6))
+
 ## [0.26.1](https://github.com/TKrisee/agent-chat/compare/v0.26.0...v0.26.1) (2026-11-29)
 
 
