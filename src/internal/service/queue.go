@@ -190,6 +190,17 @@ func (s *Service) claimLocked(active map[string]bool) (*job, error) {
 			}
 		}
 		if candidate.Status == "pending" && candidate.Kind == "po_followup" {
+			var parentHoldProgress int
+			if err := tx.QueryRow(`SELECT count(*) FROM po_parent_hold_progress_recoveries WHERE source_id=? AND task_id=?`, candidate.Source, candidate.Task).Scan(&parentHoldProgress); err != nil {
+				return err
+			}
+			if parentHoldProgress != 0 {
+				candidate.Request.ParentHoldProgressReview = true
+				candidate.request, err = json.Marshal(candidate.Request)
+				if err != nil {
+					return err
+				}
+			}
 			var childReceiptOnly int
 			if err := tx.QueryRow(`SELECT (SELECT count(*) FROM po_child_receipt_recoveries WHERE source_id=? AND task_id=?)+(SELECT count(*) FROM po_child_receipt_corrections WHERE source_id=? AND task_id=?)`, candidate.Source, candidate.Task, candidate.Source, candidate.Task).Scan(&childReceiptOnly); err != nil {
 				return err

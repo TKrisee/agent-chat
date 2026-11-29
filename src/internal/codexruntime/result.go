@@ -66,6 +66,8 @@ func newJobSchema(req runtimeapi.Request) string {
 			ok = action == "delegate" || action == "investigate_hold"
 		case action == "investigate_hold":
 			ok = false
+		case req.ParentHoldProgressReview:
+			ok = action == "hold_task" || action == "report_progress"
 		case req.ChildHoldReview:
 			ok = action == "accept_result" || action == "report" || action == "report_progress" || action == "hold_task"
 		case req.ChildReceiptOnly:
