@@ -237,6 +237,10 @@ type LegacyMixedApprovalInspector interface {
 type LegacyProgressInspector interface {
 	IsLegacyProgress(context.Context, []byte, string, string) bool
 }
+
+type StrictProgressOnlyInspector interface {
+	IsStrictProgressOnly(context.Context, []byte, string, string) bool
+}
 type LegacyParentPairInspector interface {
 	LegacyParentPairs(context.Context, []byte, string) (string, string, string, string, bool)
 }

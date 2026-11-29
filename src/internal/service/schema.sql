@@ -437,3 +437,8 @@ CREATE TABLE IF NOT EXISTS po_parent_attachment_corrections (
  failed_job_id TEXT NOT NULL UNIQUE REFERENCES jobs(id), evidence_id TEXT NOT NULL REFERENCES messages(id),
  assignment_id TEXT NOT NULL REFERENCES messages(id), goal_revision TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS po_parent_attachment_second_corrections (
+ source_id TEXT PRIMARY KEY REFERENCES messages(id), task_id TEXT NOT NULL REFERENCES tasks(id),
+ first_job_id TEXT NOT NULL UNIQUE REFERENCES jobs(id), failed_job_id TEXT NOT NULL UNIQUE REFERENCES jobs(id),
+ evidence_id TEXT NOT NULL REFERENCES messages(id), assignment_id TEXT NOT NULL REFERENCES messages(id), goal_revision TEXT NOT NULL
+);

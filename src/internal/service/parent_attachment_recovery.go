@@ -17,7 +17,7 @@ var errParentAttachmentStale = errors.New("selected-feedback correction authorit
 
 // parentAttachmentEligible accepts only a completed, pre-apply file-path
 // rejection and the exact subsequently authenticated Root evidence handoff.
-func (s *Service) parentAttachmentEligible(tx *sql.Tx, task, failed, evidence, current string, blocked bool) (out parentAttachmentRecovery, ok bool, err error) {
+func (s *Service) parentAttachmentEligible(tx *sql.Tx, task, failed, evidence, current, first string, blocked bool) (out parentAttachmentRecovery, ok bool, err error) {
 	var status, diagnostic, source, agent string
 	var payload []byte
 	var settled int64
@@ -71,7 +71,7 @@ func (s *Service) parentAttachmentEligible(tx *sql.Tx, task, failed, evidence, c
 		return out, false, nil
 	}
 	var later int
-	err = tx.QueryRow(`SELECT count(*) FROM jobs newer JOIN jobs old ON old.id=? WHERE newer.task_id=old.task_id AND newer.agent_id=old.agent_id AND newer.kind IN ('assignment','po_continue','po_followup') AND newer.rowid>old.rowid AND newer.id<>?`, failed, current).Scan(&later)
+	err = tx.QueryRow(`SELECT count(*) FROM jobs newer JOIN jobs old ON old.id=? WHERE newer.task_id=old.task_id AND newer.agent_id=old.agent_id AND newer.kind IN ('assignment','po_continue','po_followup') AND newer.rowid>old.rowid AND newer.id<>? AND newer.id<>?`, failed, current, first).Scan(&later)
 	if err != nil {
 		return
 	}
@@ -114,7 +114,7 @@ func (s *Service) recoverParentAttachment(w http.ResponseWriter, r *http.Request
 		if used != 0 {
 			return errConflict
 		}
-		rec, ok, e := s.parentAttachmentEligible(tx, task, failed, evidence, "", true)
+		rec, ok, e := s.parentAttachmentEligible(tx, task, failed, evidence, "", "", true)
 		if e != nil {
 			return e
 		}
@@ -134,7 +134,7 @@ func (s *Service) recoverParentAttachment(w http.ResponseWriter, r *http.Request
 		if e != nil {
 			return e
 		}
-		return s.enqueue(tx, po, rec.project, task, id, "po_followup", "The prior parent output was rejected before any actions applied. Use only the pinned original assignment and selected authenticated Root feedback for a fresh scoped decision. Do not replay the rejected output or reattach its files. Preserve existing holds, approvals, uncertain work and production stops; dispatch only independently authorized work through the ordinary gates.")
+		return s.enqueue(tx, po, rec.project, task, id, "po_followup", "The prior parent output was rejected before any actions applied. Use only the pinned original assignment and selected authenticated Root feedback for a fresh scoped decision. The blocked parent and false ordinary continuation flags are expected in this authorized recovery turn; do not seek another continuation for those flags. Your own authorized queue_work_item can atomically reopen this blocked parent when its ordinary checks pass; do not bypass any other holds, approvals, uncertain work or production stops. Do not replay the rejected output or reattach its files.")
 	})
 	if err != nil {
 		if errors.Is(err, errConflict) || errors.Is(err, errAbsent) {
@@ -149,24 +149,41 @@ func (s *Service) recoverParentAttachment(w http.ResponseWriter, r *http.Request
 }
 
 func (s *Service) parentAttachmentCorrectionValid(tx *sql.Tx, j job) (bool, bool, error) {
-	var failed, evidence, revision string
-	err := tx.QueryRow(`SELECT failed_job_id,evidence_id,goal_revision FROM po_parent_attachment_corrections WHERE source_id=? AND task_id=?`, j.Source, j.Task).Scan(&failed, &evidence, &revision)
+	var failed, evidence, revision, first string
+	err := tx.QueryRow(`SELECT failed_job_id,evidence_id,goal_revision,'' FROM po_parent_attachment_corrections WHERE source_id=? AND task_id=? UNION ALL SELECT failed_job_id,evidence_id,goal_revision,first_job_id FROM po_parent_attachment_second_corrections WHERE source_id=? AND task_id=?`, j.Source, j.Task, j.Source, j.Task).Scan(&failed, &evidence, &revision, &first)
 	if errors.Is(err, sql.ErrNoRows) {
 		return false, true, nil
 	}
 	if err != nil {
 		return false, false, err
 	}
-	rec, ok, err := s.parentAttachmentEligible(tx, j.Task, failed, evidence, j.ID, true)
+	var rec parentAttachmentRecovery
+	var ok bool
+	if first == "" {
+		rec, ok, err = s.parentAttachmentEligible(tx, j.Task, failed, evidence, j.ID, "", true)
+	} else {
+		var second parentAttachmentSecond
+		second, ok, err = s.parentAttachmentSecondEligible(tx, j.Task, first, evidence, j.ID)
+		rec = second.parentAttachmentRecovery
+	}
 	return true, ok && rec.project == j.Project && rec.po == j.Agent && rec.revision == revision, err
 }
 
 func (s *Service) parentAttachmentCorrectionContext(tx *sql.Tx, a agent, project, task, source, applying string) ([]runtimeapi.Message, error) {
-	var failed, evidence, assignment, revision string
-	if err := tx.QueryRow(`SELECT failed_job_id,evidence_id,assignment_id,goal_revision FROM po_parent_attachment_corrections WHERE source_id=? AND task_id=?`, source, task).Scan(&failed, &evidence, &assignment, &revision); err != nil {
+	var failed, evidence, assignment, revision, first string
+	if err := tx.QueryRow(`SELECT failed_job_id,evidence_id,assignment_id,goal_revision,'' FROM po_parent_attachment_corrections WHERE source_id=? AND task_id=? UNION ALL SELECT failed_job_id,evidence_id,assignment_id,goal_revision,first_job_id FROM po_parent_attachment_second_corrections WHERE source_id=? AND task_id=?`, source, task, source, task).Scan(&failed, &evidence, &assignment, &revision, &first); err != nil {
 		return nil, err
 	}
-	rec, ok, err := s.parentAttachmentEligible(tx, task, failed, evidence, applying, true)
+	var rec parentAttachmentRecovery
+	var ok bool
+	var err error
+	if first == "" {
+		rec, ok, err = s.parentAttachmentEligible(tx, task, failed, evidence, applying, "", true)
+	} else {
+		var second parentAttachmentSecond
+		second, ok, err = s.parentAttachmentSecondEligible(tx, task, first, evidence, applying)
+		rec = second.parentAttachmentRecovery
+	}
 	if err != nil {
 		return nil, err
 	}

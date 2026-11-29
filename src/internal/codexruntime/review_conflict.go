@@ -29,6 +29,23 @@ func (r *Runner) IsLegacyProgress(ctx context.Context, payload []byte, project, 
 	return cmd.Run() == nil
 }
 
+// IsStrictProgressOnly proves the persisted result has no effects beyond the
+// exact already-delivered progress note. It does not authorize a new turn.
+func (r *Runner) IsStrictProgressOnly(ctx context.Context, payload []byte, project, body string) bool {
+	if len(payload) == 0 || len(payload) > 1<<20 || project == "" || strings.TrimSpace(body) == "" || len(body) > 64<<10 {
+		return false
+	}
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	const filter = `split("\n") | if length!=2 then false else (.[0]|@base64d|fromjson) as $r | (.[1]|@base64d) as $body |
+($r|type)=="object" and ($r|keys)==["actions","attachments","text"] and ($r.text|type)=="string" and $r.attachments==[] and ($r.actions|type)=="array" and ($r.actions|length)==1 and
+($r.actions[0] | type=="object" and keys==["body","project","recipient","title","type"] and .type=="report_progress" and .body==$body and (.project=="" or .project==$project) and (.recipient=="" or .recipient=="root") and .title=="") end`
+	cmd := exec.CommandContext(ctx, r.cfg.JQPath, "-R", "-s", "-e", "--arg", "project", project, filter)
+	cmd.Stdin = strings.NewReader(base64.StdEncoding.EncodeToString(payload) + "\n" + base64.StdEncoding.EncodeToString([]byte(body)))
+	cmd.Stdout, cmd.Stderr = io.Discard, io.Discard
+	return cmd.Run() == nil
+}
+
 // jq is the sole parser for the persisted provider result. No payload is logged.
 func (r *Runner) IsLegacyReviewConflict(ctx context.Context, payload []byte) bool {
 	if len(payload) == 0 || len(payload) > 1<<20 {

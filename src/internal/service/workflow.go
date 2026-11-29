@@ -350,7 +350,7 @@ func (s *Service) runtimeContextForApplying(tx *sql.Tx, a agent, project, task, 
 	}
 	if kind == "po_followup" && len(source) == 1 {
 		var n int
-		if err := tx.QueryRow(`SELECT count(*) FROM po_parent_attachment_corrections WHERE source_id=? AND task_id=?`, source[0], task).Scan(&n); err != nil {
+		if err := tx.QueryRow(`SELECT (SELECT count(*) FROM po_parent_attachment_corrections WHERE source_id=? AND task_id=?)+(SELECT count(*) FROM po_parent_attachment_second_corrections WHERE source_id=? AND task_id=?)`, source[0], task, source[0], task).Scan(&n); err != nil {
 			return nil, err
 		}
 		if n == 1 {
@@ -803,7 +803,7 @@ func (s *Service) complete(j job, result runtimeapi.Result, uploads []runtimeapi
 			}
 			var attachmentCorrection int
 			if j.Kind == "po_followup" {
-				if err := tx.QueryRow(`SELECT count(*) FROM po_parent_attachment_corrections WHERE source_id=? AND task_id=?`, j.Source, j.Task).Scan(&attachmentCorrection); err != nil {
+				if err := tx.QueryRow(`SELECT (SELECT count(*) FROM po_parent_attachment_corrections WHERE source_id=? AND task_id=?)+(SELECT count(*) FROM po_parent_attachment_second_corrections WHERE source_id=? AND task_id=?)`, j.Source, j.Task, j.Source, j.Task).Scan(&attachmentCorrection); err != nil {
 					return err
 				}
 			}
@@ -1434,7 +1434,7 @@ func (s *Service) applyResult(tx *sql.Tx, j job, result runtimeapi.Result, files
 	}
 	if j.Kind == "po_followup" {
 		var correction int
-		if err := tx.QueryRow(`SELECT count(*) FROM po_parent_attachment_corrections WHERE source_id=? AND task_id=?`, j.Source, j.Task).Scan(&correction); err != nil {
+		if err := tx.QueryRow(`SELECT (SELECT count(*) FROM po_parent_attachment_corrections WHERE source_id=? AND task_id=?)+(SELECT count(*) FROM po_parent_attachment_second_corrections WHERE source_id=? AND task_id=?)`, j.Source, j.Task, j.Source, j.Task).Scan(&correction); err != nil {
 			return err
 		}
 		if correction != 0 {

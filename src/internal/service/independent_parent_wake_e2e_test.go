@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"fmt"
 	"path/filepath"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -89,7 +90,7 @@ func TestIndependentParentWakeStartsWorkerWithoutChangingSourceHold(t *testing.T
 }
 
 func TestIndependentBacklogFallbackThroughWorkerStart(t *testing.T) {
-	for _, mode := range []string{"no_grant", "delegate", "no_action"} {
+	for _, mode := range []string{"no_grant", "delegate", "no_action", "resolve_pending", "resolve_uncertain", "during_root"} {
 		t.Run(mode, func(t *testing.T) {
 			grant := mode != "no_grant"
 			f := newFastHandoffE2E(t)
@@ -154,14 +155,59 @@ func TestIndependentBacklogFallbackThroughWorkerStart(t *testing.T) {
 			if count != 1 {
 				t.Fatalf("fallback jobs=%d", count)
 			}
+			if mode == "resolve_pending" || mode == "resolve_uncertain" {
+				var fallback, task string
+				if err = f.s.db.QueryRow(`SELECT id,COALESCE(task_id,'') FROM jobs WHERE kind='root_independent_backlog'`).Scan(&fallback, &task); err != nil || task != "" {
+					t.Fatalf("fallback not taskless: %q %v", task, err)
+				}
+				decision := newID()
+				text := "Continue " + source
+				err = f.s.write(func(tx *sql.Tx) error {
+					if _, e := tx.Exec(`UPDATE jobs SET status='completed' WHERE task_id=? AND kind='task_blocked' AND status IN ('pending','submitted','running')`, source); e != nil {
+						return e
+					}
+					if mode == "resolve_uncertain" {
+						if _, e := tx.Exec(`UPDATE jobs SET status='uncertain' WHERE id=?`, fallback); e != nil {
+							return e
+						}
+					}
+					return addMessage(tx, decision, operator, root, "operator", text, "", "")
+				})
+				if err != nil {
+					t.Fatal(err)
+				}
+				err = f.s.write(func(tx *sql.Tx) error {
+					return f.s.resolveHold(tx, job{Agent: root, Kind: "operator_message", Source: decision}, runtimeapi.Action{Type: "resolve_hold", Project: "alpha", Task: source, Body: text})
+				})
+				if err != nil {
+					t.Fatalf("taskless %s fallback blocked hold resolution: %v", mode, err)
+				}
+				var status string
+				if err = f.s.db.QueryRow(`SELECT status FROM task_holds WHERE task_id=?`, source).Scan(&status); err != nil || status != "resolved" {
+					t.Fatalf("hold=%q %v", status, err)
+				}
+				f.s.Close()
+				return
+			}
 			delegate := runtimeapi.Action{Type: "delegate", Project: "alpha", Title: "Distinct fixture", Body: "Inspect another authorized fixture."}
+			var dispatched atomic.Bool
 			runner := fastHandoffTestRunner(func(ctx context.Context, req runtimeapi.Request) (runtimeapi.Result, error) {
 				switch req.Kind {
 				case "root_independent_backlog":
 					if mode == "no_action" {
 						return runtimeapi.Result{Text: "No distinct work is ready."}, nil
 					}
+					if mode == "during_root" {
+						if _, e := f.s.db.Exec(`UPDATE tasks SET status='assigned' WHERE id=?`, f.task); e != nil {
+							return runtimeapi.Result{}, e
+						}
+					}
 					return runtimeapi.Result{Actions: []runtimeapi.Action{delegate}}, nil
+				case "po_followup":
+					if mode == "during_root" && req.TaskID == f.task && dispatched.CompareAndSwap(false, true) {
+						return runtimeapi.Result{Actions: []runtimeapi.Action{{Type: "queue_work_item", Project: "alpha", Recipient: f.worker, Title: "Independent work", Body: "Inspect fixture."}}}, nil
+					}
+					return runtimeapi.Result{Text: "No further work."}, nil
 				case "scope_decision":
 					return runtimeapi.Result{Actions: []runtimeapi.Action{delegate}}, nil
 				case "scope_review":
@@ -215,9 +261,19 @@ func TestIndependentBacklogFallbackThroughWorkerStart(t *testing.T) {
 				time.Sleep(20 * time.Millisecond)
 			}
 			var held int
-			var next string
-			if err = f.s.db.QueryRow(`SELECT next_task_id FROM independent_parent_wakes WHERE source_job_id=?`, sourceJob).Scan(&next); err != nil || next == "" || next == retiredTask {
-				t.Fatalf("wrong next task %q: %v", next, err)
+			if mode == "during_root" {
+				var target, outcome string
+				if err = f.s.db.QueryRow(`SELECT COALESCE(target_task_id,''),outcome FROM independent_parent_wakes WHERE source_job_id=?`, sourceJob).Scan(&target, &outcome); err != nil || target != f.task || outcome != "po" {
+					t.Fatalf("commit reroute target=%q outcome=%q: %v", target, outcome, err)
+				}
+				if err = f.s.db.QueryRow(`SELECT count(*) FROM tasks WHERE title='Distinct fixture' AND project_id='alpha'`).Scan(&count); err != nil || count != 0 {
+					t.Fatalf("fallback created extra task %d: %v", count, err)
+				}
+			} else {
+				var next string
+				if err = f.s.db.QueryRow(`SELECT next_task_id FROM independent_parent_wakes WHERE source_job_id=?`, sourceJob).Scan(&next); err != nil || next == "" || next == retiredTask {
+					t.Fatalf("wrong next task %q: %v", next, err)
+				}
 			}
 			if err = f.s.db.QueryRow(`SELECT count(*) FROM task_holds WHERE task_id=? AND status='active'`, source).Scan(&held); err != nil || held != 1 {
 				t.Fatalf("source hold=%d %v", held, err)
