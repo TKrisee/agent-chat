@@ -232,6 +232,17 @@ func (s *Service) claimLockedMode(active map[string]bool, controlOnly bool) (*jo
 					}
 					return s.tryDispatchIndependentParent(tx, sourceJob)
 				}
+				inherited, err := independentQueuedInheritedGrant(tx, candidate.Source)
+				if err != nil {
+					return err
+				}
+				if inherited {
+					if _, err = tx.Exec(`UPDATE jobs SET status='completed',diagnostic='Existing backlog grant already produced this successor; Root assessment did not start.' WHERE id=? AND status='pending'`, candidate.ID); err != nil {
+						return err
+					}
+					_, err = tx.Exec(`UPDATE independent_parent_wakes SET root_disposition='existing backlog grant already produced this successor; fresh authority required' WHERE wake_source_id=? AND outcome='root'`, candidate.Source)
+					return err
+				}
 			}
 		}
 		if candidate.Status == "pending" && candidate.Kind == "po_followup" {

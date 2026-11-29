@@ -90,6 +90,13 @@ func (s *Service) startGate(ctx context.Context, j job, start func() error) erro
 			if e == nil && ready {
 				ok = false
 			}
+			if e == nil && !ready {
+				var inherited bool
+				inherited, e = independentQueuedInheritedGrant(tx, j.Source)
+				if inherited {
+					ok = false
+				}
+			}
 			return e
 		})
 		if err != nil {

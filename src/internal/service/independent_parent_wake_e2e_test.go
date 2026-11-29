@@ -434,6 +434,9 @@ func TestIndependentFallbackSuccessorDoesNotReuseGrant(t *testing.T) {
 	for _, distinct := range []bool{false, true} {
 		t.Run(fmt.Sprint(distinct), func(t *testing.T) {
 			f := newFastHandoffE2E(t)
+			if !distinct {
+				defer f.s.Close()
+			}
 			source := addFastHandoffAssignment(t, f, "Held predecessor", "assigned")
 			var prior, msg string
 			if err := f.s.db.QueryRow(`SELECT id,source_id FROM jobs WHERE task_id=? AND kind='assignment'`, source).Scan(&prior, &msg); err != nil {
@@ -526,6 +529,35 @@ func TestIndependentFallbackSuccessorDoesNotReuseGrant(t *testing.T) {
 			var n int
 			if err := f.s.db.QueryRow(`SELECT count(*) FROM jobs WHERE kind='root_independent_backlog'`).Scan(&n); err != nil || n != 1 {
 				t.Fatalf("fallback count=%d err=%v", n, err)
+			}
+			if !distinct {
+				// Model a fallback persisted by the older version before the new fence.
+				wake := newID()
+				if err := f.s.write(func(tx *sql.Tx) error {
+					if _, e := tx.Exec(`UPDATE jobs SET status='completed' WHERE kind='root_independent_backlog'`); e != nil {
+						return e
+					}
+					if e := addMessage(tx, wake, "service", root, "system", "Old queued assessment", "alpha", ""); e != nil {
+						return e
+					}
+					if _, e := tx.Exec(`UPDATE independent_parent_wakes SET outcome='root',wake_source_id=?,grant_origin=?,root_attempted=1 WHERE source_job_id=?`, wake, f.priorOrigin, successorJob); e != nil {
+						return e
+					}
+					manager, e := getAgent(tx, root)
+					if e != nil {
+						return e
+					}
+					return f.s.enqueue(tx, manager, "alpha", "", wake, "root_independent_backlog", "old assessment")
+				}); err != nil {
+					t.Fatal(err)
+				}
+				if _, err := f.s.claim(map[string]bool{}); err != nil {
+					t.Fatal(err)
+				}
+				var status, diag string
+				if err := f.s.db.QueryRow(`SELECT status,COALESCE(diagnostic,'') FROM jobs WHERE source_id=? AND kind='root_independent_backlog'`, wake).Scan(&status, &diag); err != nil || status != "completed" || diag == "" {
+					t.Fatalf("old fallback status=%q diagnostic=%q err=%v", status, diag, err)
+				}
 			}
 		})
 	}
