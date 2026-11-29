@@ -18,6 +18,12 @@ CREATE INDEX IF NOT EXISTS state_approvals_task ON approvals(task_id);
 CREATE INDEX IF NOT EXISTS state_approval_delivery_message ON approval_deliveries(message_id);
 CREATE INDEX IF NOT EXISTS state_dependencies_prerequisite ON po_work_dependencies(prerequisite_task_id);
 
+CREATE TRIGGER IF NOT EXISTS state_feed_project_team_retired_insert AFTER INSERT ON project_team_retired
+BEGIN
+ INSERT INTO state_feed(kind,entity) VALUES(NEW.kind,NEW.id)
+ ON CONFLICT(kind,entity) DO UPDATE SET version=excluded.version;
+END;
+
 CREATE TRIGGER IF NOT EXISTS state_feed_agents_insert AFTER INSERT ON agents
 BEGIN
  INSERT INTO state_feed(kind,entity)

@@ -99,7 +99,7 @@ func (s *Service) queueScopeCorrection(tx *sql.Tx, task, project, reason string)
 	return s.enqueue(tx, a, project, task, id, "scope_decision", "The previous final assignment was rejected without applying it: "+reason+". Correct the stated field using the existing original request and PO assessment; do not start another scope round.")
 }
 func (s *Service) retryHandoff(w http.ResponseWriter, r *http.Request) {
-	err := s.write(func(tx *sql.Tx) error {
+	err := s.writeCurrentRow("task", r.PathValue("id"), func(tx *sql.Tx) error {
 		task := r.PathValue("id")
 		eligible, err := handoffEligible(tx, task, "blocked", "", true)
 		if err != nil {

@@ -96,7 +96,8 @@ const reportRecoveryGuide = "Produce only an operator-facing summary of the exac
 
 func reportRelay(tx *sql.Tx, relayID string) (j job, err error) {
 	err = tx.QueryRow(`SELECT id,project_id,task_id,source_id FROM jobs WHERE id=? AND agent_id=? AND kind='project_report' AND
-	 (status='uncertain' OR (status='completed' AND COALESCE(diagnostic,'')<>'')) AND project_id IS NOT NULL AND task_id IS NOT NULL`, relayID, root).
+	 (status='uncertain' OR (status='completed' AND COALESCE(diagnostic,'')<>'')) AND project_id IS NOT NULL AND task_id IS NOT NULL
+	 AND NOT EXISTS(SELECT 1 FROM project_team_retired x WHERE x.kind='job' AND x.id=jobs.id)`, relayID, root).
 		Scan(&j.ID, &j.Project, &j.Task, &j.Source)
 	return j, err
 }
@@ -132,6 +133,7 @@ func recordProjectReportIssue(tx *sql.Tx, relayID string) error {
 func backfillProjectReportIssues(tx *sql.Tx) error {
 	ids, err := querySlice(tx, `SELECT id FROM jobs j WHERE j.agent_id=? AND j.kind='project_report'
 		AND (j.status='uncertain' OR (j.status='completed' AND COALESCE(j.diagnostic,'')<>''))
+		AND NOT EXISTS(SELECT 1 FROM project_team_retired r WHERE r.kind='job' AND r.id=j.id)
 		AND NOT EXISTS(SELECT 1 FROM project_report_delivery_issues x WHERE x.relay_job_id=j.id)
 		AND NOT EXISTS(SELECT 1 FROM project_report_deliveries d WHERE d.relay_job_id=j.id)`, func(rows *sql.Rows) (string, error) {
 		var id string

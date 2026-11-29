@@ -71,6 +71,7 @@ type Task struct {
 	ContinuePOEligible    bool   `json:"continue_po_eligible"`
 	ResolveHoldEligible   bool   `json:"resolve_hold_eligible"`
 	WaitingOnDependencies bool   `json:"waiting_on_dependencies"`
+	Retired               bool   `json:"retired,omitempty"`
 }
 
 type Agent struct {
@@ -86,9 +87,11 @@ type Agent struct {
 	ModelProviderLabel string `json:"model_provider_label,omitempty"`
 	OneShot            bool   `json:"one_shot,omitempty"`
 	OneShotRetired     bool   `json:"one_shot_retired,omitempty"`
+	Retired            bool   `json:"retired,omitempty"`
 }
 
 type Approval struct {
+	Retired      bool   `json:"retired,omitempty"`
 	Position     int64  `json:"position"`
 	DecisionNote string `json:"decision_note,omitempty"`
 	ID           string `json:"id"`
@@ -101,6 +104,7 @@ type Approval struct {
 }
 
 type Job struct {
+	Retired             bool              `json:"retired,omitempty"`
 	Position            int64             `json:"position"`
 	ID                  string            `json:"id"`
 	Agent               string            `json:"agent_id"`
@@ -175,6 +179,7 @@ func (s *Service) Handler(static http.Handler) http.Handler {
 	mux.HandleFunc("POST /api/tasks/{id}/resolve-hold", s.operatorResolveHold)
 	mux.HandleFunc("POST /api/projects/{id}/workspace", s.setProjectWorkspace)
 	mux.HandleFunc("POST /api/projects/{id}/workspace-budget", s.setWorkspaceBudget)
+	mux.HandleFunc("POST /api/projects/{id}/team-reset", s.resetProjectTeam)
 	mux.HandleFunc("POST /api/messages", s.postMessage)
 	mux.HandleFunc("POST /api/messages/upload", s.postMessageUpload)
 	mux.HandleFunc("POST /api/messages/read", s.postOperatorRead)
@@ -392,7 +397,8 @@ func updateStop(tx *sql.Tx, id string, stopped bool) (int, error) {
 		return 0, errAbsent
 	}
 	var unsettled int
-	err = tx.QueryRow("SELECT COUNT(*) FROM jobs WHERE project_id=? AND status IN ('submitted','running','uncertain')", id).
+	err = tx.QueryRow(`SELECT COUNT(*) FROM jobs j WHERE project_id=? AND status IN ('submitted','running','uncertain')
+		AND NOT EXISTS(SELECT 1 FROM project_team_retired x WHERE x.kind='job' AND x.id=j.id)`, id).
 		Scan(&unsettled)
 	if err != nil {
 		return 0, err
@@ -424,7 +430,7 @@ func (s *Service) decideApproval(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id := r.PathValue("id")
-	err := s.write(func(tx *sql.Tx) error {
+	err := s.writeCurrentRow("approval", id, func(tx *sql.Tx) error {
 		var who, project, task, title, request, status string
 		err := tx.QueryRow("SELECT requested_by,COALESCE(project_id,''),COALESCE(task_id,''),title,body,status FROM approvals WHERE id=?", id).
 			Scan(&who, &project, &task, &title, &request, &status)

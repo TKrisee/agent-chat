@@ -20,7 +20,7 @@ func (s *Service) operatorResolveHold(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Invalid hold decision.", http.StatusBadRequest)
 		return
 	}
-	err := s.write(func(tx *sql.Tx) error {
+	err := s.writeCurrentRow("task", r.PathValue("id"), func(tx *sql.Tx) error {
 		var sender, task, priorProject, priorNote string
 		e := tx.QueryRow(`SELECT sender,COALESCE(task_id,''),COALESCE(project_id,''),text FROM messages WHERE id=?`, id).Scan(&sender, &task, &priorProject, &priorNote)
 		if e == nil {

@@ -1,10 +1,10 @@
 /** Compact project overview; messages remain scoped to the selected room. */
 export type ActivityProject = {id:string; name:string; po_id:string; goal_objective?:string; goal_status?:string; workspace_budget_mib?:number};
-export type ActivityAgent = {id:string; name:string; role:string; project_id:string; status:string; model?:string; model_provider?:string; model_provider_label?:string; parent_id?:string; one_shot_retired?:boolean};
+export type ActivityAgent = {id:string; name:string; role:string; project_id:string; status:string; model?:string; model_provider?:string; model_provider_label?:string; parent_id?:string; one_shot_retired?:boolean; retired?:boolean};
 export type WorkspaceStorage = {workspace?:string; baseline_bytes:number; total_bytes:number; changed?:{path:string; size_bytes:number}[]; limited:boolean; complete:boolean};
-export type ActivityJob = {id:string; agent_id:string; project_id:string; task_id:string; status:string; diagnostic?:string; source_id?:string; kind?:string; superseded?:boolean; provider_unavailable?:boolean; workspace_storage?:WorkspaceStorage};
+export type ActivityJob = {id:string; agent_id:string; project_id:string; task_id:string; status:string; diagnostic?:string; source_id?:string; kind?:string; superseded?:boolean; provider_unavailable?:boolean; workspace_storage?:WorkspaceStorage; retired?:boolean};
 export type ActivityMessage = {id:string; room_id:string; sender:string; recipient:string; text:string; at:string; project_id?:string};
-export type ActivityTask = {id:string; project_id:string; title:string; status:string; owner_id:string; waiting_on_dependencies?:boolean; retry_handoff_eligible?:boolean; continue_po_eligible?:boolean};
+export type ActivityTask = {id:string; project_id:string; title:string; status:string; owner_id:string; waiting_on_dependencies?:boolean; retry_handoff_eligible?:boolean; continue_po_eligible?:boolean; retired?:boolean};
 export type ActivityState = {projects:ActivityProject[]; agents:ActivityAgent[]; jobs:ActivityJob[]; messages:ActivityMessage[]; tasks:ActivityTask[]};
 export type WorkspaceBudgetEditor = {draft?:string; saving?:boolean; notice?:string; error?:boolean};
 export const maxWorkspaceBudgetMiB = 1_048_576;
@@ -52,14 +52,14 @@ export function renderProjectActivity(state:ActivityState, projectId:string, roo
  const root=state.agents.find(a=>a.id==='root');
  const members=root?[root,...agents.filter(a=>a.id!==root.id)]:agents;
  const who=(id:string)=>id==='operator'?'You':id==='service'?'Agent Chat':members.find(a=>a.id===id)?.name || id;
- const jobs=state.jobs.filter(j=>j.project_id===projectId);
+ const jobs=state.jobs.filter(j=>j.project_id===projectId && !j.retired);
  const cleanupTasks=new Set(jobs.filter(job=>job.workspace_storage?.limited).map(job=>job.task_id));
- const projectTasks=state.tasks.filter(t=>t.project_id===projectId);
+ const projectTasks=state.tasks.filter(t=>t.project_id===projectId && !t.retired);
  const tasks=[...projectTasks.slice(0,-5).filter(task=>cleanupTasks.has(task.id)),...projectTasks.slice(-5)].reverse();
  const isOpen=(key:string)=>open.has(key)?'open':'';
  const teamRow=(a:ActivityAgent)=>{const status=statusFor(a.id);const model=a.model?[a.model,a.model_provider_label || a.model_provider].filter(Boolean).join(' · '):'';return `<li><span class="activity-dot ${status.active?'busy':''}" aria-hidden="true"></span><strong>${escape(a.name)}</strong><small>${escape(a.role)} · ${escape(status.label)}${model?`<span class="pa-model">${escape(model)}</span>`:''}</small></li>`;};
- const team=members.filter(a=>!a.one_shot_retired).map(teamRow).join('');
- const past=members.filter(a=>a.one_shot_retired);
+ const team=members.filter(a=>!a.retired && !a.one_shot_retired).map(teamRow).join('');
+ const past=members.filter(a=>!a.retired && a.one_shot_retired);
  const pastTeam=past.length?`<details data-diagnostic="panel:past-team:${escape(projectId)}" ${isOpen('panel:past-team:'+projectId)}><summary>Past one-shot workers (${past.length})</summary><ul class="pa-team">${past.map(teamRow).join('')}</ul></details>`:'';
  const work=tasks.map(t=>{
   const taskJobs=jobs.filter(j=>j.task_id===t.id);

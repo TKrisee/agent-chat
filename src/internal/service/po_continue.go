@@ -65,7 +65,7 @@ func (s *Service) continuePO(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Continuation note must be 1–4096 UTF-8 bytes.", http.StatusBadRequest)
 		return
 	}
-	err := s.write(func(tx *sql.Tx) error {
+	err := s.writeCurrentRow("task", r.PathValue("id"), func(tx *sql.Tx) error {
 		var sender, priorTask, priorText string
 		e := tx.QueryRow(`SELECT sender,COALESCE(task_id,''),text FROM messages WHERE id=?`, id).Scan(&sender, &priorTask, &priorText)
 		if e == nil {

@@ -14,7 +14,7 @@ func (s *Service) setOperatorPreviews(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id := r.PathValue("id")
-	err := s.write(func(tx *sql.Tx) error {
+	err := s.writeCurrentRow("agent", id, func(tx *sql.Tx) error {
 		var project string
 		err := tx.QueryRow(`SELECT project_id FROM agents WHERE id=? AND role='worker' AND project_id IS NOT NULL`, id).Scan(&project)
 		if errors.Is(err, sql.ErrNoRows) {
