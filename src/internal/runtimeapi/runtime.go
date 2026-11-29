@@ -253,6 +253,9 @@ type LegacyChildProgressInspector interface {
 type LegacyChildHoldProgressInspector interface {
 	IsLegacyChildHoldProgress(context.Context, []byte, string) bool
 }
+type LegacyChildReusePlanningInspector interface {
+	IsLegacyChildReusePlanning(context.Context, []byte, string, string) bool
+}
 type LegacyParentHoldProgressInspector interface {
 	IsLegacyParentHoldProgress(context.Context, []byte, string) bool
 }

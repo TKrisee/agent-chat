@@ -326,6 +326,9 @@ func (s *Service) continuePO(w http.ResponseWriter, r *http.Request) {
 			if legacy.blockedParent != "" {
 				instruction = "Review only the pinned existing worker receipt against the original assignment. Return accept_result followed by report, optionally report_progress; no other actions or attachments. Do not dispatch, rerun work, replay prior actions or change the parent approval. Respect production stops and all task-scoped constraints."
 			}
+			if legacy.workspaceConflict {
+				instruction = "The earlier review and planning batch was rejected atomically. Review only the pinned worker receipt and original assignment. Return exactly accept_result followed by report, with no other actions or attachments. Preserve the parent hold; do not dispatch, rerun work, replay earlier proposals or attach their files."
+			}
 			if legacy.holdProgressConflict {
 				instruction = "Review only the pinned worker receipt and original assignment. The prior hold and progress actions were rejected atomically and did not apply. Choose either a single hold_task with its reason, or accept_result followed by report and optionally report_progress. Do not combine a hold with progress; do not dispatch, rerun work, replay actions, or include attachments. Preserve existing stops and approvals."
 				if legacy.blockedParent != "" {

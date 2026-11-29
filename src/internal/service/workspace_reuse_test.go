@@ -35,7 +35,7 @@ func TestWorkspaceReuse(t *testing.T) {
 	for _, tc := range []struct {
 		name, fence string
 		ok          bool
-	}{{"same owner", "", true}, {"approval after launch", "laterapproval", true}, {"recover receipt", "recover", true}, {"no completed journal", "recoverunknown", true}, {"unsafe saved action", "recoveraction", true}, {"replacement directory", "recoveridentity", true}, {"foreign worker", "worker", false}, {"stopped", "stop", false}, {"source uncertain", "uncertain", false}, {"active hold", "hold", false}, {"competing work", "busy", false}, {"multiple attempts", "multi", false}} {
+	}{{"same owner", "", true}, {"receipt correction", "correction", true}, {"approval after launch", "laterapproval", true}, {"recover receipt", "recover", true}, {"no completed journal", "recoverunknown", true}, {"unsafe saved action", "recoveraction", true}, {"replacement directory", "recoveridentity", true}, {"foreign worker", "worker", false}, {"stopped", "stop", false}, {"source uncertain", "uncertain", false}, {"active hold", "hold", false}, {"competing work", "busy", false}, {"multiple attempts", "multi", false}} {
 		t.Run(tc.name, func(t *testing.T) {
 			s, parent, child, worker := parentReportFixture(t)
 			defer s.Close()
@@ -69,6 +69,34 @@ func TestWorkspaceReuse(t *testing.T) {
 			}
 			if _, err := s.db.Exec(`INSERT INTO project_workspace_jobs(job_id,path,created) VALUES(?,?,1)`, source, path); err != nil {
 				t.Fatal(err)
+			}
+			if tc.fence == "correction" {
+				if err := s.write(func(tx *sql.Tx) error {
+					var review, receipt, input string
+					if e := tx.QueryRow(`SELECT id,source_id FROM jobs WHERE task_id=? AND kind='review'`, child).Scan(&review, &receipt); e != nil {
+						return e
+					}
+					if e := tx.QueryRow(`SELECT source_id FROM jobs WHERE id=?`, source).Scan(&input); e != nil {
+						return e
+					}
+					if _, e := tx.Exec(`UPDATE jobs SET diagnostic='invalid runtime result' WHERE id=?`, review); e != nil {
+						return e
+					}
+					correction := newID()
+					if e := addMessage(tx, correction, po, po, "po", "receipt correction", "alpha", child); e != nil {
+						return e
+					}
+					if _, e := tx.Exec(`INSERT INTO po_followups(source_id,trigger_id,ordinal,phase,assignment_id,review_id) VALUES(?,?,1,'review',?,?)`, correction, review, input, receipt); e != nil {
+						return e
+					}
+					if _, e := tx.Exec(`INSERT INTO po_child_receipt_corrections(source_id,task_id,review_job_id,parent_task_id) VALUES(?,?,?,?)`, correction, child, review, parent); e != nil {
+						return e
+					}
+					_, e := tx.Exec(`INSERT INTO jobs(id,agent_id,project_id,task_id,source_id,kind,status,request,result,next_at) VALUES(?,?,?,?,?,'po_followup','completed',?,?,0)`, newID(), po, "alpha", child, correction, []byte("{}"), []byte("{}"))
+					return e
+				}); err != nil {
+					t.Fatal(err)
+				}
 			}
 			if tc.fence == "stop" {
 				_, _ = s.db.Exec(`UPDATE projects SET stopped=1 WHERE id='alpha'`)
