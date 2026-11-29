@@ -3,10 +3,14 @@
 package service
 
 import (
+	"agentchat/src/internal/codexruntime"
 	"agentchat/src/internal/runtimeapi"
+	"context"
 	"database/sql"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -122,6 +126,41 @@ func TestWorkspaceReuse(t *testing.T) {
 			if reused, e := s.prepareWorkWorkspace("alpha", next, path); !reused || e != nil {
 				t.Fatalf("prepare retained workspace: %v", e)
 			}
+			for _, part := range []string{"App-managed workspace reservation", source, next, worker, `"Worker"`, "display name is informational", "mount state or free space", "No legacy agent-chat-client"} {
+				if !strings.Contains(claimed.Request.Instructions, part) {
+					t.Fatalf("missing reservation proof %q", part)
+				}
+			}
+			jq, e := exec.LookPath("jq")
+			if e != nil {
+				t.Fatal(e)
+			}
+			tmp := t.TempDir()
+			script := filepath.Join(tmp, "fake-codex")
+			capture := filepath.Join(tmp, "prompt.txt")
+			fake := `#!/bin/sh
+while [ "$#" -gt 0 ]; do if [ "$1" = "--output-last-message" ]; then shift; output="$1"; fi; shift; done
+cat > "$PROMPT_CAPTURE"
+printf '%s' '{"text":"ok","actions":[],"attachments":[]}' > "$output"
+`
+			if e = os.WriteFile(script, []byte(fake), 0700); e != nil {
+				t.Fatal(e)
+			}
+			t.Setenv("PROMPT_CAPTURE", capture)
+			runner, e := codexruntime.New(codexruntime.Config{StateDir: filepath.Join(tmp, "native"), CodexPath: script, JQPath: jq})
+			if e != nil {
+				t.Fatal(e)
+			}
+			if _, e = runner.Execute(context.Background(), claimed.Request); e != nil {
+				t.Fatalf("native fake run: %v", e)
+			}
+			prompt, e := os.ReadFile(capture)
+			if e != nil {
+				t.Fatal(e)
+			}
+			if !strings.Contains(string(prompt), "App-managed workspace reservation") || !strings.Contains(string(prompt), worker) {
+				t.Fatal("native prompt omitted reservation proof")
+			}
 			otherAction := action
 			otherAction.Title = "Competing phase"
 			if err := s.write(func(tx *sql.Tx) error {
@@ -159,5 +198,41 @@ func TestWorkspaceReuse(t *testing.T) {
 				t.Fatal("replacement attachment root accepted")
 			}
 		})
+	}
+}
+
+func TestFreshWorkspaceHasNoReservationProof(t *testing.T) {
+	s, parent, _, worker := parentReportFixture(t)
+	defer s.Close()
+	if _, err := s.db.Exec(`UPDATE tasks SET status='assigned' WHERE id=?`, parent); err != nil {
+		t.Fatal(err)
+	}
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = s.db.Exec(`INSERT INTO project_workspace_roots VALUES('alpha',?)`, root); err != nil {
+		t.Fatal(err)
+	}
+	var po string
+	if err = s.db.QueryRow(`SELECT po_id FROM projects WHERE id='alpha'`).Scan(&po); err != nil {
+		t.Fatal(err)
+	}
+	err = s.write(func(tx *sql.Tx) error {
+		a, e := getAgent(tx, po)
+		if e != nil {
+			return e
+		}
+		return s.queuePOWorkItem(tx, job{Project: "alpha", Task: parent, Kind: "po_followup"}, a, runtimeapi.Action{Type: "queue_work_item", Project: "alpha", Recipient: worker, Title: "Fresh", Body: "Work"})
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	j, err := s.claim(nil)
+	if err != nil || j == nil {
+		t.Fatalf("claim: %v", err)
+	}
+	if strings.Contains(j.Request.Instructions, "App-managed workspace reservation") {
+		t.Fatal("fresh work acquired reuse proof")
 	}
 }

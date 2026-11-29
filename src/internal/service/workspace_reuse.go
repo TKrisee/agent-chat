@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 )
 
@@ -69,6 +70,11 @@ func (s *Service) reserveWorkspaceReuse(tx *sql.Tx, parent job, po, worker, chil
 	old := req.Workspace
 	req.Workspace = path
 	req.Instructions = strings.Replace(req.Instructions, "Operator-authorized fresh job workspace: "+old+".", "Operator-authorized retained workspace: "+path+". This allocation is exclusively leased to this job; preserve its existing files and evidence.", 1)
+	assigned, err := getAgent(tx, worker)
+	if err != nil {
+		return err
+	}
+	req.Instructions += "\n\nApp-managed workspace reservation: current work job " + id + " is leased the registered allocation " + strconv.Quote(path) + " from accepted prior work job " + sourceJob + " under the same project and parent. The registered worker is " + strconv.Quote(assigned.Name) + " with immutable agent ID " + assigned.ID + ". The agent ID and service-verified lease establish the managed identity; the display name is informational. The service checks the allocation identity and lease before launch. This reservation does not establish current host process activity, mount state or free space; check those separately when the assigned work requires them. No legacy agent-chat-client or raw database lookup is needed to establish this reservation. Preserve existing evidence and all stop, hold and uncertainty boundaries."
 	raw, err = json.Marshal(req)
 	if err != nil {
 		return err
