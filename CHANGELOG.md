@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.26.8](https://github.com/TKrisee/agent-chat/compare/v0.26.7...v0.26.8) (2026-11-29)
+
+
+### Bug Fixes
+
+* include exact task identity in workspace reservation proof ([#111](https://github.com/TKrisee/agent-chat/issues/111)) ([d669b6a](https://github.com/TKrisee/agent-chat/commit/d669b6a9f8f6369ac6842b08c787f12b04868341))
+
 ## [0.26.7](https://github.com/TKrisee/agent-chat/compare/v0.26.6...v0.26.7) (2026-11-29)
 
 
