@@ -1,0 +1,135 @@
+package service
+
+import (
+	"agentchat/src/internal/runtimeapi"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+)
+
+type workspaceProofQuery interface{ QueryRow(string, ...any) *sql.Row }
+
+// Legacy worker receipts have no direct job foreign key. A single work
+// attempt and a single later reviewed receipt are required to avoid guessing.
+func workspaceSourceProven(q workspaceProofQuery, source string) (bool, error) {
+	var n int
+	err := q.QueryRow(`SELECT count(*) FROM jobs old JOIN tasks c ON c.id=old.task_id AND c.status='completed' JOIN projects p ON p.id=old.project_id JOIN messages input ON input.id=old.source_id AND input.task_id=c.id AND input.project_id=p.id WHERE old.id=? AND old.kind='work' AND old.status='completed' AND COALESCE(old.diagnostic,'')='' AND (SELECT count(*) FROM jobs x WHERE x.task_id=c.id AND x.kind='work')=1 AND (SELECT count(*) FROM messages m WHERE m.task_id=c.id AND m.project_id=p.id AND m.sender=old.agent_id AND m.recipient=p.po_id AND m.role='worker')=1 AND EXISTS(SELECT 1 FROM messages m JOIN jobs review ON review.source_id=m.id AND review.task_id=c.id AND review.project_id=p.id AND review.agent_id=p.po_id AND review.kind='review' AND review.status='completed' AND COALESCE(review.diagnostic,'')='' AND review.rowid>old.rowid WHERE m.task_id=c.id AND m.project_id=p.id AND m.sender=old.agent_id AND m.recipient=p.po_id AND m.role='worker' AND m.seq>input.seq)`, source).Scan(&n)
+	return n == 1, err
+}
+
+// reserveWorkspaceReuse adopts the currently observed identity of the exact
+// previously app-created allocation. This does not assert its historical inode.
+func (s *Service) reserveWorkspaceReuse(tx *sql.Tx, parent job, po, worker, childSource, sourceJob string) error {
+	proven, err := workspaceSourceProven(tx, sourceJob)
+	if err != nil {
+		return err
+	}
+	if !proven {
+		return workItemPlanning("prior workspace work and receipt provenance is ambiguous")
+	}
+	var path, root string
+	err = tx.QueryRow(`SELECT w.path,r.path FROM jobs old JOIN project_workspace_jobs w ON w.job_id=old.id AND w.created=1 JOIN project_workspace_roots r ON r.project_id=old.project_id JOIN tasks c ON c.id=old.task_id AND c.status='completed' JOIN po_work_items i ON i.child_task_id=c.id AND i.parent_task_id=? JOIN projects p ON p.id=old.project_id AND p.po_id=? AND p.stopped=0 JOIN agents a ON a.id=old.agent_id AND a.id=? AND a.role='worker' AND a.project_id=p.id WHERE p.id=? AND old.id=? AND old.kind='work' AND old.status='completed' AND COALESCE(old.diagnostic,'')='' AND old.project_id=p.id AND old.id=(SELECT id FROM jobs WHERE task_id=c.id AND kind='work' ORDER BY rowid DESC LIMIT 1) AND EXISTS(SELECT 1 FROM messages m JOIN jobs review ON review.source_id=m.id AND review.task_id=c.id AND review.kind='review' AND review.status='completed' AND COALESCE(review.diagnostic,'')='' AND review.agent_id=p.po_id WHERE m.task_id=c.id AND m.project_id=p.id AND m.sender=old.agent_id AND m.recipient=p.po_id AND m.role='worker') AND NOT EXISTS(SELECT 1 FROM jobs x WHERE x.task_id=c.id AND x.status IN ('pending','submitted','running','uncertain')) AND NOT EXISTS(SELECT 1 FROM task_holds h WHERE h.task_id IN (c.id,i.parent_task_id) AND h.status='active') AND NOT EXISTS(SELECT 1 FROM approvals ap WHERE ap.task_id IN (c.id,i.parent_task_id) AND ap.status='pending') AND NOT EXISTS(SELECT 1 FROM workspace_reuse_leases l JOIN jobs x ON x.id=l.job_id WHERE l.source_job_id=old.id AND x.status IN ('pending','submitted','running','uncertain')) AND NOT EXISTS(SELECT 1 FROM jobs x WHERE x.agent_id=old.agent_id AND x.source_id<>? AND x.kind='work' AND x.status IN ('pending','submitted','running','uncertain'))`, parent.Task, po, worker, parent.Project, sourceJob, childSource).Scan(&path, &root)
+	if errors.Is(err, sql.ErrNoRows) {
+		return workItemPlanning("prior workspace is unavailable or not eligible for reuse")
+	}
+	if err != nil {
+		return err
+	}
+	var conflicts int
+	if err = tx.QueryRow(`SELECT count(*) FROM jobs WHERE task_id=? AND id<>? AND status IN ('pending','submitted','running','uncertain')`, parent.Task, parent.ID).Scan(&conflicts); err != nil {
+		return err
+	}
+	if conflicts != 0 {
+		return workItemPlanning("parent has unsettled work; workspace reuse withheld")
+	}
+	if !filepath.IsAbs(root) || filepath.Clean(path) != filepath.Join(filepath.Clean(root), sourceJob) {
+		return workItemPlanning("prior workspace registry is invalid")
+	}
+	resolved, err := filepath.EvalSymlinks(root)
+	if err != nil || resolved != filepath.Clean(root) {
+		return workItemPlanning("workspace root is unavailable or changed")
+	}
+	identity, err := workspaceIdentity(path)
+	if err != nil {
+		return workItemPlanning("prior workspace identity unavailable: " + err.Error())
+	}
+	var id string
+	var raw []byte
+	if err = tx.QueryRow(`SELECT id,request FROM jobs WHERE agent_id=? AND source_id=? AND kind='work' AND status='pending'`, worker, childSource).Scan(&id, &raw); err != nil {
+		return err
+	}
+	var req runtimeapi.Request
+	if err = json.Unmarshal(raw, &req); err != nil {
+		return err
+	}
+	old := req.Workspace
+	req.Workspace = path
+	req.Instructions = strings.Replace(req.Instructions, "Operator-authorized fresh job workspace: "+old+".", "Operator-authorized retained workspace: "+path+". This allocation is exclusively leased to this job; preserve its existing files and evidence.", 1)
+	raw, err = json.Marshal(req)
+	if err != nil {
+		return err
+	}
+	if _, err = tx.Exec(`INSERT INTO workspace_reuse_leases(job_id,source_job_id,path,identity) VALUES(?,?,?,?)`, id, sourceJob, path, identity); err != nil {
+		return err
+	}
+	if _, err = tx.Exec(`UPDATE project_workspace_jobs SET path=?,created=1 WHERE job_id=?`, path, id); err != nil {
+		return err
+	}
+	_, err = tx.Exec(`UPDATE jobs SET request=? WHERE id=?`, raw, id)
+	return err
+}
+
+func (s *Service) validateWorkspaceReuse(id, path string) (bool, error) {
+	var expected, identity string
+	err := s.db.QueryRow(`SELECT path,identity FROM workspace_reuse_leases WHERE job_id=?`, id).Scan(&expected, &identity)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return true, err
+	}
+	if expected != path {
+		return true, fmt.Errorf("retained workspace binding changed")
+	}
+	var source string
+	if err = s.db.QueryRow(`SELECT source_job_id FROM workspace_reuse_leases WHERE job_id=?`, id).Scan(&source); err != nil {
+		return true, err
+	}
+	proven, err := workspaceSourceProven(s.db, source)
+	if err != nil {
+		return true, err
+	}
+	if !proven {
+		return true, fmt.Errorf("retained workspace source provenance is ambiguous")
+	}
+	var valid int
+	err = s.db.QueryRow(`SELECT count(*) FROM workspace_reuse_leases l JOIN jobs j ON j.id=l.job_id JOIN jobs old ON old.id=l.source_job_id AND old.status='completed' AND old.kind='work' AND old.agent_id=j.agent_id AND old.project_id=j.project_id JOIN project_workspace_jobs w ON w.job_id=old.id AND w.created=1 AND w.path=l.path JOIN po_work_items source ON source.child_task_id=old.task_id JOIN po_work_items target ON target.child_task_id=j.task_id AND target.parent_task_id=source.parent_task_id JOIN projects p ON p.id=j.project_id AND p.stopped=0 JOIN tasks parent ON parent.id=source.parent_task_id AND parent.owner_id=p.po_id AND parent.status='assigned' WHERE l.job_id=? AND NOT EXISTS(SELECT 1 FROM jobs x WHERE x.agent_id=j.agent_id AND x.id<>j.id AND x.kind='work' AND x.status IN ('pending','submitted','running','uncertain')) AND NOT EXISTS(SELECT 1 FROM task_holds h WHERE h.task_id IN (source.parent_task_id,old.task_id,j.task_id) AND h.status='active') AND NOT EXISTS(SELECT 1 FROM approvals a WHERE a.task_id IN (source.parent_task_id,old.task_id,j.task_id) AND a.status='pending') AND NOT EXISTS(SELECT 1 FROM workspace_reuse_leases other JOIN jobs x ON x.id=other.job_id WHERE other.source_job_id=l.source_job_id AND other.job_id<>l.job_id AND x.status IN ('pending','submitted','running','uncertain'))`, id).Scan(&valid)
+	if err != nil {
+		return true, err
+	}
+	if valid != 1 {
+		return true, fmt.Errorf("retained workspace lease is no longer eligible")
+	}
+	err = s.db.QueryRow(`SELECT count(*) FROM workspace_reuse_leases l JOIN jobs old ON old.id=l.source_job_id AND COALESCE(old.diagnostic,'')='' JOIN tasks c ON c.id=old.task_id AND c.status='completed' JOIN projects p ON p.id=old.project_id JOIN agents po ON po.id=p.po_id AND po.project_id=p.id AND po.role='po' JOIN project_workspace_roots r ON r.project_id=p.id WHERE l.job_id=? AND r.path=? AND old.id=(SELECT id FROM jobs WHERE task_id=c.id AND kind='work' ORDER BY rowid DESC LIMIT 1) AND EXISTS(SELECT 1 FROM messages m JOIN jobs review ON review.source_id=m.id AND review.task_id=c.id AND review.kind='review' AND review.status='completed' AND COALESCE(review.diagnostic,'')='' AND review.agent_id=p.po_id WHERE m.task_id=c.id AND m.project_id=p.id AND m.sender=old.agent_id AND m.recipient=p.po_id AND m.role='worker') AND NOT EXISTS(SELECT 1 FROM jobs x WHERE x.task_id=c.id AND x.status IN ('pending','submitted','running','uncertain'))`, id, filepath.Dir(path)).Scan(&valid)
+	if err != nil {
+		return true, err
+	}
+	if valid != 1 {
+		return true, fmt.Errorf("retained workspace source no longer eligible")
+	}
+	root := filepath.Dir(path)
+	resolved, err := filepath.EvalSymlinks(root)
+	if err != nil || resolved != root {
+		return true, fmt.Errorf("retained workspace root changed")
+	}
+	actual, err := workspaceIdentity(path)
+	if err != nil || actual != identity {
+		return true, fmt.Errorf("retained workspace identity changed")
+	}
+	_, err = os.Stat(path)
+	return true, err
+}

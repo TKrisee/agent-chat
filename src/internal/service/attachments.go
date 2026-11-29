@@ -118,6 +118,9 @@ func (s *Service) uploadAttachments(db attachmentQuerier, j job, result runtimea
 }
 
 func readAttachments(workspace string, refs []runtimeapi.Attachment) ([]attachmentData, error) {
+	return readAttachmentsWithIdentity(workspace, refs, "")
+}
+func readAttachmentsWithIdentity(workspace string, refs []runtimeapi.Attachment, expected string) ([]attachmentData, error) {
 	if len(refs) == 0 {
 		return nil, nil
 	}
@@ -126,6 +129,16 @@ func readAttachments(workspace string, refs []runtimeapi.Attachment) ([]attachme
 		return nil, fmt.Errorf("%w: cannot open attachment workspace: %v", errWorkflow, err)
 	}
 	defer dir.Close()
+	if expected != "" {
+		info, e := dir.Stat(".")
+		if e != nil {
+			return nil, e
+		}
+		identity, e := workspaceInfoIdentity(info)
+		if e != nil || identity != expected {
+			return nil, fmt.Errorf("%w: retained workspace identity changed", errWorkflow)
+		}
+	}
 	files := make([]attachmentData, 0, len(refs))
 	remaining := maxAttachmentBytes
 	for _, ref := range refs {

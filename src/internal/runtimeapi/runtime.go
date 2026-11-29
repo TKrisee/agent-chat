@@ -106,19 +106,20 @@ type Result struct {
 }
 
 type Action struct {
-	Effort      string   `json:"effort,omitempty"`
-	Provider    string   `json:"provider,omitempty"`
-	Type        string   `json:"type"`
-	Model       string   `json:"model,omitempty"`
-	Category    string   `json:"category,omitempty"`
-	ModelReason string   `json:"model_reason,omitempty"`
-	DependsOn   []string `json:"depends_on,omitempty"`
-	ReplyTo     string   `json:"reply_to,omitempty"`
-	Task        string   `json:"task,omitempty"`
-	Project     string   `json:"project"`
-	Title       string   `json:"title"`
-	Body        string   `json:"body"`
-	Recipient   string   `json:"recipient"`
+	Effort            string   `json:"effort,omitempty"`
+	Provider          string   `json:"provider,omitempty"`
+	Type              string   `json:"type"`
+	Model             string   `json:"model,omitempty"`
+	Category          string   `json:"category,omitempty"`
+	ModelReason       string   `json:"model_reason,omitempty"`
+	ReuseWorkspaceJob string   `json:"reuse_workspace_job,omitempty"`
+	DependsOn         []string `json:"depends_on,omitempty"`
+	ReplyTo           string   `json:"reply_to,omitempty"`
+	Task              string   `json:"task,omitempty"`
+	Project           string   `json:"project"`
+	Title             string   `json:"title"`
+	Body              string   `json:"body"`
+	Recipient         string   `json:"recipient"`
 }
 
 type Attachment struct {

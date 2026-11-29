@@ -208,6 +208,11 @@ func (s *Service) queuePOWorkItem(tx *sql.Tx, j job, po agent, action runtimeapi
 	if err = s.enqueue(tx, worker, j.Project, child, source, "work", action.Body); err != nil {
 		return err
 	}
+	if action.ReuseWorkspaceJob != "" {
+		if err = s.reserveWorkspaceReuse(tx, j, po.ID, worker.ID, source, action.ReuseWorkspaceJob); err != nil {
+			return err
+		}
+	}
 	if omittedEffort != "" {
 		_, err = tx.Exec(`DELETE FROM worker_effort_fallbacks WHERE agent_id=?`, worker.ID)
 		if err != nil {

@@ -47,11 +47,15 @@ func actionAllowed(role, action string) bool {
 
 func newJobSchema(req runtimeapi.Request) string {
 	schema, oldEnum := outputSchema, `"enum":["create_project","delegate","stop_project","resume_project","set_project_goal","set_project_goal_status","queue_worker","accept_result","report","report_progress","request_approval","post_group","hold_task","resolve_hold","create_worker","queue_work_item"]`
+	if req.Role == "po" {
+		schema = strings.Replace(schema, `"depends_on":{"type":"array"`, `"reuse_workspace_job":{"type":"string"},"depends_on":{"type":"array"`, 1)
+		schema = strings.Replace(schema, `"reply_to","depends_on"]`, `"reply_to","depends_on","reuse_workspace_job"]`, 1)
+	}
 	if req.Role == "worker" {
 		schema, oldEnum = workerOutputSchema, `"enum":["post_group"]`
 	}
 	if req.Role == "po" && req.ModelSelection {
-		schema = strings.Replace(schema, `"required":["type","project","title","body","recipient","task","reply_to","depends_on"]`, `"required":["type","project","title","body","recipient","task","reply_to","depends_on","model","category","model_reason","provider","effort"]`, 1)
+		schema = strings.Replace(schema, `"required":["type","project","title","body","recipient","task","reply_to","depends_on","reuse_workspace_job"]`, `"required":["type","project","title","body","recipient","task","reply_to","depends_on","reuse_workspace_job","model","category","model_reason","provider","effort"]`, 1)
 		schema = strings.Replace(schema, `"depends_on":{"type":"array"`, `"effort":{"type":"string"},"provider":{"type":"string"},"model":{"type":"string"},"category":{"type":"string","enum":["","reasoning","implementation","precise_edits","research","routine_checks"]},"model_reason":{"type":"string"},"depends_on":{"type":"array"`, 1)
 	}
 	allowed := make([]string, 0)
@@ -124,10 +128,10 @@ const extractFilter = `
  def exact($keys): type == "object" and (keys | sort) == ($keys | sort);
  def strings_for($keys): . as $v | all($keys[]; ($v[.] | type) == "string");
  if ((exact(["text","actions","attachments"]) or ($worker=="yes" and exact(["text","attachments"]))) and (.text|type)=="string" and ((has("actions") and (.actions|type)=="array") or ($worker=="yes" and (has("actions")|not))) and (.attachments|type)=="array" and
-     all((.actions // [])[]; ((keys - ["type","project","title","body","recipient","task","reply_to","depends_on","model","category","model_reason","provider","effort"]) == []) and strings_for(["type","project","title","body","recipient"]) and ((has("task")|not) or (.task|type)=="string") and ((has("reply_to")|not) or (.reply_to|type)=="string") and ((has("effort")|not) or (.effort|type)=="string") and ((has("provider")|not) or (.provider|type)=="string") and ((has("model")|not) or (.model|type)=="string") and ((has("category")|not) or (.category|type)=="string") and ((has("model_reason")|not) or (.model_reason|type)=="string") and ((has("depends_on")|not) or ((.depends_on|type)=="array" and all(.depends_on[]; type=="string" and length>0)))) and
+     all((.actions // [])[]; ((keys - ["type","project","title","body","recipient","task","reply_to","depends_on","model","category","model_reason","provider","effort","reuse_workspace_job"]) == []) and strings_for(["type","project","title","body","recipient"]) and ((has("task")|not) or (.task|type)=="string") and ((has("reply_to")|not) or (.reply_to|type)=="string") and ((has("reuse_workspace_job")|not) or (.reuse_workspace_job|type)=="string") and ((has("effort")|not) or (.effort|type)=="string") and ((has("provider")|not) or (.provider|type)=="string") and ((has("model")|not) or (.model|type)=="string") and ((has("category")|not) or (.category|type)=="string") and ((has("model_reason")|not) or (.model_reason|type)=="string") and ((has("depends_on")|not) or ((.depends_on|type)=="array" and all(.depends_on[]; type=="string" and length>0)))) and
      all(.attachments[]; exact(["path","name","media_type"]) and strings_for(["path","name","media_type"])))
  then (["text",(.text|@base64)]|@tsv),
-      ((.actions // [])[] | ["action",(.type|@base64),(.project|@base64),(.title|@base64),(.body|@base64),(.recipient|@base64),((.task // "")|@base64),((.reply_to // "")|@base64),(((.depends_on // [])|map(@base64)|join(","))|@base64),((.model // "")|@base64),((.category // "")|@base64),((.model_reason // "")|@base64),((.provider // "")|@base64),((.effort // "")|@base64)]|@tsv),
+      ((.actions // [])[] | ["action",(.type|@base64),(.project|@base64),(.title|@base64),(.body|@base64),(.recipient|@base64),((.task // "")|@base64),((.reply_to // "")|@base64),(((.depends_on // [])|map(@base64)|join(","))|@base64),((.model // "")|@base64),((.category // "")|@base64),((.model_reason // "")|@base64),((.provider // "")|@base64),((.effort // "")|@base64),((.reuse_workspace_job // "")|@base64)]|@tsv),
       (.attachments[] | ["attachment",(.path|@base64),(.name|@base64),(.media_type|@base64)]|@tsv)
  else error("invalid structured result") end`
 
@@ -282,7 +286,7 @@ func (r *Runner) readResult(ctx context.Context, dir string, req runtimeapi.Requ
 			if req.Kind == "project_report_recovery" || req.Kind == "po_hold_investigation" || req.Kind == "po_uncertain_evidence" {
 				return result, errRoleAction
 			}
-			if len(values) != 13 {
+			if len(values) != 14 {
 				return result, errors.New("malformed action")
 			}
 			if !actionAllowed(req.Role, values[0]) {
@@ -360,7 +364,10 @@ func (r *Runner) readResult(ctx context.Context, dir string, req runtimeapi.Requ
 			if values[12] != "" && (!req.ModelSelection || req.Role != "po" || (values[0] != "create_worker" && values[0] != "create_one_shot_worker")) {
 				return result, errRoleAction
 			}
-			result.Actions = append(result.Actions, runtimeapi.Action{Type: values[0], Project: values[1], Title: values[2], Body: values[3], Recipient: values[4], Task: values[5], ReplyTo: values[6], DependsOn: dependencies, Model: values[8], Category: values[9], ModelReason: values[10], Provider: values[11], Effort: values[12]})
+			if values[13] != "" && (req.Role != "po" || values[0] != "queue_work_item") {
+				return result, errRoleAction
+			}
+			result.Actions = append(result.Actions, runtimeapi.Action{Type: values[0], Project: values[1], Title: values[2], Body: values[3], Recipient: values[4], Task: values[5], ReplyTo: values[6], DependsOn: dependencies, Model: values[8], Category: values[9], ModelReason: values[10], Provider: values[11], Effort: values[12], ReuseWorkspaceJob: values[13]})
 		case "attachment":
 			if req.Kind == "po_hold_investigation" || req.Kind == "po_uncertain_evidence" {
 				return result, errRoleAction
