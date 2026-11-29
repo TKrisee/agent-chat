@@ -26,8 +26,14 @@ test('retired team chats remain readable outside the active roster', async ({pag
   const previousWorker = archive.locator('[data-agent="old-worker"]');
   await expect(disclosure).toHaveAccessibleName('Archived agents 1');
   await expect(previousWorker).not.toBeVisible();
+  // Reproduce a resize render occurring before the native close event is delivered.
+  await archive.evaluate(details=>details.addEventListener('toggle',event=>{
+    if(details.open)details.dataset.testOpenDelivered='true';
+    else event.stopImmediatePropagation();
+  },true));
   await disclosure.focus();
   await disclosure.press('Enter');
+  await expect(archive).toHaveAttribute('data-test-open-delivered','true');
   await expect(previousWorker).toBeVisible();
   await disclosure.press('Space');
   await expect(previousWorker).not.toBeVisible();
@@ -35,6 +41,7 @@ test('retired team chats remain readable outside the active roster', async ({pag
   await page.setViewportSize({width:390,height:620});
   await page.getByRole('button',{name:'Expand conversations'}).click();
   await expect(disclosure).toBeVisible();
+  await expect(previousWorker).not.toBeVisible();
   await disclosure.click();
   await previousWorker.click();
   await expect(page.getByRole('region',{name:'Conversation with Previous worker'}).getByText('Archived chat evidence',{exact:true})).toBeVisible();

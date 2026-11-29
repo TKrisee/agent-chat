@@ -569,7 +569,7 @@ function bindWorkspaceBudget(project:Project):void {
  });
 }
 function bindPanelDetails():void {
- app.querySelectorAll<HTMLDetailsElement>('details[data-diagnostic]').forEach(details=>{const key=details.dataset.diagnostic!;details.ontoggle=()=>{if(details.open)openDetails.add(key);else openDetails.delete(key);};});
+ app.querySelectorAll<HTMLDetailsElement>('details[data-diagnostic]:not(.archived-agents)').forEach(details=>{const key=details.dataset.diagnostic!;details.ontoggle=()=>{if(details.open)openDetails.add(key);else openDetails.delete(key);};});
 }
 const panelToggleIcon = `<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"></rect><path d="M15 4v16"></path><path class="toggle-chevron" d="m9 9 3 3-3 3"></path></svg>`;
 function messageActions(m:Message):string {
@@ -587,6 +587,9 @@ function renderCommandMessage(m:Message, command:NonNullable<ReturnType<typeof c
 }
 
 function render() {
+ // A resize can render before the native disclosure's queued toggle event.
+ const archive=app.querySelector<HTMLDetailsElement>('details.archived-agents[data-diagnostic]');
+ if(archive){const key=archive.dataset.diagnostic!;if(archive.open)openDetails.add(key);else openDetails.delete(key);}
  if(attachmentMenuTarget && (attachmentMenuTarget!==recipient || settingsOpen || !setupReady))attachmentMenuTarget='';
  const attachmentOpen=attachmentMenuTarget===recipient;
  const activeAction = document.activeElement instanceof HTMLElement && app.contains(document.activeElement) ? document.activeElement : null;
