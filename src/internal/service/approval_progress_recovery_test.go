@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
+	"strings"
 	"testing"
 )
 
@@ -122,6 +124,16 @@ func TestApprovedProgressRecovery(t *testing.T) {
 			if tc.fence == "changedtarget" || tc.fence == "changedworkspace" {
 				if n != 0 {
 					t.Fatal("changed target applied")
+				}
+				return
+			}
+			if runtime.GOOS != "darwin" && runtime.GOOS != "linux" {
+				var diag string
+				if err := s.db.QueryRow(`SELECT COALESCE(diagnostic,'') FROM jobs WHERE id=?`, follow.ID).Scan(&diag); err != nil {
+					t.Fatal(err)
+				}
+				if n != 0 || !strings.Contains(diag, "workspace reuse is unsupported on this platform") {
+					t.Fatalf("unsupported platform: lease=%d diagnostic=%s", n, diag)
 				}
 				return
 			}
