@@ -3,6 +3,7 @@ package updater
 import (
 	"context"
 	"fmt"
+	"log"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -159,10 +160,51 @@ func (h *Handler) applyAfterDrain(ready <-chan struct{}, release func(), dest st
 	tmp := filepath.Join(h.Root, "update-request.tmp")
 	err := lifetime.Err()
 	if err == nil {
+		if _, markerErr := os.Lstat(filepath.Join(payload, inventoryFile)); markerErr == nil {
+			err = fmt.Errorf("release payload contains reserved inventory marker")
+		} else if !os.IsNotExist(markerErr) {
+			err = markerErr
+		}
+	}
+	if err == nil {
+		var listing string
+		listing, inventoryErr := inventory(payload)
+		if inventoryErr == nil {
+			var f *os.File
+			f, inventoryErr = os.OpenFile(filepath.Join(payload, inventoryFile), os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+			if os.IsExist(inventoryErr) {
+				err = fmt.Errorf("release payload contains reserved inventory marker")
+			}
+			if inventoryErr == nil {
+				_, inventoryErr = f.WriteString(listing)
+				if closeErr := f.Close(); inventoryErr == nil {
+					inventoryErr = closeErr
+				}
+				if inventoryErr != nil {
+					os.Remove(filepath.Join(payload, inventoryFile))
+				}
+			}
+		}
+		if inventoryErr != nil {
+			log.Printf("version inventory: %v", inventoryErr)
+		}
+	}
+	if err == nil {
 		err = os.Rename(payload, dest)
 	}
 	if err == nil {
 		err = lifetime.Err()
+		if err == nil && h.status().Committed {
+			previous := filepath.Join(h.Root, "previous-version.tmp")
+			recordErr := os.WriteFile(previous, []byte(h.release.Version+"\n"+h.Version+"\n"), 0600)
+			if recordErr == nil {
+				recordErr = os.Rename(previous, filepath.Join(h.Root, "previous-version"))
+			}
+			if recordErr != nil {
+				os.Remove(previous)
+				log.Printf("version retention record: %v", recordErr)
+			}
+		}
 		if err == nil {
 			err = os.WriteFile(tmp, []byte(h.release.Version+"\n"), 0600)
 		}
