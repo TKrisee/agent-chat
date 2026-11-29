@@ -66,6 +66,7 @@ type Request struct {
 	Scratch                  string    `json:"scratch,omitempty"`
 	ReportOnly               bool      `json:"report_only,omitempty"`
 	ChildReceiptOnly         bool      `json:"child_receipt_only,omitempty"`
+	ChildHoldReview          bool      `json:"child_hold_review,omitempty"`
 	ParentPlanning           bool      `json:"parent_planning,omitempty"`
 	LocalHoldSupervisor      bool      `json:"local_hold_supervisor,omitempty"`
 	OperatorPreviews         bool      `json:"operator_previews,omitempty"`
@@ -243,6 +244,9 @@ type LegacyChildReportInspector interface {
 }
 type LegacyChildProgressInspector interface {
 	IsLegacyChildProgress(context.Context, []byte, string, string) bool
+}
+type LegacyChildHoldProgressInspector interface {
+	IsLegacyChildHoldProgress(context.Context, []byte, string) bool
 }
 type LegacyReceiptAttachmentInspector interface {
 	IsLegacyReceiptAttachment(context.Context, []byte, string, string, string, string, string) bool

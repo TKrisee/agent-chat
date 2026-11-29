@@ -265,6 +265,11 @@ func (s *Service) continuePO(w http.ResponseWriter, r *http.Request) {
 					return err
 				}
 			}
+			if legacy.holdProgressConflict {
+				if _, err := tx.Exec(`INSERT INTO po_child_hold_progress_recoveries(source_id,task_id,review_job_id) VALUES(?,?,?)`, id, legacy.job.Task, legacy.job.ID); err != nil {
+					return err
+				}
+			}
 			instruction := "The operator explicitly asks you to continue the same review. The prior proposal was rejected: hold_task cannot be combined with accept_result, report, queue_worker, or request_approval. Read the pinned original assignment, worker receipt, and task-scoped operator instructions; when instructions differ, follow the latest one within existing safety and authorization boundaries. Choose either a hold or a valid review action; do not replay or assume completion of prior work."
 			if legacy.progressConflict {
 				instruction = "The operator explicitly asks you to continue the same review. The prior completion and progress proposal was rejected before app actions applied. Review the pinned original assignment, worker receipt and operator instructions; do not replay the saved batch, rerun the worker, or assume any proposal applied. Complete only the authorized review using the existing safeguards."
@@ -274,6 +279,12 @@ func (s *Service) continuePO(w http.ResponseWriter, r *http.Request) {
 			}
 			if legacy.blockedParent != "" {
 				instruction = "Review only the pinned existing worker receipt against the original assignment. Return accept_result followed by report, optionally report_progress; no other actions or attachments. Do not dispatch, rerun work, replay prior actions or change the parent approval. Respect production stops and all task-scoped constraints."
+			}
+			if legacy.holdProgressConflict {
+				instruction = "Review only the pinned worker receipt and original assignment. The prior hold and progress actions were rejected atomically and did not apply. Choose either a single hold_task with its reason, or accept_result followed by report and optionally report_progress. Do not combine a hold with progress; do not dispatch, rerun work, replay actions, or include attachments. Preserve existing stops and approvals."
+				if legacy.blockedParent != "" {
+					instruction = "Review only the pinned worker receipt and original assignment. Return exactly accept_result followed by report, with no other actions or attachments. The parent remains held; do not clear or alter its hold, dispatch work, rerun the worker, or replay prior actions."
+				}
 			}
 			return s.enqueue(tx, a, legacy.job.Project, legacy.job.Task, id, "po_followup", instruction)
 		}

@@ -782,6 +782,26 @@ func (s *Service) applyResult(tx *sql.Tx, j job, result runtimeapi.Result, files
 		return s.relayRecoveredProjectReport(tx, a, j, result.Text, result.Attachments)
 	}
 	if j.Kind == "po_followup" {
+		var holdReview int
+		if err := tx.QueryRow(`SELECT count(*) FROM po_child_hold_progress_recoveries WHERE source_id=? AND task_id=?`, j.Source, j.Task).Scan(&holdReview); err != nil {
+			return err
+		}
+		if holdReview != 0 {
+			var parentReceiptOnly int
+			if err := tx.QueryRow(`SELECT count(*) FROM po_child_receipt_recoveries WHERE source_id=? AND task_id=?`, j.Source, j.Task).Scan(&parentReceiptOnly); err != nil {
+				return err
+			}
+			validHold := len(result.Actions) == 1 && result.Actions[0].Type == "hold_task"
+			validReview := len(result.Actions) >= 2 && len(result.Actions) <= 3 && result.Actions[0].Type == "accept_result" && result.Actions[1].Type == "report" && (len(result.Actions) == 2 || result.Actions[2].Type == "report_progress")
+			if parentReceiptOnly != 0 {
+				validHold = false
+				validReview = validReview && len(result.Actions) == 2
+			}
+			if a.Role != "po" || (!validHold && !validReview) || len(files) != 0 || len(result.Attachments) != 0 {
+				return fmt.Errorf("%w: recovery permits only a hold or the child receipt review", errWorkflow)
+			}
+			result.Text = ""
+		}
 		var approvalPlanning int
 		if err := tx.QueryRow(`SELECT count(*) FROM approval_planning_recoveries WHERE source_id=? AND task_id=?`, j.Source, j.Task).Scan(&approvalPlanning); err != nil {
 			return err

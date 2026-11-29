@@ -194,6 +194,17 @@ func (s *Service) claimLocked(active map[string]bool) (*job, error) {
 			if err := tx.QueryRow(`SELECT (SELECT count(*) FROM po_child_receipt_recoveries WHERE source_id=? AND task_id=?)+(SELECT count(*) FROM po_child_receipt_corrections WHERE source_id=? AND task_id=?)`, candidate.Source, candidate.Task, candidate.Source, candidate.Task).Scan(&childReceiptOnly); err != nil {
 				return err
 			}
+			var childHoldReview int
+			if err := tx.QueryRow(`SELECT count(*) FROM po_child_hold_progress_recoveries WHERE source_id=? AND task_id=?`, candidate.Source, candidate.Task).Scan(&childHoldReview); err != nil {
+				return err
+			}
+			if childHoldReview != 0 && childReceiptOnly == 0 {
+				candidate.Request.ChildHoldReview = true
+				candidate.request, err = json.Marshal(candidate.Request)
+				if err != nil {
+					return err
+				}
+			}
 			if childReceiptOnly != 0 {
 				candidate.Request.ChildReceiptOnly = true
 				candidate.request, err = json.Marshal(candidate.Request)

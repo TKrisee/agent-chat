@@ -264,6 +264,11 @@ CREATE TABLE IF NOT EXISTS po_child_receipt_corrections (
  review_job_id TEXT NOT NULL UNIQUE REFERENCES jobs(id),
  parent_task_id TEXT NOT NULL REFERENCES tasks(id)
 );
+CREATE TABLE IF NOT EXISTS po_child_hold_progress_recoveries (
+ source_id TEXT PRIMARY KEY REFERENCES messages(id),
+ task_id TEXT NOT NULL REFERENCES tasks(id),
+ review_job_id TEXT NOT NULL UNIQUE REFERENCES jobs(id)
+);
 
 CREATE TABLE IF NOT EXISTS po_progress_notes (
  message_id TEXT PRIMARY KEY REFERENCES messages(id)
