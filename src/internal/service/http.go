@@ -157,6 +157,8 @@ func (s *Service) Handler(static http.Handler) http.Handler {
 	mux.HandleFunc("POST /api/model-providers/local", s.setLocalModelProvider)
 	mux.HandleFunc("POST /api/agents/{id}/operator-previews", s.setOperatorPreviews)
 	mux.HandleFunc("GET /api/usage", s.usageStatus)
+	mux.HandleFunc("GET /api/jobs/{id}/timing", s.jobTiming)
+	mux.HandleFunc("POST /api/tasks/{id}/recover-review-batch-member", s.recoverReviewBatchMember)
 	mux.HandleFunc("POST /api/usage/settings", s.usageSettings)
 	mux.HandleFunc("GET /api/concurrency/settings", s.getConcurrencySettings)
 	mux.HandleFunc("POST /api/concurrency/settings", s.setConcurrencySettings)

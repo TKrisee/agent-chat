@@ -51,31 +51,41 @@ type DiagnosticReader interface {
 }
 
 type Request struct {
-	POIntake                 bool      `json:"po_intake,omitempty"`
-	Provider                 string    `json:"provider,omitempty"`
-	ProviderID               string    `json:"provider_id,omitempty"`
-	ProviderPort             int       `json:"provider_port,omitempty"`
-	ModelSelection           bool      `json:"model_selection,omitempty"`
-	ID                       string    `json:"id"`
-	AgentID                  string    `json:"agent_id"`
-	Role                     string    `json:"role"`
-	ProjectID                string    `json:"project_id"`
-	TaskID                   string    `json:"task_id"`
-	Kind                     string    `json:"kind,omitempty"`
-	Workspace                string    `json:"workspace"`
-	Scratch                  string    `json:"scratch,omitempty"`
-	ReportOnly               bool      `json:"report_only,omitempty"`
-	ChildReceiptOnly         bool      `json:"child_receipt_only,omitempty"`
-	ChildHoldReview          bool      `json:"child_hold_review,omitempty"`
-	ParentHoldProgressReview bool      `json:"parent_hold_progress_review,omitempty"`
-	ParentPlanning           bool      `json:"parent_planning,omitempty"`
-	LocalHoldSupervisor      bool      `json:"local_hold_supervisor,omitempty"`
-	OperatorPreviews         bool      `json:"operator_previews,omitempty"`
-	AllowOperatorResolveHold bool      `json:"allow_operator_resolve_hold,omitempty"`
-	Model                    string    `json:"model"`
-	Effort                   string    `json:"effort"`
-	Instructions             string    `json:"instructions"`
-	Context                  []Message `json:"context,omitempty"`
+	ReviewBatch              []ReviewBatchItem `json:"review_batch,omitempty"`
+	POIntake                 bool              `json:"po_intake,omitempty"`
+	Provider                 string            `json:"provider,omitempty"`
+	ProviderID               string            `json:"provider_id,omitempty"`
+	ProviderPort             int               `json:"provider_port,omitempty"`
+	ModelSelection           bool              `json:"model_selection,omitempty"`
+	ID                       string            `json:"id"`
+	AgentID                  string            `json:"agent_id"`
+	Role                     string            `json:"role"`
+	ProjectID                string            `json:"project_id"`
+	TaskID                   string            `json:"task_id"`
+	Kind                     string            `json:"kind,omitempty"`
+	Workspace                string            `json:"workspace"`
+	Scratch                  string            `json:"scratch,omitempty"`
+	ReportOnly               bool              `json:"report_only,omitempty"`
+	ChildReceiptOnly         bool              `json:"child_receipt_only,omitempty"`
+	ChildHoldReview          bool              `json:"child_hold_review,omitempty"`
+	ParentHoldProgressReview bool              `json:"parent_hold_progress_review,omitempty"`
+	ParentPlanning           bool              `json:"parent_planning,omitempty"`
+	LocalHoldSupervisor      bool              `json:"local_hold_supervisor,omitempty"`
+	OperatorPreviews         bool              `json:"operator_previews,omitempty"`
+	AllowOperatorResolveHold bool              `json:"allow_operator_resolve_hold,omitempty"`
+	Model                    string            `json:"model"`
+	Effort                   string            `json:"effort"`
+	Instructions             string            `json:"instructions"`
+	Context                  []Message         `json:"context,omitempty"`
+}
+
+// ReviewBatchItem pins a single original review and its task-scoped context.
+type ReviewBatchItem struct {
+	JobID        string    `json:"job_id"`
+	TaskID       string    `json:"task_id"`
+	ReceiptID    string    `json:"receipt_id"`
+	Instructions string    `json:"instructions"`
+	Context      []Message `json:"context"`
 }
 
 type Message struct {

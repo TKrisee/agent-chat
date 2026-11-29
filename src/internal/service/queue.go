@@ -176,7 +176,7 @@ func (s *Service) claimLockedMode(active map[string]bool, controlOnly bool) (*jo
 		paused := enabled && s.usageBlocked(reserve)
 		query := `
 			SELECT ` + jobColumns + ` FROM jobs j
-			WHERE j.next_at<=? AND NOT EXISTS(SELECT 1 FROM project_team_retired x WHERE x.kind='job' AND x.id=j.id) AND
+			WHERE j.next_at<=? AND NOT EXISTS(SELECT 1 FROM po_review_batch_members bm WHERE bm.member_id=j.id) AND NOT EXISTS(SELECT 1 FROM project_team_retired x WHERE x.kind='job' AND x.id=j.id) AND
 			  (j.status IN ('submitted','running') OR
 			    (` + pendingClaimPredicate + `))`
 		args := []any{now(), paused}
@@ -333,6 +333,12 @@ func (s *Service) claimLockedMode(active map[string]bool, controlOnly bool) (*jo
 				return err
 			}
 		}
+		if candidate.Status == "pending" && candidate.Kind == "review" {
+			candidate, err = s.prepareReviewBatch(tx, candidate)
+			if err != nil {
+				return err
+			}
+		}
 		next := candidate.Status
 		if next == "pending" {
 			next = "submitted"
@@ -340,6 +346,11 @@ func (s *Service) claimLockedMode(active map[string]bool, controlOnly bool) (*jo
 		if _, err := tx.Exec("UPDATE jobs SET status=?,next_at=?,request=? WHERE id=?",
 			next, now()+s.opts.Poll.Milliseconds(), candidate.request, candidate.ID); err != nil {
 			return err
+		}
+		if candidate.Status == "pending" {
+			if err := timingClaim(tx, candidate.ID); err != nil {
+				return err
+			}
 		}
 		selected = &candidate.job
 		return nil
@@ -516,7 +527,9 @@ func (s *Service) runJob(ctx context.Context, runner runtimeapi.Runner, j job) e
 		} else {
 			monitorDone <- ""
 		}
+		attempt := s.timingInvoke(j.ID)
 		result, err := runner.Execute(runCtx, j.Request)
+		s.timingReturn(j.ID, attempt)
 		close(stopMonitor)
 		monitorReason := <-monitorDone
 		monitorCancel()
@@ -621,7 +634,10 @@ func (s *Service) disposition(id, status, diagnostic string, delay time.Duration
 		if err = tx.QueryRow("SELECT project_id,task_id,kind FROM jobs WHERE id=?", id).Scan(&project, &task, &kind); err != nil {
 			return err
 		}
-		if kind == "project_report" {
+		if kind == "po_review_batch" {
+			_, err = tx.Exec(`UPDATE jobs SET diagnostic='Batched review outcome uncertain; ask Root for reconciliation before retrying.' WHERE id IN (SELECT member_id FROM po_review_batch_members WHERE leader_id=?) AND status='pending'`, id)
+			return err
+		} else if kind == "project_report" {
 			if err := recordProjectReportIssue(tx, id); err != nil {
 				return err
 			}
@@ -644,6 +660,9 @@ func (s *Service) disposition(id, status, diagnostic string, delay time.Duration
 }
 
 func (s *Service) finish(j job, result runtimeapi.Result) error {
+	if j.Kind == "po_review_batch" {
+		return s.finishReviewBatch(j, result)
+	}
 	if reused, err := s.validateWorkspaceReuseMode(j.ID, j.Request.Workspace, true); reused && err != nil {
 		return s.disposition(j.ID, "uncertain", "Retained workspace identity or lease changed; inspect before any new run.", 0)
 	}

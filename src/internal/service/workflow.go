@@ -616,6 +616,12 @@ func (s *Service) runtimeContextForApplying(tx *sql.Tx, a agent, project, task, 
 func (s *Service) complete(j job, result runtimeapi.Result, uploads []runtimeapi.Attachment, files []attachmentData, invalid error) error {
 	s.startMu.Lock()
 	defer s.startMu.Unlock()
+	if j.Kind == "po_review_batch" && invalid != nil {
+		var noLaunch interface{ PermanentNoLaunch() bool }
+		if errors.As(invalid, &noLaunch) && noLaunch.PermanentNoLaunch() {
+			return s.releaseUnstartedReviewBatch(j, invalid)
+		}
+	}
 	payload, err := json.Marshal(result)
 	if err != nil {
 		return err
