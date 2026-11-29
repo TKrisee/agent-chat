@@ -106,8 +106,16 @@ func (s *Service) startGate(ctx context.Context, j job, start func() error) erro
 		}
 	}
 	if j.Kind == "work" {
+		err := s.write(func(tx *sql.Tx) error { return s.verifyWorkerReferencesAtStart(tx, j) })
+		if err != nil {
+			var invalid invalidWorkerReferenceError
+			if errors.As(err, &invalid) {
+				return err
+			}
+			return errors.Join(runtimeapi.ErrStartWithheld, err)
+		}
 		var bound, valid bool
-		err := s.write(func(tx *sql.Tx) error {
+		err = s.write(func(tx *sql.Tx) error {
 			var e error
 			bound, valid, e = coordinationChildValid(tx, j.ID, true)
 			return e

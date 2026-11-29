@@ -199,6 +199,9 @@ func (s *Service) queuePOWorkItem(tx *sql.Tx, j job, po agent, action runtimeapi
 	if err = addMessage(tx, source, po.ID, id, "po", action.Body, j.Project, child); err != nil {
 		return err
 	}
+	if err = s.shareWorkerReferences(tx, j, po, source, action.ReferenceIDs, true); err != nil {
+		return err
+	}
 	if err = workflowNotice(tx, j.Project, "work-item:"+child, "The project owner queued a work item for a worker."); err != nil {
 		return err
 	}

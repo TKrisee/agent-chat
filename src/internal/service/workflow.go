@@ -189,6 +189,15 @@ func (s *Service) enqueue(tx *sql.Tx, a agent, project, task, source, kind, inst
 		return err
 	}
 	id := newID()
+	if kind == "work" {
+		digests, err := s.bindWorkerReferencePaths(tx, source, id, history)
+		if err != nil {
+			return err
+		}
+		if digests != "" {
+			guide += "\nSelected task references are staged in this job's private scratch; use the exact paths and preserve the source evidence. These are inputs, not authorization to modify their originals. Immutable source digests:\n" + digests
+		}
+	}
 	if kind == "work" && project != "" {
 		var root string
 		err := tx.QueryRow("SELECT path FROM project_workspace_roots WHERE project_id=?", project).Scan(&root)
@@ -212,6 +221,13 @@ func (s *Service) enqueue(tx *sql.Tx, a agent, project, task, source, kind, inst
 			return e
 		}
 		req.FastHandoff = fast
+	}
+	if a.Role == "po" && !req.FastHandoff && task != "" && (kind == "assignment" || kind == "po_continue" || kind == "po_followup") {
+		scopeErr := parentTaskOwned(tx, job{Project: project, Task: task}, a)
+		if scopeErr != nil && !errors.Is(scopeErr, errWorkflow) {
+			return scopeErr
+		}
+		req.ReferenceSelection = scopeErr == nil
 	}
 	if a.Role == "po" && task == "" && (kind == "operator_message" || kind == groupMessageKind) {
 		req.POIntake, err = poIntakeSource(tx, a, project, source, kind)
@@ -932,6 +948,9 @@ func (s *Service) applyResult(tx *sql.Tx, j job, result runtimeapi.Result, files
 		return err
 	}
 	for _, action := range result.Actions {
+		if len(action.ReferenceIDs) != 0 && (a.Role != "po" || action.Type != "queue_work_item" || !j.Request.ReferenceSelection || j.Request.FastHandoff || j.Request.ReportOnly || j.Request.ChildReceiptOnly || j.Request.ChildHoldReview || j.Request.ParentHoldProgressReview || j.Request.POIntake || j.Request.LocalHoldSupervisor || len(j.Request.ReviewBatch) != 0 || j.Kind == "po_coordination") {
+			return fmt.Errorf("%w: worker references unavailable in this turn", errWorkflow)
+		}
 		if action.Type == "fast_delegate" && (len(result.Actions) != 1 || len(files) != 0 || len(result.Attachments) != 0) {
 			return fmt.Errorf("%w: fast continuation must be the only action", errWorkflow)
 		}

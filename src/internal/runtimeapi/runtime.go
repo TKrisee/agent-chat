@@ -54,6 +54,7 @@ type Request struct {
 	ReviewBatch              []ReviewBatchItem `json:"review_batch,omitempty"`
 	POIntake                 bool              `json:"po_intake,omitempty"`
 	POCoordination           bool              `json:"po_coordination,omitempty"`
+	ReferenceSelection       bool              `json:"reference_selection,omitempty"`
 	Provider                 string            `json:"provider,omitempty"`
 	ProviderID               string            `json:"provider_id,omitempty"`
 	ProviderPort             int               `json:"provider_port,omitempty"`
@@ -126,6 +127,7 @@ type Action struct {
 	Category          string   `json:"category,omitempty"`
 	ModelReason       string   `json:"model_reason,omitempty"`
 	ReuseWorkspaceJob string   `json:"reuse_workspace_job,omitempty"`
+	ReferenceIDs      []string `json:"reference_ids,omitempty"`
 	DependsOn         []string `json:"depends_on,omitempty"`
 	ReplyTo           string   `json:"reply_to,omitempty"`
 	Task              string   `json:"task,omitempty"`

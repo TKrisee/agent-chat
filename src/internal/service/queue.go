@@ -375,6 +375,13 @@ func (s *Service) claimLockedMode(active map[string]bool, controlOnly bool) (*jo
 				}
 			}
 		}
+		if candidate.Status == "pending" && candidate.Request.ReferenceSelection && (candidate.Request.FastHandoff || candidate.Request.POIntake || candidate.Request.LocalHoldSupervisor || candidate.Request.ParentHoldProgressReview || candidate.Request.ChildHoldReview || candidate.Request.ChildReceiptOnly || candidate.Request.ReportOnly || len(candidate.Request.ReviewBatch) != 0) {
+			candidate.Request.ReferenceSelection = false
+			candidate.request, err = json.Marshal(candidate.Request)
+			if err != nil {
+				return err
+			}
+		}
 		if candidate.Status == "pending" && candidate.Request.Role == "root" && candidate.Kind == "operator_message" && !strings.HasPrefix(candidate.Request.Instructions, "App-owned status snapshot v1 at ") {
 			a, err := getAgent(tx, root)
 			if err != nil {
@@ -536,6 +543,10 @@ func (s *Service) runJob(ctx context.Context, runner runtimeapi.Runner, j job) e
 			}
 		}
 		if err := s.materialize(j.Request); err != nil {
+			var invalid invalidWorkerReferenceError
+			if errors.As(err, &invalid) {
+				return s.complete(j, runtimeapi.Result{}, nil, nil, err)
+			}
 			return s.disposition(j.ID, "pending", "prepare request: "+err.Error(), s.opts.Poll)
 		}
 		hold, err := s.shouldHoldUsageFor(j)

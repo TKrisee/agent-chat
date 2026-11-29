@@ -81,6 +81,10 @@ CREATE TABLE IF NOT EXISTS attachment_shares (
   attachment_id TEXT NOT NULL REFERENCES attachments(id),
   PRIMARY KEY(message_id,attachment_id)
 );
+CREATE TABLE IF NOT EXISTS worker_reference_inputs (
+ source_id TEXT NOT NULL REFERENCES messages(id), attachment_id TEXT NOT NULL REFERENCES attachments(id), po_job_id TEXT NOT NULL REFERENCES jobs(id),
+ sha256 TEXT NOT NULL, size INTEGER NOT NULL, PRIMARY KEY(source_id,attachment_id)
+);
 CREATE VIEW IF NOT EXISTS message_attachments AS
   SELECT id AS attachment_id,message_id FROM attachments
   UNION ALL

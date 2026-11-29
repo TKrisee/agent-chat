@@ -1,0 +1,387 @@
+package service
+
+import (
+	"bytes"
+	"crypto/sha256"
+	"database/sql"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"strings"
+
+	"agentchat/src/internal/runtimeapi"
+)
+
+type invalidWorkerReferenceError struct{ reason string }
+
+func (e invalidWorkerReferenceError) Error() string {
+	return "Worker reference unavailable before launch; " + e.reason
+}
+func (invalidWorkerReferenceError) PermanentNoLaunch() bool { return true }
+func invalidWorkerReference(reason string) error            { return invalidWorkerReferenceError{reason: reason} }
+
+// shareWorkerReferences authorizes only explicit immutable attachment IDs. The
+// child source is the durable sharing boundary; no source message text is copied.
+func (s *Service) shareWorkerReferences(tx *sql.Tx, j job, po agent, childSource string, ids []string, store bool) error {
+	if len(ids) == 0 {
+		return nil
+	}
+	if len(ids) > 32 {
+		return workItemPlanning("at most 32 worker references")
+	}
+	if !j.Request.ReferenceSelection || j.Request.FastHandoff || j.Kind == "po_coordination" || j.Request.ReportOnly || j.Request.ChildReceiptOnly || j.Request.ChildHoldReview || j.Request.ParentHoldProgressReview || j.Request.POIntake || j.Request.LocalHoldSupervisor || len(j.Request.ReviewBatch) != 0 {
+		return workItemPlanning("references unavailable for this restricted turn")
+	}
+	var assignment string
+	assignment, err := s.poAssignmentSource(tx, j, po.ID)
+	if err != nil {
+		return err
+	}
+	seen := map[string]bool{}
+	total := 0
+	for _, id := range ids {
+		if !continuationID.MatchString(id) || seen[id] {
+			return workItemPlanning("reference IDs must be unique attachment IDs")
+		}
+		seen[id] = true
+		var content []byte
+		if err := tx.QueryRow(`SELECT content FROM attachments WHERE id=?`, id).Scan(&content); err == sql.ErrNoRows {
+			return workItemPlanning("reference attachment unavailable")
+		} else if err != nil {
+			return err
+		}
+		total += len(content)
+		if len(content) > maxAttachment || total > maxAttachmentBytes {
+			return workItemPlanning("worker references exceed attachment size limits")
+		}
+		allowed := false
+		// Current context is already room-filtered; require exact attachment link
+		// and explicit same-project group or task-scoped operator/Root assignment.
+		for _, m := range j.Request.Context {
+			pinned := false
+			for _, ref := range m.Attachments {
+				if ref.ID == id {
+					pinned = true
+					break
+				}
+			}
+			if !pinned {
+				continue
+			}
+			var n int
+			err := tx.QueryRow(`SELECT count(*) FROM messages m JOIN message_attachments l ON l.message_id=m.id AND l.attachment_id=? WHERE m.id=? AND m.project_id=? AND ((m.room_id=? AND m.recipient=? AND NOT EXISTS(SELECT 1 FROM project_team_resets r WHERE r.project_id=m.project_id AND m.seq<=r.operator_seq) AND ((m.sender='operator' AND m.role='operator') OR `+groupMemberSender+`)) OR (m.id=? AND m.sender='root' AND m.recipient=? AND m.role='root' AND m.task_id=?) OR (m.sender='operator' AND m.recipient=? AND m.role='operator' AND m.task_id=? AND m.room_id=?))`, id, m.ID, j.Project, groupPrefix+j.Project, groupPrefix+j.Project, assignment, po.ID, j.Task, po.ID, j.Task, directRoom(operator, po.ID)).Scan(&n)
+			if err != nil {
+				return err
+			}
+			if n == 1 {
+				allowed = true
+				break
+			}
+		}
+		if !allowed {
+			var n int
+			err := tx.QueryRow(`SELECT count(*) FROM messages m JOIN message_attachments link ON link.message_id=m.id AND link.attachment_id=? JOIN agents w ON w.id=m.sender AND w.role='worker' AND w.project_id=m.project_id JOIN tasks t ON t.id=m.task_id AND t.project_id=m.project_id AND t.status='completed' JOIN projects p ON p.id=m.project_id AND p.po_id=m.recipient JOIN jobs work ON work.task_id=t.id AND work.project_id=p.id AND work.agent_id=w.id AND work.kind='work' AND work.status='completed' AND COALESCE(work.diagnostic,'')='' AND work.result IS NOT NULL JOIN messages input ON input.id=work.source_id AND input.task_id=t.id AND input.project_id=p.id AND m.seq>input.seq JOIN jobs review ON review.source_id=m.id AND review.task_id=t.id AND review.project_id=p.id AND review.agent_id=p.po_id AND review.kind='review' AND review.status='completed' AND COALESCE(review.diagnostic,'')='' AND review.rowid>work.rowid WHERE p.id=? AND p.po_id=? AND m.role='worker' AND m.room_id=('dm:'||CASE WHEN m.sender<m.recipient THEN m.sender||':'||m.recipient ELSE m.recipient||':'||m.sender END) AND (SELECT count(*) FROM jobs x WHERE x.task_id=t.id AND x.kind='work')=1 AND (SELECT count(*) FROM messages x WHERE x.task_id=t.id AND x.sender=w.id AND x.recipient=p.po_id AND x.role='worker')=1 AND NOT EXISTS(SELECT 1 FROM project_team_retired r WHERE (r.kind='task' AND r.id=t.id) OR (r.kind='agent' AND r.id IN (w.id,p.po_id)) OR (r.kind='job' AND r.id IN (work.id,review.id)))`, id, j.Project, po.ID).Scan(&n)
+			if err != nil {
+				return err
+			}
+			allowed = n == 1
+		}
+		if !allowed {
+			return workItemPlanning("reference is not authorized for this task")
+		}
+		if !store {
+			continue
+		}
+		sum := sha256.Sum256(content)
+		if _, err := tx.Exec(`INSERT INTO attachment_shares(message_id,attachment_id) VALUES(?,?)`, childSource, id); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(`INSERT INTO worker_reference_inputs(source_id,attachment_id,po_job_id,sha256,size) VALUES(?,?,?,?,?)`, childSource, id, j.ID, hex.EncodeToString(sum[:]), len(content)); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// bindWorkerReferencePaths replaces only this child source's approved references.
+func (s *Service) bindWorkerReferencePaths(tx *sql.Tx, source, jobID string, context []runtimeapi.Message) (string, error) {
+	rows, err := tx.Query(`SELECT attachment_id,sha256 FROM worker_reference_inputs WHERE source_id=? ORDER BY attachment_id`, source)
+	if err != nil {
+		return "", err
+	}
+	defer rows.Close()
+	allowed := map[string]bool{}
+	var digests []string
+	for rows.Next() {
+		var id, digest string
+		if err := rows.Scan(&id, &digest); err != nil {
+			return "", err
+		}
+		allowed[id] = true
+		digests = append(digests, id+" sha256="+digest)
+	}
+	if err := rows.Err(); err != nil {
+		return "", err
+	}
+	if len(allowed) == 0 {
+		return "", nil
+	}
+	found := map[string]bool{}
+	for i := range context {
+		refs := context[i].Attachments[:0]
+		for _, ref := range context[i].Attachments {
+			if context[i].ID == source && allowed[ref.ID] {
+				ref.Path = filepath.Join(s.dir, "scratch", jobID, "references", ref.ID)
+				ref.SourcePath = ""
+				refs = append(refs, ref)
+				found[ref.ID] = true
+			}
+		}
+		context[i].Attachments = refs
+	}
+	if len(found) != len(allowed) {
+		return "", fmt.Errorf("%w: worker reference context unavailable", errWorkflow)
+	}
+	return strings.Join(digests, "\n"), nil
+}
+
+func workerReferencePath(root, jobID, id string) string {
+	return filepath.Join(root, "scratch", jobID, "references", id)
+}
+func validWorkerReferencePath(path, root, jobID, id string) bool {
+	return path == workerReferencePath(root, jobID, id) && !strings.ContainsAny(id, "/\\")
+}
+
+// stageWorkerReference uses the job's private scratch directory and never
+// replaces an existing file. A changed or partial file withholds the launch.
+type referenceQueryRower interface{ QueryRow(string, ...any) *sql.Row }
+
+func (s *Service) stageWorkerReference(db referenceQueryRower, req runtimeapi.Request, msg runtimeapi.Message, ref runtimeapi.AttachmentRef, existingOnly bool) (bool, error) {
+	if req.Kind != "work" { return false, nil }
+	var digest, name, media string
+	var size int
+	var content []byte
+	err := db.QueryRow(`SELECT w.sha256,w.size,a.name,a.media_type,a.content FROM worker_reference_inputs w JOIN jobs j ON j.id=? AND j.source_id=w.source_id AND j.kind='work' JOIN attachments a ON a.id=w.attachment_id JOIN message_attachments l ON l.message_id=w.source_id AND l.attachment_id=w.attachment_id WHERE w.source_id=? AND w.attachment_id=?`, req.ID, msg.ID, ref.ID).Scan(&digest, &size, &name, &media, &content)
+	if err == sql.ErrNoRows {
+		if req.Kind == "work" && validWorkerReferencePath(ref.Path, s.dir, req.ID, ref.ID) {
+			return true, invalidWorkerReference("worker reference binding unavailable")
+		}
+		return false, nil
+	}
+	if err != nil {
+		return true, err
+	}
+	if req.Kind != "work" || req.Scratch != filepath.Join(s.dir, "scratch", req.ID) || !validWorkerReferencePath(ref.Path, s.dir, req.ID, ref.ID) || ref.Name != name || ref.MediaType != media || size != len(content) || size > maxAttachment {
+		return true, invalidWorkerReference("worker reference identity changed")
+	}
+	sum := sha256.Sum256(content)
+	if hex.EncodeToString(sum[:]) != digest {
+		return true, invalidWorkerReference("worker reference content changed")
+	}
+	root, err := s.scratchRoot(false)
+	if err != nil {
+		if existingOnly && errors.Is(err, os.ErrNotExist) {
+			return true, invalidWorkerReference("scratch unavailable at start")
+		}
+		return true, err
+	}
+	defer root.Close()
+	info, err := root.Lstat(req.ID)
+	if err != nil || !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
+		return true, invalidWorkerReference("worker reference scratch unavailable")
+	}
+	jobRoot, err := root.OpenRoot(req.ID)
+	if err != nil {
+		return true, err
+	}
+	defer jobRoot.Close()
+	if !existingOnly {
+		if err = jobRoot.Mkdir("references", 0700); err != nil && !errors.Is(err, os.ErrExist) {
+			return true, err
+		}
+	}
+	info, err = jobRoot.Lstat("references")
+	if err != nil || !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
+		return true, invalidWorkerReference("worker reference directory unavailable")
+	}
+	refs, err := jobRoot.OpenRoot("references")
+	if err != nil {
+		return true, err
+	}
+	defer refs.Close()
+	if existingOnly {
+		info, err = refs.Lstat(ref.ID)
+		if err != nil || !info.Mode().IsRegular() {
+			return true, invalidWorkerReference("worker reference missing at start")
+		}
+		f, e := refs.OpenFile(ref.ID, attachmentOpenFlags, 0)
+		if e != nil {
+			return true, e
+		}
+		opened, e := f.Stat()
+		if e != nil || !opened.Mode().IsRegular() || !os.SameFile(info, opened) {
+			f.Close()
+			return true, invalidWorkerReference("worker reference changed at start")
+		}
+		actual, e := io.ReadAll(io.LimitReader(f, maxAttachment+1))
+		closeErr := f.Close()
+		if e != nil {
+			return true, e
+		}
+		if closeErr != nil {
+			return true, closeErr
+		}
+		if !bytes.Equal(actual, content) {
+			return true, invalidWorkerReference("worker reference changed at start")
+		}
+		return true, nil
+	}
+	file, err := refs.OpenFile(ref.ID, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
+	if errors.Is(err, os.ErrExist) {
+		info, err = refs.Lstat(ref.ID)
+		if err != nil || !info.Mode().IsRegular() {
+			return true, invalidWorkerReference("existing worker reference is not regular")
+		}
+		f, e := refs.OpenFile(ref.ID, attachmentOpenFlags, 0)
+		if e != nil {
+			return true, e
+		}
+		opened, e := f.Stat()
+		if e != nil || !opened.Mode().IsRegular() || !os.SameFile(info, opened) {
+			f.Close()
+			return true, invalidWorkerReference("worker reference changed during open")
+		}
+		existing, e := io.ReadAll(io.LimitReader(f, maxAttachment+1))
+		closeErr := f.Close()
+		if e != nil {
+			return true, e
+		}
+		if closeErr != nil {
+			return true, closeErr
+		}
+		if !bytes.Equal(existing, content) {
+			return true, invalidWorkerReference("existing worker reference changed")
+		}
+		return true, nil
+	}
+	if err != nil {
+		return true, err
+	}
+	_, err = file.Write(content)
+	closeErr := file.Close()
+	if err != nil {
+		return true, err
+	}
+	if closeErr != nil {
+		return true, closeErr
+	}
+	return true, nil
+}
+
+// verifyWorkerReferencesAtStart repeats the selection ACL and checks staged
+// bytes while startMu and the service transaction fence app-owned changes.
+func (s *Service) verifyWorkerReferencesAtStart(tx *sql.Tx, worker job) error {
+	rows, err := tx.Query(`SELECT attachment_id,po_job_id FROM worker_reference_inputs WHERE source_id=? ORDER BY attachment_id`, worker.Source)
+	if err != nil {
+		return err
+	}
+	var ids []string
+	var poJob string
+	for rows.Next() {
+		var id, owner string
+		if err = rows.Scan(&id, &owner); err != nil {
+			rows.Close()
+			return err
+		}
+		if poJob != "" && poJob != owner {
+			rows.Close()
+			return invalidWorkerReference("inconsistent authorizing turn")
+		}
+		poJob = owner
+		ids = append(ids, id)
+	}
+	if err = rows.Err(); err != nil {
+		rows.Close()
+		return err
+	}
+	if err = rows.Close(); err != nil {
+		return err
+	}
+	if len(ids) == 0 {
+		return nil
+	}
+	original, err := scanJob(tx.QueryRow(`SELECT `+jobColumns+` FROM jobs j WHERE j.id=?`, poJob))
+	if errors.Is(err, sql.ErrNoRows) {
+		return invalidWorkerReference("authorizing turn unavailable")
+	}
+	if err != nil {
+		return err
+	}
+	if err = json.Unmarshal(original.request, &original.Request); err != nil {
+		return invalidWorkerReference("authorizing request invalid")
+	}
+	if original.Status != "completed" || original.Project != worker.Project {
+		return invalidWorkerReference("authorizing turn is not settled")
+	}
+	var diagnostic string
+	if err = tx.QueryRow(`SELECT COALESCE(diagnostic,'') FROM jobs WHERE id=?`, original.ID).Scan(&diagnostic); err != nil {
+		return err
+	}
+	if diagnostic != "" {
+		return invalidWorkerReference("authorizing turn was rejected")
+	}
+	po, err := getAgent(tx, original.Agent)
+	if err != nil {
+		if errors.Is(err, errAbsent) {
+			return invalidWorkerReference("project owner unavailable")
+		}
+		return err
+	}
+	if err = parentTaskOwned(tx, original.job, po); err != nil {
+		if errors.Is(err, errWorkflow) {
+			return invalidWorkerReference("project ownership or task authority changed")
+		}
+		return err
+	}
+	var bound int
+	if err = tx.QueryRow(`SELECT count(*) FROM po_work_items i JOIN tasks child ON child.id=i.child_task_id JOIN messages m ON m.id=? AND m.task_id=child.id AND m.sender=? AND m.recipient=? AND m.role='po' AND m.project_id=child.project_id WHERE i.parent_task_id=? AND child.id=? AND child.project_id=? AND child.owner_id=? AND child.status='queued' AND NOT EXISTS(SELECT 1 FROM project_team_retired r WHERE (r.kind='agent' AND r.id IN (?,?)) OR (r.kind='job' AND r.id IN (?,?)) OR (r.kind='task' AND r.id IN (?,?)))`, worker.Source, po.ID, worker.Agent, original.Task, worker.Task, worker.Project, worker.Agent, po.ID, worker.Agent, original.ID, worker.ID, original.Task, worker.Task).Scan(&bound); err != nil {
+		return err
+	}
+	if bound != 1 {
+		return invalidWorkerReference("worker assignment binding changed")
+	}
+	if err = s.shareWorkerReferences(tx, original.job, po, worker.Source, ids, false); err != nil {
+		if errors.Is(err, errWorkflow) {
+			return invalidWorkerReference("source authorization changed")
+		}
+		return err
+	}
+	found := map[string]bool{}
+	for _, msg := range worker.Request.Context {
+		for _, ref := range msg.Attachments {
+			if msg.ID != worker.Source {
+				continue
+			}
+			selected, e := s.stageWorkerReference(tx, worker.Request, msg, ref, true)
+			if e != nil {
+				return e
+			}
+			if selected {
+				found[ref.ID] = true
+			}
+		}
+	}
+	if len(found) != len(ids) {
+		return invalidWorkerReference("staged input binding changed")
+	}
+	for _, id := range ids {
+		if !found[id] {
+			return invalidWorkerReference("staged input missing")
+		}
+	}
+	return nil
+}
