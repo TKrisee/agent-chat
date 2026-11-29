@@ -122,6 +122,28 @@ all(.actions[];
 	return cmd.Run() == nil
 }
 
+// IsLegacyChildHoldProgress proves the exact rejected hold followed by progress.
+func (r *Runner) IsLegacyChildHoldProgress(ctx context.Context, payload []byte, project string) bool {
+	if len(payload) == 0 || len(payload) > 1<<20 || project == "" {
+		return false
+	}
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	const filter = `
+def nonblank: type=="string" and (gsub("^\\s+|\\s+$";"")|length>0);
+type=="object" and keys==["actions","attachments","text"] and (.text|type=="string") and .attachments==[] and
+(.actions|type=="array" and length==2) and .actions[0].type=="hold_task" and .actions[1].type=="report_progress" and
+all(.actions[]; type=="object" and ((keys-["type","project","title","body","recipient","task","reply_to","depends_on","model","category","model_reason","provider","effort"])==[]) and
+([.project,.title,.body,.recipient,(.task//""),(.reply_to//"")]|all(.[];type=="string")) and (.project=="" or .project==$project) and .title=="" and (.body|nonblank) and (.task//"")=="" and (.reply_to//"")=="" and
+((.depends_on//[])==[]) and ((.model//"")=="") and ((.category//"")=="") and ((.model_reason//"")=="") and ((.provider//"")=="") and ((.effort//"")=="") and
+(.recipient=="" or .recipient=="root"))`
+	cmd := exec.CommandContext(ctx, r.cfg.JQPath, "-e", "--arg", "project", project, filter)
+	cmd.Stdin = bytes.NewReader(payload)
+	cmd.Stdout = io.Discard
+	cmd.Stderr = io.Discard
+	return cmd.Run() == nil
+}
+
 // IsLegacyChildProgress recognizes a pre-apply child completion/progress conflict.
 func (r *Runner) IsLegacyChildProgress(ctx context.Context, payload []byte, project, worker string) bool {
 	if len(payload) == 0 || len(payload) > 1<<20 || project == "" || worker == "" {

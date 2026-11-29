@@ -66,11 +66,12 @@ const legacyChildPlanningOrderDiagnostic = "invalid runtime result: review must 
 const legacyChildParentUnavailableDiagnostic = "invalid runtime result: parent task unavailable"
 
 type legacyReview struct {
-	job              job
-	assignment       string
-	childReport      bool
-	progressConflict bool
-	blockedParent    string
+	job                  job
+	assignment           string
+	childReport          bool
+	progressConflict     bool
+	holdProgressConflict bool
+	blockedParent        string
 }
 
 // legacyReviewRecovery only recognizes the exact historical jq-proven conflict.
@@ -104,6 +105,11 @@ func (s *Service) legacyReviewRecovery(tx *sql.Tx, task string) (out legacyRevie
 	planningCorrection := diagnostic == legacyChildPlanningOrderDiagnostic || diagnostic == legacyChildParentUnavailableDiagnostic
 	out.childReport = diagnostic == legacyChildReportDiagnostic || diagnostic == legacyTitledPlanningDiagnostic || diagnostic == legacyChildProgressDiagnostic || planningCorrection || attachmentConflict
 	out.progressConflict = diagnostic == legacyChildProgressDiagnostic
+	if out.progressConflict {
+		if inspector, ok := s.runtimeSetup().(runtimeapi.LegacyChildHoldProgressInspector); ok {
+			out.holdProgressConflict = inspector.IsLegacyChildHoldProgress(context.Background(), payload, project)
+		}
+	}
 	if out.childReport {
 		var parent string
 		var parentStatus string
@@ -140,10 +146,11 @@ func (s *Service) legacyReviewRecovery(tx *sql.Tx, task string) (out legacyRevie
 				return out, false, nil
 			}
 			var pending int
-			if err = tx.QueryRow(`SELECT (SELECT count(*) FROM jobs WHERE task_id=? AND status IN ('pending','submitted','running','uncertain'))+(SELECT count(*) FROM task_holds WHERE task_id=? AND status='active'),(SELECT count(*) FROM approvals WHERE task_id=? AND status='pending')`, parent, parent, parent).Scan(&parentUnsettled, &pending); err != nil {
+			var parentHolds int
+			if err = tx.QueryRow(`SELECT (SELECT count(*) FROM jobs WHERE task_id=? AND status IN ('pending','submitted','running','uncertain')),(SELECT count(*) FROM task_holds WHERE task_id=? AND status='active'),(SELECT count(*) FROM approvals WHERE task_id=? AND status='pending')`, parent, parent, parent).Scan(&parentUnsettled, &parentHolds, &pending); err != nil {
 				return out, false, err
 			}
-			if parentUnsettled != 0 || (diagnostic == legacyChildProgressDiagnostic && pending != 1) {
+			if parentUnsettled != 0 || !(parentHolds == 0 && pending == 1 || out.holdProgressConflict && parentHolds == 1 && pending == 0) {
 				return out, false, nil
 			}
 			out.blockedParent = parent
@@ -166,7 +173,7 @@ func (s *Service) legacyReviewRecovery(tx *sql.Tx, task string) (out legacyRevie
 	if err != nil || other != 0 || approvals != 0 {
 		return
 	}
-	if attachmentConflict {
+	if attachmentConflict || diagnostic == legacyChildProgressDiagnostic {
 		var holds int
 		if err = tx.QueryRow(`SELECT count(*) FROM task_holds WHERE task_id=? AND status='active'`, task).Scan(&holds); err != nil || holds != 0 {
 			return out, false, err
@@ -240,6 +247,17 @@ func (s *Service) legacyReviewRecovery(tx *sql.Tx, task string) (out legacyRevie
 		return out, inspector.IsLegacyReceiptCorrection(context.Background(), payload, project, worker, diagnostic, allowed), nil
 	}
 	if diagnostic == legacyChildProgressDiagnostic {
+		if out.holdProgressConflict {
+			if out.blockedParent != "" {
+				return out, true, nil
+			}
+			var conflicts int
+			if err = tx.QueryRow(`SELECT (SELECT count(*) FROM jobs WHERE task_id=i.parent_task_id AND status IN ('pending','submitted','running','uncertain'))+(SELECT count(*) FROM task_holds WHERE task_id=i.parent_task_id AND status='active')+(SELECT count(*) FROM approvals WHERE task_id=i.parent_task_id AND status='pending') FROM po_work_items i WHERE i.child_task_id=?`, task).Scan(&conflicts); err != nil || conflicts != 0 {
+				return out, false, err
+			}
+			out.holdProgressConflict = true
+			return out, true, nil
+		}
 		inspector, ok := s.runtimeSetup().(runtimeapi.LegacyChildProgressInspector)
 		if !ok || len(payload) == 0 || len(payload) > 1<<20 {
 			return out, false, nil
