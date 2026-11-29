@@ -359,6 +359,10 @@ printf '%s' '{"text":"ok","actions":[],"attachments":[]}' > "$output"
 			if !strings.Contains(string(prompt), "App-managed workspace reservation") || !strings.Contains(string(prompt), worker) {
 				t.Fatal("native prompt omitted reservation proof")
 			}
+			identifiers := `Reservation identifiers: project "alpha", current task ` + claimed.Task + `, parent task ` + parent + `.`
+			if !strings.Contains(string(prompt), identifiers) {
+				t.Fatalf("native prompt omitted exact reservation identifiers: %q", identifiers)
+			}
 			otherAction := action
 			otherAction.Title = "Competing phase"
 			if err := s.write(func(tx *sql.Tx) error {
