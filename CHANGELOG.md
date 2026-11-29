@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.30.4](https://github.com/TKrisee/agent-chat/compare/v0.30.3...v0.30.4) (2026-11-29)
+
+
+### Bug Fixes
+
+* route scoped PO decisions through Root ([7ab879e](https://github.com/TKrisee/agent-chat/commit/7ab879e5c49532c811b2cb2727cdcfe752331353))
+
 ## [0.30.3](https://github.com/TKrisee/agent-chat/compare/v0.30.2...v0.30.3) (2026-11-29)
 
 
