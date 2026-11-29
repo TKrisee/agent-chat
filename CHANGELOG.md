@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.26.6](https://github.com/TKrisee/agent-chat/compare/v0.26.5...v0.26.6) (2026-11-29)
+
+
+### Bug Fixes
+
+* retain completed workspace receipts across approval gates ([#107](https://github.com/TKrisee/agent-chat/issues/107)) ([090139d](https://github.com/TKrisee/agent-chat/commit/090139da08d590b2f1714836b118dd0ade2b54ce))
+
 ## [0.26.5](https://github.com/TKrisee/agent-chat/compare/v0.26.4...v0.26.5) (2026-11-29)
 
 
