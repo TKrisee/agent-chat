@@ -76,7 +76,7 @@ func newJobSchema(req runtimeapi.Request) string {
 			ok = action == "report"
 		case req.ParentPlanning:
 			ok = action != "accept_result"
-		case req.Kind == "project_message" || req.Kind == "approval_denied" || req.Kind == "po_evidence" || req.Kind == "po_hold_investigation" || req.Kind == "project_report_recovery":
+		case req.Kind == "project_message" || req.Kind == "approval_denied" || req.Kind == "po_evidence" || req.Kind == "po_hold_investigation" || req.Kind == "po_uncertain_evidence" || req.Kind == "project_report_recovery":
 			ok = false
 		case req.Role == "worker" && req.Kind == "operator_message":
 			ok = action == "share_with_po"
@@ -107,7 +107,7 @@ func newJobSchema(req runtimeapi.Request) string {
 			allowed = append(allowed, `"`+action+`"`)
 		}
 	}
-	if req.Kind == "root_backlog" || req.Kind == "po_hold_investigation" {
+	if req.Kind == "root_backlog" || req.Kind == "po_hold_investigation" || req.Kind == "po_uncertain_evidence" {
 		schema = strings.Replace(schema, `"attachments":{"type":"array","items":`, `"attachments":{"type":"array","maxItems":0,"items":`, 1)
 	}
 	if len(allowed) == 0 {
@@ -279,7 +279,7 @@ func (r *Runner) readResult(ctx context.Context, dir string, req runtimeapi.Requ
 			}
 			result.Text = values[0]
 		case "action":
-			if req.Kind == "project_report_recovery" || req.Kind == "po_hold_investigation" {
+			if req.Kind == "project_report_recovery" || req.Kind == "po_hold_investigation" || req.Kind == "po_uncertain_evidence" {
 				return result, errRoleAction
 			}
 			if len(values) != 13 {
@@ -362,7 +362,7 @@ func (r *Runner) readResult(ctx context.Context, dir string, req runtimeapi.Requ
 			}
 			result.Actions = append(result.Actions, runtimeapi.Action{Type: values[0], Project: values[1], Title: values[2], Body: values[3], Recipient: values[4], Task: values[5], ReplyTo: values[6], DependsOn: dependencies, Model: values[8], Category: values[9], ModelReason: values[10], Provider: values[11], Effort: values[12]})
 		case "attachment":
-			if req.Kind == "po_hold_investigation" {
+			if req.Kind == "po_hold_investigation" || req.Kind == "po_uncertain_evidence" {
 				return result, errRoleAction
 			}
 			if len(values) != 3 {
