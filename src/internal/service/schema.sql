@@ -106,6 +106,10 @@ CREATE TABLE IF NOT EXISTS project_workspace_roots (
 CREATE TABLE IF NOT EXISTS project_workspace_jobs (
  job_id TEXT PRIMARY KEY, path TEXT NOT NULL, created INTEGER NOT NULL DEFAULT 0 CHECK(created IN (0,1))
 );
+CREATE TABLE IF NOT EXISTS workspace_reuse_leases (
+ job_id TEXT PRIMARY KEY REFERENCES jobs(id), source_job_id TEXT NOT NULL REFERENCES jobs(id),
+ path TEXT NOT NULL, identity TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS job_scratch (
  job_id TEXT PRIMARY KEY REFERENCES jobs(id), created INTEGER NOT NULL DEFAULT 0,
  cleaned INTEGER NOT NULL DEFAULT 0

@@ -101,6 +101,19 @@ func (s *Service) enqueue(tx *sql.Tx, a agent, project, task, source, kind, inst
 			return err
 		}
 		guide += "\nRegistered project workers: " + strings.Join(roster, ", ")
+		if kind == "assignment" || kind == "po_continue" || kind == "po_followup" || kind == "review" || kind == "approval_approved" {
+			candidates, err := querySlice(tx, `SELECT old.id,a.name,a.id FROM po_work_items i JOIN tasks c ON c.id=i.child_task_id AND c.status='completed' JOIN jobs old ON old.task_id=c.id AND old.kind='work' AND old.status='completed' AND COALESCE(old.diagnostic,'')='' JOIN agents a ON a.id=old.agent_id AND a.role='worker' AND a.project_id=? JOIN project_workspace_jobs w ON w.job_id=old.id AND w.created=1 WHERE i.parent_task_id=COALESCE((SELECT parent_task_id FROM po_work_items WHERE child_task_id=?),?) ORDER BY old.rowid DESC LIMIT 24`, func(rows *sql.Rows) (string, error) {
+				var id, name, worker string
+				e := rows.Scan(&id, &name, &worker)
+				return id + " (" + name + ", " + worker + ")", e
+			}, project, task, task)
+			if err != nil {
+				return err
+			}
+			if len(candidates) > 0 {
+				guide += "\nPotential same-parent retained workspace source jobs (service revalidates eligibility): " + strings.Join(candidates, ", ")
+			}
+		}
 		outcomes, err := querySlice(tx, `SELECT c.title,c.status,COALESCE((SELECT m.text FROM messages m WHERE m.task_id=c.id AND m.sender=? AND m.recipient=? AND m.role='po' ORDER BY m.seq DESC LIMIT 1),'') FROM po_work_items i JOIN tasks c ON c.id=i.child_task_id WHERE i.parent_task_id=? ORDER BY c.rowid`, func(rows *sql.Rows) (string, error) {
 			var title, status, detail string
 			err := rows.Scan(&title, &status, &detail)
@@ -1290,6 +1303,9 @@ func outputMessage(tx *sql.Tx, a agent, recipient string, j job, text string, fi
 }
 
 func (s *Service) applyAction(tx *sql.Tx, a agent, j job, action runtimeapi.Action, reportFiles ...attachmentData) error {
+	if action.ReuseWorkspaceJob != "" && action.Type != "queue_work_item" {
+		return fmt.Errorf("%w: workspace reuse is only valid for work items", errWorkflow)
+	}
 	if len(action.Title) > 250 || len(action.Body) > 64*1024 {
 		return fmt.Errorf("%w: action title or body exceeds limits", errWorkflow)
 	}

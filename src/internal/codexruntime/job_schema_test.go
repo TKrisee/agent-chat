@@ -111,6 +111,32 @@ func TestPOIntakeSchemaAndLegacyFingerprint(t *testing.T) {
 	}
 }
 
+func TestReuseWorkspaceJobResult(t *testing.T) {
+	workspace := t.TempDir()
+	runner := &Runner{cfg: Config{JQPath: "jq", MaxOutputBytes: 1 << 20}}
+	req := runtimeapi.Request{Role: "po", Kind: "assignment", ProjectID: "alpha", TaskID: "parent", Workspace: workspace}
+	for _, tc := range []struct {
+		action, reference string
+		wantError         bool
+	}{
+		{"queue_work_item", "prior-job", false},
+		{"queue_worker", "prior-job", true},
+		{"queue_work_item", "", false},
+	} {
+		raw := fmt.Sprintf(`{"text":"","actions":[{"type":%q,"project":"alpha","title":"Work","body":"Work","recipient":"worker","reuse_workspace_job":%q}],"attachments":[]}`, tc.action, tc.reference)
+		if err := os.WriteFile(filepath.Join(workspace, "result.json"), []byte(raw), 0600); err != nil {
+			t.Fatal(err)
+		}
+		result, err := runner.readResult(context.Background(), workspace, req)
+		if (err != nil) != tc.wantError {
+			t.Fatalf("%s: %v", tc.action, err)
+		}
+		if err == nil && result.Actions[0].ReuseWorkspaceJob != tc.reference {
+			t.Fatal("reference not preserved")
+		}
+	}
+}
+
 func TestPOIntakeReplyAttachments(t *testing.T) {
 	workspace := t.TempDir()
 	file := filepath.Join(workspace, "reply.txt")

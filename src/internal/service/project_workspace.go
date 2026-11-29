@@ -104,6 +104,9 @@ func (s *Service) setProjectWorkspace(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Service) prepareWorkWorkspace(project, id, workspace string) (bool, error) {
+	if reused, err := s.validateWorkspaceReuse(id, workspace); reused || err != nil {
+		return reused, err
+	}
 	var saved string
 	var created bool
 	err := s.db.QueryRow("SELECT path,created FROM project_workspace_jobs WHERE job_id=?", id).Scan(&saved, &created)

@@ -162,6 +162,28 @@ func (s *Service) claimLocked(active map[string]bool) (*job, error) {
 			return fmt.Errorf("decode durable job %s: %w", candidate.ID, err)
 		}
 		if candidate.Status == "pending" {
+			var path, identity, source string
+			e := tx.QueryRow(`SELECT path,identity,source_job_id FROM workspace_reuse_leases WHERE job_id=?`, candidate.ID).Scan(&path, &identity, &source)
+			if e != nil && !errors.Is(e, sql.ErrNoRows) {
+				return e
+			}
+			if e == nil {
+				proven, proofErr := workspaceSourceProven(tx, source)
+				if proofErr != nil {
+					return proofErr
+				}
+				if !proven {
+					_, err = tx.Exec(`UPDATE jobs SET diagnostic=?,next_at=? WHERE id=? AND status='pending'`, "Retained workspace source provenance changed; no execution started.", now()+s.opts.Poll.Milliseconds(), candidate.ID)
+					return err
+				}
+				actual, statErr := workspaceIdentity(path)
+				if path != candidate.Request.Workspace || statErr != nil || actual != identity {
+					_, err = tx.Exec(`UPDATE jobs SET diagnostic=?,next_at=? WHERE id=? AND status='pending'`, "Retained workspace identity changed; no execution started.", now()+s.opts.Poll.Milliseconds(), candidate.ID)
+					return err
+				}
+			}
+		}
+		if candidate.Status == "pending" {
 			var first int
 			if err := tx.QueryRow(`SELECT count(*) FROM attachment_alias_first_claim WHERE job_id=?`, candidate.ID).Scan(&first); err != nil {
 				return err
@@ -503,11 +525,18 @@ func (s *Service) disposition(id, status, diagnostic string, delay time.Duration
 }
 
 func (s *Service) finish(j job, result runtimeapi.Result) error {
+	if reused, err := s.validateWorkspaceReuse(j.ID, j.Request.Workspace); reused && err != nil {
+		return s.disposition(j.ID, "uncertain", "Retained workspace identity or lease changed; inspect before any new run.", 0)
+	}
 	uploads, err := s.uploadAttachments(s.db, j, result)
 	if err != nil {
 		return err
 	}
-	files, invalid := readAttachments(j.Request.Workspace, uploads)
+	var identity string
+	if err := s.db.QueryRow(`SELECT identity FROM workspace_reuse_leases WHERE job_id=?`, j.ID).Scan(&identity); err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return err
+	}
+	files, invalid := readAttachmentsWithIdentity(j.Request.Workspace, uploads, identity)
 	return s.complete(j, result, uploads, files, invalid)
 }
 
