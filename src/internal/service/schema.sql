@@ -253,6 +253,13 @@ CREATE TABLE IF NOT EXISTS root_backlog_wakes (
  origin_id TEXT NOT NULL REFERENCES messages(id), project_id TEXT NOT NULL REFERENCES projects(id),
  po_id TEXT NOT NULL REFERENCES agents(id), objective TEXT NOT NULL, next_task_id TEXT UNIQUE REFERENCES tasks(id)
 );
+CREATE TABLE IF NOT EXISTS independent_parent_wakes (
+ source_job_id TEXT PRIMARY KEY REFERENCES jobs(id), source_task_id TEXT NOT NULL REFERENCES tasks(id),
+ project_id TEXT NOT NULL REFERENCES projects(id), po_id TEXT NOT NULL REFERENCES agents(id), goal_revision TEXT NOT NULL,
+ target_task_id TEXT REFERENCES tasks(id), assignment_id TEXT REFERENCES messages(id), trigger_job_id TEXT REFERENCES jobs(id),
+ grant_origin TEXT REFERENCES messages(id), wake_source_id TEXT UNIQUE REFERENCES messages(id), next_task_id TEXT REFERENCES tasks(id), root_attempted INTEGER NOT NULL DEFAULT 0 CHECK(root_attempted IN (0,1)), root_job_id TEXT REFERENCES jobs(id), root_disposition TEXT NOT NULL DEFAULT '',
+ outcome TEXT NOT NULL CHECK(outcome IN ('pending','unavailable','po','root'))
+);
 CREATE TABLE IF NOT EXISTS root_backlog_candidates (
  parent_task_id TEXT PRIMARY KEY REFERENCES tasks(id), report_message_id TEXT NOT NULL REFERENCES messages(id),
  objective TEXT NOT NULL
@@ -429,4 +436,9 @@ CREATE TABLE IF NOT EXISTS po_parent_attachment_corrections (
  source_id TEXT PRIMARY KEY REFERENCES messages(id), task_id TEXT NOT NULL REFERENCES tasks(id),
  failed_job_id TEXT NOT NULL UNIQUE REFERENCES jobs(id), evidence_id TEXT NOT NULL REFERENCES messages(id),
  assignment_id TEXT NOT NULL REFERENCES messages(id), goal_revision TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS po_parent_attachment_second_corrections (
+ source_id TEXT PRIMARY KEY REFERENCES messages(id), task_id TEXT NOT NULL REFERENCES tasks(id),
+ first_job_id TEXT NOT NULL UNIQUE REFERENCES jobs(id), failed_job_id TEXT NOT NULL UNIQUE REFERENCES jobs(id),
+ evidence_id TEXT NOT NULL REFERENCES messages(id), assignment_id TEXT NOT NULL REFERENCES messages(id), goal_revision TEXT NOT NULL
 );

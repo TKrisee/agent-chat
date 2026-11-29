@@ -359,6 +359,9 @@ func validate(req runtimeapi.Request) error {
 	if req.Kind == "root_backlog" && (req.Role != "root" || req.TaskID == "" || req.ProjectID == "" || req.LocalHoldSupervisor) {
 		return errors.New("backlog review requires a Root project task")
 	}
+	if req.Kind == "root_independent_backlog" && (req.Role != "root" || req.TaskID != "" || req.ProjectID == "" || req.LocalHoldSupervisor) {
+		return errors.New("independent backlog review requires a taskless Root project turn")
+	}
 	if req.AllowOperatorResolveHold && (req.Role != "root" || req.Kind != "operator_message") {
 		return errors.New("operator hold resolution requires a Root operator message")
 	}
@@ -556,7 +559,7 @@ func prompt(req runtimeapi.Request) string {
 		}
 	}
 	if req.Role == "root" {
-		if req.Kind == "root_backlog" {
+		if req.Kind == "root_backlog" || req.Kind == "root_independent_backlog" {
 			b.WriteString("\nReview the active authorized goal and original scope. Delegate at most one genuinely distinct, already-authorized same-project task to the appointed PO or take no action. Do not broaden authority or bypass stops, approvals or uncertain effects; do not attach files.\n")
 		}
 		if req.Kind == "scope_decision" || req.LocalHoldSupervisor {

@@ -77,6 +77,28 @@ func (s *Service) startGate(ctx context.Context, j job, start func() error) erro
 			return runtimeapi.ErrStartWithheld
 		}
 	}
+	if j.Kind == "po_followup" || j.Kind == "root_independent_backlog" {
+		var bound, ok bool
+		err := s.write(func(tx *sql.Tx) error {
+			var e error
+			bound, ok, e = independentWakeValid(tx, j)
+			if e != nil || !ok || !bound || j.Kind != "root_independent_backlog" {
+				return e
+			}
+			var ready bool
+			ready, e = independentTargetAvailable(tx, j.Source)
+			if e == nil && ready {
+				ok = false
+			}
+			return e
+		})
+		if err != nil {
+			return errors.Join(runtimeapi.ErrStartWithheld, err)
+		}
+		if bound && !ok {
+			return runtimeapi.ErrStartWithheld
+		}
+	}
 	if j.Kind == "po_followup" {
 		var bound, ok bool
 		err := s.write(func(tx *sql.Tx) error { var e error; bound, ok, e = s.parentAttachmentCorrectionValid(tx, j); return e })

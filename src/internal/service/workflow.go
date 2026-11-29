@@ -331,9 +331,26 @@ func (s *Service) runtimeContext(tx *sql.Tx, a agent, project, task, parent, kin
 	return s.runtimeContextForApplying(tx, a, project, task, parent, kind, "", source...)
 }
 func (s *Service) runtimeContextForApplying(tx *sql.Tx, a agent, project, task, parent, kind, applyingID string, source ...string) ([]runtimeapi.Message, error) {
+	if kind == "root_independent_backlog" {
+		if len(source) != 1 || a.ID != root {
+			return nil, fmt.Errorf("%w: independent backlog source unavailable", errWorkflow)
+		}
+		var origin string
+		if task != "" {
+			return nil, fmt.Errorf("%w: independent backlog must be taskless", errWorkflow)
+		}
+		if err := tx.QueryRow(`SELECT grant_origin FROM independent_parent_wakes WHERE wake_source_id=? AND project_id=? AND outcome='root'`, source[0], project).Scan(&origin); err != nil {
+			return nil, err
+		}
+		var m runtimeapi.Message
+		if err := tx.QueryRow(`SELECT id,sender,role,text FROM messages WHERE id=? AND sender='operator' AND recipient='root' AND role='operator' AND room_id=?`, origin, directRoom(operator, root)).Scan(&m.ID, &m.Sender, &m.Role, &m.Text); err != nil {
+			return nil, err
+		}
+		return []runtimeapi.Message{m}, nil
+	}
 	if kind == "po_followup" && len(source) == 1 {
 		var n int
-		if err := tx.QueryRow(`SELECT count(*) FROM po_parent_attachment_corrections WHERE source_id=? AND task_id=?`, source[0], task).Scan(&n); err != nil {
+		if err := tx.QueryRow(`SELECT (SELECT count(*) FROM po_parent_attachment_corrections WHERE source_id=? AND task_id=?)+(SELECT count(*) FROM po_parent_attachment_second_corrections WHERE source_id=? AND task_id=?)`, source[0], task, source[0], task).Scan(&n); err != nil {
 			return nil, err
 		}
 		if n == 1 {
@@ -774,9 +791,19 @@ func (s *Service) complete(j job, result runtimeapi.Result, uploads []runtimeapi
 		}
 		if invalid != nil {
 			diagnostic = invalid.Error()
+			var independent int
+			if err := tx.QueryRow(`SELECT count(*) FROM independent_parent_wakes WHERE wake_source_id=?`, j.Source).Scan(&independent); err != nil {
+				return err
+			}
+			if independent == 1 {
+				if _, err := tx.Exec(`UPDATE jobs SET status='completed',result=?,diagnostic=? WHERE id=?`, payload, diagnostic, j.ID); err != nil {
+					return err
+				}
+				return s.reconcileCoordinationWakes(tx, j.Project)
+			}
 			var attachmentCorrection int
 			if j.Kind == "po_followup" {
-				if err := tx.QueryRow(`SELECT count(*) FROM po_parent_attachment_corrections WHERE source_id=? AND task_id=?`, j.Source, j.Task).Scan(&attachmentCorrection); err != nil {
+				if err := tx.QueryRow(`SELECT (SELECT count(*) FROM po_parent_attachment_corrections WHERE source_id=? AND task_id=?)+(SELECT count(*) FROM po_parent_attachment_second_corrections WHERE source_id=? AND task_id=?)`, j.Source, j.Task, j.Source, j.Task).Scan(&attachmentCorrection); err != nil {
 					return err
 				}
 			}
@@ -907,6 +934,9 @@ func (s *Service) complete(j job, result runtimeapi.Result, uploads []runtimeapi
 		if err != nil || j.Project == "" {
 			return err
 		}
+		if err = s.recordIndependentParentSource(tx, j.ID); err != nil {
+			return err
+		}
 		if invalid != nil && j.Kind == "project_report" {
 			if err := recordProjectReportIssue(tx, j.ID); err != nil {
 				return err
@@ -932,6 +962,15 @@ func (s *Service) complete(j job, result runtimeapi.Result, uploads []runtimeapi
 }
 
 func (s *Service) applyResult(tx *sql.Tx, j job, result runtimeapi.Result, files []attachmentData) error {
+	if j.Kind == "po_followup" || j.Kind == "root_independent_backlog" {
+		bound, ok, err := independentWakeValid(tx, j)
+		if err != nil {
+			return err
+		}
+		if bound && !ok {
+			return fmt.Errorf("%w: independent wake authority changed", errWorkflow)
+		}
+	}
 	parentAttachmentCorrection := false
 	if j.Kind == "po_followup" {
 		bound, ok, err := s.parentAttachmentCorrectionValid(tx, j)
@@ -1184,6 +1223,9 @@ func (s *Service) applyResult(tx *sql.Tx, j job, result runtimeapi.Result, files
 	if j.Kind == "root_backlog" || j.Kind == "po_evidence" {
 		return s.applyRootBacklog(tx, a, j, result, files)
 	}
+	if j.Kind == "root_independent_backlog" {
+		return s.applyIndependentBacklog(tx, a, j, result, files)
+	}
 	if a.Role == "worker" {
 		return s.workerResult(tx, j, a, result, files)
 	}
@@ -1392,7 +1434,7 @@ func (s *Service) applyResult(tx *sql.Tx, j job, result runtimeapi.Result, files
 	}
 	if j.Kind == "po_followup" {
 		var correction int
-		if err := tx.QueryRow(`SELECT count(*) FROM po_parent_attachment_corrections WHERE source_id=? AND task_id=?`, j.Source, j.Task).Scan(&correction); err != nil {
+		if err := tx.QueryRow(`SELECT (SELECT count(*) FROM po_parent_attachment_corrections WHERE source_id=? AND task_id=?)+(SELECT count(*) FROM po_parent_attachment_second_corrections WHERE source_id=? AND task_id=?)`, j.Source, j.Task, j.Source, j.Task).Scan(&correction); err != nil {
 			return err
 		}
 		if correction != 0 {

@@ -1,0 +1,431 @@
+package service
+
+import (
+	"agentchat/src/internal/runtimeapi"
+	"context"
+	"database/sql"
+	"fmt"
+	"path/filepath"
+	"sync/atomic"
+	"testing"
+	"time"
+)
+
+func TestIndependentParentWakeStartsWorkerWithoutChangingSourceHold(t *testing.T) {
+	f := newFastHandoffE2E(t)
+	source := addFastHandoffAssignment(t, f, "Held source", "assigned")
+	rootPath, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	var sourceJob, sourceMessage string
+	if err = f.s.db.QueryRow(`SELECT id,source_id FROM jobs WHERE task_id=? AND kind='assignment'`, source).Scan(&sourceJob, &sourceMessage); err != nil {
+		t.Fatal(err)
+	}
+	err = f.s.write(func(tx *sql.Tx) error {
+		if _, e := tx.Exec(`INSERT INTO project_workspace_roots VALUES('alpha',?)`, rootPath); e != nil {
+			return e
+		}
+		_, e := tx.Exec(`UPDATE jobs SET status='submitted' WHERE id=?`, sourceJob)
+		return e
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = f.s.complete(job{ID: sourceJob, Agent: f.po, Project: "alpha", Task: source, Source: sourceMessage, Kind: "assignment", Status: "submitted", Request: runtimeapi.Request{Role: "po"}}, runtimeapi.Result{Actions: []runtimeapi.Action{{Type: "hold_task", Project: "alpha", Body: "Held fixture", Recipient: ""}}}, nil, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	var target, outcome string
+	if err = f.s.db.QueryRow(`SELECT COALESCE(target_task_id,''),outcome FROM independent_parent_wakes WHERE source_job_id=?`, sourceJob).Scan(&target, &outcome); err != nil || target != f.task || outcome != "po" {
+		t.Fatalf("target=%s outcome=%s: %v", target, outcome, err)
+	}
+	runner := fastHandoffTestRunner(func(ctx context.Context, req runtimeapi.Request) (runtimeapi.Result, error) {
+		switch req.Kind {
+		case "po_followup":
+			if req.TaskID != f.task {
+				return runtimeapi.Result{}, fmt.Errorf("wrong parent")
+			}
+			return runtimeapi.Result{Actions: []runtimeapi.Action{{Type: "queue_work_item", Project: "alpha", Recipient: f.worker, Title: "Independent fixture", Body: "Inspect only this fixture."}}}, nil
+		case "work":
+			if req.Workspace != filepath.Join(rootPath, req.ID) {
+				return runtimeapi.Result{}, fmt.Errorf("unexpected workspace")
+			}
+			if e := runtimeapi.StartThroughGate(ctx, func() error { return nil }); e != nil {
+				return runtimeapi.Result{}, e
+			}
+			runtimeapi.NotifyStart(ctx)
+			return runtimeapi.Result{Text: "done"}, nil
+		case "review":
+			return runtimeapi.Result{Actions: []runtimeapi.Action{{Type: "accept_result", Recipient: f.worker}, {Type: "report", Body: "Fixture reviewed."}}}, nil
+		default:
+			return runtimeapi.Result{Text: "No additional work."}, nil
+		}
+	})
+	stop := runTest(t, f.s, runner)
+	defer stop()
+	until := time.Now().Add(15 * time.Second)
+	for {
+		var started int
+		err := f.s.db.QueryRow(`SELECT count(*) FROM workflow_notices n JOIN jobs j ON n.event_key='start:'||j.id JOIN po_work_items i ON i.child_task_id=j.task_id WHERE i.parent_task_id=?`, f.task).Scan(&started)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if started == 1 {
+			break
+		}
+		if time.Now().After(until) {
+			t.Fatal("no independent worker start")
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	var hold, markers int
+	if err = f.s.db.QueryRow(`SELECT (SELECT count(*) FROM task_holds WHERE task_id=? AND status='active'),(SELECT count(*) FROM independent_parent_wakes WHERE source_job_id=?)`, source, sourceJob).Scan(&hold, &markers); err != nil || hold != 1 || markers != 1 {
+		var sourceStatus string
+		_ = f.s.db.QueryRow(`SELECT status FROM tasks WHERE id=?`, source).Scan(&sourceStatus)
+		var diagnostic string
+		_ = f.s.db.QueryRow(`SELECT COALESCE(diagnostic,'') FROM jobs WHERE id=?`, sourceJob).Scan(&diagnostic)
+		t.Logf("source status=%s diagnostic=%s", sourceStatus, diagnostic)
+		t.Fatalf("source hold=%d markers=%d: %v", hold, markers, err)
+	}
+}
+
+func TestIndependentBacklogFallbackThroughWorkerStart(t *testing.T) {
+	for _, mode := range []string{"no_grant", "delegate", "no_action", "resolve_pending", "resolve_uncertain", "during_root"} {
+		t.Run(mode, func(t *testing.T) {
+			grant := mode != "no_grant"
+			f := newFastHandoffE2E(t)
+			source := addFastHandoffAssignment(t, f, "Held source", "assigned")
+			retiredTask := newID()
+			rootPath, err := filepath.EvalSymlinks(t.TempDir())
+			if err != nil {
+				t.Fatal(err)
+			}
+			var sourceJob, sourceMessage string
+			if err = f.s.db.QueryRow(`SELECT id,source_id FROM jobs WHERE task_id=? AND kind='assignment'`, source).Scan(&sourceJob, &sourceMessage); err != nil {
+				t.Fatal(err)
+			}
+			err = f.s.write(func(tx *sql.Tx) error {
+				if _, e := tx.Exec(`INSERT INTO project_workspace_roots VALUES('alpha',?)`, rootPath); e != nil {
+					return e
+				}
+				if _, e := tx.Exec(`UPDATE tasks SET status='blocked' WHERE id=?`, f.task); e != nil {
+					return e
+				}
+				if _, e := tx.Exec(`UPDATE jobs SET status='submitted' WHERE id=?`, sourceJob); e != nil {
+					return e
+				}
+				if grant {
+					if _, e := tx.Exec(`UPDATE messages SET text=? WHERE id=?`, testBacklogIntake, f.priorOrigin); e != nil {
+						return e
+					}
+					if e := recordRootBacklogGrant(tx, f.priorOrigin, testBacklogIntake); e != nil {
+						return e
+					}
+					if mode == "delegate" {
+						if _, e := tx.Exec(`INSERT INTO tasks VALUES(?,'alpha','Distinct fixture','completed',?)`, retiredTask, f.po); e != nil {
+							return e
+						}
+						if _, e := tx.Exec(`INSERT INTO project_team_resets(request_id,project_id,old_po_id,new_po_id,operator_seq) VALUES(?,'alpha',?,?,0)`, f.priorOrigin, f.po, f.po); e != nil {
+							return e
+						}
+						if _, e := tx.Exec(`INSERT INTO project_team_retired(kind,id,reset_id) VALUES('task',?,?)`, retiredTask, f.priorOrigin); e != nil {
+							return e
+						}
+					}
+				}
+				return nil
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err = f.s.complete(job{ID: sourceJob, Agent: f.po, Project: "alpha", Task: source, Source: sourceMessage, Kind: "assignment", Status: "submitted", Request: runtimeapi.Request{Role: "po"}}, runtimeapi.Result{Actions: []runtimeapi.Action{{Type: "hold_task", Project: "alpha", Body: "Held fixture"}}}, nil, nil, nil); err != nil {
+				t.Fatal(err)
+			}
+			var count int
+			if err = f.s.db.QueryRow(`SELECT count(*) FROM jobs WHERE kind='root_independent_backlog' AND status='pending'`).Scan(&count); err != nil {
+				t.Fatal(err)
+			}
+			if !grant {
+				if count != 0 {
+					t.Fatal("no-grant fallback queued")
+				}
+				f.s.Close()
+				return
+			}
+			if count != 1 {
+				t.Fatalf("fallback jobs=%d", count)
+			}
+			if mode == "resolve_pending" || mode == "resolve_uncertain" {
+				var fallback, task string
+				if err = f.s.db.QueryRow(`SELECT id,COALESCE(task_id,'') FROM jobs WHERE kind='root_independent_backlog'`).Scan(&fallback, &task); err != nil || task != "" {
+					t.Fatalf("fallback not taskless: %q %v", task, err)
+				}
+				decision := newID()
+				text := "Continue " + source
+				err = f.s.write(func(tx *sql.Tx) error {
+					if _, e := tx.Exec(`UPDATE jobs SET status='completed' WHERE task_id=? AND kind='task_blocked' AND status IN ('pending','submitted','running')`, source); e != nil {
+						return e
+					}
+					if mode == "resolve_uncertain" {
+						if _, e := tx.Exec(`UPDATE jobs SET status='uncertain' WHERE id=?`, fallback); e != nil {
+							return e
+						}
+					}
+					return addMessage(tx, decision, operator, root, "operator", text, "", "")
+				})
+				if err != nil {
+					t.Fatal(err)
+				}
+				err = f.s.write(func(tx *sql.Tx) error {
+					return f.s.resolveHold(tx, job{Agent: root, Kind: "operator_message", Source: decision}, runtimeapi.Action{Type: "resolve_hold", Project: "alpha", Task: source, Body: text})
+				})
+				if err != nil {
+					t.Fatalf("taskless %s fallback blocked hold resolution: %v", mode, err)
+				}
+				var status string
+				if err = f.s.db.QueryRow(`SELECT status FROM task_holds WHERE task_id=?`, source).Scan(&status); err != nil || status != "resolved" {
+					t.Fatalf("hold=%q %v", status, err)
+				}
+				f.s.Close()
+				return
+			}
+			delegate := runtimeapi.Action{Type: "delegate", Project: "alpha", Title: "Distinct fixture", Body: "Inspect another authorized fixture."}
+			var dispatched atomic.Bool
+			runner := fastHandoffTestRunner(func(ctx context.Context, req runtimeapi.Request) (runtimeapi.Result, error) {
+				switch req.Kind {
+				case "root_independent_backlog":
+					if mode == "no_action" {
+						return runtimeapi.Result{Text: "No distinct work is ready."}, nil
+					}
+					if mode == "during_root" {
+						if _, e := f.s.db.Exec(`UPDATE tasks SET status='assigned' WHERE id=?`, f.task); e != nil {
+							return runtimeapi.Result{}, e
+						}
+					}
+					return runtimeapi.Result{Actions: []runtimeapi.Action{delegate}}, nil
+				case "po_followup":
+					if mode == "during_root" && req.TaskID == f.task && dispatched.CompareAndSwap(false, true) {
+						return runtimeapi.Result{Actions: []runtimeapi.Action{{Type: "queue_work_item", Project: "alpha", Recipient: f.worker, Title: "Independent work", Body: "Inspect fixture."}}}, nil
+					}
+					return runtimeapi.Result{Text: "No further work."}, nil
+				case "scope_decision":
+					return runtimeapi.Result{Actions: []runtimeapi.Action{delegate}}, nil
+				case "scope_review":
+					return runtimeapi.Result{Text: "Ready for bounded review."}, nil
+				case "assignment":
+					return runtimeapi.Result{Actions: []runtimeapi.Action{{Type: "queue_work_item", Project: "alpha", Recipient: f.worker, Title: "Independent work", Body: "Inspect fixture."}}}, nil
+				case "work":
+					if e := runtimeapi.StartThroughGate(ctx, func() error { return nil }); e != nil {
+						return runtimeapi.Result{}, e
+					}
+					runtimeapi.NotifyStart(ctx)
+					return runtimeapi.Result{Text: "done"}, nil
+				default:
+					return runtimeapi.Result{Text: "No further work."}, nil
+				}
+			})
+			stop := runTest(t, f.s, runner)
+			defer stop()
+			until := time.Now().Add(15 * time.Second)
+			if mode == "no_action" {
+				for {
+					if err = f.s.db.QueryRow(`SELECT count(*) FROM jobs WHERE kind='root_independent_backlog' AND status='completed'`).Scan(&count); err != nil {
+						t.Fatal(err)
+					}
+					if count == 1 {
+						break
+					}
+					if time.Now().After(until) {
+						t.Fatal("no-op did not complete")
+					}
+					time.Sleep(20 * time.Millisecond)
+				}
+				if err = f.s.write(func(tx *sql.Tx) error { return f.s.reconcileProjectWakes(tx, "alpha") }); err != nil {
+					t.Fatal(err)
+				}
+				if err = f.s.db.QueryRow(`SELECT count(*) FROM jobs WHERE kind='root_independent_backlog'`).Scan(&count); err != nil || count != 1 {
+					t.Fatalf("no-op self-woke: %d %v", count, err)
+				}
+				return
+			}
+			for {
+				if err = f.s.db.QueryRow(`SELECT count(*) FROM workflow_notices n JOIN jobs j ON n.event_key='start:'||j.id JOIN tasks c ON c.id=j.task_id WHERE c.title='Independent work'`).Scan(&count); err != nil {
+					t.Fatal(err)
+				}
+				if count == 1 {
+					break
+				}
+				if time.Now().After(until) {
+					t.Fatal("fallback did not start worker")
+				}
+				time.Sleep(20 * time.Millisecond)
+			}
+			var held int
+			if mode == "during_root" {
+				var target, outcome string
+				if err = f.s.db.QueryRow(`SELECT COALESCE(target_task_id,''),outcome FROM independent_parent_wakes WHERE source_job_id=?`, sourceJob).Scan(&target, &outcome); err != nil || target != f.task || outcome != "po" {
+					t.Fatalf("commit reroute target=%q outcome=%q: %v", target, outcome, err)
+				}
+				if err = f.s.db.QueryRow(`SELECT count(*) FROM tasks WHERE title='Distinct fixture' AND project_id='alpha'`).Scan(&count); err != nil || count != 0 {
+					t.Fatalf("fallback created extra task %d: %v", count, err)
+				}
+			} else {
+				var next string
+				if err = f.s.db.QueryRow(`SELECT next_task_id FROM independent_parent_wakes WHERE source_job_id=?`, sourceJob).Scan(&next); err != nil || next == "" || next == retiredTask {
+					t.Fatalf("wrong next task %q: %v", next, err)
+				}
+			}
+			if err = f.s.db.QueryRow(`SELECT count(*) FROM task_holds WHERE task_id=? AND status='active'`, source).Scan(&held); err != nil || held != 1 {
+				t.Fatalf("source hold=%d %v", held, err)
+			}
+		})
+	}
+}
+
+func TestIndependentBacklogReroutesWhenParentBecomesReady(t *testing.T) {
+	for _, mode := range []string{"before_claim", "before_start"} {
+		t.Run(mode, func(t *testing.T) { independentBacklogRerouteFixture(t, mode) })
+	}
+}
+
+func independentBacklogRerouteFixture(t *testing.T, mode string) {
+	f := newFastHandoffE2E(t)
+	defer f.s.Close()
+	source := addFastHandoffAssignment(t, f, "Held source", "assigned")
+	var sourceJob, sourceMessage string
+	if err := f.s.db.QueryRow(`SELECT id,source_id FROM jobs WHERE task_id=? AND kind='assignment'`, source).Scan(&sourceJob, &sourceMessage); err != nil {
+		t.Fatal(err)
+	}
+	err := f.s.write(func(tx *sql.Tx) error {
+		if _, e := tx.Exec(`UPDATE tasks SET status='blocked' WHERE id=?`, f.task); e != nil {
+			return e
+		}
+		if _, e := tx.Exec(`UPDATE jobs SET status='submitted' WHERE id=?`, sourceJob); e != nil {
+			return e
+		}
+		if _, e := tx.Exec(`UPDATE messages SET text=? WHERE id=?`, testBacklogIntake, f.priorOrigin); e != nil {
+			return e
+		}
+		return recordRootBacklogGrant(tx, f.priorOrigin, testBacklogIntake)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = f.s.complete(job{ID: sourceJob, Agent: f.po, Project: "alpha", Task: source, Source: sourceMessage, Kind: "assignment", Status: "submitted", Request: runtimeapi.Request{Role: "po"}}, runtimeapi.Result{Actions: []runtimeapi.Action{{Type: "hold_task", Project: "alpha", Body: "Held fixture"}}}, nil, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	var rootJob string
+	if err = f.s.db.QueryRow(`SELECT id FROM jobs WHERE kind='root_independent_backlog' AND status='pending'`).Scan(&rootJob); err != nil {
+		t.Fatal(err)
+	}
+	var first *job
+	if mode == "before_start" {
+		first, err = f.s.claim(nil)
+		if err != nil || first == nil || first.Kind != "root_independent_backlog" {
+			t.Fatalf("claim fallback %+v %v", first, err)
+		}
+		called := false
+		runner := fastHandoffTestRunner(func(ctx context.Context, req runtimeapi.Request) (runtimeapi.Result, error) {
+			if _, e := f.s.db.Exec(`UPDATE tasks SET status='assigned' WHERE id=?`, f.task); e != nil {
+				return runtimeapi.Result{}, e
+			}
+			e := runtimeapi.StartThroughGate(ctx, func() error { called = true; return nil })
+			return runtimeapi.Result{}, e
+		})
+		if err = f.s.runJob(context.Background(), runner, *first); err != nil {
+			t.Fatal(err)
+		}
+		if called {
+			t.Fatal("Root native start callback ran")
+		}
+	} else if _, err = f.s.db.Exec(`UPDATE tasks SET status='assigned' WHERE id=?`, f.task); err != nil {
+		t.Fatal(err)
+	}
+	first, err = f.s.claim(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if first != nil && first.Kind == "root_independent_backlog" {
+		t.Fatal("Root fallback launched despite ready parent")
+	}
+	if first == nil {
+		first, err = f.s.claim(nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	if first == nil || first.Kind != "po_followup" || first.Task != f.task {
+		t.Fatalf("target PO not selected: %+v", first)
+	}
+	var status, diagnostic string
+	if err = f.s.db.QueryRow(`SELECT status,COALESCE(diagnostic,'') FROM jobs WHERE id=?`, rootJob).Scan(&status, &diagnostic); err != nil || status != "completed" || diagnostic == "" {
+		t.Fatalf("fallback status=%s diagnostic=%q: %v", status, diagnostic, err)
+	}
+	var starts int
+	wantInvocations := 0
+	if mode == "before_start" {
+		wantInvocations = 1
+	}
+	if err = f.s.db.QueryRow(`SELECT count(*) FROM job_attempt_timing WHERE job_id=? AND invoked_at IS NOT NULL`, rootJob).Scan(&starts); err != nil || starts != wantInvocations {
+		t.Fatalf("Root invocation=%d %v", starts, err)
+	}
+}
+
+func TestIndependentWakeRejectsChangedAuthorityBeforeClaim(t *testing.T) {
+	for _, mode := range []string{"goal", "po", "retired_target"} {
+		t.Run(mode, func(t *testing.T) {
+			f := newFastHandoffE2E(t)
+			defer f.s.Close()
+			source := addFastHandoffAssignment(t, f, "Held source", "assigned")
+			var sourceJob, sourceMessage string
+			if err := f.s.db.QueryRow(`SELECT id,source_id FROM jobs WHERE task_id=? AND kind='assignment'`, source).Scan(&sourceJob, &sourceMessage); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := f.s.db.Exec(`UPDATE jobs SET status='submitted' WHERE id=?`, sourceJob); err != nil {
+				t.Fatal(err)
+			}
+			if err := f.s.complete(job{ID: sourceJob, Agent: f.po, Project: "alpha", Task: source, Source: sourceMessage, Kind: "assignment", Status: "submitted", Request: runtimeapi.Request{Role: "po"}}, runtimeapi.Result{Actions: []runtimeapi.Action{{Type: "hold_task", Project: "alpha", Body: "Held fixture"}}}, nil, nil, nil); err != nil {
+				t.Fatal(err)
+			}
+			var wake string
+			if err := f.s.db.QueryRow(`SELECT wake_source_id FROM independent_parent_wakes WHERE source_job_id=? AND outcome='po'`, sourceJob).Scan(&wake); err != nil {
+				t.Fatal(err)
+			}
+			switch mode {
+			case "goal":
+				if _, err := f.s.db.Exec(`UPDATE project_goal_revisions SET revision=? WHERE project_id='alpha'`, newID()); err != nil {
+					t.Fatal(err)
+				}
+			case "po":
+				other := newID()
+				if _, err := f.s.db.Exec(`INSERT INTO agents VALUES(?,'New PO','po','alpha','model','medium')`, other); err != nil {
+					t.Fatal(err)
+				}
+				if _, err := f.s.db.Exec(`UPDATE projects SET po_id=? WHERE id='alpha'`, other); err != nil {
+					t.Fatal(err)
+				}
+			case "retired_target":
+				if _, err := f.s.db.Exec(`INSERT INTO project_team_resets(request_id,project_id,old_po_id,new_po_id,operator_seq) VALUES(?,'alpha',?,?,0)`, f.priorOrigin, f.po, f.po); err != nil {
+					t.Fatal(err)
+				}
+				if _, err := f.s.db.Exec(`INSERT INTO project_team_retired(kind,id,reset_id) VALUES('task',?,?)`, f.task, f.priorOrigin); err != nil {
+					t.Fatal(err)
+				}
+			}
+			got, err := f.s.claim(map[string]bool{root: true})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got != nil && got.Source == wake {
+				t.Fatalf("stale wake claimed: %+v", got)
+			}
+			var n int
+			if err = f.s.db.QueryRow(`SELECT count(*) FROM jobs WHERE source_id=? AND status IN ('submitted','running')`, wake).Scan(&n); err != nil || n != 0 {
+				t.Fatalf("stale wake active=%d: %v", n, err)
+			}
+			if err = f.s.db.QueryRow(`SELECT count(*) FROM po_work_items WHERE parent_task_id=?`, f.task).Scan(&n); err != nil || n != 0 {
+				t.Fatalf("stale wake work=%d: %v", n, err)
+			}
+		})
+	}
+}

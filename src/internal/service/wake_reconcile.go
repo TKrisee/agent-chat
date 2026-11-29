@@ -20,6 +20,15 @@ func (s *Service) reconcileFencedParentOutcomes() error {
 				return err
 			}
 		}
+		pending, err := querySlice(tx, `SELECT source_job_id FROM independent_parent_wakes WHERE outcome='pending' ORDER BY rowid`, func(rows *sql.Rows) (string, error) { var id string; e := rows.Scan(&id); return id, e })
+		if err != nil {
+			return err
+		}
+		for _, id := range pending {
+			if err = s.tryDispatchIndependentParent(tx, id); err != nil {
+				return err
+			}
+		}
 		return nil
 	})
 }
@@ -28,6 +37,15 @@ func (s *Service) reconcileFencedParentOutcomes() error {
 func (s *Service) reconcileProjectWakes(tx *sql.Tx, project string) error {
 	if project == "" {
 		return nil
+	}
+	pendingWakes, err := querySlice(tx, `SELECT source_job_id FROM independent_parent_wakes WHERE project_id=? AND outcome='pending' ORDER BY rowid`, func(rows *sql.Rows) (string, error) { var id string; e := rows.Scan(&id); return id, e }, project)
+	if err != nil {
+		return err
+	}
+	for _, id := range pendingWakes {
+		if err = s.tryDispatchIndependentParent(tx, id); err != nil {
+			return err
+		}
 	}
 	type pending struct{ job, child string }
 	items, err := querySlice(tx, `SELECT e.job_id,e.child_task_id FROM po_parent_outcome_events e JOIN tasks t ON t.id=e.parent_task_id
