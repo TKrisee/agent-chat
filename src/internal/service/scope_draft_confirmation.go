@@ -23,7 +23,7 @@ func (s *Service) confirmScopeDraft(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	task := r.PathValue("id")
-	err := s.write(func(tx *sql.Tx) error {
+	err := s.writeCurrentRow("task", task, func(tx *sql.Tx) error {
 		var oldTask, oldReview, oldDraft string
 		e := tx.QueryRow(`SELECT task_id,review_job_id,draft_message_id FROM scope_draft_confirmations WHERE request_id=?`, id).Scan(&oldTask, &oldReview, &oldDraft)
 		if e == nil {

@@ -65,6 +65,12 @@ func agentGuide(role, kind string, shared bool) string {
 }
 
 func (s *Service) enqueue(tx *sql.Tx, a agent, project, task, source, kind, instructions string, applying ...string) error {
+	if err := requireCurrentRow(tx, "agent", a.ID); err != nil {
+		return err
+	}
+	if err := requireCurrentRow(tx, "task", task); err != nil {
+		return err
+	}
 	if !s.runtimeReady() {
 		return fmt.Errorf("%w: Codex setup is not ready", errConflict)
 	}
@@ -92,7 +98,9 @@ func (s *Service) enqueue(tx *sql.Tx, a agent, project, task, source, kind, inst
 		if err == nil {
 			guide += "\nCurrent active PO goal (project context, subject to the current assignment): " + objective
 		}
-		roster, err := querySlice(tx, `SELECT id,name FROM agents a WHERE project_id=? AND role='worker' AND NOT EXISTS(SELECT 1 FROM one_shot_workers o WHERE o.agent_id=a.id AND o.child_task_id IS NOT NULL) ORDER BY name,id`, func(rows *sql.Rows) (string, error) {
+		roster, err := querySlice(tx, `SELECT id,name FROM agents a WHERE project_id=? AND role='worker'
+			AND NOT EXISTS(SELECT 1 FROM project_team_retired x WHERE x.kind='agent' AND x.id=a.id)
+			AND NOT EXISTS(SELECT 1 FROM one_shot_workers o WHERE o.agent_id=a.id AND o.child_task_id IS NOT NULL) ORDER BY name,id`, func(rows *sql.Rows) (string, error) {
 			var id, name string
 			err := rows.Scan(&id, &name)
 			return name + " (" + id + ")", err
@@ -271,9 +279,12 @@ func (s *Service) runtimeContextForApplying(tx *sql.Tx, a agent, project, task, 
 	const privateColumns = "id,sender,role,text,seq,'' AS group_recipient,recipient,room_id"
 	const shared = `SELECT m.id,m.sender,m.role,m.text,m.seq,m.recipient AS group_recipient,m.recipient,m.room_id FROM messages m
 		WHERE m.project_id=? AND m.recipient=? AND m.room_id=m.recipient AND m.task_id IS NULL
+		AND NOT EXISTS(SELECT 1 FROM project_team_resets r WHERE r.project_id=m.project_id AND m.seq<=r.operator_seq)
 		AND ((m.sender=? AND m.role='operator') OR ` + groupMemberSender + `) ORDER BY m.seq DESC LIMIT `
 	const notice = `SELECT m.id,m.sender,m.role,m.text,m.seq,m.recipient AS group_recipient,m.recipient,m.room_id FROM messages m
-        WHERE m.project_id=? AND m.recipient=? AND m.room_id=m.recipient AND m.task_id IS NULL AND ` + groupNoticeSender + ` ORDER BY m.seq DESC LIMIT 12`
+        WHERE m.project_id=? AND m.recipient=? AND m.room_id=m.recipient AND m.task_id IS NULL
+		AND NOT EXISTS(SELECT 1 FROM project_team_resets r WHERE r.project_id=m.project_id AND m.seq<=r.operator_seq)
+		AND ` + groupNoticeSender + ` ORDER BY m.seq DESC LIMIT 12`
 	groupRecipient := groupPrefix + project
 	sharedArgs := []any{project, groupRecipient, operator}
 	query := "SELECT " + privateColumns + " FROM messages WHERE task_id=? ORDER BY seq DESC LIMIT 24"
@@ -769,6 +780,11 @@ func (s *Service) complete(j job, result runtimeapi.Result, uploads []runtimeapi
 }
 
 func (s *Service) applyResult(tx *sql.Tx, j job, result runtimeapi.Result, files []attachmentData) error {
+	for _, target := range [][2]string{{"job", j.ID}, {"agent", j.Agent}, {"task", j.Task}} {
+		if err := requireCurrentRow(tx, target[0], target[1]); err != nil {
+			return err
+		}
+	}
 	if j.Kind == "work" {
 		var restricted int
 		if err := tx.QueryRow(`SELECT count(*) FROM workspace_reuse_leases l JOIN po_work_items i ON i.child_task_id=? JOIN approvals a ON a.task_id=i.parent_task_id AND a.status='pending' WHERE l.job_id=?`, j.Task, j.ID).Scan(&restricted); err != nil {
@@ -1323,6 +1339,11 @@ func outputMessage(tx *sql.Tx, a agent, recipient string, j job, text string, fi
 }
 
 func (s *Service) applyAction(tx *sql.Tx, a agent, j job, action runtimeapi.Action, reportFiles ...attachmentData) error {
+	if a.ID == root && action.Project != "" {
+		if err := requireCurrentProjectSource(tx, action.Project, j.Source); err != nil {
+			return err
+		}
+	}
 	if action.ReuseWorkspaceJob != "" && action.Type != "queue_work_item" {
 		return fmt.Errorf("%w: workspace reuse is only valid for work items", errWorkflow)
 	}
@@ -1713,7 +1734,9 @@ func (s *Service) queueWorker(tx *sql.Tx, j job, po agent, action runtimeapi.Act
 	if strings.TrimSpace(action.Body) == "" {
 		return fmt.Errorf("%w: worker assignment needs instructions", errWorkflow)
 	}
-	query := "SELECT id FROM agents WHERE project_id=? AND role='worker' AND NOT EXISTS (SELECT 1 FROM one_shot_workers o WHERE o.agent_id=agents.id AND (o.child_task_id IS NULL OR o.child_task_id<>?))"
+	query := `SELECT id FROM agents WHERE project_id=? AND role='worker'
+		AND NOT EXISTS(SELECT 1 FROM project_team_retired x WHERE x.kind='agent' AND x.id=agents.id)
+		AND NOT EXISTS (SELECT 1 FROM one_shot_workers o WHERE o.agent_id=agents.id AND (o.child_task_id IS NULL OR o.child_task_id<>?))`
 	args := []any{j.Project, j.Task}
 	if action.Recipient != "" {
 		query += " AND id=?"

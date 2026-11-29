@@ -247,7 +247,16 @@ const groupMessageKind = "project_message"
 // of the message's project, and the recorded role must match.
 const groupMemberSender = `EXISTS (SELECT 1 FROM agents a JOIN projects p ON p.id=a.project_id
 	WHERE a.id=m.sender AND a.project_id=m.project_id AND a.role=m.role
+	AND NOT EXISTS(SELECT 1 FROM project_team_retired x WHERE x.kind='agent' AND x.id=a.id)
 	AND (a.role='worker' OR (a.role='po' AND a.id=p.po_id)))`
+
+// Historical read receipts recognize the author as of the team's retirement.
+// This must not be used to choose a recipient for a new runtime turn.
+const archivedGroupMemberSender = `EXISTS(SELECT 1 FROM project_team_retired x
+	JOIN project_team_resets r ON r.request_id=x.reset_id
+	JOIN agents a ON a.id=x.id AND a.project_id=r.project_id
+	WHERE x.kind='agent' AND a.id=m.sender AND a.role=m.role AND r.project_id=m.project_id
+	AND m.seq<r.operator_seq AND (a.role='worker' OR (a.role='po' AND a.id=r.old_po_id)))`
 
 func (s *Service) userMessage(ctx context.Context, id, to, project, text, parent string, mentions []string) (bool, error) {
 	return s.userMessageWithFiles(ctx, id, to, project, text, parent, mentions, nil)
@@ -407,6 +416,9 @@ func groupTargets(tx *sql.Tx, project string, mentions []string) ([]agent, error
 	}
 	targets := make([]agent, 0, len(mentions))
 	for _, id := range mentions {
+		if err := requireCurrentRow(tx, "agent", id); err != nil {
+			return nil, err
+		}
 		a, err := getAgent(tx, id)
 		if err != nil {
 			return nil, err
@@ -445,7 +457,7 @@ func (s *Service) markOperatorRead(ids []string) error {
 		}
 	}
 	scope := ` FROM messages m WHERE ((m.recipient=? AND m.sender<>? AND m.room_id='dm:'||CASE WHEN m.sender<m.recipient THEN m.sender||':'||m.recipient ELSE m.recipient||':'||m.sender END) OR
-		(m.task_id IS NULL AND m.room_id=?||m.project_id AND m.recipient=m.room_id AND (` + groupMemberSender + ` OR ` + groupNoticeSender + `)))
+		(m.task_id IS NULL AND m.room_id=?||m.project_id AND m.recipient=m.room_id AND (` + groupMemberSender + ` OR ` + archivedGroupMemberSender + ` OR ` + groupNoticeSender + `)))
 		AND m.id IN (` + strings.Repeat("?,", len(seen)-1) + "?)"
 	return s.write(func(tx *sql.Tx) error {
 		var eligible int

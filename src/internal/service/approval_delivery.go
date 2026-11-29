@@ -27,7 +27,9 @@ func deliverApproval(tx *sql.Tx, id, project, task, title, body string) error {
 }
 
 func deliverPendingApprovals(tx *sql.Tx) error {
-	rows, err := querySlice(tx, `SELECT a.id,COALESCE(a.project_id,''),COALESCE(a.task_id,''),a.title,a.body FROM approvals a JOIN agents p ON p.id=a.requested_by AND p.role='po' WHERE a.status='pending' AND NOT EXISTS(SELECT 1 FROM approval_deliveries d WHERE d.approval_id=a.id)`, func(r *sql.Rows) ([]string, error) {
+	rows, err := querySlice(tx, `SELECT a.id,COALESCE(a.project_id,''),COALESCE(a.task_id,''),a.title,a.body FROM approvals a JOIN agents p ON p.id=a.requested_by AND p.role='po'
+		WHERE a.status='pending' AND NOT EXISTS(SELECT 1 FROM approval_deliveries d WHERE d.approval_id=a.id)
+		AND NOT EXISTS(SELECT 1 FROM project_team_retired x WHERE x.kind='approval' AND x.id=a.id)`, func(r *sql.Rows) ([]string, error) {
 		var id, project, task, title, body string
 		err := r.Scan(&id, &project, &task, &title, &body)
 		return []string{id, project, task, title, body}, err

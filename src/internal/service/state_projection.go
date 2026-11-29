@@ -112,7 +112,8 @@ func (s *Service) projectState(tx *sql.Tx, selected stateSelection, view *State)
 		}
 	}
 	view.Projects, err = queryStateRows(tx, selected, "project", " WHERE p.id", "p.id", `SELECT p.id,p.name,p.po_id,p.stopped,COALESCE(g.objective,''),COALESCE(g.status,''),COALESCE((SELECT path FROM project_workspace_roots w WHERE w.project_id=p.id),''),COALESCE((SELECT limit_mib FROM workspace_budgets b WHERE b.project_id=p.id),0),(SELECT COUNT(*) FROM jobs j
-		WHERE j.project_id=p.id AND j.status IN ('submitted','running','uncertain'))
+		WHERE j.project_id=p.id AND j.status IN ('submitted','running','uncertain')
+		  AND NOT EXISTS(SELECT 1 FROM project_team_retired x WHERE x.kind='job' AND x.id=j.id))
 		FROM projects p LEFT JOIN project_goals g ON g.project_id=p.id`, func(rows *sql.Rows) (Project, error) {
 		var p Project
 		var stopped bool
@@ -129,15 +130,20 @@ func (s *Service) projectState(tx *sql.Tx, selected stateSelection, view *State)
 	if err != nil {
 		return err
 	}
-	view.Tasks, err = queryStateRows(tx, selected, "task", " WHERE t.id", "t.rowid", `SELECT t.rowid,t.id,t.project_id,t.title,t.status,t.owner_id,EXISTS(SELECT 1 FROM po_work_dependencies d JOIN tasks p ON p.id=d.prerequisite_task_id WHERE d.child_task_id=t.id AND p.status!='completed') AND t.status='queued' FROM tasks t`, func(rows *sql.Rows) (Task, error) {
+	view.Tasks, err = queryStateRows(tx, selected, "task", " WHERE t.id", "t.rowid", `SELECT t.rowid,t.id,t.project_id,t.title,t.status,t.owner_id,
+		EXISTS(SELECT 1 FROM po_work_dependencies d JOIN tasks p ON p.id=d.prerequisite_task_id WHERE d.child_task_id=t.id AND p.status!='completed') AND t.status='queued',
+		EXISTS(SELECT 1 FROM project_team_retired x WHERE x.kind='task' AND x.id=t.id) FROM tasks t`, func(rows *sql.Rows) (Task, error) {
 		var t Task
-		err := rows.Scan(&t.Position, &t.ID, &t.Project, &t.Title, &t.Status, &t.Owner, &t.WaitingOnDependencies)
+		err := rows.Scan(&t.Position, &t.ID, &t.Project, &t.Title, &t.Status, &t.Owner, &t.WaitingOnDependencies, &t.Retired)
 		return t, err
 	})
 	if err != nil {
 		return err
 	}
 	for i := range view.Tasks {
+		if view.Tasks[i].Retired {
+			continue
+		}
 		if view.Tasks[i].Status == "blocked" {
 			h, found, holdErr := s.activeTaskHold(tx, view.Tasks[i].ID)
 			if holdErr != nil {
@@ -160,27 +166,31 @@ func (s *Service) projectState(tx *sql.Tx, selected stateSelection, view *State)
 		}
 	}
 	view.Agents, err = queryStateRows(tx, selected, "agent", " WHERE a.id", "a.rowid", `SELECT a.rowid,a.id,a.name,a.role,COALESCE(a.project_id,''),a.model,COALESCE((SELECT provider FROM agent_model_providers WHERE agent_id=a.id),''),COALESCE((SELECT lp.name FROM agent_model_providers b JOIN local_model_providers lp ON lp.id=b.provider WHERE b.agent_id=a.id),''),
-		CASE WHEN p.stopped=1 THEN 'stopped' WHEN EXISTS(SELECT 1 FROM jobs j
+		CASE WHEN x.id IS NOT NULL THEN 'retired' WHEN p.stopped=1 THEN 'stopped' WHEN EXISTS(SELECT 1 FROM jobs j
 		WHERE j.agent_id=a.id AND j.status IN ('submitted','running')) THEN 'busy' ELSE 'idle' END,
-		CASE WHEN a.role='po' AND a.id=po.id THEN ? WHEN a.role='worker' THEN COALESCE(po.id,'') ELSE '' END,
+		CASE WHEN x.id IS NOT NULL THEN '' WHEN a.role='po' AND a.id=po.id THEN ? WHEN a.role='worker' THEN COALESCE(po.id,'') ELSE '' END,
 		EXISTS(SELECT 1 FROM one_shot_workers o WHERE o.agent_id=a.id),
 		EXISTS(SELECT 1 FROM one_shot_workers o JOIN tasks t ON t.id=o.child_task_id AND t.status='completed' WHERE o.agent_id=a.id
 		 AND NOT EXISTS(SELECT 1 FROM jobs j WHERE (j.agent_id=a.id OR j.task_id=t.id) AND j.status IN ('pending','submitted','running','uncertain'))
 		 AND NOT EXISTS(SELECT 1 FROM approvals x WHERE x.task_id=t.id AND x.status='pending')
-		 AND NOT EXISTS(SELECT 1 FROM task_holds h WHERE h.task_id=t.id AND h.status='active'))
+		 AND NOT EXISTS(SELECT 1 FROM task_holds h WHERE h.task_id=t.id AND h.status='active')),
+		x.id IS NOT NULL
 		FROM agents a LEFT JOIN projects p ON p.id=a.project_id
+		LEFT JOIN project_team_retired x ON x.kind='agent' AND x.id=a.id
 		LEFT JOIN agents po ON po.id=p.po_id AND po.role='po' AND po.project_id=p.id`, func(rows *sql.Rows) (Agent, error) {
 		var a Agent
-		err := rows.Scan(&a.Position, &a.ID, &a.Name, &a.Role, &a.Project, &a.Model, &a.ModelProvider, &a.ModelProviderLabel, &a.Status, &a.Parent, &a.OneShot, &a.OneShotRetired)
+		err := rows.Scan(&a.Position, &a.ID, &a.Name, &a.Role, &a.Project, &a.Model, &a.ModelProvider, &a.ModelProviderLabel, &a.Status, &a.Parent, &a.OneShot, &a.OneShotRetired, &a.Retired)
 		return a, err
 	}, root)
 	if err != nil {
 		return err
 	}
 	view.Approvals, err = queryStateRows(tx, selected, "approval", " WHERE a.id", "a.rowid", `SELECT a.rowid,a.id,COALESCE(a.project_id,''),COALESCE(a.task_id,''),
-		a.requested_by,a.title,a.body,a.status,COALESCE(n.note,'') FROM approvals a LEFT JOIN approval_decision_notes n ON n.approval_id=a.id`, func(rows *sql.Rows) (Approval, error) {
+		a.requested_by,a.title,a.body,a.status,COALESCE(n.note,''),
+		EXISTS(SELECT 1 FROM project_team_retired x WHERE x.kind='approval' AND x.id=a.id)
+		FROM approvals a LEFT JOIN approval_decision_notes n ON n.approval_id=a.id`, func(rows *sql.Rows) (Approval, error) {
 		var a Approval
-		err := rows.Scan(&a.Position, &a.ID, &a.Project, &a.Task, &a.RequestedBy, &a.Title, &a.Body, &a.Status, &a.DecisionNote)
+		err := rows.Scan(&a.Position, &a.ID, &a.Project, &a.Task, &a.RequestedBy, &a.Title, &a.Body, &a.Status, &a.DecisionNote, &a.Retired)
 		return a, err
 	})
 	if err != nil {
@@ -189,9 +199,10 @@ func (s *Service) projectState(tx *sql.Tx, selected stateSelection, view *State)
 	view.Jobs, err = queryStateRows(tx, selected, "job", " WHERE j.id", "j.rowid", `SELECT j.rowid,j.id,j.agent_id,COALESCE(j.project_id,''),COALESCE(j.task_id,''),
 		j.kind,j.source_id,j.status,COALESCE(j.diagnostic,''),
 		EXISTS(SELECT 1 FROM scope_draft_confirmations c WHERE c.review_job_id=j.id AND c.task_id=j.task_id AND c.confirmed_by='operator' AND c.effects_unknown_ack=1 AND j.kind='scope_review' AND j.status='uncertain'),
-		(j.status='pending' AND EXISTS(SELECT 1 FROM agent_model_providers b WHERE b.agent_id=j.agent_id AND NOT EXISTS(SELECT 1 FROM local_model_providers lp WHERE lp.id=b.provider AND lp.enabled=1 AND lp.port=b.port))) FROM jobs j`, func(rows *sql.Rows) (Job, error) {
+		(j.status='pending' AND EXISTS(SELECT 1 FROM agent_model_providers b WHERE b.agent_id=j.agent_id AND NOT EXISTS(SELECT 1 FROM local_model_providers lp WHERE lp.id=b.provider AND lp.enabled=1 AND lp.port=b.port))),
+		EXISTS(SELECT 1 FROM project_team_retired x WHERE x.kind='job' AND x.id=j.id) FROM jobs j`, func(rows *sql.Rows) (Job, error) {
 		var j Job
-		err := rows.Scan(&j.Position, &j.ID, &j.Agent, &j.Project, &j.Task, &j.Kind, &j.Source, &j.Status, &j.Diagnostic, &j.Superseded, &j.ProviderUnavailable)
+		err := rows.Scan(&j.Position, &j.ID, &j.Agent, &j.Project, &j.Task, &j.Kind, &j.Source, &j.Status, &j.Diagnostic, &j.Superseded, &j.ProviderUnavailable, &j.Retired)
 		return j, err
 	})
 	if err != nil {

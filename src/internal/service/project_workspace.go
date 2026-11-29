@@ -51,13 +51,17 @@ func (s *Service) setProjectWorkspace(w http.ResponseWriter, r *http.Request) {
 		if count != 1 {
 			return errAbsent
 		}
-		if err := tx.QueryRow(`SELECT count(*) FROM jobs j LEFT JOIN project_workspace_jobs w ON w.job_id=j.id WHERE j.project_id=? AND (j.status IN ('submitted','running','uncertain') OR (j.kind='work' AND j.status='pending' AND (COALESCE(j.diagnostic,'')<>? OR w.job_id IS NULL)))`, r.PathValue("id"), workspacePrepareDiagnostic).Scan(&count); err != nil {
+		if err := tx.QueryRow(`SELECT count(*) FROM jobs j LEFT JOIN project_workspace_jobs w ON w.job_id=j.id
+			WHERE j.project_id=? AND (j.status IN ('submitted','running','uncertain') OR (j.kind='work' AND j.status='pending' AND (COALESCE(j.diagnostic,'')<>? OR w.job_id IS NULL)))
+			AND NOT EXISTS(SELECT 1 FROM project_team_retired x WHERE x.kind='job' AND x.id=j.id)`, r.PathValue("id"), workspacePrepareDiagnostic).Scan(&count); err != nil {
 			return err
 		}
 		if count != 0 {
 			return fmt.Errorf("%w: project work is active, uncertain, or has a workspace that cannot safely be rebound", errConflict)
 		}
-		rows, err := tx.Query(`SELECT j.id,w.path,w.created FROM jobs j JOIN project_workspace_jobs w ON w.job_id=j.id WHERE j.project_id=? AND j.kind='work' AND j.status='pending' AND j.diagnostic=?`, r.PathValue("id"), workspacePrepareDiagnostic)
+		rows, err := tx.Query(`SELECT j.id,w.path,w.created FROM jobs j JOIN project_workspace_jobs w ON w.job_id=j.id
+			WHERE j.project_id=? AND j.kind='work' AND j.status='pending' AND j.diagnostic=?
+			AND NOT EXISTS(SELECT 1 FROM project_team_retired x WHERE x.kind='job' AND x.id=j.id)`, r.PathValue("id"), workspacePrepareDiagnostic)
 		if err != nil {
 			return err
 		}

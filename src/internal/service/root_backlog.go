@@ -91,7 +91,8 @@ func validateBacklogScopeDecision(tx *sql.Tx, j job, title string) error {
 func validateBacklogTitle(tx *sql.Tx, project, title, task string) error {
 	var duplicate bool
 	if err := tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM tasks WHERE project_id=? AND id<>?
-		AND lower(trim(title))=lower(trim(?)))`, project, task, title).Scan(&duplicate); err != nil {
+		AND lower(trim(title))=lower(trim(?))
+		AND NOT EXISTS(SELECT 1 FROM project_team_retired x WHERE x.kind='task' AND x.id=tasks.id))`, project, task, title).Scan(&duplicate); err != nil {
 		return err
 	}
 	if duplicate {
@@ -185,7 +186,8 @@ func (s *Service) applyRootBacklog(tx *sql.Tx, a agent, j job, result runtimeapi
 		return err
 	}
 	var task string
-	if err := tx.QueryRow(`SELECT id FROM tasks WHERE project_id=? AND title=?`, j.Project, action.Title).Scan(&task); err != nil {
+	if err := tx.QueryRow(`SELECT id FROM tasks WHERE project_id=? AND title=?
+		AND NOT EXISTS(SELECT 1 FROM project_team_retired x WHERE x.kind='task' AND x.id=tasks.id)`, j.Project, action.Title).Scan(&task); err != nil {
 		return err
 	}
 	_, err = tx.Exec(`UPDATE root_backlog_wakes SET next_task_id=? WHERE source_id=? AND next_task_id IS NULL`, task, j.Source)

@@ -35,7 +35,8 @@ func (s *Service) createProjectWorker(tx *sql.Tx, j job, po agent, action runtim
 		return workItemPlanning("worker requires an exact name only")
 	}
 	var count int
-	if err := tx.QueryRow("SELECT count(*) FROM agents WHERE project_id=? AND name=?", j.Project, action.Title).Scan(&count); err != nil {
+	if err := tx.QueryRow(`SELECT count(*) FROM agents WHERE project_id=? AND name=?
+		AND NOT EXISTS(SELECT 1 FROM project_team_retired x WHERE x.kind='agent' AND x.id=agents.id)`, j.Project, action.Title).Scan(&count); err != nil {
 		return err
 	}
 	if count != 0 {
@@ -147,7 +148,8 @@ func (s *Service) queuePOWorkItem(tx *sql.Tx, j job, po agent, action runtimeapi
 	}
 	var worker agent
 	var id string
-	rows, err := querySlice(tx, `SELECT id FROM agents WHERE project_id=? AND role='worker' AND (id=? OR name=?)`, func(rows *sql.Rows) (string, error) { var id string; e := rows.Scan(&id); return id, e }, j.Project, action.Recipient, action.Recipient)
+	rows, err := querySlice(tx, `SELECT id FROM agents WHERE project_id=? AND role='worker' AND (id=? OR name=?)
+		AND NOT EXISTS(SELECT 1 FROM project_team_retired x WHERE x.kind='agent' AND x.id=agents.id)`, func(rows *sql.Rows) (string, error) { var id string; e := rows.Scan(&id); return id, e }, j.Project, action.Recipient, action.Recipient)
 	if err != nil {
 		return err
 	}

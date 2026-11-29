@@ -35,6 +35,10 @@ func (s *Service) recoverRetainedReceiptWithRunner(w http.ResponseWriter, r *htt
 	}
 	s.startMu.Lock()
 	defer s.startMu.Unlock()
+	if err := requireCurrentRow(s.db, "task", r.PathValue("id")); err != nil {
+		httpFailure(w, err)
+		return
+	}
 	var prior, priorTask string
 	e := s.db.QueryRow(`SELECT r.request_id,j.task_id FROM workspace_receipt_recoveries r JOIN jobs j ON j.id=r.job_id WHERE r.job_id=?`, jobID).Scan(&prior, &priorTask)
 	if e == nil {

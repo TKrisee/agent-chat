@@ -30,7 +30,7 @@ func (s *Service) reviewUncertainEvidence(w http.ResponseWriter, r *http.Request
 		http.Error(w, "Invalid evidence review identity", 400)
 		return
 	}
-	err := s.write(func(tx *sql.Tx) error {
+	err := s.writeCurrentRow("task", r.PathValue("id"), func(tx *sql.Tx) error {
 		var priorParent, priorChild, priorWork, priorEvidence string
 		e := tx.QueryRow(`SELECT parent_task_id,child_task_id,work_job_id,evidence_id FROM uncertain_evidence_reviews WHERE source_id=?`, id).Scan(&priorParent, &priorChild, &priorWork, &priorEvidence)
 		if e == nil {

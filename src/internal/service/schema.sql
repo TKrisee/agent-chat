@@ -33,6 +33,16 @@ CREATE TABLE IF NOT EXISTS messages (
   role TEXT NOT NULL, text TEXT NOT NULL, at INTEGER NOT NULL,
   task_id TEXT REFERENCES tasks(id), project_id TEXT REFERENCES projects(id)
 );
+CREATE TABLE IF NOT EXISTS project_team_resets (
+ request_id TEXT PRIMARY KEY REFERENCES messages(id), project_id TEXT NOT NULL REFERENCES projects(id),
+ old_po_id TEXT NOT NULL REFERENCES agents(id), new_po_id TEXT NOT NULL REFERENCES agents(id),
+ operator_seq INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS project_team_reset_project ON project_team_resets(project_id,operator_seq);
+CREATE TABLE IF NOT EXISTS project_team_retired (
+ kind TEXT NOT NULL CHECK(kind IN ('agent','task','job','approval')),
+ id TEXT NOT NULL, reset_id TEXT NOT NULL REFERENCES project_team_resets(request_id), PRIMARY KEY(kind,id)
+);
 CREATE TABLE IF NOT EXISTS task_origins (
   task_id TEXT PRIMARY KEY REFERENCES tasks(id),
   message_id TEXT NOT NULL REFERENCES messages(id)
