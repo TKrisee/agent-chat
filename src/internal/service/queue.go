@@ -388,6 +388,25 @@ func (s *Service) claimLockedMode(active map[string]bool, controlOnly bool) (*jo
 				return err
 			}
 		}
+		if candidate.Status == "pending" && candidate.Request.FastHandoff {
+			var attempts int
+			if err := tx.QueryRow(`SELECT count(*) FROM job_attempt_timing WHERE job_id=?`, candidate.ID).Scan(&attempts); err != nil {
+				return err
+			}
+			// A prior claim may already have a native journal, even when a safe
+			// no-start retry returned the job to pending. Never alter that request.
+			if attempts == 0 {
+				snapshot, err := s.fastHandoffStatus(tx, &candidate.job, active)
+				if err != nil {
+					return err
+				}
+				candidate.Request.Instructions += "\n\n" + snapshot
+				candidate.request, err = json.Marshal(candidate.Request)
+				if err != nil {
+					return err
+				}
+			}
+		}
 		if candidate.Status == "pending" && candidate.Kind == "review" {
 			candidate, err = s.prepareReviewBatch(tx, candidate)
 			if err != nil {
