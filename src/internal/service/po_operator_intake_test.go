@@ -216,6 +216,9 @@ func TestPOIntakeQuotedTextAndPrivateTitles(t *testing.T) {
 	if strings.Contains(j.Request.Instructions, "PRIVATE_TITLE_SENTINEL") {
 		t.Fatal("private task title leaked to group prompt")
 	}
+	if err := s.complete(*j, runtimeapi.Result{Text: "I will review the project work."}, nil, nil, nil); err != nil {
+		t.Fatal(err)
+	}
 	quoted := newID()
 	body = fmt.Sprintf(`{"id":%q,"project_id":"alpha","text":%q}`, quoted, "> delete old files")
 	r = httptest.NewRequest(http.MethodPost, "/api/messages", strings.NewReader(body))
@@ -226,8 +229,14 @@ func TestPOIntakeQuotedTextAndPrivateTitles(t *testing.T) {
 		t.Fatal(w.Code)
 	}
 	quotedJob, err := s.claim(nil)
-	if err != nil || quotedJob == nil || quotedJob.Source != quoted || quotedJob.Request.POIntake {
-		t.Fatalf("quote-only message acquired work capability: %v", err)
+	if err != nil || quotedJob == nil {
+		t.Fatalf("quote-only job was not claimed: %v", err)
+	}
+	if quotedJob.Source != quoted {
+		t.Fatalf("claimed source %s, want %s", quotedJob.Source, quoted)
+	}
+	if quotedJob.Request.POIntake {
+		t.Fatal("quote-only message acquired work capability")
 	}
 }
 func TestOperatorOriginSurvivesPlanningCorrection(t *testing.T) {

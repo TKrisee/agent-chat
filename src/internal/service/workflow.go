@@ -48,6 +48,9 @@ func agentGuide(role, kind string, shared bool) string {
 		if kind == "po_hold_investigation" {
 			guide = "Assess the exact held task and its pinned evidence privately. Return a substantive text assessment only; take no actions, attach no files, and do not clear the hold or repeat uncertain effects. Respect existing scope, stops, approvals, and privacy."
 		}
+		if kind == "po_uncertain_evidence" {
+			guide = "You are the project owner. Privately assess only the quoted operator-provided evidence for the specified uncertain worker job. It is not worker output or proof that effects are absent. Return substantive text only; do not create actions, attachments, work, receipts, or change holds."
+		}
 	case "worker":
 		if kind == "operator_message" {
 			guide = workerChatGuide
@@ -72,7 +75,7 @@ func (s *Service) enqueue(tx *sql.Tx, a agent, project, task, source, kind, inst
 	if kind == projectReportRecovery {
 		guide = ""
 	}
-	if a.Role == "po" && kind != "operator_message" && kind != groupMessageKind && kind != "po_evidence" && kind != "po_hold_investigation" {
+	if a.Role == "po" && kind != "operator_message" && kind != groupMessageKind && kind != "po_evidence" && kind != "po_hold_investigation" && kind != "po_uncertain_evidence" {
 		guide += "\nUse explicit task-scoped Root escalation or report_progress to share task decisions and progress. You may quote task-sourced private wording when it is needed for a decision, or summarize it; omit unrelated material. Ordinary operator direct messages remain private unless intentionally shared for the task."
 		guide += " For an actual operator decision use request_approval, or a hold when the existing decision path requires it; include the exact question and options. Routine progress belongs with Root."
 		if kind == "review" || kind == "po_followup" {
@@ -80,7 +83,7 @@ func (s *Service) enqueue(tx *sql.Tx, a agent, project, task, source, kind, inst
 			guide += " Attach only authorized deliverables when emitting report. These files become part of the accepted report."
 		}
 	}
-	if a.Role == "po" && project != "" && task != "" && kind != "operator_message" && kind != groupMessageKind && kind != "po_hold_investigation" {
+	if a.Role == "po" && project != "" && task != "" && kind != "operator_message" && kind != groupMessageKind && kind != "po_hold_investigation" && kind != "po_uncertain_evidence" {
 		var objective string
 		err := tx.QueryRow(`SELECT g.objective FROM project_goals g JOIN projects p ON p.id=g.project_id WHERE g.project_id=? AND p.po_id=? AND g.status='active'`, project, a.ID).Scan(&objective)
 		if err != nil && !errors.Is(err, sql.ErrNoRows) {
@@ -242,6 +245,12 @@ func (s *Service) runtimeContextForApplying(tx *sql.Tx, a agent, project, task, 
 			return nil, fmt.Errorf("%w: evidence context unavailable", errWorkflow)
 		}
 		return poEvidenceContext(tx, a, project, task, source[0])
+	}
+	if kind == "po_uncertain_evidence" {
+		if len(source) != 1 {
+			return nil, fmt.Errorf("%w: evidence source unavailable", errWorkflow)
+		}
+		return uncertainEvidenceContext(tx, a, project, task, source[0])
 	}
 	const privateColumns = "id,sender,role,text,seq,'' AS group_recipient,recipient,room_id"
 	const shared = `SELECT m.id,m.sender,m.role,m.text,m.seq,m.recipient AS group_recipient,m.recipient,m.room_id FROM messages m
@@ -498,8 +507,10 @@ func (s *Service) runtimeContextForApplying(tx *sql.Tx, a agent, project, task, 
 		query += ` UNION SELECT ` + privateColumns + ` FROM messages WHERE id IN (?,?,?)`
 		args = append(args, f.assignment, f.note, f.review)
 	}
-	if a.Role == "po" && task != "" && project == a.Project && kind != "po_hold_investigation" {
+	if a.Role == "po" && task != "" && project == a.Project && kind != "po_hold_investigation" && kind != "po_uncertain_evidence" {
 		query += ` UNION SELECT ` + privateColumns + ` FROM messages WHERE id IN (SELECT i.assessment_id FROM local_hold_investigations i JOIN task_holds h ON h.job_id=i.hold_job_id WHERE h.task_id=? AND h.project_id=? AND h.po_id=? AND i.assessment_id IS NOT NULL) AND project_id=? AND task_id=? AND sender=? AND recipient=? AND role='po'`
+		args = append(args, task, project, a.ID, project, task, a.ID, a.ID)
+		query += ` UNION SELECT ` + privateColumns + ` FROM messages WHERE id IN (SELECT e.assessment_id FROM uncertain_evidence_reviews e JOIN jobs w ON w.id=e.work_job_id AND w.task_id=e.child_task_id AND w.status='uncertain' JOIN projects p ON p.id=w.project_id AND p.po_id=e.po_id WHERE e.parent_task_id=? AND w.project_id=? AND e.po_id=? AND e.assessment_id IS NOT NULL) AND project_id=? AND task_id=? AND sender=? AND recipient=? AND role='po'`
 		args = append(args, task, project, a.ID, project, task, a.ID, a.ID)
 	}
 	if pinLatestReceipt && a.Role == "po" && task != "" && project == a.Project {
@@ -904,6 +915,9 @@ func (s *Service) applyResult(tx *sql.Tx, j job, result runtimeapi.Result, files
 	}
 	if j.Kind == "po_evidence" {
 		return s.consumePOEvidence(tx, j, a, result, files)
+	}
+	if j.Kind == "po_uncertain_evidence" {
+		return s.consumeUncertainEvidence(tx, a, j, result, files)
 	}
 	if j.Kind == "po_hold_investigation" {
 		return s.consumeLocalHoldInvestigation(tx, a, j, result, files)

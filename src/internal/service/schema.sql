@@ -274,6 +274,16 @@ CREATE TABLE IF NOT EXISTS po_parent_hold_progress_recoveries (
  task_id TEXT NOT NULL REFERENCES tasks(id),
  failed_job_id TEXT NOT NULL UNIQUE REFERENCES jobs(id)
 );
+CREATE TABLE IF NOT EXISTS uncertain_evidence_reviews (
+ source_id TEXT PRIMARY KEY REFERENCES messages(id),
+ parent_task_id TEXT NOT NULL REFERENCES tasks(id),
+ child_task_id TEXT NOT NULL REFERENCES tasks(id),
+ work_job_id TEXT NOT NULL UNIQUE REFERENCES jobs(id),
+ evidence_id TEXT NOT NULL REFERENCES messages(id),
+ hold_job_id TEXT NOT NULL REFERENCES task_holds(job_id),
+ po_id TEXT NOT NULL REFERENCES agents(id),
+ assessment_id TEXT REFERENCES messages(id)
+);
 
 CREATE TABLE IF NOT EXISTS po_progress_notes (
  message_id TEXT PRIMARY KEY REFERENCES messages(id)
