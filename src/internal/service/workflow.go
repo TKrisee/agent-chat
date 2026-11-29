@@ -766,6 +766,15 @@ func (s *Service) complete(j job, result runtimeapi.Result, uploads []runtimeapi
 }
 
 func (s *Service) applyResult(tx *sql.Tx, j job, result runtimeapi.Result, files []attachmentData) error {
+	if j.Kind == "work" {
+		var restricted int
+		if err := tx.QueryRow(`SELECT count(*) FROM workspace_reuse_leases l JOIN po_work_items i ON i.child_task_id=? JOIN approvals a ON a.task_id=i.parent_task_id AND a.status='pending' WHERE l.job_id=?`, j.Task, j.ID).Scan(&restricted); err != nil {
+			return err
+		}
+		if restricted != 0 {
+			result.Actions = nil
+		}
+	}
 	a, err := getAgent(tx, j.Agent)
 	if err != nil {
 		return err

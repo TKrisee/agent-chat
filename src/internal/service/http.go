@@ -169,6 +169,7 @@ func (s *Service) Handler(static http.Handler) http.Handler {
 	mux.HandleFunc("POST /api/tasks/{id}/confirm-scope-draft", s.confirmScopeDraft)
 	mux.HandleFunc("POST /api/tasks/{id}/continue-po", s.continuePO)
 	mux.HandleFunc("POST /api/tasks/{id}/review-uncertain-evidence", s.reviewUncertainEvidence)
+	mux.HandleFunc("POST /api/tasks/{id}/recover-retained-receipt", s.recoverRetainedReceipt)
 	mux.HandleFunc("POST /api/tasks/{id}/resolve-hold", s.operatorResolveHold)
 	mux.HandleFunc("POST /api/projects/{id}/workspace", s.setProjectWorkspace)
 	mux.HandleFunc("POST /api/messages", s.postMessage)

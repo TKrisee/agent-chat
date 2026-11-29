@@ -90,6 +90,10 @@ func (s *Service) reserveWorkspaceReuse(tx *sql.Tx, parent job, po, worker, chil
 }
 
 func (s *Service) validateWorkspaceReuse(id, path string) (bool, error) {
+	return s.validateWorkspaceReuseMode(id, path, false)
+}
+
+func (s *Service) validateWorkspaceReuseMode(id, path string, receive bool) (bool, error) {
 	var expected, identity string
 	err := s.db.QueryRow(`SELECT path,identity FROM workspace_reuse_leases WHERE job_id=?`, id).Scan(&expected, &identity)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -113,7 +117,7 @@ func (s *Service) validateWorkspaceReuse(id, path string) (bool, error) {
 		return true, fmt.Errorf("retained workspace source provenance is ambiguous")
 	}
 	var valid int
-	err = s.db.QueryRow(`SELECT count(*) FROM workspace_reuse_leases l JOIN jobs j ON j.id=l.job_id JOIN jobs old ON old.id=l.source_job_id AND old.status='completed' AND old.kind='work' AND old.agent_id=j.agent_id AND old.project_id=j.project_id JOIN project_workspace_jobs w ON w.job_id=old.id AND w.created=1 AND w.path=l.path JOIN po_work_items source ON source.child_task_id=old.task_id JOIN po_work_items target ON target.child_task_id=j.task_id AND target.parent_task_id=source.parent_task_id JOIN projects p ON p.id=j.project_id AND p.stopped=0 JOIN tasks parent ON parent.id=source.parent_task_id AND parent.owner_id=p.po_id AND parent.status='assigned' WHERE l.job_id=? AND NOT EXISTS(SELECT 1 FROM jobs x WHERE x.agent_id=j.agent_id AND x.id<>j.id AND x.kind='work' AND x.status IN ('pending','submitted','running','uncertain')) AND NOT EXISTS(SELECT 1 FROM task_holds h WHERE h.task_id IN (source.parent_task_id,old.task_id,j.task_id) AND h.status='active') AND NOT EXISTS(SELECT 1 FROM approvals a WHERE a.task_id IN (source.parent_task_id,old.task_id,j.task_id) AND a.status='pending') AND NOT EXISTS(SELECT 1 FROM workspace_reuse_leases other JOIN jobs x ON x.id=other.job_id WHERE other.source_job_id=l.source_job_id AND other.job_id<>l.job_id AND x.status IN ('pending','submitted','running','uncertain'))`, id).Scan(&valid)
+	err = s.db.QueryRow(`SELECT count(*) FROM workspace_reuse_leases l JOIN jobs j ON j.id=l.job_id JOIN jobs old ON old.id=l.source_job_id AND old.status='completed' AND old.kind='work' AND old.agent_id=j.agent_id AND old.project_id=j.project_id JOIN project_workspace_jobs w ON w.job_id=old.id AND w.created=1 AND w.path=l.path JOIN po_work_items source ON source.child_task_id=old.task_id JOIN po_work_items target ON target.child_task_id=j.task_id AND target.parent_task_id=source.parent_task_id JOIN projects p ON p.id=j.project_id AND p.stopped=0 JOIN tasks parent ON parent.id=source.parent_task_id AND parent.owner_id=p.po_id AND parent.status='assigned' WHERE l.job_id=? AND NOT EXISTS(SELECT 1 FROM jobs x WHERE x.agent_id=j.agent_id AND x.id<>j.id AND x.kind='work' AND x.status IN ('pending','submitted','running','uncertain')) AND NOT EXISTS(SELECT 1 FROM task_holds h WHERE h.task_id IN (source.parent_task_id,old.task_id,j.task_id) AND h.status='active') AND NOT EXISTS(SELECT 1 FROM approvals a WHERE (a.task_id IN (old.task_id,j.task_id) OR (a.task_id=source.parent_task_id AND NOT ?)) AND a.status='pending') AND NOT EXISTS(SELECT 1 FROM workspace_reuse_leases other JOIN jobs x ON x.id=other.job_id WHERE other.source_job_id=l.source_job_id AND other.job_id<>l.job_id AND x.status IN ('pending','submitted','running','uncertain'))`, id, receive).Scan(&valid)
 	if err != nil {
 		return true, err
 	}

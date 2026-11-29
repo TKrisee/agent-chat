@@ -525,7 +525,7 @@ func (s *Service) disposition(id, status, diagnostic string, delay time.Duration
 }
 
 func (s *Service) finish(j job, result runtimeapi.Result) error {
-	if reused, err := s.validateWorkspaceReuse(j.ID, j.Request.Workspace); reused && err != nil {
+	if reused, err := s.validateWorkspaceReuseMode(j.ID, j.Request.Workspace, true); reused && err != nil {
 		return s.disposition(j.ID, "uncertain", "Retained workspace identity or lease changed; inspect before any new run.", 0)
 	}
 	uploads, err := s.uploadAttachments(s.db, j, result)
