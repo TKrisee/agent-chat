@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.30.6](https://github.com/TKrisee/agent-chat/compare/v0.30.5...v0.30.6) (2026-11-29)
+
+
+### Bug Fixes
+
+* deliver scoped references to workers ([9c3fb85](https://github.com/TKrisee/agent-chat/commit/9c3fb85b2ed256e2829346c582ecbee2353b2daf))
+
 ## [0.30.5](https://github.com/TKrisee/agent-chat/compare/v0.30.4...v0.30.5) (2026-11-29)
 
 
