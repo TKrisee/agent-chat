@@ -12,6 +12,11 @@ export function isArchivedAgent(agent:ActivityAgent, project?:ActivityProject):b
  return agent.retired===true || agent.status==='retired' ||
   (agent.role==='po' && !!project?.po_id && agent.id!==project.po_id);
 }
+export function needsBatchReviewReconciliation(job:ActivityJob):boolean {
+ return job.kind==='review' && job.status==='pending' && !job.retired && !job.superseded &&
+  (job.diagnostic==='Batched review needs reconciliation; ask Root before retrying.' ||
+   job.diagnostic==='Batched review outcome uncertain; ask Root for reconciliation before retrying.');
+}
 const escape = (value:unknown) => String(value ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]!));
 const short = (value:string, limit:number) => Array.from(value).slice(0,limit).join('') + (Array.from(value).length > limit ? '…' : '');
 const time = (at:string) => {const d=new Date(at);return Number.isNaN(d.getTime())?'':d.toLocaleString(undefined,{month:'short',day:'numeric',hour:'numeric',minute:'2-digit'});};
@@ -58,15 +63,16 @@ export function renderProjectActivity(state:ActivityState, projectId:string, roo
  const who=(id:string)=>id==='operator'?'You':id==='service'?'Agent Chat':members.find(a=>a.id===id)?.name || id;
  const jobs=state.jobs.filter(j=>j.project_id===projectId && !j.retired);
  const cleanupTasks=new Set(jobs.filter(job=>job.workspace_storage?.limited).map(job=>job.task_id));
+ const batchReviewTasks=new Set(jobs.filter(needsBatchReviewReconciliation).map(job=>job.task_id));
  const projectTasks=state.tasks.filter(t=>t.project_id===projectId && !t.retired);
- const tasks=[...projectTasks.slice(0,-5).filter(task=>cleanupTasks.has(task.id)),...projectTasks.slice(-5)].reverse();
+ const tasks=[...projectTasks.slice(0,-5).filter(task=>cleanupTasks.has(task.id) || batchReviewTasks.has(task.id)),...projectTasks.slice(-5)].reverse();
  const isOpen=(key:string)=>open.has(key)?'open':'';
  const teamRow=(a:ActivityAgent)=>{const status=statusFor(a.id);const model=a.model?[a.model,a.model_provider_label || a.model_provider].filter(Boolean).join(' · '):'';return `<li><span class="activity-dot ${status.active?'busy':''}" aria-hidden="true"></span><strong>${escape(a.name)}</strong><small>${escape(a.role)} · ${escape(status.label)}${model?`<span class="pa-model">${escape(model)}</span>`:''}</small></li>`;};
  const team=members.filter(a=>!isArchivedAgent(a,project) && !a.one_shot_retired).map(teamRow).join('');
  const work=tasks.map(t=>{
   const taskJobs=jobs.filter(j=>j.task_id===t.id);
   const latest=taskJobs.filter(j=>!j.superseded).at(-1);
-  const status=t.waiting_on_dependencies?'Waiting on dependencies':latest?.status==='pending' && latest.provider_unavailable?'Provider unavailable':latest && ['pending','submitted','running'].includes(latest.status)?({pending:'Queued',submitted:'Starting',running:'Working'} as Record<string,string>)[latest.status]:latest?.status==='uncertain'?'Needs attention':latest?.status==='completed' && latest.diagnostic?.trim()?'Failed':t.status;
+  const status=batchReviewTasks.has(t.id)?'Needs attention':t.waiting_on_dependencies?'Waiting on dependencies':latest?.status==='pending' && latest.provider_unavailable?'Provider unavailable':latest && ['pending','submitted','running'].includes(latest.status)?({pending:'Queued',submitted:'Starting',running:'Working'} as Record<string,string>)[latest.status]:latest?.status==='uncertain'?'Needs attention':latest?.status==='completed' && latest.diagnostic?.trim()?'Failed':t.status;
   const storage=taskJobs.reverse().map(j=>j.workspace_storage?renderStorageReport(j,j.workspace_storage,who(j.agent_id),open.has('workspace-job:'+j.id)):'').join('');
   return `<li><strong>${escape(t.title)}</strong><small>${escape(status)} · ${escape(who(t.owner_id))}</small>${diagnostics(t)}${storage}</li>`;
  }).join('');

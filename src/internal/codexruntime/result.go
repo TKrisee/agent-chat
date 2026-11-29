@@ -62,6 +62,8 @@ func newJobSchema(req runtimeapi.Request) string {
 	for _, action := range actionTypes[req.Role] {
 		ok := true
 		switch {
+		case len(req.ReviewBatch) > 0:
+			ok = action == "accept_result" || action == "report" || action == "hold_task" || action == "request_approval"
 		case req.POIntake:
 			ok = action == "propose_work"
 		case action == "propose_work":
@@ -110,6 +112,9 @@ func newJobSchema(req runtimeapi.Request) string {
 		if ok {
 			allowed = append(allowed, `"`+action+`"`)
 		}
+	}
+	if len(req.ReviewBatch) > 0 {
+		schema = strings.Replace(schema, `"attachments":{"type":"array","items":`, `"attachments":{"type":"array","maxItems":0,"items":`, 1)
 	}
 	if req.Kind == "root_backlog" || req.Kind == "po_hold_investigation" || req.Kind == "po_uncertain_evidence" {
 		schema = strings.Replace(schema, `"attachments":{"type":"array","items":`, `"attachments":{"type":"array","maxItems":0,"items":`, 1)
@@ -317,13 +322,24 @@ func (r *Runner) readResult(ctx context.Context, dir string, req runtimeapi.Requ
 				}
 				return result, errRoleAction
 			}
+			if len(req.ReviewBatch) > 0 {
+				matched := false
+				for _, item := range req.ReviewBatch {
+					if values[5] == item.TaskID {
+						matched = true
+					}
+				}
+				if !matched || (values[0] != "accept_result" && values[0] != "report" && values[0] != "hold_task" && values[0] != "request_approval") || values[1] != req.ProjectID {
+					return result, errRoleAction
+				}
+			}
 			if values[0] == "propose_work" && (!req.POIntake || req.Role != "po" || (req.Kind != "operator_message" && req.Kind != "project_message") || req.TaskID != "" || values[1] != req.ProjectID || strings.TrimSpace(values[2]) == "" || strings.TrimSpace(values[3]) == "" || values[4] != "" || values[5] != "" || values[6] != "") {
 				return result, errRoleAction
 			}
 			if req.POIntake && values[0] != "propose_work" {
 				return result, errRoleAction
 			}
-			if values[5] != "" && values[0] != "resolve_hold" && values[0] != "investigate_hold" {
+			if values[5] != "" && values[0] != "resolve_hold" && values[0] != "investigate_hold" && !(len(req.ReviewBatch) > 0 && (values[0] == "accept_result" || values[0] == "report" || values[0] == "hold_task" || values[0] == "request_approval")) {
 				return result, errRoleAction
 			}
 			if values[6] != "" && values[0] != "post_group" {
@@ -391,6 +407,9 @@ func (r *Runner) readResult(ctx context.Context, dir string, req runtimeapi.Requ
 			}
 			result.Actions = append(result.Actions, runtimeapi.Action{Type: values[0], Project: values[1], Title: values[2], Body: values[3], Recipient: values[4], Task: values[5], ReplyTo: values[6], DependsOn: dependencies, Model: values[8], Category: values[9], ModelReason: values[10], Provider: values[11], Effort: values[12], ReuseWorkspaceJob: values[13]})
 		case "attachment":
+			if len(req.ReviewBatch) > 0 {
+				return result, errRoleAction
+			}
 			if req.Kind == "po_hold_investigation" || req.Kind == "po_uncertain_evidence" {
 				return result, errRoleAction
 			}

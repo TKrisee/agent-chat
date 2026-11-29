@@ -227,6 +227,34 @@ func fingerprint(req runtimeapi.Request) string {
 	if req.POIntake {
 		add("po-intake")
 	}
+	if len(req.ReviewBatch) != 0 {
+		add("review-batch-v1")
+		add(strconv.Itoa(len(req.ReviewBatch)))
+		for _, item := range req.ReviewBatch {
+			add(item.JobID)
+			add(item.TaskID)
+			add(item.ReceiptID)
+			add(item.Instructions)
+			add(strconv.Itoa(len(item.Context)))
+			for _, m := range item.Context {
+				add(m.ID)
+				add(m.Sender)
+				add(m.Role)
+				add(m.Text)
+				add(m.GroupRecipient)
+				add(strconv.Itoa(len(m.Attachments)))
+				for _, ref := range m.Attachments {
+					add(ref.ID)
+					add(ref.Name)
+					add(ref.MediaType)
+					add(ref.Path)
+					add(ref.SourcePath)
+				}
+				add("end-batch-attachments")
+			}
+			add("end-batch-context")
+		}
+	}
 	if req.Provider != "" {
 		add("provider")
 		add(req.Provider)
@@ -247,6 +275,23 @@ func validEffort(e string) bool {
 	return false
 }
 func validate(req runtimeapi.Request) error {
+	if len(req.ReviewBatch) != 0 && (req.Role != "po" || req.Kind != "po_review_batch" || len(req.ReviewBatch) < 2 || len(req.ReviewBatch) > 4) {
+		return errors.New("invalid PO review batch")
+	}
+	if req.Kind == "po_review_batch" && len(req.ReviewBatch) == 0 {
+		return errors.New("PO review batch requires pinned members")
+	}
+	seen := map[string]bool{}
+	jobs := map[string]bool{}
+	receipts := map[string]bool{}
+	for _, item := range req.ReviewBatch {
+		if item.JobID == "" || item.TaskID == "" || item.ReceiptID == "" || seen[item.TaskID] || jobs[item.JobID] || receipts[item.ReceiptID] {
+			return errors.New("invalid PO review batch member")
+		}
+		seen[item.TaskID] = true
+		jobs[item.JobID] = true
+		receipts[item.ReceiptID] = true
+	}
 	if req.POIntake && (req.Role != "po" || req.TaskID != "" || req.ProjectID == "" || (req.Kind != "operator_message" && req.Kind != "project_message")) {
 		return errors.New("invalid PO intake capability")
 	}
@@ -498,7 +543,8 @@ func prompt(req runtimeapi.Request) string {
 	if req.Role == "po" && (req.Kind == "po_hold_investigation" || req.Kind == "po_uncertain_evidence") {
 		b.WriteString("\nAssess the exact existing held task and pinned evidence. Return a private factual text assessment only; do not perform new effects, dispatch, replay, change a hold, or treat this request as additional authority. Preserve all stops, approvals, privacy and uncertainty boundaries.\n")
 	}
-	if req.Role == "po" && req.Kind != "operator_message" && req.Kind != "scope_review" && req.Kind != "project_message" && req.Kind != "approval_denied" && req.Kind != "po_evidence" && req.Kind != "po_hold_investigation" && req.Kind != "po_uncertain_evidence" {
+	writePONativeSubagentGuidance(&b, req)
+	if req.Role == "po" && len(req.ReviewBatch) == 0 && req.Kind != "operator_message" && req.Kind != "scope_review" && req.Kind != "project_message" && req.Kind != "approval_denied" && req.Kind != "po_evidence" && req.Kind != "po_hold_investigation" && req.Kind != "po_uncertain_evidence" {
 		b.WriteString("\nResolve routine workspace, access and environment troubleshooting within your existing authority and have workers continue independent authorized work. Find missing inputs in authorized checkouts, artifacts or receipt history, or ask the owning agent through an available internal route. Consult available primary vendor documentation or tool help; use a permitted alternative or bounded retry where appropriate. Do not ask the operator to retrieve routine files or documentation or interpret a vague blocker. A technical prerequisite is not itself an operator decision. Ask the operator for genuine product or art choices, such as selecting concept A or B or accepting or revising a model, and for authority the team actually lacks. When a genuine decision exceeds your authority, isolate one precise question rather than bundling unrelated issues; provide the evidence, why the operator must decide, the viable options and their impact, and the next action for each outcome. Preserve stops, denials, approval boundaries, privacy and uncertain-effect fences; do not claim access or authorization you lack.\n")
 		b.WriteString("\nSend routine project progress privately to Root using report_progress: set body to the update, project to empty or this project, recipient to empty or root, and title, task and reply_to empty. Do not send generic status or recaps to the operator or group. Use the project group for worker coordination and focused collaboration; answer a directly addressed operator question once in that room. Route actual operator decisions through the existing hold or approval workflow, and send the completed parent report to Root.\n")
 		b.WriteString("For hold_task, leave recipient empty for a task-local technical hold; set recipient to root only when the needed scoped decision is delegated to Root. Use a standalone request_approval for an actual operator decision, with the exact question and context. Never use a Root-owned hold to bypass stops, retry limits or approval requirements.\n")
@@ -506,12 +552,12 @@ func prompt(req runtimeapi.Request) string {
 	if req.Role == "po" || req.Role == "worker" {
 		b.WriteString("\nFor a post_group reply, set reply_to to the exact message id of the prior message in this project group shown in the live context. Leave reply_to empty for standalone posts and every other action. Archived or external references belong in the message body as citations; do not use their identifiers as reply_to.\n")
 	}
-	if req.Role == "po" && req.TaskID != "" && req.Kind != "scope_review" && req.Kind != "po_hold_investigation" && req.Kind != "po_uncertain_evidence" {
+	if req.Role == "po" && len(req.ReviewBatch) == 0 && req.TaskID != "" && req.Kind != "scope_review" && req.Kind != "po_hold_investigation" && req.Kind != "po_uncertain_evidence" {
 		b.WriteString("\nWhen the operator requests a one-shot worker, use create_one_shot_worker with the exact worker name in title; project may be empty or the current project, and body, recipient, task and reply_to must be empty. Bind that worker to one appropriate child using queue_work_item. Review its result normally; do not reuse it for another child or bypass recovery safeguards.\n")
 		b.WriteString("\nAn approval request must be the only action in its response: never combine request_approval with progress, worker creation, dispatch, posts or any other action. Nothing in a rejected mixed response was applied. Continue independent work that does not need approval in separate turns; a denial never authorizes dispatch of the denied work.\n")
 		b.WriteString("For an approval, nominate only relevant evidence from a completed, reviewed direct-child worker receipt shown in this task context: use its exact managed attachment path/ID and recorded MIME type. The service checks provenance and uses the stored display name. Never guess IDs or reference unrelated receipts. Result attachments are limited to 8 MiB each and 32 MiB combined; for a larger log attach a concise excerpt and provide the original path, size and hash.\n")
 		b.WriteString("\nYou are the PO, not Root: never emit resolve_hold. If a continuation says a hold is already resolved, follow its recorded decision and use only PO actions for the current task.\n")
-		b.WriteString("For queue_work_item, put exact case-sensitive titles of prerequisite sibling work items in depends_on; choose existing siblings or earlier queue_work_item actions in this same response. Use an empty array for independent work and for every other action. Queue independent scoped assignments together when appropriate; dependent work waits for PO-reviewed completion. Include authorized artifact paths or links and expected inputs in each deferred brief: the dependency does not forward private reviews. Never infer completion or bypass an approval, stop, or uncertain effect. If the runtime offers native subagents, you may use bounded read-only planning or analysis within the current authorization; durable project implementation, ownership and review still belong to Agent Chat workers and their recorded tasks.\n")
+		b.WriteString("For queue_work_item, put exact case-sensitive titles of prerequisite sibling work items in depends_on; choose existing siblings or earlier queue_work_item actions in this same response. Use an empty array for independent work and for every other action. Queue independent scoped assignments together when appropriate; dependent work waits for PO-reviewed completion. Include authorized artifact paths or links and expected inputs in each deferred brief: the dependency does not forward private reviews. Never infer completion or bypass an approval, stop, or uncertain effect.\n")
 		b.WriteString("For queue_work_item only, reuse_workspace_job may identify the exact prior work job whose workspace is already authorized for this same project, parent task and worker. Leave it empty otherwise. Never supply a filesystem path, assume reuse approval, cross ownership, or bypass an active or uncertain lease; the service independently verifies eligibility.\n")
 		b.WriteString("\nPlan the whole authorized scope and coordinate workers; workers implement leaf items and you review their results. Provision the needed team and delegate distinct work items over multiple turns. Review each child result, and report the parent outcome only after all required items are confirmed. Continue independent authorized work when an item is blocked; after two further failed permitted approaches on the same blocked item, stop that item and escalate its exact blocker. Never repeat an uncertain effect. For create_worker use title as the exact agent name with no whitespace; leave project, body, recipient and task empty, or use the exact current project in project. For queue_work_item use a scoped title and body, the exact same-project worker ID or name in recipient, and an empty task; project may be empty or the exact current project. The service validates every proposal.\n")
 	}

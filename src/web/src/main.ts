@@ -1,7 +1,7 @@
 import './style.css';
 import {ReadReceipts} from './read-receipts';
 import {isPreviewableImage, previewAttachment} from './attachment-preview';
-import {isArchivedAgent, maxWorkspaceBudgetMiB, renderProjectActivity, type ActivityJob, type ActivityProject, type WorkspaceBudgetEditor} from './project-activity';
+import {isArchivedAgent, maxWorkspaceBudgetMiB, needsBatchReviewReconciliation, renderProjectActivity, type ActivityJob, type ActivityProject, type WorkspaceBudgetEditor} from './project-activity';
 import './project-activity.css';
 import {renderMessageMarkdown, mentionsOperator} from './message-markdown';
 import {modelPreferencesDirty, mountModelPreferences} from './model-preferences';
@@ -435,11 +435,13 @@ function approvalMarkup(m:Message):string {
  return `<div class="approval-controls" aria-label="Approval decision"><label class="approval-note">Optional note<textarea data-approval-note="${esc(approval.id)}" maxlength="4096" rows="2" ${disabled}>${esc(approvalDrafts.get(approval.id)||'')}</textarea></label><div class="approval-actions"><button type="button" data-approval="${esc(approval.id)}" data-decision="approved" ${disabled}>Approve</button><button type="button" data-approval="${esc(approval.id)}" data-decision="denied" ${disabled}>Deny</button></div>${approvalErrors.has(approval.id)?`<span role="alert">${esc(approvalErrors.get(approval.id))}</span>`:''}</div>`;
 }
 const taskDiagnostics = (task:Task) => {
- const attempts=state.jobs.filter(j=>j.task_id===task.id && j.project_id===task.project_id && j.status==='uncertain' && j.diagnostic?.trim());
+ const taskJobs=state.jobs.filter(j=>j.task_id===task.id && j.project_id===task.project_id);
+ const attempts=taskJobs.filter(j=>j.status==='uncertain' && j.diagnostic?.trim());
+ const batchReviews=taskJobs.filter(needsBatchReviewReconciliation).map(j=>`<div class="task-diagnostic"><span>${esc(j.diagnostic!)}</span></div>`).join('');
  const current=attempts.filter(j=>!j.superseded).map(j=>`<div class="task-diagnostic"><span>Outcome unknown. Ask Root to check before trying again.</span><details data-diagnostic="task:${esc(j.id)}" ${openDetails.has('task:'+j.id)?'open':''}><summary>Details</summary><p>${esc(j.diagnostic!.trim())}</p></details></div>`).join('');
  const past=attempts.filter(j=>j.superseded);
  const history=past.length?`<details class="task-history" data-diagnostic="task-history:${esc(task.id)}" ${openDetails.has('task-history:'+task.id)?'open':''}><summary>Past attempts (${past.length})</summary><p>Previous effects remain unknown.</p>${past.map(j=>`<p>${esc(j.diagnostic!.trim())}</p>`).join('')}</details>`:'';
- return current+history;
+ return batchReviews+current+history;
 };
 const safeURL = (a:Attachment) => `/api/attachments/${encodeURIComponent(a.id)}`;
 const name = (id:string) => id === 'root' ? 'Root' : state.projects.find(p=>'group:'+p.id===id)?.name ? `${state.projects.find(p=>'group:'+p.id===id)!.name} project chat` : state.agents.find(a=>a.id===id)?.name || id;

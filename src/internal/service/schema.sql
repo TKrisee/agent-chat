@@ -108,6 +108,18 @@ CREATE TABLE IF NOT EXISTS jobs (
 CREATE TABLE IF NOT EXISTS attachment_alias_first_claim (
  job_id TEXT PRIMARY KEY REFERENCES jobs(id)
 );
+CREATE TABLE IF NOT EXISTS po_review_batch_members (
+ leader_id TEXT NOT NULL REFERENCES jobs(id), member_id TEXT NOT NULL UNIQUE REFERENCES jobs(id),
+ PRIMARY KEY(leader_id,member_id)
+);
+CREATE TABLE IF NOT EXISTS po_review_batch_history (leader_id TEXT NOT NULL REFERENCES jobs(id), member_id TEXT NOT NULL REFERENCES jobs(id), PRIMARY KEY(leader_id,member_id));
+CREATE TABLE IF NOT EXISTS po_review_batch_exclusions (member_id TEXT PRIMARY KEY REFERENCES jobs(id));
+CREATE TABLE IF NOT EXISTS po_review_batch_recoveries (request_id TEXT PRIMARY KEY REFERENCES messages(id), leader_id TEXT NOT NULL REFERENCES jobs(id), member_id TEXT NOT NULL UNIQUE REFERENCES jobs(id));
+CREATE TABLE IF NOT EXISTS job_timing (job_id TEXT PRIMARY KEY REFERENCES jobs(id) ON DELETE CASCADE, enqueued_at INTEGER NOT NULL, settled_at INTEGER);
+CREATE TABLE IF NOT EXISTS job_attempt_timing (job_id TEXT NOT NULL REFERENCES jobs(id) ON DELETE CASCADE, ordinal INTEGER NOT NULL, claimed_at INTEGER NOT NULL, invoked_at INTEGER, returned_at INTEGER, settled_at INTEGER, outcome TEXT, PRIMARY KEY(job_id,ordinal));
+CREATE TRIGGER IF NOT EXISTS job_timing_insert AFTER INSERT ON jobs WHEN NEW.status='pending' BEGIN INSERT INTO job_timing(job_id,enqueued_at) VALUES(NEW.id,CAST((julianday('now')-2440587.5)*86400000 AS INTEGER)); END;
+CREATE TRIGGER IF NOT EXISTS job_timing_settle AFTER UPDATE OF status ON jobs WHEN OLD.status IN ('submitted','running') AND NEW.status IN ('pending','completed','uncertain') BEGIN UPDATE job_attempt_timing SET settled_at=max(CAST((julianday('now')-2440587.5)*86400000 AS INTEGER),claimed_at,COALESCE(invoked_at,0),COALESCE(returned_at,0)),outcome=NEW.status WHERE job_id=NEW.id AND ordinal=(SELECT max(ordinal) FROM job_attempt_timing WHERE job_id=NEW.id) AND settled_at IS NULL; END;
+CREATE TRIGGER IF NOT EXISTS job_timing_job_settle AFTER UPDATE OF status ON jobs WHEN OLD.status<>NEW.status AND NEW.status IN ('completed','uncertain') BEGIN UPDATE job_timing SET settled_at=max(CAST((julianday('now')-2440587.5)*86400000 AS INTEGER),COALESCE((SELECT max(COALESCE(returned_at,invoked_at,claimed_at)) FROM job_attempt_timing WHERE job_id=NEW.id),0)) WHERE job_id=NEW.id; END;
 CREATE INDEX IF NOT EXISTS jobs_ready ON jobs(status,next_at);
 
 CREATE TABLE IF NOT EXISTS project_workspace_roots (

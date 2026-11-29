@@ -224,6 +224,38 @@ test('work panel distinguishes superseded attempts from current uncertainty', as
   await expect(blocked).toContainText('Current outcome unknown');
 });
 
+test('work panel shows fenced batch reviews without exposing ordinary queue diagnostics', async ({page, serviceURL}) => {
+  const task=(id,title)=>({id,title,project_id:'atlas',status:'review',owner_id:'po'});
+  const job=(id,task_id,fields)=>({id,task_id,agent_id:'po',project_id:'atlas',kind:'review',status:'pending',...fields});
+  const incomplete='Batched review needs reconciliation; ask Root before retrying.';
+  const unknown='Batched review outcome uncertain; ask Root for reconciliation before retrying.';
+  const state={
+    projects:[{id:'atlas',name:'Atlas',status:'running',po_id:'po'}],
+    agents:[{id:'root',name:'Root',role:'root',project_id:'',status:'idle'},{id:'po',name:'PO',role:'po',project_id:'atlas',status:'idle'}],
+    tasks:[task('fenced','Fenced child'),...['a','b','c'].map(id=>task(id,id)),task('unknown','Uncertain batch child'),task('waiting','Ordinary queued child')],
+    jobs:[
+      job('member','fenced',{diagnostic:incomplete}),
+      job('leader','fenced',{kind:'po_review_batch',status:'completed'}),
+      job('uncertain-member','unknown',{diagnostic:unknown}),
+      job('ordinary','waiting',{diagnostic:'Ordinary queue attempt diagnostic'}),
+    ],messages:[],
+  };
+  await page.route('**/api/state', route=>route.fulfill({json:state}));
+  await page.goto(serviceURL);
+  await page.locator('[data-project="atlas"]').click();
+  const panel=page.getByLabel('Atlas activity');
+  await panel.locator('[data-diagnostic="panel:work:atlas"] > summary').click();
+  const fenced=panel.locator('.pa-work li').filter({hasText:'Fenced child'});
+  await expect(fenced).toContainText('Needs attention');
+  await expect(fenced.getByText(incomplete,{exact:true})).toBeVisible();
+  const uncertain=panel.locator('.pa-work li').filter({hasText:'Uncertain batch child'});
+  await expect(uncertain).toContainText('Needs attention');
+  await expect(uncertain.getByText(unknown,{exact:true})).toBeVisible();
+  const queued=panel.locator('.pa-work li').filter({hasText:'Ordinary queued child'});
+  await expect(queued).toContainText('Queued');
+  await expect(queued.locator('.task-diagnostic')).toHaveCount(0);
+});
+
 test('team panel shows configured model IDs when available', async ({page, serviceURL}) => {
   const state = `{"projects":[{"id":"atlas","name":"Atlas","status":"running","po_id":"po"}],"agents":[{"id":"root","name":"Root","role":"root","project_id":"","status":"idle","model":"gpt-6.2-sol"},{"id":"po","name":"Atlas-PO","role":"po","project_id":"atlas","status":"idle","model":"gpt-6.1-terra"},{"id":"worker","name":"Builder","role":"worker","project_id":"atlas","status":"idle","model":"gpt-6.2-sol"},{"id":"missing","name":"Helper","role":"worker","project_id":"atlas","status":"idle"}],"tasks":[],"jobs":[],"messages":[]}`;
   await page.route('**/api/state', route=>route.fulfill({status:200,contentType:'application/json',body:state}));
