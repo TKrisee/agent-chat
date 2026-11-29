@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.26.1](https://github.com/TKrisee/agent-chat/compare/v0.26.0...v0.26.1) (2026-11-29)
+
+
+### Bug Fixes
+
+* recover rejected child receipt reviews under a parent hold ([#97](https://github.com/TKrisee/agent-chat/issues/97)) ([a451e31](https://github.com/TKrisee/agent-chat/commit/a451e315ec95c179371a2b46b9a66f8f85589a62))
+
 ## [0.26.0](https://github.com/TKrisee/agent-chat/compare/v0.25.0...v0.26.0) (2026-11-28)
 
 
