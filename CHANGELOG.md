@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.28.0](https://github.com/TKrisee/agent-chat/compare/v0.27.0...v0.28.0) (2026-11-29)
+
+
+### Features
+
+* reset stopped project teams while preserving history ([#117](https://github.com/TKrisee/agent-chat/issues/117)) ([c5116f7](https://github.com/TKrisee/agent-chat/commit/c5116f7713eb8a822672d36df37745093c19fa9d))
+
 ## [0.27.0](https://github.com/TKrisee/agent-chat/compare/v0.26.9...v0.27.0) (2026-11-29)
 
 
