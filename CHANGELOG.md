@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.29.3](https://github.com/TKrisee/agent-chat/compare/v0.29.2...v0.29.3) (2026-11-29)
+
+
+### Bug Fixes
+
+* defer parent wake recovery until Codex is ready ([#133](https://github.com/TKrisee/agent-chat/issues/133)) ([5a0e84f](https://github.com/TKrisee/agent-chat/commit/5a0e84fd1112a967f57c2e0a7d0929dc00c3e592))
+
 ## [0.29.2](https://github.com/TKrisee/agent-chat/compare/v0.29.1...v0.29.2) (2026-11-29)
 
 
