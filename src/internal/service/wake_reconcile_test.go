@@ -1,9 +1,12 @@
 package service
 
 import (
+	"context"
 	"database/sql"
+	"net/http"
 	"net/http/httptest"
 	"testing"
+	"time"
 
 	"agentchat/src/internal/runtimeapi"
 )
@@ -131,13 +134,15 @@ func TestParentWakeWithUncertaintyFencedQueuedWorker(t *testing.T) {
 			if err := s.db.QueryRow(`SELECT id FROM jobs WHERE agent_id=? AND kind='work' AND status='pending'`, worker).Scan(&queued); err != nil {
 				t.Fatal(err)
 			}
+			var priorWork string
 			if mode != "runnable" {
-				id, source := newID(), newID()
+				priorWork = newID()
+				source := newID()
 				if err := s.write(func(tx *sql.Tx) error {
 					if e := addMessage(tx, source, po, worker, "po", "uncertain earlier work", "alpha", child); e != nil {
 						return e
 					}
-					_, e := tx.Exec(`INSERT INTO jobs(id,agent_id,project_id,task_id,source_id,kind,status,request,next_at) SELECT ?,agent_id,project_id,?,?,'work','uncertain',request,0 FROM jobs WHERE id=?`, id, child, source, queued)
+					_, e := tx.Exec(`INSERT INTO jobs(id,agent_id,project_id,task_id,source_id,kind,status,request,next_at) SELECT ?,agent_id,project_id,?,?,'work','uncertain',request,0 FROM jobs WHERE id=?`, priorWork, child, source, queued)
 					return e
 				}); err != nil {
 					t.Fatal(err)
@@ -149,20 +154,16 @@ func TestParentWakeWithUncertaintyFencedQueuedWorker(t *testing.T) {
 				}
 			}
 			if mode == "fenced" {
-				if _, err := s.db.Exec(`INSERT INTO po_parent_outcome_events(job_id,parent_task_id,child_task_id) VALUES(?,?,?)`, completed, parent, child); err != nil {
+				if _, err := s.db.Exec(`INSERT INTO po_parent_outcome_events(job_id,parent_task_id,child_task_id) VALUES(?,?,?),(?,?,?)`, completed, parent, child, priorWork, parent, child); err != nil {
 					t.Fatal(err)
 				}
 				dir := s.dir
-				s.Close()
-				var err error
-				s, err = Open(Options{Directory: dir})
-				if err != nil {
+				if err := s.Close(); err != nil {
 					t.Fatal(err)
 				}
+				s = openTest(t, dir)
 				defer s.Close()
-				if err := s.reconcileFencedParentOutcomes(); err != nil {
-					t.Fatal(err)
-				}
+				runFencedParentStartup(t, s, parent)
 			} else if err := s.write(func(tx *sql.Tx) error {
 				return s.maybeFollowParent(tx, job{ID: completed, Task: child, Project: "alpha"})
 			}); err != nil {
@@ -179,7 +180,7 @@ func TestParentWakeWithUncertaintyFencedQueuedWorker(t *testing.T) {
 				t.Fatal(err)
 			}
 			var turns int
-			if err := s.db.QueryRow(`SELECT count(*) FROM jobs j JOIN po_parent_outcome_events e ON e.delivered_source_id=j.source_id WHERE e.job_id=? AND j.kind='po_followup'`, completed).Scan(&turns); err != nil {
+			if err := s.db.QueryRow(`SELECT count(DISTINCT j.id) FROM jobs j JOIN po_parent_outcome_events e ON e.delivered_source_id=j.source_id WHERE e.parent_task_id=? AND j.kind='po_followup'`, parent).Scan(&turns); err != nil {
 				t.Fatal(err)
 			}
 			if turns != wakes {
@@ -197,5 +198,80 @@ func TestParentWakeWithUncertaintyFencedQueuedWorker(t *testing.T) {
 				t.Fatalf("queued status=%s", status)
 			}
 		})
+	}
+}
+
+type delayedWakeSetup struct {
+	setupFixture
+	ready   chan struct{}
+	waiting chan struct{}
+}
+
+func (f *delayedWakeSetup) SetupStatus() runtimeapi.CodexSetupStatus {
+	select {
+	case <-f.ready:
+		return runtimeapi.CodexSetupStatus{State: "ready", Source: "managed"}
+	default:
+		select {
+		case f.waiting <- struct{}{}:
+		default:
+		}
+		return runtimeapi.CodexSetupStatus{State: "downloading", Source: "managed"}
+	}
+}
+
+func runFencedParentStartup(t *testing.T, s *Service, parent string) {
+	t.Helper()
+	// The unknown usage sample leaves the delivered wake queued for inspection.
+	if _, err := s.db.Exec(`UPDATE usage_settings SET enabled=1`); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	setup := &delayedWakeSetup{ready: make(chan struct{}), waiting: make(chan struct{}, 2)}
+	done := make(chan struct{})
+	var runErr error
+	go func() {
+		defer close(done)
+		runErr = s.Run(ctx, setup)
+	}()
+	defer func() {
+		cancel()
+		<-done
+	}()
+	for range 2 {
+		select {
+		case <-setup.waiting:
+		case <-done:
+			t.Fatalf("service exited during Codex setup: %v", runErr)
+		case <-ctx.Done():
+			t.Fatal("service did not wait for Codex setup")
+		}
+	}
+	w := httptest.NewRecorder()
+	s.Handler(nil).ServeHTTP(w, httptest.NewRequest("GET", "/api/state", nil))
+	if w.Code != http.StatusOK {
+		t.Fatalf("state endpoint unavailable during Codex setup: %d", w.Code)
+	}
+	var pending int
+	if err := s.db.QueryRow(`SELECT count(*) FROM po_parent_outcome_events WHERE parent_task_id=? AND delivered_source_id IS NULL`, parent).Scan(&pending); err != nil || pending != 2 {
+		t.Fatalf("undelivered before readiness=%d: %v", pending, err)
+	}
+	close(setup.ready)
+	tick := time.NewTicker(s.opts.Poll)
+	defer tick.Stop()
+	for {
+		if err := s.db.QueryRow(`SELECT count(*) FROM po_parent_outcome_events WHERE parent_task_id=? AND delivered_source_id IS NULL`, parent).Scan(&pending); err != nil {
+			t.Fatal(err)
+		}
+		if pending == 0 {
+			return
+		}
+		select {
+		case <-tick.C:
+		case <-done:
+			t.Fatalf("service exited before delivering startup outcomes: %v", runErr)
+		case <-ctx.Done():
+			t.Fatalf("%d startup outcomes stayed undelivered after Codex became ready", pending)
+		}
 	}
 }
