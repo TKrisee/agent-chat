@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.30.9](https://github.com/TKrisee/agent-chat/compare/v0.30.8...v0.30.9) (2026-11-29)
+
+
+### Bug Fixes
+
+* prevent repeated milestone planning after native rejection ([c9892b1](https://github.com/TKrisee/agent-chat/commit/c9892b11e3e33767c914bc54892099769c81a1bb))
+
 ## [0.30.8](https://github.com/TKrisee/agent-chat/compare/v0.30.7...v0.30.8) (2026-11-29)
 
 
