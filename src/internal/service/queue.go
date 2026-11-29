@@ -151,6 +151,7 @@ const pendingClaimPredicate = `j.status='pending' AND ((?=0 AND NOT EXISTS (SELE
 			        (j.kind!='root_backlog' OR EXISTS (SELECT 1 FROM eligible_root_backlog_wakes w WHERE w.source_id=j.source_id AND w.project_id=j.project_id AND w.parent_task_id=j.task_id)) AND
 			        NOT EXISTS (SELECT 1 FROM independent_parent_wakes w WHERE w.wake_source_id=j.source_id AND (EXISTS(SELECT 1 FROM project_goals g WHERE g.project_id=w.project_id AND g.status='paused') OR (w.outcome='po' AND (EXISTS(SELECT 1 FROM task_holds h WHERE h.task_id=w.target_task_id AND h.status='active') OR EXISTS(SELECT 1 FROM approvals ap WHERE ap.task_id=w.target_task_id AND ap.status='pending'))))) AND
 			        (j.kind NOT IN ('root_coordination','po_coordination') OR NOT EXISTS (SELECT 1 FROM po_coordination_requests cr WHERE (cr.source_id=j.source_id OR cr.response_id=j.source_id) AND (EXISTS(SELECT 1 FROM task_holds h WHERE h.task_id=cr.task_id AND h.status='active') OR EXISTS(SELECT 1 FROM approvals ap WHERE ap.task_id=cr.task_id AND ap.status='pending') OR EXISTS(SELECT 1 FROM project_goals g WHERE g.project_id=cr.project_id AND g.status='paused')))) AND
+			        (j.kind!='po_followup' OR NOT EXISTS (SELECT 1 FROM po_parent_attachment_corrections pc WHERE pc.source_id=j.source_id AND (EXISTS(SELECT 1 FROM task_holds h WHERE h.task_id=pc.task_id AND h.status='active') OR EXISTS(SELECT 1 FROM approvals ap WHERE ap.task_id=pc.task_id AND ap.status='pending') OR EXISTS(SELECT 1 FROM project_goals g WHERE g.project_id=j.project_id AND g.status='paused') OR EXISTS(SELECT 1 FROM jobs other WHERE other.task_id=pc.task_id AND other.id<>j.id AND other.status IN ('pending','submitted','running','uncertain'))))) AND
 			        (j.kind!='work' OR NOT EXISTS (SELECT 1 FROM po_coordination_children cc JOIN po_coordination_requests cr ON cr.response_id=cc.response_id WHERE cc.job_id=j.id AND (EXISTS(SELECT 1 FROM task_holds h WHERE h.task_id=cr.task_id AND h.status='active') OR EXISTS(SELECT 1 FROM approvals ap WHERE ap.task_id=cr.task_id AND ap.status='pending') OR EXISTS(SELECT 1 FROM project_goals g WHERE g.project_id=cr.project_id AND g.status='paused')))) AND
 			        (j.kind!='work' OR NOT EXISTS (SELECT 1 FROM po_work_dependencies d JOIN tasks prerequisite ON prerequisite.id=d.prerequisite_task_id WHERE d.child_task_id=j.task_id AND prerequisite.status!='completed')) AND
 				        (j.kind!='work' OR NOT EXISTS (SELECT 1 FROM jobs lane WHERE lane.agent_id=j.agent_id AND lane.kind='work' AND lane.id!=j.id AND (lane.status IN ('submitted','running','uncertain') OR (lane.status='pending' AND lane.rowid<j.rowid AND NOT EXISTS (SELECT 1 FROM po_work_dependencies d JOIN tasks prerequisite ON prerequisite.id=d.prerequisite_task_id WHERE d.child_task_id=lane.task_id AND prerequisite.status!='completed') AND NOT EXISTS (SELECT 1 FROM po_coordination_children cc JOIN po_coordination_requests cr ON cr.response_id=cc.response_id WHERE cc.job_id=lane.id AND (EXISTS(SELECT 1 FROM task_holds h WHERE h.task_id=cr.task_id AND h.status='active') OR EXISTS(SELECT 1 FROM approvals ap WHERE ap.task_id=cr.task_id AND ap.status='pending') OR EXISTS(SELECT 1 FROM project_goals g WHERE g.project_id=cr.project_id AND g.status='paused'))))))) AND
@@ -230,6 +231,28 @@ func (s *Service) claimLockedMode(active map[string]bool, controlOnly bool) (*jo
 						return err
 					}
 					return s.tryDispatchIndependentParent(tx, sourceJob)
+				}
+			}
+		}
+		if candidate.Status == "pending" && candidate.Kind == "po_followup" {
+			bound, ok, err := s.parentAttachmentCorrectionValid(tx, candidate.job)
+			if err != nil {
+				return err
+			}
+			if bound && !ok {
+				if err = addMessage(tx, newID(), "service", candidate.Agent, "system", "The selected-feedback correction became stale before launch; no action was taken.", candidate.Project, candidate.Task); err != nil {
+					return err
+				}
+				if _, err = tx.Exec(`UPDATE jobs SET status='completed',diagnostic='Correction authority changed; no action was taken.' WHERE id=? AND status='pending'`, candidate.ID); err != nil {
+					return err
+				}
+				return s.reconcileCoordinationWakes(tx, candidate.Project)
+			}
+			if bound {
+				candidate.Request.ParentPlanning = true
+				candidate.request, err = json.Marshal(candidate.Request)
+				if err != nil {
+					return err
 				}
 			}
 		}
