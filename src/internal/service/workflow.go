@@ -908,8 +908,15 @@ func (s *Service) applyResult(tx *sql.Tx, j job, result runtimeapi.Result, files
 			return err
 		}
 		if childReceiptOnly != 0 {
+			var strictReuse int
+			if err := tx.QueryRow(`SELECT count(*) FROM po_child_receipt_recoveries r JOIN jobs failed ON failed.id=r.review_job_id WHERE r.source_id=? AND r.task_id=? AND failed.diagnostic=?`, j.Source, j.Task, legacyChildReusePlanningDiagnostic).Scan(&strictReuse); err != nil {
+				return err
+			}
 			if a.Role != "po" || len(result.Actions) < 2 || len(result.Actions) > 3 || result.Actions[0].Type != "accept_result" || result.Actions[1].Type != "report" || (len(result.Actions) == 3 && result.Actions[2].Type != "report_progress") || len(files) != 0 || len(result.Attachments) != 0 {
 				return fmt.Errorf("%w: recovery permits only the child receipt review", errWorkflow)
+			}
+			if strictReuse != 0 && len(result.Actions) != 2 {
+				return fmt.Errorf("%w: recovered receipt permits only accept_result and report", errWorkflow)
 			}
 			result.Text = ""
 		}

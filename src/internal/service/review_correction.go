@@ -64,6 +64,7 @@ const legacyChildReportDiagnostic = "invalid runtime result: report requires Roo
 const legacyChildProgressDiagnostic = "invalid runtime result: progress task unavailable"
 const legacyChildPlanningOrderDiagnostic = "invalid runtime result: review must be accepted and reported before planning"
 const legacyChildParentUnavailableDiagnostic = "invalid runtime result: parent task unavailable"
+const legacyChildReusePlanningDiagnostic = "prior workspace work and receipt provenance is ambiguous"
 
 type legacyReview struct {
 	job                  job
@@ -71,6 +72,7 @@ type legacyReview struct {
 	childReport          bool
 	progressConflict     bool
 	holdProgressConflict bool
+	workspaceConflict    bool
 	blockedParent        string
 }
 
@@ -97,13 +99,14 @@ func (s *Service) legacyReviewRecovery(tx *sql.Tx, task string) (out legacyRevie
 		return
 	}
 	attachmentConflict := strings.HasPrefix(diagnostic, `invalid runtime result: attachment "`) && strings.HasSuffix(diagnostic, `": path is outside the workspace`)
-	if out.job.Agent != po || out.job.Kind != "review" || status != "completed" || (!attachmentConflict && diagnostic != legacyReviewDiagnostic && diagnostic != legacyChildReportDiagnostic && diagnostic != legacyTitledPlanningDiagnostic && diagnostic != legacyChildProgressDiagnostic && diagnostic != legacyChildPlanningOrderDiagnostic && diagnostic != legacyChildParentUnavailableDiagnostic) {
+	if out.job.Agent != po || out.job.Kind != "review" || status != "completed" || (!attachmentConflict && diagnostic != legacyReviewDiagnostic && diagnostic != legacyChildReportDiagnostic && diagnostic != legacyTitledPlanningDiagnostic && diagnostic != legacyChildProgressDiagnostic && diagnostic != legacyChildPlanningOrderDiagnostic && diagnostic != legacyChildParentUnavailableDiagnostic && diagnostic != legacyChildReusePlanningDiagnostic) {
 		return
 	}
 	out.job.Task = task
 	out.job.Project = project
 	planningCorrection := diagnostic == legacyChildPlanningOrderDiagnostic || diagnostic == legacyChildParentUnavailableDiagnostic
-	out.childReport = diagnostic == legacyChildReportDiagnostic || diagnostic == legacyTitledPlanningDiagnostic || diagnostic == legacyChildProgressDiagnostic || planningCorrection || attachmentConflict
+	out.childReport = diagnostic == legacyChildReportDiagnostic || diagnostic == legacyTitledPlanningDiagnostic || diagnostic == legacyChildProgressDiagnostic || diagnostic == legacyChildReusePlanningDiagnostic || planningCorrection || attachmentConflict
+	out.workspaceConflict = diagnostic == legacyChildReusePlanningDiagnostic
 	out.progressConflict = diagnostic == legacyChildProgressDiagnostic
 	if out.progressConflict {
 		if inspector, ok := s.runtimeSetup().(runtimeapi.LegacyChildHoldProgressInspector); ok {
@@ -142,7 +145,7 @@ func (s *Service) legacyReviewRecovery(tx *sql.Tx, task string) (out legacyRevie
 		}
 		var parentUnsettled int
 		if parentStatus == "blocked" && !planningCorrection {
-			if diagnostic != legacyChildProgressDiagnostic {
+			if diagnostic != legacyChildProgressDiagnostic && diagnostic != legacyChildReusePlanningDiagnostic {
 				return out, false, nil
 			}
 			var pending int
@@ -150,10 +153,12 @@ func (s *Service) legacyReviewRecovery(tx *sql.Tx, task string) (out legacyRevie
 			if err = tx.QueryRow(`SELECT (SELECT count(*) FROM jobs WHERE task_id=? AND status IN ('pending','submitted','running','uncertain')),(SELECT count(*) FROM task_holds WHERE task_id=? AND status='active'),(SELECT count(*) FROM approvals WHERE task_id=? AND status='pending')`, parent, parent, parent).Scan(&parentUnsettled, &parentHolds, &pending); err != nil {
 				return out, false, err
 			}
-			if parentUnsettled != 0 || !(parentHolds == 0 && pending == 1 || out.holdProgressConflict && parentHolds == 1 && pending == 0) {
+			if parentUnsettled != 0 || !(parentHolds == 0 && pending == 1 && diagnostic != legacyChildReusePlanningDiagnostic || (out.holdProgressConflict || diagnostic == legacyChildReusePlanningDiagnostic) && parentHolds == 1 && pending == 0) {
 				return out, false, nil
 			}
 			out.blockedParent = parent
+		} else if diagnostic == legacyChildReusePlanningDiagnostic {
+			return out, false, nil
 		} else if parentStatus != "blocked" && !attachmentConflict {
 			if planningCorrection {
 				err = tx.QueryRow(`SELECT count(*) FROM jobs x WHERE x.task_id=? AND x.status='uncertain' AND NOT EXISTS(SELECT 1 FROM scope_draft_confirmations c WHERE c.task_id=x.task_id AND c.review_job_id=x.id)`, parent).Scan(&parentUnsettled)
@@ -173,7 +178,7 @@ func (s *Service) legacyReviewRecovery(tx *sql.Tx, task string) (out legacyRevie
 	if err != nil || other != 0 || approvals != 0 {
 		return
 	}
-	if attachmentConflict || diagnostic == legacyChildProgressDiagnostic {
+	if attachmentConflict || diagnostic == legacyChildProgressDiagnostic || diagnostic == legacyChildReusePlanningDiagnostic {
 		var holds int
 		if err = tx.QueryRow(`SELECT count(*) FROM task_holds WHERE task_id=? AND status='active'`, task).Scan(&holds); err != nil || holds != 0 {
 			return out, false, err
@@ -214,6 +219,17 @@ func (s *Service) legacyReviewRecovery(tx *sql.Tx, task string) (out legacyRevie
 	}
 	if !notesOK {
 		return out, false, nil
+	}
+	if diagnostic == legacyChildReusePlanningDiagnostic {
+		var proven int
+		if err = tx.QueryRow(`SELECT count(*) FROM jobs work JOIN messages input ON input.id=work.source_id AND input.task_id=work.task_id AND input.project_id=work.project_id JOIN messages receipt ON receipt.id=? AND receipt.task_id=work.task_id AND receipt.project_id=work.project_id AND receipt.sender=work.agent_id AND receipt.recipient=? AND receipt.role='worker' AND receipt.seq>input.seq WHERE work.task_id=? AND work.project_id=? AND work.agent_id=? AND work.kind='work' AND work.status='completed' AND COALESCE(work.diagnostic,'')='' AND (SELECT count(*) FROM jobs x WHERE x.task_id=work.task_id AND x.kind='work')=1 AND (SELECT count(*) FROM messages x WHERE x.task_id=work.task_id AND x.project_id=work.project_id AND x.sender=work.agent_id AND x.recipient=? AND x.role='worker')=1`, out.job.Source, po, task, project, worker, po).Scan(&proven); err != nil || proven != 1 {
+			return out, false, err
+		}
+		inspector, ok := s.runtimeSetup().(runtimeapi.LegacyChildReusePlanningInspector)
+		if !ok {
+			return out, false, nil
+		}
+		return out, inspector.IsLegacyChildReusePlanning(context.Background(), payload, project, worker), nil
 	}
 	if attachmentConflict {
 		var count int
