@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.26.9](https://github.com/TKrisee/agent-chat/compare/v0.26.8...v0.26.9) (2026-11-29)
+
+
+### Bug Fixes
+
+* attest freshly prepared managed workspaces ([#113](https://github.com/TKrisee/agent-chat/issues/113)) ([6516f46](https://github.com/TKrisee/agent-chat/commit/6516f46847a9025c0b594fad8e7068971431779b))
+
 ## [0.26.8](https://github.com/TKrisee/agent-chat/compare/v0.26.7...v0.26.8) (2026-11-29)
 
 
