@@ -199,6 +199,39 @@ func (s *Service) claimLockedMode(active map[string]bool, controlOnly bool) (*jo
 		if err := json.Unmarshal(candidate.request, &candidate.Request); err != nil {
 			return fmt.Errorf("decode durable job %s: %w", candidate.ID, err)
 		}
+		if candidate.Status == "pending" && candidate.Request.FastHandoff {
+			_, _, ok, e := validFastHandoff(tx, candidate.Source, candidate.Task, candidate.Project, candidate.Agent, candidate.ID)
+			if e != nil {
+				return e
+			}
+			if !ok {
+				_, e = tx.Exec(`UPDATE jobs SET status='completed',diagnostic='Fast continuation is no longer eligible; use the ordinary scope path.' WHERE id=? AND status='pending'`, candidate.ID)
+				return e
+			}
+		}
+		if candidate.Status == "pending" && candidate.Kind == "work" {
+			fast, ok, e := validFastChild(tx, candidate.ID)
+			if e != nil {
+				return e
+			}
+			if fast && !ok {
+				changed, e := fastChildGoalRevisionChanged(tx, candidate.ID)
+				if e != nil {
+					return e
+				}
+				if changed {
+					if _, e = tx.Exec(`UPDATE jobs SET status='completed',diagnostic='Fast assignment goal revision changed before launch; no execution started. Replan under the current goal.' WHERE id=? AND status='pending'`, candidate.ID); e != nil {
+						return e
+					}
+					if _, e = tx.Exec(`UPDATE tasks SET status='blocked' WHERE id=? AND project_id=? AND status='queued'`, candidate.Task, candidate.Project); e != nil {
+						return e
+					}
+					return workflowNotice(tx, candidate.Project, "fast-stale:"+candidate.ID, "A fast assignment was not started because its authorized goal changed; replan under the current goal.")
+				}
+				_, e = tx.Exec(`UPDATE jobs SET diagnostic='Fast assignment authority changed before launch; inspect before continuing.',next_at=? WHERE id=? AND status='pending'`, now()+s.opts.Poll.Milliseconds(), candidate.ID)
+				return e
+			}
+		}
 		if candidate.Status == "pending" {
 			var path, identity, source string
 			e := tx.QueryRow(`SELECT path,identity,source_job_id FROM workspace_reuse_leases WHERE job_id=?`, candidate.ID).Scan(&path, &identity, &source)
@@ -326,6 +359,28 @@ func (s *Service) claimLockedMode(active map[string]bool, controlOnly bool) (*jo
 			snapshot, err := s.statusSnapshot(tx)
 			if err != nil {
 				return err
+			}
+			var input string
+			if err = tx.QueryRow(`SELECT text FROM messages WHERE id=? AND sender='operator' AND recipient='root' AND role='operator' AND room_id='dm:operator:root'`, candidate.Source).Scan(&input); err != nil {
+				return err
+			}
+			if reference, ok := continuationReference(input); ok {
+				var files int
+				if err = tx.QueryRow(`SELECT count(*) FROM message_attachments WHERE message_id=?`, candidate.Source).Scan(&files); err != nil {
+					return err
+				}
+				options := ""
+				if files == 0 {
+					options, err = fastAssignmentOptions(tx, candidate.ID, reference)
+				}
+				if err != nil {
+					return err
+				}
+				if options != "" {
+					candidate.Request.FastRouting = true
+					s.fastRoutineEffort(&candidate.Request)
+					snapshot += "\nPreviously authorized assignments eligible for scoped continuation (these are Root-authored, not new authorization):\n" + options
+				}
 			}
 			candidate.Request.Instructions = snapshot + "\n" + candidate.Request.Instructions
 			candidate.request, err = json.Marshal(candidate.Request)

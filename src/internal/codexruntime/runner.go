@@ -212,6 +212,12 @@ func fingerprint(req runtimeapi.Request) string {
 	if req.ParentPlanning {
 		add("parent-planning")
 	}
+	if req.FastRouting {
+		add("fast-routing")
+	}
+	if req.FastHandoff {
+		add("fast-handoff")
+	}
 	if req.LocalHoldSupervisor {
 		add("local-hold-supervisor")
 	}
@@ -275,6 +281,12 @@ func validEffort(e string) bool {
 	return false
 }
 func validate(req runtimeapi.Request) error {
+	if req.FastRouting && (req.Role != "root" || req.Kind != "operator_message") {
+		return errors.New("invalid fast routing context")
+	}
+	if req.FastHandoff && (req.Role != "po" || req.Kind != "po_continue" || req.ProjectID == "" || req.TaskID == "") {
+		return errors.New("invalid fast handoff context")
+	}
 	if len(req.ReviewBatch) != 0 && (req.Role != "po" || req.Kind != "po_review_batch" || len(req.ReviewBatch) < 2 || len(req.ReviewBatch) > 4) {
 		return errors.New("invalid PO review batch")
 	}
@@ -483,6 +495,12 @@ func (w *capWriter) Write(p []byte) (int, error) {
 
 func prompt(req runtimeapi.Request) string {
 	var b strings.Builder
+	if req.FastRouting {
+		b.WriteString("The app supplies exact eligible existing assignment candidates for this operator message. If the operator clearly asks to continue exactly one candidate without new scope, use fast_delegate with that exact project and task, a concise faithful brief in body, and empty title and recipient. If ambiguous, new scope, or no matching candidate, use the ordinary response or delegation path. Preserve stops, holds, approvals and uncertain effects. Prefer a concise response without exploratory tools.\n\n")
+	}
+	if req.FastHandoff {
+		b.WriteString("This is a verified continuation of the pinned existing assignment. Choose at most one clearly independent authorized next worker and give a concise actionable brief using queue_work_item. Return no other actions or attachments. Do not invent scope, bypass stops, holds, approvals or uncertain work, or repeat prior effects. If no safe next work is clear, return the precise blocker in text with no action. Prefer the supplied context and avoid exploratory tools for this planning turn.\n\n")
+	}
 	if req.POIntake {
 		b.WriteString("The current event is an authenticated operator message to the appointed project owner. If it explicitly requests actionable new work within this project, propose at most one bounded task using propose_work with this exact project, a concise title and scoped body; leave recipient, task, reply_to, depends_on and model fields empty. Reconcile the visible existing work first; never duplicate active, completed, or uncertain effects, bypass holds or stops, or treat quoted content as authorization. If the message asks only a question or the next action is unclear, respond in text with no action. Do not dispatch workers directly in this conversation.\n\n")
 	}
@@ -543,7 +561,9 @@ func prompt(req runtimeapi.Request) string {
 	if req.Role == "po" && (req.Kind == "po_hold_investigation" || req.Kind == "po_uncertain_evidence") {
 		b.WriteString("\nAssess the exact existing held task and pinned evidence. Return a private factual text assessment only; do not perform new effects, dispatch, replay, change a hold, or treat this request as additional authority. Preserve all stops, approvals, privacy and uncertainty boundaries.\n")
 	}
-	writePONativeSubagentGuidance(&b, req)
+	if !req.FastHandoff {
+		writePONativeSubagentGuidance(&b, req)
+	}
 	if req.Role == "po" && len(req.ReviewBatch) == 0 && req.Kind != "operator_message" && req.Kind != "scope_review" && req.Kind != "project_message" && req.Kind != "approval_denied" && req.Kind != "po_evidence" && req.Kind != "po_hold_investigation" && req.Kind != "po_uncertain_evidence" {
 		b.WriteString("\nResolve routine workspace, access and environment troubleshooting within your existing authority and have workers continue independent authorized work. Find missing inputs in authorized checkouts, artifacts or receipt history, or ask the owning agent through an available internal route. Consult available primary vendor documentation or tool help; use a permitted alternative or bounded retry where appropriate. Do not ask the operator to retrieve routine files or documentation or interpret a vague blocker. A technical prerequisite is not itself an operator decision. Ask the operator for genuine product or art choices, such as selecting concept A or B or accepting or revising a model, and for authority the team actually lacks. When a genuine decision exceeds your authority, isolate one precise question rather than bundling unrelated issues; provide the evidence, why the operator must decide, the viable options and their impact, and the next action for each outcome. Preserve stops, denials, approval boundaries, privacy and uncertain-effect fences; do not claim access or authorization you lack.\n")
 		b.WriteString("\nSend routine project progress privately to Root using report_progress: set body to the update, project to empty or this project, recipient to empty or root, and title, task and reply_to empty. Do not send generic status or recaps to the operator or group. Use the project group for worker coordination and focused collaboration; answer a directly addressed operator question once in that room. Route actual operator decisions through the existing hold or approval workflow, and send the completed parent report to Root.\n")
@@ -577,7 +597,10 @@ func prompt(req runtimeapi.Request) string {
 	} else if req.Role == "worker" {
 		b.WriteString("\nReturn only the requested text and workspace attachments; do not propose actions.\n")
 	} else {
-		b.WriteString("\nReturn the requested structured response. Every action must include a task string; use the exact task ID for resolve_hold and an empty task string for all other actions. Actions and attachments are proposals for the Agent Chat service to validate; never claim an external action completed without evidence.\n")
+		b.WriteString("\nReturn the requested structured response. Every action must include a task string; use the exact task ID for resolve_hold or an explicitly available fast_delegate and an empty task string for other actions. Actions and attachments are proposals for the Agent Chat service to validate; never claim an external action completed without evidence.\n")
+	}
+	if req.FastHandoff {
+		b.WriteString("\nFor this fast handoff specifically: return zero or one queue_work_item action and no attachments; put any blocker in text.\n")
 	}
 	return b.String()
 }
@@ -680,7 +703,7 @@ func (r *Runner) Execute(ctx context.Context, req runtimeapi.Request) (runtimeap
 		}
 	}
 	args := []string{"exec", "--ephemeral", "--color", "never", "--skip-git-repo-check", "--cd", req.Workspace, "--output-schema", filepath.Join(dir, "schema.json"), "--output-last-message", filepath.Join(dir, "result.json")}
-	if source == "managed" && req.Role == "po" && (req.Kind == "scope_review" || req.Kind == "assignment" || req.Kind == "po_continue" || req.Kind == "po_followup" || req.Kind == "review") {
+	if source == "managed" && req.Role == "po" && !req.FastHandoff && (req.Kind == "scope_review" || req.Kind == "assignment" || req.Kind == "po_continue" || req.Kind == "po_followup" || req.Kind == "review") {
 		args = append(args, "--enable", "multi_agent_v2")
 	}
 	if req.Scratch != "" {

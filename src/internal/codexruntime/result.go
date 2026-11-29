@@ -31,7 +31,7 @@ var errValidationUnavailable = errors.New("native output validator was unavailab
 
 // actionTypes is the single role allowlist used for new schemas and decoding.
 var actionTypes = map[string][]string{
-	"root":   {"create_project", "delegate", "stop_project", "resume_project", "set_project_goal", "set_project_goal_status", "request_approval", "resolve_hold", "handoff_evidence", "investigate_hold"},
+	"root":   {"create_project", "delegate", "fast_delegate", "stop_project", "resume_project", "set_project_goal", "set_project_goal_status", "request_approval", "resolve_hold", "handoff_evidence", "investigate_hold"},
 	"po":     {"queue_worker", "create_worker", "create_one_shot_worker", "queue_work_item", "accept_result", "report", "report_progress", "request_approval", "post_group", "hold_task", "propose_work"},
 	"worker": {"post_group", "send_operator_previews", "share_with_po"},
 }
@@ -62,6 +62,8 @@ func newJobSchema(req runtimeapi.Request) string {
 	for _, action := range actionTypes[req.Role] {
 		ok := true
 		switch {
+		case req.FastHandoff:
+			ok = action == "queue_work_item"
 		case len(req.ReviewBatch) > 0:
 			ok = action == "accept_result" || action == "report" || action == "hold_task" || action == "request_approval"
 		case req.POIntake:
@@ -103,7 +105,7 @@ func newJobSchema(req runtimeapi.Request) string {
 		case req.Role == "root" && req.Kind == "task_blocked":
 			ok = action == "resolve_hold" || action == "request_approval"
 		case req.Role == "root" && req.Kind == "operator_message":
-			ok = action != "resolve_hold" || req.AllowOperatorResolveHold
+			ok = (action != "resolve_hold" || req.AllowOperatorResolveHold) && (action != "fast_delegate" || req.FastRouting)
 		case req.Role == "root" && req.Kind != "operator_message" && req.Kind != "approval_approved":
 			ok = action == "request_approval"
 		case action == "handoff_evidence":
@@ -113,7 +115,7 @@ func newJobSchema(req runtimeapi.Request) string {
 			allowed = append(allowed, `"`+action+`"`)
 		}
 	}
-	if len(req.ReviewBatch) > 0 {
+	if len(req.ReviewBatch) > 0 || req.FastHandoff {
 		schema = strings.Replace(schema, `"attachments":{"type":"array","items":`, `"attachments":{"type":"array","maxItems":0,"items":`, 1)
 	}
 	if req.Kind == "root_backlog" || req.Kind == "po_hold_investigation" || req.Kind == "po_uncertain_evidence" {
@@ -123,7 +125,7 @@ func newJobSchema(req runtimeapi.Request) string {
 		schema = strings.Replace(schema, `"actions":{"type":"array","items":`, `"actions":{"type":"array","maxItems":0,"items":`, 1)
 		return schema
 	}
-	if req.POIntake || (req.Role == "root" && (req.Kind == "task_blocked" || req.Kind == "root_backlog")) || (req.Role == "worker" && req.Kind == "operator_message") {
+	if req.POIntake || req.FastHandoff || (req.Role == "root" && (req.Kind == "task_blocked" || req.Kind == "root_backlog")) || (req.Role == "worker" && req.Kind == "operator_message") {
 		schema = strings.Replace(schema, `"actions":{"type":"array","items":`, `"actions":{"type":"array","maxItems":1,"items":`, 1)
 	}
 	return strings.Replace(schema, oldEnum, `"enum":[`+strings.Join(allowed, ",")+`]`, 1)
@@ -316,6 +318,9 @@ func (r *Runner) readResult(ctx context.Context, dir string, req runtimeapi.Requ
 			if len(values) != 14 {
 				return result, errors.New("malformed action")
 			}
+			if req.FastHandoff && values[0] != "queue_work_item" {
+				return result, errRoleAction
+			}
 			if !actionAllowed(req.Role, values[0]) {
 				if req.Role == "worker" {
 					return result, errWorkerAction
@@ -339,7 +344,7 @@ func (r *Runner) readResult(ctx context.Context, dir string, req runtimeapi.Requ
 			if req.POIntake && values[0] != "propose_work" {
 				return result, errRoleAction
 			}
-			if values[5] != "" && values[0] != "resolve_hold" && values[0] != "investigate_hold" && !(len(req.ReviewBatch) > 0 && (values[0] == "accept_result" || values[0] == "report" || values[0] == "hold_task" || values[0] == "request_approval")) {
+			if values[5] != "" && values[0] != "resolve_hold" && values[0] != "investigate_hold" && values[0] != "fast_delegate" && !(len(req.ReviewBatch) > 0 && (values[0] == "accept_result" || values[0] == "report" || values[0] == "hold_task" || values[0] == "request_approval")) {
 				return result, errRoleAction
 			}
 			if values[6] != "" && values[0] != "post_group" {
@@ -360,6 +365,9 @@ func (r *Runner) readResult(ctx context.Context, dir string, req runtimeapi.Requ
 				return result, errRoleAction
 			}
 			if values[0] == "handoff_evidence" && (req.Role != "root" || req.Kind != "operator_message" || strings.TrimSpace(values[1]) == "" || values[2] != "" || strings.TrimSpace(values[3]) == "" || values[4] != "" || values[5] != "" || values[6] != "") {
+				return result, errRoleAction
+			}
+			if values[0] == "fast_delegate" && (!req.FastRouting || req.Role != "root" || req.Kind != "operator_message" || strings.TrimSpace(values[1]) == "" || values[2] != "" || strings.TrimSpace(values[3]) == "" || values[4] != "" || strings.TrimSpace(values[5]) == "" || values[6] != "") {
 				return result, errRoleAction
 			}
 			if values[0] == "send_operator_previews" && (req.Kind != "work" || !req.OperatorPreviews || values[1] != "" || values[2] != "" || values[3] != "" || values[4] != "" || values[5] != "" || values[6] != "") {
@@ -438,10 +446,10 @@ func (r *Runner) readResult(ctx context.Context, dir string, req runtimeapi.Requ
 			return result, errors.New("unknown structured result row")
 		}
 	}
-	if (req.POIntake || req.LocalHoldSupervisor || req.Kind == "root_backlog" || (req.Role == "worker" && req.Kind == "operator_message")) && len(result.Actions) > 1 {
+	if (req.POIntake || req.FastHandoff || req.LocalHoldSupervisor || req.Kind == "root_backlog" || (req.Role == "worker" && req.Kind == "operator_message")) && len(result.Actions) > 1 {
 		return result, errRoleAction
 	}
-	if (req.Kind == "root_backlog" || (req.POIntake && len(result.Actions) != 0)) && len(result.Attachments) != 0 {
+	if (req.Kind == "root_backlog" || req.FastHandoff || (req.POIntake && len(result.Actions) != 0)) && len(result.Attachments) != 0 {
 		return result, errRoleAction
 	}
 	return result, nil
