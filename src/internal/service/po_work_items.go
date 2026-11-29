@@ -216,6 +216,19 @@ func (s *Service) queuePOWorkItem(tx *sql.Tx, j job, po agent, action runtimeapi
 	if err = s.enqueue(tx, worker, j.Project, child, source, "work", action.Body); err != nil {
 		return err
 	}
+	if j.Request.FastHandoff {
+		res, e := tx.Exec(`INSERT INTO root_fast_children(job_id,handoff_source_id) SELECT id,? FROM jobs WHERE agent_id=? AND source_id=? AND kind='work' AND status='pending'`, j.Source, worker.ID, source)
+		if e != nil {
+			return e
+		}
+		n, e := res.RowsAffected()
+		if e != nil {
+			return e
+		}
+		if n != 1 {
+			return fmt.Errorf("%w: fast worker binding unavailable", errWorkflow)
+		}
+	}
 	if action.ReuseWorkspaceJob != "" {
 		if err = s.reserveWorkspaceReuse(tx, j, po.ID, worker.ID, source, action.ReuseWorkspaceJob); err != nil {
 			return err

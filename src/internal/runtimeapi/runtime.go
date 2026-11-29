@@ -63,6 +63,8 @@ type Request struct {
 	ProjectID                string            `json:"project_id"`
 	TaskID                   string            `json:"task_id"`
 	Kind                     string            `json:"kind,omitempty"`
+	FastRouting              bool              `json:"fast_routing,omitempty"`
+	FastHandoff              bool              `json:"fast_handoff,omitempty"`
 	Workspace                string            `json:"workspace"`
 	Scratch                  string            `json:"scratch,omitempty"`
 	ReportOnly               bool              `json:"report_only,omitempty"`

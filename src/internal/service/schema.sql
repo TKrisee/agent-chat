@@ -213,6 +213,22 @@ CREATE TABLE IF NOT EXISTS root_backlog_grants (
  po_id TEXT NOT NULL REFERENCES agents(id), goal_revision TEXT NOT NULL, scope TEXT NOT NULL,
  UNIQUE(project_id,goal_revision)
 );
+CREATE TABLE IF NOT EXISTS root_fast_handoffs (
+ source_id TEXT PRIMARY KEY REFERENCES messages(id), operator_source_id TEXT NOT NULL UNIQUE REFERENCES messages(id),
+ root_job_id TEXT NOT NULL UNIQUE REFERENCES jobs(id), task_id TEXT NOT NULL REFERENCES tasks(id),
+ project_id TEXT NOT NULL REFERENCES projects(id), po_id TEXT NOT NULL REFERENCES agents(id),
+ assignment_id TEXT NOT NULL REFERENCES messages(id), prior_origin_id TEXT NOT NULL REFERENCES messages(id),
+ goal_revision TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS root_fast_options (
+ root_job_id TEXT NOT NULL REFERENCES jobs(id), task_id TEXT NOT NULL REFERENCES tasks(id),
+ assignment_id TEXT NOT NULL REFERENCES messages(id), prior_origin_id TEXT NOT NULL REFERENCES messages(id),
+ project_id TEXT NOT NULL REFERENCES projects(id), po_id TEXT NOT NULL REFERENCES agents(id), goal_revision TEXT NOT NULL,
+ PRIMARY KEY(root_job_id,task_id)
+);
+CREATE TABLE IF NOT EXISTS root_fast_children (
+ job_id TEXT PRIMARY KEY REFERENCES jobs(id), handoff_source_id TEXT NOT NULL UNIQUE REFERENCES root_fast_handoffs(source_id)
+);
 CREATE TABLE IF NOT EXISTS root_backlog_wakes (
  parent_task_id TEXT PRIMARY KEY REFERENCES tasks(id), source_id TEXT NOT NULL UNIQUE REFERENCES messages(id),
  origin_id TEXT NOT NULL REFERENCES messages(id), project_id TEXT NOT NULL REFERENCES projects(id),

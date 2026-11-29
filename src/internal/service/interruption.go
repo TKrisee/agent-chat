@@ -3,6 +3,7 @@ package service
 import (
 	"agentchat/src/internal/runtimeapi"
 	"context"
+	"database/sql"
 	"errors"
 )
 
@@ -73,6 +74,30 @@ func (s *Service) startGate(ctx context.Context, j job, start func() error) erro
 			return errors.Join(runtimeapi.ErrStartWithheld, err)
 		}
 		if stopped {
+			return runtimeapi.ErrStartWithheld
+		}
+	}
+	if j.Request.FastHandoff {
+		var ok bool
+		err := s.write(func(tx *sql.Tx) error {
+			var e error
+			_, _, ok, e = validFastHandoff(tx, j.Source, j.Task, j.Project, j.Agent, j.ID)
+			return e
+		})
+		if err != nil {
+			return errors.Join(runtimeapi.ErrStartWithheld, err)
+		}
+		if !ok {
+			return runtimeapi.ErrStartWithheld
+		}
+	}
+	if j.Kind == "work" {
+		var fast, ok bool
+		err := s.write(func(tx *sql.Tx) error { var e error; fast, ok, e = validFastChild(tx, j.ID); return e })
+		if err != nil {
+			return errors.Join(runtimeapi.ErrStartWithheld, err)
+		}
+		if fast && !ok {
 			return runtimeapi.ErrStartWithheld
 		}
 	}

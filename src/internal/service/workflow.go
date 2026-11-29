@@ -206,6 +206,13 @@ func (s *Service) enqueue(tx *sql.Tx, a agent, project, task, source, kind, inst
 	req := runtimeapi.Request{ID: id, AgentID: a.ID, Role: a.Role, ProjectID: project, TaskID: task, Kind: kind,
 		Workspace: workspace, Model: a.Model, Effort: a.Effort, Context: history, ModelSelection: modelSelection,
 		Instructions: guide + "\n\nEvent: " + kind + "\n" + instructions}
+	if a.Role == "po" && kind == "po_continue" {
+		_, _, fast, e := validFastHandoff(tx, source, task, project, a.ID, "")
+		if e != nil {
+			return e
+		}
+		req.FastHandoff = fast
+	}
 	if a.Role == "po" && task == "" && (kind == "operator_message" || kind == groupMessageKind) {
 		req.POIntake, err = poIntakeSource(tx, a, project, source, kind)
 		if err != nil {
@@ -228,6 +235,9 @@ func (s *Service) enqueue(tx *sql.Tx, a agent, project, task, source, kind, inst
 		req.Provider = "agentchat-local"
 		req.ProviderID = a.Provider
 		req.ProviderPort = a.ProviderPort
+	}
+	if req.FastHandoff {
+		s.fastRoutineEffort(&req)
 	}
 	if a.ID == root && kind == "task_blocked" {
 		var n int
@@ -264,6 +274,7 @@ func (s *Service) runtimeContext(tx *sql.Tx, a agent, project, task, parent, kin
 	return s.runtimeContextForApplying(tx, a, project, task, parent, kind, "", source...)
 }
 func (s *Service) runtimeContextForApplying(tx *sql.Tx, a agent, project, task, parent, kind, applyingID string, source ...string) ([]runtimeapi.Message, error) {
+	fastCommand, fastSource := "", ""
 	if kind == "po_evidence" {
 		if len(source) != 1 {
 			return nil, fmt.Errorf("%w: evidence context unavailable", errWorkflow)
@@ -379,20 +390,34 @@ func (s *Service) runtimeContextForApplying(tx *sql.Tx, a agent, project, task, 
 		args = append(args, groupRecipient, project, a.ID, task, task, operator)
 	}
 	if kind == "po_continue" {
-		p, po, assignment, eligible, err := poContinuation(tx, task)
-		if err != nil {
-			return nil, err
+		if len(source) == 1 {
+			command, assignment, fast, err := validFastHandoff(tx, source[0], task, project, a.ID, applyingID)
+			if err != nil {
+				return nil, err
+			}
+			if fast {
+				fastCommand, fastSource = command, source[0]
+				query += ` UNION SELECT ` + privateColumns + ` FROM messages WHERE id IN (?,?,?,(SELECT prior_origin_id FROM root_fast_handoffs WHERE source_id=?))`
+				args = append(args, assignment, source[0], command, source[0])
+			} else {
+				p, po, assignment, eligible, err := poContinuation(tx, task)
+				if err != nil {
+					return nil, err
+				}
+				if !eligible || p != project || po != a.ID || len(source) != 1 {
+					return nil, fmt.Errorf("%w: PO continuation scope changed", errConflict)
+				}
+				var note string
+				err = tx.QueryRow(`SELECT id FROM messages WHERE id=? AND task_id=? AND project_id=? AND sender=? AND recipient=? AND role='operator' AND room_id=?`, source[0], task, project, operator, po, directRoom(operator, po)).Scan(&note)
+				if err != nil {
+					return nil, err
+				}
+				query += ` UNION SELECT ` + privateColumns + ` FROM messages WHERE id IN (?,?)`
+				args = append(args, assignment, note)
+			}
+		} else {
+			return nil, fmt.Errorf("%w: PO continuation source unavailable", errConflict)
 		}
-		if !eligible || p != project || po != a.ID || len(source) != 1 {
-			return nil, fmt.Errorf("%w: PO continuation scope changed", errConflict)
-		}
-		var note string
-		err = tx.QueryRow(`SELECT id FROM messages WHERE id=? AND task_id=? AND project_id=? AND sender=? AND recipient=? AND role='operator' AND room_id=?`, source[0], task, project, operator, po, directRoom(operator, po)).Scan(&note)
-		if err != nil {
-			return nil, err
-		}
-		query += ` UNION SELECT ` + privateColumns + ` FROM messages WHERE id IN (?,?)`
-		args = append(args, assignment, note)
 	}
 	if kind == "po_hold_investigation" {
 		if len(source) != 1 || a.Role != "po" {
@@ -489,7 +514,16 @@ func (s *Service) runtimeContextForApplying(tx *sql.Tx, a agent, project, task, 
 				return nil, err
 			}
 			if valid != 1 {
-				return nil, fmt.Errorf("%w: follow-up operator instruction unavailable", errWorkflow)
+				command, _, fast, e := validFastHandoff(tx, f.note, task, project, a.ID, applyingID)
+				if e != nil {
+					return nil, e
+				}
+				if !fast {
+					return nil, fmt.Errorf("%w: follow-up operator instruction unavailable", errWorkflow)
+				}
+				fastCommand, fastSource = command, f.note
+				query += ` UNION SELECT ` + privateColumns + ` FROM messages WHERE id IN (?,(SELECT prior_origin_id FROM root_fast_handoffs WHERE source_id=?))`
+				args = append(args, command, f.note)
 			}
 		}
 		var heldNote string
@@ -569,12 +603,12 @@ func (s *Service) runtimeContextForApplying(tx *sql.Tx, a agent, project, task, 
 			FROM messages WHERE id=?`
 		args = append(args, groupRecipient, project, parent)
 	}
-	query = "SELECT id,sender,role,text,group_recipient FROM (" + query + ") WHERE ((room_id LIKE 'dm:%' AND (sender=? OR recipient=?)) OR (room_id=? AND ?=1))"
+	query = "SELECT id,sender,role,text,group_recipient FROM (" + query + ") WHERE ((room_id LIKE 'dm:%' AND (sender=? OR recipient=?)) OR (room_id=? AND ?=1) OR (id=? AND ?<>'') OR (id=(SELECT prior_origin_id FROM root_fast_handoffs WHERE source_id=?) AND ?<>''))"
 	groupAllowed := 0
 	if project != "" && (a.Role == "root" || a.Project == project) {
 		groupAllowed = 1
 	}
-	args = append(args, a.ID, a.ID, groupRecipient, groupAllowed)
+	args = append(args, a.ID, a.ID, groupRecipient, groupAllowed, fastCommand, fastCommand, fastSource, fastSource)
 	if kind == "operator_message" {
 		if a.ID == root && project == "" {
 			query += " AND (room_id=? OR (id IN (SELECT message_id FROM po_progress_notes) AND recipient=?))"
@@ -795,6 +829,18 @@ func (s *Service) complete(j job, result runtimeapi.Result, uploads []runtimeapi
 }
 
 func (s *Service) applyResult(tx *sql.Tx, j job, result runtimeapi.Result, files []attachmentData) error {
+	if j.Request.FastHandoff {
+		if len(result.Actions) > 1 || len(result.Attachments) != 0 || len(files) != 0 || (len(result.Actions) == 1 && result.Actions[0].Type != "queue_work_item") {
+			return fmt.Errorf("%w: fast continuation permits at most one scoped work item", errWorkflow)
+		}
+		_, _, ok, err := validFastHandoff(tx, j.Source, j.Task, j.Project, j.Agent, j.ID)
+		if err != nil {
+			return err
+		}
+		if !ok {
+			return fmt.Errorf("%w: fast continuation authority changed", errWorkflow)
+		}
+	}
 	for _, target := range [][2]string{{"job", j.ID}, {"agent", j.Agent}, {"task", j.Task}} {
 		if err := requireCurrentRow(tx, target[0], target[1]); err != nil {
 			return err
@@ -823,6 +869,9 @@ func (s *Service) applyResult(tx *sql.Tx, j job, result runtimeapi.Result, files
 		return err
 	}
 	for _, action := range result.Actions {
+		if action.Type == "fast_delegate" && (len(result.Actions) != 1 || len(files) != 0 || len(result.Attachments) != 0) {
+			return fmt.Errorf("%w: fast continuation must be the only action", errWorkflow)
+		}
 		if action.Effort != "" && (a.Role != "po" || (action.Type != "create_worker" && action.Type != "create_one_shot_worker")) {
 			return fmt.Errorf("%w: reasoning effort is only available for new workers", errWorkflow)
 		}
@@ -939,7 +988,7 @@ func (s *Service) applyResult(tx *sql.Tx, j job, result runtimeapi.Result, files
 		}
 	}
 	for _, action := range result.Actions {
-		if action.Task != "" && action.Type != "resolve_hold" && !(a.ID == root && j.Request.LocalHoldSupervisor && action.Type == "investigate_hold") {
+		if action.Task != "" && action.Type != "resolve_hold" && !(a.ID == root && j.Request.LocalHoldSupervisor && action.Type == "investigate_hold") && !(a.ID == root && action.Type == "fast_delegate" && j.Kind == "operator_message") {
 			return fmt.Errorf("%w: task field is reserved for resolve_hold", errWorkflow)
 		}
 		if action.ReplyTo != "" && action.Type != "post_group" && !(a.Role == "root" && action.Type == "delegate") {
@@ -1185,6 +1234,9 @@ func (s *Service) applyResult(tx *sql.Tx, j job, result runtimeapi.Result, files
 		if err := s.maybeFollowParent(tx, j); err != nil {
 			return err
 		}
+		if j.Request.FastHandoff {
+			return nil
+		}
 		if childParent == "" {
 			for _, action := range result.Actions {
 				if action.Type == "queue_work_item" {
@@ -1429,6 +1481,8 @@ func (s *Service) applyActionWithApproval(tx *sql.Tx, a agent, j job, action run
 			return setProjectGoal(tx, action)
 		case "delegate", "create_project":
 			return s.rootAssignment(tx, a, j, action)
+		case "fast_delegate":
+			return s.fastDelegate(tx, a, j, action)
 		case "stop_project", "resume_project":
 			if !projectID.MatchString(action.Project) || action.Recipient != "" {
 				return fmt.Errorf("%w: stop or resume requires an exact project ID", errWorkflow)
