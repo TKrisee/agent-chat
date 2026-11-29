@@ -49,14 +49,15 @@ type Message struct {
 }
 
 type Project struct {
-	ID               string `json:"id"`
-	Name             string `json:"name"`
-	Status           string `json:"status"`
-	PO               string `json:"po_id"`
-	UnsettledEffects int    `json:"unsettled_effects"`
-	GoalObjective    string `json:"goal_objective,omitempty"`
-	GoalStatus       string `json:"goal_status,omitempty"`
-	WorkspaceRoot    string `json:"workspace_root"`
+	ID                 string `json:"id"`
+	Name               string `json:"name"`
+	Status             string `json:"status"`
+	PO                 string `json:"po_id"`
+	UnsettledEffects   int    `json:"unsettled_effects"`
+	GoalObjective      string `json:"goal_objective,omitempty"`
+	GoalStatus         string `json:"goal_status,omitempty"`
+	WorkspaceRoot      string `json:"workspace_root"`
+	WorkspaceBudgetMiB int64  `json:"workspace_budget_mib"`
 }
 
 type Task struct {
@@ -100,17 +101,18 @@ type Approval struct {
 }
 
 type Job struct {
-	Position            int64  `json:"position"`
-	ID                  string `json:"id"`
-	Agent               string `json:"agent_id"`
-	Project             string `json:"project_id"`
-	Task                string `json:"task_id"`
-	Kind                string `json:"kind"`
-	Source              string `json:"source_id"`
-	Status              string `json:"status"`
-	Diagnostic          string `json:"diagnostic,omitempty"`
-	Superseded          bool   `json:"superseded,omitempty"`
-	ProviderUnavailable bool   `json:"provider_unavailable,omitempty"`
+	Position            int64             `json:"position"`
+	ID                  string            `json:"id"`
+	Agent               string            `json:"agent_id"`
+	Project             string            `json:"project_id"`
+	Task                string            `json:"task_id"`
+	Kind                string            `json:"kind"`
+	Source              string            `json:"source_id"`
+	Status              string            `json:"status"`
+	Diagnostic          string            `json:"diagnostic,omitempty"`
+	Superseded          bool              `json:"superseded,omitempty"`
+	ProviderUnavailable bool              `json:"provider_unavailable,omitempty"`
+	WorkspaceStorage    *WorkspaceStorage `json:"workspace_storage,omitempty"`
 }
 
 type State struct {
@@ -172,6 +174,7 @@ func (s *Service) Handler(static http.Handler) http.Handler {
 	mux.HandleFunc("POST /api/tasks/{id}/recover-retained-receipt", s.recoverRetainedReceipt)
 	mux.HandleFunc("POST /api/tasks/{id}/resolve-hold", s.operatorResolveHold)
 	mux.HandleFunc("POST /api/projects/{id}/workspace", s.setProjectWorkspace)
+	mux.HandleFunc("POST /api/projects/{id}/workspace-budget", s.setWorkspaceBudget)
 	mux.HandleFunc("POST /api/messages", s.postMessage)
 	mux.HandleFunc("POST /api/messages/upload", s.postMessageUpload)
 	mux.HandleFunc("POST /api/messages/read", s.postOperatorRead)

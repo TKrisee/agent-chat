@@ -185,6 +185,22 @@ BEGIN
   ON CONFLICT(kind,entity) DO UPDATE SET version=excluded.version;
 END;
 
+CREATE TRIGGER IF NOT EXISTS state_feed_workspace_budget_insert AFTER INSERT ON workspace_budgets BEGIN
+ INSERT INTO state_feed(kind,entity) VALUES('project',NEW.project_id) ON CONFLICT(kind,entity) DO UPDATE SET version=excluded.version;
+END;
+CREATE TRIGGER IF NOT EXISTS state_feed_workspace_budget_update AFTER UPDATE ON workspace_budgets BEGIN
+ INSERT INTO state_feed(kind,entity) VALUES('project',NEW.project_id) ON CONFLICT(kind,entity) DO UPDATE SET version=excluded.version;
+END;
+CREATE TRIGGER IF NOT EXISTS state_feed_workspace_budget_delete AFTER DELETE ON workspace_budgets BEGIN
+ INSERT INTO state_feed(kind,entity) VALUES('project',OLD.project_id) ON CONFLICT(kind,entity) DO UPDATE SET version=excluded.version;
+END;
+CREATE TRIGGER IF NOT EXISTS state_feed_workspace_storage_insert AFTER INSERT ON workspace_storage_reports BEGIN
+ INSERT INTO state_feed(kind,entity) VALUES('job',NEW.job_id) ON CONFLICT(kind,entity) DO UPDATE SET version=excluded.version;
+END;
+CREATE TRIGGER IF NOT EXISTS state_feed_workspace_storage_update AFTER UPDATE ON workspace_storage_reports BEGIN
+ INSERT INTO state_feed(kind,entity) VALUES('job',NEW.job_id) ON CONFLICT(kind,entity) DO UPDATE SET version=excluded.version;
+END;
+
 CREATE TRIGGER IF NOT EXISTS state_feed_project_goals_insert AFTER INSERT ON project_goals
 BEGIN
  INSERT INTO state_feed(kind,entity)

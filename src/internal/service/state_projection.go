@@ -2,6 +2,8 @@ package service
 
 import (
 	"database/sql"
+	"encoding/json"
+	"errors"
 	"strings"
 	"time"
 )
@@ -109,12 +111,12 @@ func (s *Service) projectState(tx *sql.Tx, selected stateSelection, view *State)
 			view.Messages[i].Attachments = refs
 		}
 	}
-	view.Projects, err = queryStateRows(tx, selected, "project", " WHERE p.id", "p.id", `SELECT p.id,p.name,p.po_id,p.stopped,COALESCE(g.objective,''),COALESCE(g.status,''),COALESCE((SELECT path FROM project_workspace_roots w WHERE w.project_id=p.id),''),(SELECT COUNT(*) FROM jobs j
+	view.Projects, err = queryStateRows(tx, selected, "project", " WHERE p.id", "p.id", `SELECT p.id,p.name,p.po_id,p.stopped,COALESCE(g.objective,''),COALESCE(g.status,''),COALESCE((SELECT path FROM project_workspace_roots w WHERE w.project_id=p.id),''),COALESCE((SELECT limit_mib FROM workspace_budgets b WHERE b.project_id=p.id),0),(SELECT COUNT(*) FROM jobs j
 		WHERE j.project_id=p.id AND j.status IN ('submitted','running','uncertain'))
 		FROM projects p LEFT JOIN project_goals g ON g.project_id=p.id`, func(rows *sql.Rows) (Project, error) {
 		var p Project
 		var stopped bool
-		err := rows.Scan(&p.ID, &p.Name, &p.PO, &stopped, &p.GoalObjective, &p.GoalStatus, &p.WorkspaceRoot, &p.UnsettledEffects)
+		err := rows.Scan(&p.ID, &p.Name, &p.PO, &stopped, &p.GoalObjective, &p.GoalStatus, &p.WorkspaceRoot, &p.WorkspaceBudgetMiB, &p.UnsettledEffects)
 		p.Status = "running"
 		if stopped {
 			p.Status = "stopped"
@@ -192,5 +194,23 @@ func (s *Service) projectState(tx *sql.Tx, selected stateSelection, view *State)
 		err := rows.Scan(&j.Position, &j.ID, &j.Agent, &j.Project, &j.Task, &j.Kind, &j.Source, &j.Status, &j.Diagnostic, &j.Superseded, &j.ProviderUnavailable)
 		return j, err
 	})
-	return err
+	if err != nil {
+		return err
+	}
+	for i := range view.Jobs {
+		var r WorkspaceStorage
+		var data string
+		err = tx.QueryRow(`SELECT workspace_path,baseline_bytes,total_bytes,changed_json,limited,complete FROM workspace_storage_reports WHERE job_id=?`, view.Jobs[i].ID).Scan(&r.Workspace, &r.Baseline, &r.Total, &data, &r.Limited, &r.Complete)
+		if errors.Is(err, sql.ErrNoRows) {
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		if err = json.Unmarshal([]byte(data), &r.Changed); err != nil {
+			return err
+		}
+		view.Jobs[i].WorkspaceStorage = &r
+	}
+	return nil
 }

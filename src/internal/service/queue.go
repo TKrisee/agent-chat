@@ -392,7 +392,41 @@ func (s *Service) runJob(ctx context.Context, runner runtimeapi.Runner, j job) e
 		if hold {
 			return s.disposition(j.ID, "pending", "weekly usage guard", s.opts.Poll)
 		}
-		runCtx := runtimeapi.WithStartGate(ctx, func(start func() error) error { return s.startGate(ctx, j, start) })
+		var baseline workspaceSample
+		var budget int64
+		managed := false
+		if j.Kind == "work" && j.Project != "" {
+			var exists bool
+			if err := s.db.QueryRow(`SELECT EXISTS(SELECT 1 FROM project_workspace_jobs WHERE job_id=? AND path=? UNION SELECT 1 FROM workspace_reuse_leases WHERE job_id=? AND path=?)`, j.ID, j.Request.Workspace, j.ID, j.Request.Workspace).Scan(&exists); err != nil {
+				return err
+			}
+			// Shared default workspaces cannot be attributed to one job safely.
+			managed = exists
+			if managed {
+				var err error
+				budget, err = s.workspaceBudget(j.Project)
+				if err != nil {
+					return err
+				}
+				baseline, err = sampleWorkspace(ctx, j.Request.Workspace)
+				if err != nil {
+					if budget > 0 {
+						return s.disposition(j.ID, "pending", "Workspace storage measurement unavailable; execution withheld.", s.opts.Poll)
+					}
+					managed = false
+				} else {
+					limited := budget > 0 && baseline.total > budget
+					if err = s.saveWorkspaceReport(j.ID, j.Request.Workspace, workspaceReport(baseline, baseline, limited, limited)); err != nil {
+						return err
+					}
+					if limited {
+						return s.disposition(j.ID, "pending", "Workspace budget exceeded before launch; cleanup needed.", s.opts.Poll)
+					}
+				}
+			}
+		}
+		monitorCtx, monitorCancel := context.WithCancel(ctx)
+		runCtx := runtimeapi.WithStartGate(monitorCtx, func(start func() error) error { return s.startGate(monitorCtx, j, start) })
 		if j.Kind == "work" && j.Project != "" {
 			runCtx = runtimeapi.WithStartNotification(runCtx, func() {
 				if err := s.workerStarted(j); err != nil {
@@ -406,7 +440,56 @@ func (s *Service) runJob(ctx context.Context, runner runtimeapi.Runner, j job) e
 				}
 			})
 		}
+		stopMonitor := make(chan struct{})
+		monitorDone := make(chan string, 1)
+		if managed {
+			go func() {
+				ticker := time.NewTicker(workspaceSampleInterval)
+				defer ticker.Stop()
+				for {
+					select {
+					case <-stopMonitor:
+						monitorDone <- ""
+						return
+					case <-ticker.C:
+						sample, e := sampleWorkspace(monitorCtx, j.Request.Workspace)
+						if e != nil {
+							if budget > 0 {
+								monitorCancel()
+								monitorDone <- "Workspace storage measurement failed during execution; outcome requires review."
+								return
+							}
+							continue
+						}
+						limited := budget > 0 && sample.total > budget
+						if e = s.saveWorkspaceReport(j.ID, j.Request.Workspace, workspaceReport(baseline, sample, limited, false)); e != nil && budget > 0 {
+							monitorCancel()
+							monitorDone <- "Workspace storage reporting failed during execution; outcome requires review."
+							return
+						}
+						if limited {
+							monitorCancel()
+							monitorDone <- "Workspace budget exceeded during execution; cleanup needed and outcome requires review."
+							return
+						}
+					}
+				}
+			}()
+		} else {
+			monitorDone <- ""
+		}
 		result, err := runner.Execute(runCtx, j.Request)
+		close(stopMonitor)
+		monitorReason := <-monitorDone
+		monitorCancel()
+		if managed {
+			if sample, e := sampleWorkspace(context.Background(), j.Request.Workspace); e == nil {
+				_ = s.saveWorkspaceReport(j.ID, j.Request.Workspace, workspaceReport(baseline, sample, budget > 0 && sample.total > budget, true))
+			}
+		}
+		if monitorReason != "" && err != nil {
+			return s.disposition(j.ID, "uncertain", monitorReason, 0)
+		}
 		if err == nil {
 			return s.finish(j, result)
 		}

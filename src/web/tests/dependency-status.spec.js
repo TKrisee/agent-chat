@@ -6,7 +6,7 @@ test('dependency-waiting work is visible without claiming the worker is queued',
   await page.goto(serviceURL);
   await page.locator('[data-project="atlas"]').click();
   await expect(page.locator('[data-agent="worker"]')).toHaveAttribute('aria-label', /Idle/);
-  await page.locator('.project-activity details').filter({hasText:'Work'}).locator('summary').click();
+  await page.locator('[data-diagnostic="panel:work:atlas"] > summary').click();
   await expect(page.locator('.project-activity li').filter({hasText:'Dependent work'})).toContainText('Waiting on dependencies');
   await page.locator('[data-agent="worker"]').click();
   await expect(page.locator('.channel-header')).not.toContainText('Queued');
