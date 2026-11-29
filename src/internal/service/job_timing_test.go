@@ -66,6 +66,9 @@ func TestJobTimingAttemptsLegacyAndScope(t *testing.T) {
 	if _, err := s.db.Exec(`INSERT INTO jobs(id,agent_id,project_id,task_id,source_id,kind,status,request,next_at) SELECT ?,agent_id,project_id,task_id,source_id,'member','pending',request,0 FROM jobs WHERE id=?`, member, j.ID); err != nil {
 		t.Fatal(err)
 	}
+	if _, err := s.db.Exec(`INSERT INTO po_review_batch_history(leader_id,member_id) VALUES(?,?)`, j.ID, member); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := s.db.Exec(`UPDATE jobs SET status='completed' WHERE id=?`, member); err != nil {
 		t.Fatal(err)
 	}
@@ -73,7 +76,7 @@ func TestJobTimingAttemptsLegacyAndScope(t *testing.T) {
 	if err := s.db.QueryRow(`SELECT enqueued_at,settled_at FROM job_timing WHERE job_id=?`, member).Scan(&enqueued, &memberSettled); err != nil || !enqueued.Valid || !memberSettled.Valid {
 		t.Fatalf("member timing: %v %v %v", enqueued, memberSettled, err)
 	}
-	if w := get(member); w.Code != 200 || !strings.Contains(w.Body.String(), `"attempts":[]`) {
+	if w := get(member); w.Code != 200 || !strings.Contains(w.Body.String(), `"attempts":[]`) || !strings.Contains(w.Body.String(), `"batch_leader_id":"`+j.ID+`"`) {
 		t.Fatalf("member fabricated attempt: %d %s", w.Code, w.Body.String())
 	}
 	if _, err := s.db.Exec(`INSERT INTO project_team_resets(request_id,project_id,old_po_id,new_po_id,operator_seq) VALUES(?,'alpha',?,?,0)`, j.Source, po, po); err != nil {

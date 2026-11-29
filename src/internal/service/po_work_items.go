@@ -229,6 +229,11 @@ func (s *Service) queuePOWorkItem(tx *sql.Tx, j job, po agent, action runtimeapi
 	}
 	return nil
 }
+
+// c is a review child. Only a terminal batch with the exact persisted fence
+// may be ignored; another active task job or a hold still blocks the parent.
+const fencedBatchReview = `c.status='review' AND EXISTS(SELECT 1 FROM jobs q JOIN po_review_batch_members b ON b.member_id=q.id JOIN jobs l ON l.id=b.leader_id AND l.kind='po_review_batch' AND l.agent_id=q.agent_id AND l.project_id=q.project_id WHERE q.task_id=c.id AND q.project_id=c.project_id AND q.kind='review' AND q.status='pending' AND NOT EXISTS(SELECT 1 FROM project_team_retired r WHERE (r.kind='task' AND r.id=c.id) OR (r.kind='job' AND r.id IN (q.id,l.id)) OR (r.kind='agent' AND r.id=q.agent_id)) AND ((l.status='completed' AND q.diagnostic='Batched review needs reconciliation; ask Root before retrying.') OR (l.status='uncertain' AND q.diagnostic='Batched review outcome uncertain; ask Root for reconciliation before retrying.')) AND NOT EXISTS(SELECT 1 FROM jobs x WHERE x.task_id=c.id AND x.id NOT IN (q.id,l.id) AND x.status IN ('pending','submitted','running','uncertain')) AND NOT EXISTS(SELECT 1 FROM task_holds h WHERE h.task_id=c.id AND h.status='active') AND NOT EXISTS(SELECT 1 FROM approvals a WHERE a.task_id=c.id AND a.status='pending'))`
+
 func (s *Service) maybeFollowParent(tx *sql.Tx, j job) error {
 	var parent string
 	err := tx.QueryRow(`SELECT parent_task_id FROM po_work_items WHERE child_task_id=?`, j.Task).Scan(&parent)
@@ -243,7 +248,13 @@ func (s *Service) maybeFollowParent(tx *sql.Tx, j job) error {
 		return err
 	}
 	if childStatus != "completed" && childStatus != "blocked" {
-		return nil
+		var fenced bool
+		if err = tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM tasks c WHERE c.id=? AND c.project_id=? AND `+fencedBatchReview+`)`, j.Task, j.Project).Scan(&fenced); err != nil {
+			return err
+		}
+		if !fenced {
+			return nil
+		}
 	}
 	if _, err = tx.Exec(`INSERT INTO po_parent_outcome_events(job_id,parent_task_id,child_task_id) VALUES(?,?,?) ON CONFLICT(job_id) DO NOTHING`, j.ID, parent, j.Task); err != nil {
 		return err
@@ -254,7 +265,7 @@ func (s *Service) maybeFollowParent(tx *sql.Tx, j job) error {
 	}
 	var parentStatus, poID string
 	var stopped, open, busy int
-	err = tx.QueryRow(`SELECT t.status,t.owner_id,p.stopped,(SELECT count(*) FROM po_work_items i JOIN tasks c ON c.id=i.child_task_id WHERE i.parent_task_id=t.id AND c.status IN ('queued','review','accepted') AND NOT (c.status='queued' AND (EXISTS(SELECT 1 FROM po_work_dependencies d JOIN tasks prerequisite ON prerequisite.id=d.prerequisite_task_id WHERE d.child_task_id=c.id AND prerequisite.status!='completed') OR (EXISTS(SELECT 1 FROM jobs q WHERE q.task_id=c.id AND q.kind='work' AND q.status='pending' AND EXISTS(SELECT 1 FROM jobs u WHERE u.agent_id=q.agent_id AND u.kind='work' AND u.status='uncertain' AND u.id<>q.id)) AND NOT EXISTS(SELECT 1 FROM jobs q WHERE q.task_id=c.id AND q.kind='work' AND q.status IN ('submitted','running','uncertain')) AND NOT EXISTS(SELECT 1 FROM jobs q WHERE q.task_id=c.id AND q.kind='work' AND q.status='pending' AND NOT EXISTS(SELECT 1 FROM jobs u WHERE u.agent_id=q.agent_id AND u.kind='work' AND u.status='uncertain' AND u.id<>q.id)))))),(SELECT count(*) FROM jobs q WHERE q.task_id=t.id AND q.status IN ('pending','submitted','running','uncertain'))+(SELECT count(*) FROM approvals ap WHERE ap.task_id=t.id AND ap.status='pending')+(SELECT count(*) FROM task_holds h WHERE h.task_id=t.id AND h.status='active') FROM tasks t JOIN projects p ON p.id=t.project_id AND p.po_id=t.owner_id WHERE t.id=? AND t.project_id=?`, parent, j.Project).Scan(&parentStatus, &poID, &stopped, &open, &busy)
+	err = tx.QueryRow(`SELECT t.status,t.owner_id,p.stopped,(SELECT count(*) FROM po_work_items i JOIN tasks c ON c.id=i.child_task_id WHERE i.parent_task_id=t.id AND c.status IN ('queued','review','accepted') AND NOT (`+fencedBatchReview+`) AND NOT (c.status='queued' AND (EXISTS(SELECT 1 FROM po_work_dependencies d JOIN tasks prerequisite ON prerequisite.id=d.prerequisite_task_id WHERE d.child_task_id=c.id AND prerequisite.status!='completed') OR (EXISTS(SELECT 1 FROM jobs q WHERE q.task_id=c.id AND q.kind='work' AND q.status='pending' AND EXISTS(SELECT 1 FROM jobs u WHERE u.agent_id=q.agent_id AND u.kind='work' AND u.status='uncertain' AND u.id<>q.id)) AND NOT EXISTS(SELECT 1 FROM jobs q WHERE q.task_id=c.id AND q.kind='work' AND q.status IN ('submitted','running','uncertain')) AND NOT EXISTS(SELECT 1 FROM jobs q WHERE q.task_id=c.id AND q.kind='work' AND q.status='pending' AND NOT EXISTS(SELECT 1 FROM jobs u WHERE u.agent_id=q.agent_id AND u.kind='work' AND u.status='uncertain' AND u.id<>q.id)))))),(SELECT count(*) FROM jobs q WHERE q.task_id=t.id AND q.status IN ('pending','submitted','running','uncertain'))+(SELECT count(*) FROM approvals ap WHERE ap.task_id=t.id AND ap.status='pending')+(SELECT count(*) FROM task_holds h WHERE h.task_id=t.id AND h.status='active') FROM tasks t JOIN projects p ON p.id=t.project_id AND p.po_id=t.owner_id WHERE t.id=? AND t.project_id=?`, parent, j.Project).Scan(&parentStatus, &poID, &stopped, &open, &busy)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil
 	}
@@ -274,9 +285,12 @@ func (s *Service) maybeFollowParent(tx *sql.Tx, j job) error {
 		return err
 	}
 	type outcome struct{ id, line string }
-	rows, err := querySlice(tx, `SELECT c.id,c.title,c.status,COALESCE((SELECT m.text FROM messages m WHERE m.task_id=c.id AND m.sender=? AND m.recipient=? ORDER BY m.seq DESC LIMIT 1),'') FROM po_work_items i JOIN tasks c ON c.id=i.child_task_id WHERE i.parent_task_id=? ORDER BY c.rowid`, func(rows *sql.Rows) (outcome, error) {
-		var id, title, status, text string
-		e := rows.Scan(&id, &title, &status, &text)
+	rows, err := querySlice(tx, `SELECT c.id,c.title,c.status,COALESCE((SELECT m.text FROM messages m WHERE m.task_id=c.id AND m.sender=? AND m.recipient=? ORDER BY m.seq DESC LIMIT 1),''),COALESCE((SELECT q.diagnostic FROM jobs q JOIN po_review_batch_members b ON b.member_id=q.id JOIN jobs l ON l.id=b.leader_id WHERE q.task_id=c.id AND q.status='pending' AND l.status IN ('completed','uncertain') AND q.diagnostic IN ('Batched review needs reconciliation; ask Root before retrying.','Batched review outcome uncertain; ask Root for reconciliation before retrying.') LIMIT 1),'') FROM po_work_items i JOIN tasks c ON c.id=i.child_task_id WHERE i.parent_task_id=? ORDER BY c.rowid`, func(rows *sql.Rows) (outcome, error) {
+		var id, title, status, text, diagnostic string
+		e := rows.Scan(&id, &title, &status, &text, &diagnostic)
+		if diagnostic != "" {
+			text = diagnostic + " " + text
+		}
 		text = strings.ToValidUTF8(text, "�")
 		if len(text) > 2000 {
 			end := 1997

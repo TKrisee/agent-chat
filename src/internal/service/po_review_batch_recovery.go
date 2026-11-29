@@ -159,8 +159,19 @@ func (s *Service) applySavedReviewBatchMember(ctx context.Context, ids reviewBat
 		if err := requireCurrentRow(tx, "agent", worker); err != nil {
 			return err
 		}
-		text := fmt.Sprintf("Recover saved receipt review from batch %s for review job %s using worker receipt %s.", ids.leader, ids.member, ids.receipt)
-		if err := addMessage(tx, ids.request, operator, po, "operator", text, project, ids.task); err != nil {
+		owner, err := getAgent(tx, po)
+		if err != nil {
+			return err
+		}
+		protected, err := reviewBatchHasPrivateOperatorInput(tx, req, owner)
+		if err != nil {
+			return err
+		}
+		if protected {
+			return fmt.Errorf("%w: protected operator input was found for this batch; member remains fenced", errConflict)
+		}
+		text := fmt.Sprintf("The operator authorized applying the saved receipt review from batch %s for review job %s using worker receipt %s.", ids.leader, ids.member, ids.receipt)
+		if err := addMessage(tx, ids.request, "service", po, "system", text, project, ids.task); err != nil {
 			return err
 		}
 		if err := s.applyResult(tx, member.job, pair, nil); errors.Is(err, errWorkflow) {
@@ -185,6 +196,23 @@ func (s *Service) applySavedReviewBatchMember(ctx context.Context, ids reviewBat
 		s.signal()
 	}
 	return err
+}
+
+func reviewBatchHasPrivateOperatorInput(tx *sql.Tx, req runtimeapi.Request, po agent) (bool, error) {
+	// Use the leader's pinned input, even after an accepted sibling leaves the batch membership table.
+	for _, item := range req.ReviewBatch {
+		member := job{
+			Project: req.ProjectID,
+			Task:    item.TaskID,
+			Source:  item.ReceiptID,
+			Request: runtimeapi.Request{Context: item.Context},
+		}
+		protected, err := poHasPrivateOperatorInput(tx, member, po)
+		if protected || err != nil {
+			return protected, err
+		}
+	}
+	return false, nil
 }
 
 func reviewBatchActions(items []runtimeapi.ReviewBatchItem, result runtimeapi.Result) (map[string][]runtimeapi.Action, bool) {

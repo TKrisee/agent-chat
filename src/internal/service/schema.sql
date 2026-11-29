@@ -112,6 +112,7 @@ CREATE TABLE IF NOT EXISTS po_review_batch_members (
  leader_id TEXT NOT NULL REFERENCES jobs(id), member_id TEXT NOT NULL UNIQUE REFERENCES jobs(id),
  PRIMARY KEY(leader_id,member_id)
 );
+CREATE TABLE IF NOT EXISTS po_review_batch_history (leader_id TEXT NOT NULL REFERENCES jobs(id), member_id TEXT NOT NULL REFERENCES jobs(id), PRIMARY KEY(leader_id,member_id));
 CREATE TABLE IF NOT EXISTS po_review_batch_exclusions (member_id TEXT PRIMARY KEY REFERENCES jobs(id));
 CREATE TABLE IF NOT EXISTS po_review_batch_recoveries (request_id TEXT PRIMARY KEY REFERENCES messages(id), leader_id TEXT NOT NULL REFERENCES jobs(id), member_id TEXT NOT NULL UNIQUE REFERENCES jobs(id));
 CREATE TABLE IF NOT EXISTS job_timing (job_id TEXT PRIMARY KEY REFERENCES jobs(id) ON DELETE CASCADE, enqueued_at INTEGER NOT NULL, settled_at INTEGER);

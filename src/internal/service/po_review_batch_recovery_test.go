@@ -27,6 +27,10 @@ func TestRecoverReviewBatchMemberAppliesOnlySavedPair(t *testing.T) {
 	}) {
 		t.Fatal("fenced member diagnostic was omitted from the operator state")
 	}
+	var outcomes int
+	if err := s.db.QueryRow(`SELECT count(*) FROM po_parent_outcome_events WHERE job_id=?`, ids.member).Scan(&outcomes); err != nil || outcomes != 0 {
+		t.Fatalf("the original review reserved its completion event before recovery: %d, %v", outcomes, err)
+	}
 	recovered := installBatchRecoveryJournal(t, s, batch.ID, result, runtimeapi.Completed)
 	postBatchRecovery(t, s, ids, http.StatusConflict, "eligibility changed")
 	if _, err := s.db.Exec(`UPDATE approvals SET status='denied' WHERE id=?`, approval); err != nil {
@@ -52,13 +56,16 @@ func TestRecoverReviewBatchMemberAppliesOnlySavedPair(t *testing.T) {
 	if siblingReports != 1 || targetReports != 1 || recoveries != 1 || memberships != 0 {
 		t.Fatalf("reports accepted=%d target=%d recoveries=%d memberships=%d", siblingReports, targetReports, recoveries, memberships)
 	}
+	if err := s.db.QueryRow(`SELECT count(*) FROM po_parent_outcome_events WHERE job_id=? AND child_task_id=?`, ids.member, ids.task).Scan(&outcomes); err != nil || outcomes != 1 {
+		t.Fatalf("recovered review completion event: %d, %v", outcomes, err)
+	}
 	assertBatchMemberPhase(t, s, ids, "completed", "completed")
 }
 
 func TestRecoverReviewBatchMemberLeavesUnverifiedMemberFenced(t *testing.T) {
-	for _, mode := range []string{"malformed", "foreign", "foreign-task-companion", "foreign-type-companion", "stale-receipt", "stopped", "invalid-recipient", "unknown-leader", "unknown-journal", "different-journal"} {
+	for _, mode := range []string{"malformed", "foreign", "foreign-task-companion", "foreign-type-companion", "stale-receipt", "stopped", "invalid-recipient", "unknown-leader", "unknown-journal", "different-journal", "late-private-sibling"} {
 		t.Run(mode, func(t *testing.T) {
-			s, batch, _, ids, saved, approval := reviewBatchRecoveryFixture(t)
+			s, batch, sibling, ids, saved, approval := reviewBatchRecoveryFixture(t)
 			if mode == "malformed" {
 				saved.Actions = saved.Actions[:len(saved.Actions)-1]
 			}
@@ -106,6 +113,19 @@ func TestRecoverReviewBatchMemberLeavesUnverifiedMemberFenced(t *testing.T) {
 				want = "eligibility changed"
 			case "invalid-recipient":
 				want = "no longer passes current review rules"
+			case "late-private-sibling":
+				var state string
+				var memberships int
+				if err := s.db.QueryRow(`SELECT t.status, (SELECT count(*) FROM po_review_batch_members b JOIN jobs j ON j.id=b.member_id WHERE b.leader_id=? AND j.task_id=t.id) FROM tasks t WHERE t.id=?`,
+					ids.leader, sibling.Task).Scan(&state, &memberships); err != nil || state != "completed" || memberships != 0 {
+					t.Fatalf("expected accepted sibling with its batch membership removed: %s, %d, %v", state, memberships, err)
+				}
+				if err := s.write(func(tx *sql.Tx) error {
+					return addMessage(tx, newID(), operator, batch.Agent, "operator", "Private note on the accepted sibling.", batch.Project, sibling.Task)
+				}); err != nil {
+					t.Fatal(err)
+				}
+				want = "protected operator input was found for this batch"
 			case "unknown-journal", "different-journal":
 				want = "could not be verified"
 				if mode == "unknown-journal" {

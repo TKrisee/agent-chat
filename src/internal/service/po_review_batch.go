@@ -23,7 +23,7 @@ func (s *Service) prepareReviewBatch(tx *sql.Tx, first rawJob) (rawJob, error) {
 	if excluded != 0 {
 		return first, nil
 	}
-	rows, err := querySlice(tx, `SELECT `+jobColumns+` FROM jobs j WHERE j.agent_id=? AND j.project_id=? AND j.kind='review' AND j.status='pending' AND j.next_at<=? AND NOT EXISTS(SELECT 1 FROM po_review_batch_members b WHERE b.member_id=j.id) AND NOT EXISTS(SELECT 1 FROM po_review_batch_exclusions b WHERE b.member_id=j.id) AND NOT EXISTS(SELECT 1 FROM project_team_retired r WHERE r.kind='job' AND r.id=j.id) ORDER BY j.next_at,j.rowid LIMIT 4`, func(rows *sql.Rows) (rawJob, error) { return scanJob(rows) }, first.Agent, first.Project, now())
+	rows, err := querySlice(tx, `SELECT `+jobColumns+` FROM jobs j WHERE j.agent_id=? AND j.project_id=? AND j.kind='review' AND j.status='pending' AND j.next_at<=? AND EXISTS(SELECT 1 FROM po_work_items a JOIN po_work_items b ON b.parent_task_id=a.parent_task_id WHERE a.child_task_id=? AND b.child_task_id=j.task_id) AND NOT EXISTS(SELECT 1 FROM po_review_batch_members b WHERE b.member_id=j.id) AND NOT EXISTS(SELECT 1 FROM po_review_batch_exclusions b WHERE b.member_id=j.id) AND NOT EXISTS(SELECT 1 FROM project_team_retired r WHERE r.kind='job' AND r.id=j.id) ORDER BY j.next_at,j.rowid LIMIT 4`, func(rows *sql.Rows) (rawJob, error) { return scanJob(rows) }, first.Agent, first.Project, now(), first.Task)
 	if err != nil {
 		return first, err
 	}
@@ -43,6 +43,16 @@ func (s *Service) prepareReviewBatch(tx *sql.Tx, first rawJob) (rawJob, error) {
 			return first, err
 		}
 		if m.Request.Role != "po" || m.Request.Kind != "review" || m.Request.ID != m.ID || m.Request.AgentID != m.Agent || m.Request.ProjectID != m.Project || m.Request.TaskID != m.Task {
+			return first, nil
+		}
+		if m.Request.ChildReceiptOnly || m.Request.ChildHoldReview || m.Request.ReportOnly || m.Request.ParentHoldProgressReview || m.Request.ParentPlanning {
+			return first, nil
+		}
+		var recovery int
+		if err = tx.QueryRow(`SELECT count(*) FROM workspace_receipt_recoveries WHERE review_job_id=?`, m.ID).Scan(&recovery); err != nil {
+			return first, err
+		}
+		if recovery != 0 {
 			return first, nil
 		}
 		if m.Request.Model != first.Request.Model || m.Request.Effort != first.Request.Effort || m.Request.Workspace != first.Request.Workspace || m.Request.Provider != first.Request.Provider || m.Request.ProviderID != first.Request.ProviderID || m.Request.ProviderPort != first.Request.ProviderPort || m.Request.ModelSelection != first.Request.ModelSelection {
@@ -76,6 +86,17 @@ func (s *Service) prepareReviewBatch(tx *sql.Tx, first rawJob) (rawJob, error) {
 				return first, nil
 			}
 			return first, err
+		}
+		po, err := getAgent(tx, m.Agent)
+		if err != nil {
+			return first, err
+		}
+		private, err := poHasPrivateOperatorInput(tx, m.job, po)
+		if err != nil {
+			return first, err
+		}
+		if private {
+			return first, nil
 		}
 		var eligible int
 		if err = tx.QueryRow(`SELECT count(*) FROM tasks t JOIN projects p ON p.id=t.project_id AND p.po_id=? AND p.stopped=0 JOIN messages receipt ON receipt.id=? AND receipt.task_id=t.id AND receipt.project_id=p.id AND receipt.recipient=p.po_id AND receipt.role='worker' WHERE t.id=? AND t.project_id=? AND t.owner_id=? AND t.status='review' AND NOT EXISTS(SELECT 1 FROM project_team_retired r WHERE (r.kind='task' AND r.id=t.id) OR (r.kind='agent' AND r.id IN (p.po_id,receipt.sender))) AND NOT EXISTS(SELECT 1 FROM task_holds h WHERE h.task_id IN (t.id,(SELECT parent_task_id FROM po_work_items WHERE child_task_id=t.id)) AND h.status='active') AND NOT EXISTS(SELECT 1 FROM approvals a WHERE a.task_id IN (t.id,(SELECT parent_task_id FROM po_work_items WHERE child_task_id=t.id)) AND a.status='pending')`, m.Agent, m.Source, m.Task, m.Project, m.Agent).Scan(&eligible); err != nil {
@@ -128,6 +149,9 @@ func (s *Service) prepareReviewBatch(tx *sql.Tx, first rawJob) (rawJob, error) {
 		if _, err = tx.Exec(`INSERT INTO po_review_batch_members(leader_id,member_id) VALUES(?,?)`, leader.ID, m.ID); err != nil {
 			return first, err
 		}
+		if _, err = tx.Exec(`INSERT INTO po_review_batch_history(leader_id,member_id) VALUES(?,?)`, leader.ID, m.ID); err != nil {
+			return first, err
+		}
 	}
 	return leader, nil
 }
@@ -150,6 +174,17 @@ func (s *Service) finishReviewBatch(j job, result runtimeapi.Result) error {
 			return errConflict
 		}
 		byTask, validShape := reviewBatchActions(j.Request.ReviewBatch, result)
+		po, err := getAgent(tx, j.Agent)
+		if err != nil {
+			return err
+		}
+		private, err := reviewBatchHasPrivateOperatorInput(tx, j.Request, po)
+		if err != nil {
+			return err
+		}
+		if private {
+			validShape = false
+		}
 		for _, item := range j.Request.ReviewBatch {
 			var member rawJob
 			var err error
@@ -219,6 +254,9 @@ func (s *Service) finishReviewBatch(j job, result runtimeapi.Result) error {
 		if err != nil {
 			return err
 		}
+		if err = s.recordFencedBatchOutcomes(tx, j.ID); err != nil {
+			return err
+		}
 		return s.reconcileProjectWakes(tx, j.Project)
 	})
 	if err == nil {
@@ -226,6 +264,28 @@ func (s *Service) finishReviewBatch(j job, result runtimeapi.Result) error {
 		s.signal()
 	}
 	return err
+}
+
+func (s *Service) recordFencedBatchOutcomes(tx *sql.Tx, leader string) error {
+	items, err := querySlice(tx, `SELECT j.id,j.task_id,j.project_id FROM po_review_batch_members b JOIN jobs j ON j.id=b.member_id WHERE b.leader_id=? AND j.status='pending'`, func(rows *sql.Rows) (job, error) {
+		var j job
+		err := rows.Scan(&j.ID, &j.Task, &j.Project)
+		return j, err
+	}, leader)
+	if err != nil {
+		return err
+	}
+	if len(items) == 0 {
+		return nil
+	}
+	// One batch is restricted to one parent. Keep member job IDs available for
+	// their eventual independently recovered completion events.
+	j := items[0]
+	j.ID = leader
+	if err = s.maybeFollowParent(tx, j); err != nil {
+		return err
+	}
+	return nil
 }
 
 // The runner's durable prelaunch proof is the only automatic release path.

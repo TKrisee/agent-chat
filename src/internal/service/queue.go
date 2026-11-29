@@ -636,7 +636,16 @@ func (s *Service) disposition(id, status, diagnostic string, delay time.Duration
 		}
 		if kind == "po_review_batch" {
 			_, err = tx.Exec(`UPDATE jobs SET diagnostic='Batched review outcome uncertain; ask Root for reconciliation before retrying.' WHERE id IN (SELECT member_id FROM po_review_batch_members WHERE leader_id=?) AND status='pending'`, id)
-			return err
+			if err != nil {
+				return err
+			}
+			if err = s.recordFencedBatchOutcomes(tx, id); err != nil {
+				return err
+			}
+			if project.Valid {
+				return s.reconcileProjectWakes(tx, project.String)
+			}
+			return nil
 		} else if kind == "project_report" {
 			if err := recordProjectReportIssue(tx, id); err != nil {
 				return err
