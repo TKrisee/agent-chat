@@ -473,7 +473,7 @@ const agentChoices = (id:string) => {
  const archived=state.agents.filter(agent=>agent.project_id===id && archivedAgent(agent));
  const link=(a:Agent)=>`<a href="${esc(agentPath(a.id))}" class="agent-choice ${recipient===a.id?'selected':''}" data-route data-agent="${esc(a.id)}" ${!settingsOpen && recipient===a.id?'aria-current="page"':''} aria-label="Chat with ${esc(a.name)}, ${esc(memberActivity(a).label)}, ${unread(a.id)} unread"><span>${esc(a.name)}</span><span class="activity-dot ${memberActivity(a).active?'busy':''}" aria-hidden="true" title="${esc(memberActivity(a).label)}"></span>${unreadBadge(a.id)}</a>`;
  const key='past-agents:'+id, archiveKey='retired-team:'+id;
- const archivedChats=archived.length?`<details data-diagnostic="${esc(archiveKey)}" ${openDetails.has(archiveKey)?'open':''}><summary>Archived agents (${archived.length})</summary>${archived.map(link).join('')}</details>`:'';
+ const archivedChats=archived.length?`<details class="archived-agents" data-diagnostic="${esc(archiveKey)}" ${openDetails.has(archiveKey)?'open':''}><summary><span>Archived agents</span> <span class="archived-agents-count">${archived.length}</span></summary>${archived.map(link).join('')}</details>`:'';
  return current.map(link).join('')+(past.length?`<details data-diagnostic="${esc(key)}" ${openDetails.has(key)?'open':''}><summary>Past one-shot workers (${past.length}) · ${past.reduce((n,a)=>n+unread(a.id),0)} unread</summary>${past.map(link).join('')}</details>`:'')+archivedChats;
 };
 const projectUnread = (id:string) => unread('group:'+id)+projectAgents(id).reduce((count,a)=>count+unread(a.id),0);

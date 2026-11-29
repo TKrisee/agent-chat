@@ -22,10 +22,21 @@ test('retired team chats remain readable outside the active roster', async ({pag
   await currentWork.locator(':scope > summary').click();
   await expect(currentWork.getByText('Previous work')).toHaveCount(0);
   const archive = page.locator('[data-diagnostic="retired-team:atlas"]');
-  await expect(archive.locator('summary')).toHaveText('Archived agents (1)');
-  await expect(archive.locator('[data-agent="old-worker"]')).not.toBeVisible();
-  await archive.locator('summary').click();
-  await archive.locator('[data-agent="old-worker"]').click();
+  const disclosure = archive.locator('summary');
+  const previousWorker = archive.locator('[data-agent="old-worker"]');
+  await expect(disclosure).toHaveAccessibleName('Archived agents 1');
+  await expect(previousWorker).not.toBeVisible();
+  await disclosure.focus();
+  await disclosure.press('Enter');
+  await expect(previousWorker).toBeVisible();
+  await disclosure.press('Space');
+  await expect(previousWorker).not.toBeVisible();
+
+  await page.setViewportSize({width:390,height:620});
+  await page.getByRole('button',{name:'Expand conversations'}).click();
+  await expect(disclosure).toBeVisible();
+  await disclosure.click();
+  await previousWorker.click();
   await expect(page.getByRole('region',{name:'Conversation with Previous worker'}).getByText('Archived chat evidence',{exact:true})).toBeVisible();
   await expect(page.locator('#composer')).not.toBeVisible();
 });
@@ -66,7 +77,7 @@ test('an open project moves retired agents out of both active rosters when the f
 
   resetReady=true;
   const archive=sidebar.locator('[data-diagnostic="retired-team:atlas"]');
-  await expect(archive.locator('summary')).toHaveText('Archived agents (2)',{timeout:12000});
+  await expect(archive.locator('summary')).toHaveAccessibleName('Archived agents 2',{timeout:12000});
   await expect(sidebar.locator('.agent-count')).toContainText('2 agents');
   await expect(sidebar.locator(':scope > [data-agent]')).toHaveCount(2);
   await expect(archive.locator('[data-agent="old-po"]')).not.toBeVisible();
