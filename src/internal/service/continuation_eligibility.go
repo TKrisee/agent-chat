@@ -28,6 +28,10 @@ func (s *Service) continuationEligible(tx *sql.Tx, task, status string) (bool, e
 	if err != nil || ok {
 		return ok, err
 	}
+	_, ok, err = s.approvedProgressRecovery(tx, task)
+	if err != nil || ok {
+		return ok, err
+	}
 	_, ok, err = s.approvalPlanningRecoveryEligible(tx, task)
 	if err != nil || ok {
 		return ok, err

@@ -145,7 +145,13 @@ func (s *Service) continuePO(w http.ResponseWriter, r *http.Request) {
 				}
 				return s.enqueue(tx, a, ambiguous.project, r.PathValue("id"), id, "po_followup", "The prior parent proposal was rejected before app actions applied; do not replay it. Completed child receipts have already been reviewed. Review and accept worker results only within their own receipt-pinned child review, never as parent actions. Use the original assignment and operator note to continue independent authorized work; preserve production stops, unresolved effects and all existing child states.")
 			}
-			planning, planningOK, err := s.approvalPlanningRecoveryEligible(tx, r.PathValue("id"))
+			planning, planningOK, err := s.approvedProgressRecovery(tx, r.PathValue("id"))
+			if err != nil {
+				return err
+			}
+			if !planningOK {
+				planning, planningOK, err = s.approvalPlanningRecoveryEligible(tx, r.PathValue("id"))
+			}
 			if err != nil {
 				return err
 			}
@@ -167,6 +173,11 @@ func (s *Service) continuePO(w http.ResponseWriter, r *http.Request) {
 				if _, err = tx.Exec(`INSERT INTO approval_planning_recoveries(source_id,task_id,failed_job_id,decision_id) VALUES(?,?,?,?)`, id, r.PathValue("id"), planning.failed, planning.decision); err != nil {
 					return err
 				}
+				if planning.worker != "" {
+					if _, err = tx.Exec(`INSERT INTO approval_progress_targets(source_id,worker_id,workspace_job_id) VALUES(?,?,?)`, id, planning.worker, planning.workspaceJob); err != nil {
+						return err
+					}
+				}
 				if _, err = tx.Exec(`INSERT INTO po_followups(source_id,trigger_id,ordinal,phase,assignment_id,note_id) VALUES(?,?,1,'assigned',?,?)`, id, planning.failed, planning.assignment, id); err != nil {
 					return err
 				}
@@ -174,7 +185,11 @@ func (s *Service) continuePO(w http.ResponseWriter, r *http.Request) {
 				if err != nil {
 					return err
 				}
-				return s.enqueue(tx, a, planning.project, r.PathValue("id"), id, "po_followup", "The operator requests fresh planning for this same assignment. Two prior proposals were rejected before their app actions applied: do not replay them. Read the exact approved decision receipt, original assignment and operator note. This turn permits at most one new queue_work_item and one optional report_progress; no other actions or attachments. Preserve all blocked child work, production stops and scope. Review each worker receipt on its own child task; do not accept child results from the parent. Never repeat uncertain work.")
+				instructions := "The operator requests fresh planning for this same assignment. Prior rejected proposals were not applied: do not replay them. Read the exact approved decision receipt, original assignment and operator note. This turn permits at most one new queue_work_item and one optional report_progress; no other actions or attachments. Preserve all blocked child work, production stops and scope. Review each worker receipt on its own child task; do not accept child results from the parent. Never repeat uncertain work."
+				if planning.worker != "" {
+					instructions += " Any new work item must use worker ID " + planning.worker + " and reuse_workspace_job " + planning.workspaceJob + "; no other target or allocation is authorized by this recovery."
+				}
+				return s.enqueue(tx, a, planning.project, r.PathValue("id"), id, "po_followup", instructions)
 			}
 			approval, approvalOK, err := s.legacyMixedApprovalRecovery(tx, r.PathValue("id"))
 			if err != nil {

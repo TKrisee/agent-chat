@@ -851,10 +851,18 @@ func (s *Service) applyResult(tx *sql.Tx, j job, result runtimeapi.Result, files
 			return err
 		}
 		if approvalPlanning != 0 {
+			var target, workspace string
+			e := tx.QueryRow(`SELECT worker_id,workspace_job_id FROM approval_progress_targets WHERE source_id=?`, j.Source).Scan(&target, &workspace)
+			if e != nil && !errors.Is(e, sql.ErrNoRows) {
+				return e
+			}
 			work, progress := 0, 0
 			for _, action := range result.Actions {
 				switch action.Type {
 				case "queue_work_item":
+					if target != "" && (action.Recipient != target || action.ReuseWorkspaceJob != workspace) {
+						return fmt.Errorf("%w: approval recovery target or workspace changed", errWorkflow)
+					}
 					work++
 				case "report_progress":
 					progress++

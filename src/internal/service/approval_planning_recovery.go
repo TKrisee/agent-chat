@@ -8,7 +8,7 @@ import (
 	"agentchat/src/internal/runtimeapi"
 )
 
-type approvalPlanningRecovery struct{ project, po, assignment, failed, decision string }
+type approvalPlanningRecovery struct{ project, po, assignment, failed, decision, worker, workspaceJob string }
 
 // approvalPlanningRecoveryEligible recognizes only the recorded two-failure
 // chain. Neither rejected result is applied or treated as work completed.
