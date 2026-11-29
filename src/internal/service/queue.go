@@ -38,7 +38,7 @@ func (s *Service) Run(ctx context.Context, runner runtimeapi.Runner) error {
 		agent string
 		err   error
 	}
-	done := make(chan attempt, s.opts.Concurrency)
+	done := make(chan attempt, max(32, s.opts.Concurrency))
 	cleaning := make(chan struct{}, 1)
 	// Scratch cleanup may hold an open directory handle. Wait for it before
 	// Run returns so Close and relocation cannot race its final operation.
@@ -59,9 +59,25 @@ func (s *Service) Run(ctx context.Context, runner runtimeapi.Runner) error {
 			}()
 		default:
 		}
-		for ctx.Err() == nil && len(active) < s.opts.Concurrency {
+		for ctx.Err() == nil {
 			s.startMu.Lock()
-			j, err := s.claimLocked(active)
+			settings, err := s.concurrency()
+			if err != nil {
+				s.startMu.Unlock()
+				return err
+			}
+			if len(active) >= settings.Capacity {
+				s.startMu.Unlock()
+				break
+			}
+			workersActive := 0
+			for _, control := range active {
+				if !control {
+					workersActive++
+				}
+			}
+			controlOnly := settings.Configured && settings.Capacity > settings.DefaultCapacity && workersActive >= settings.Capacity-1
+			j, err := s.claimLockedMode(active, controlOnly)
 			if err == nil && j != nil {
 				s.runningJobs++
 			}
@@ -72,7 +88,7 @@ func (s *Service) Run(ctx context.Context, runner runtimeapi.Runner) error {
 			if j == nil {
 				break
 			}
-			active[j.Agent] = true
+			active[j.Agent] = j.Request.Role == "root" || j.Request.Role == "po"
 			runCtx := ctx
 			release := func() {}
 			if j.Status == "pending" {
@@ -126,6 +142,10 @@ const pendingClaimPredicate = `j.status='pending' AND ((?=0 AND NOT EXISTS (SELE
 				          AND NOT EXISTS(SELECT 1 FROM project_team_retired x WHERE x.kind='job' AND x.id=w.id)))`
 
 func (s *Service) claimLocked(active map[string]bool) (*job, error) {
+	return s.claimLockedMode(active, false)
+}
+
+func (s *Service) claimLockedMode(active map[string]bool, controlOnly bool) (*job, error) {
 	if s.updateDrain != nil {
 		return nil, nil
 	}
@@ -146,6 +166,9 @@ func (s *Service) claimLocked(active map[string]bool) (*job, error) {
 			  (j.status IN ('submitted','running') OR
 			    (` + pendingClaimPredicate + `))`
 		args := []any{now(), paused}
+		if controlOnly {
+			query += " AND EXISTS(SELECT 1 FROM agents a WHERE a.id=j.agent_id AND a.role IN ('root','po'))"
+		}
 		if len(active) != 0 {
 			query += " AND j.agent_id NOT IN (" + strings.Repeat("?,", len(active)-1) + "?)"
 			for id := range active {
