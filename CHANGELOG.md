@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.26.4](https://github.com/TKrisee/agent-chat/compare/v0.26.3...v0.26.4) (2026-11-29)
+
+
+### Bug Fixes
+
+* preserve owned workspaces across authorized phases ([#103](https://github.com/TKrisee/agent-chat/issues/103)) ([7f2e790](https://github.com/TKrisee/agent-chat/commit/7f2e790f5953ff2fe31214339bab616af16cc5fa))
+
 ## [0.26.3](https://github.com/TKrisee/agent-chat/compare/v0.26.2...v0.26.3) (2026-11-29)
 
 
