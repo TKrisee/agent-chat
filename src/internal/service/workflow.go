@@ -782,6 +782,17 @@ func (s *Service) applyResult(tx *sql.Tx, j job, result runtimeapi.Result, files
 		return s.relayRecoveredProjectReport(tx, a, j, result.Text, result.Attachments)
 	}
 	if j.Kind == "po_followup" {
+		var parentHoldProgress int
+		if err := tx.QueryRow(`SELECT count(*) FROM po_parent_hold_progress_recoveries WHERE source_id=? AND task_id=?`, j.Source, j.Task).Scan(&parentHoldProgress); err != nil {
+			return err
+		}
+		if parentHoldProgress != 0 {
+			valid := len(result.Actions) == 0 || len(result.Actions) == 1 && (result.Actions[0].Type == "hold_task" || result.Actions[0].Type == "report_progress") || len(result.Actions) == 2 && result.Actions[0].Type == "hold_task" && result.Actions[1].Type == "report_progress"
+			if a.Role != "po" || !valid || len(files) != 0 || len(result.Attachments) != 0 {
+				return fmt.Errorf("%w: recovery permits only a hold and progress", errWorkflow)
+			}
+			result.Text = ""
+		}
 		var holdReview int
 		if err := tx.QueryRow(`SELECT count(*) FROM po_child_hold_progress_recoveries WHERE source_id=? AND task_id=?`, j.Source, j.Task).Scan(&holdReview); err != nil {
 			return err
@@ -1022,6 +1033,7 @@ func (s *Service) applyResult(tx *sql.Tx, j job, result runtimeapi.Result, files
 		}
 	}
 	completedChildInResult := false
+	heldInResult := false
 	for pass := 0; pass < 2; pass++ {
 		for _, action := range result.Actions {
 			planning := childParent != "" && hasPlanning && (action.Type == "queue_work_item" || action.Type == "create_worker" || action.Type == "create_one_shot_worker")
@@ -1058,8 +1070,8 @@ func (s *Service) applyResult(tx *sql.Tx, j job, result runtimeapi.Result, files
 					return err
 				}
 			} else {
-				if action.Type == "report_progress" && completedChildInResult {
-					if err := s.reportPOProgress(tx, j, a, action, true); err != nil {
+				if action.Type == "report_progress" && (completedChildInResult || heldInResult) {
+					if err := s.reportPOProgress(tx, j, a, action, completedChildInResult, heldInResult); err != nil {
 						return err
 					}
 				} else if err := s.applyAction(tx, a, j, action, reportFiles...); err != nil {
@@ -1067,6 +1079,9 @@ func (s *Service) applyResult(tx *sql.Tx, j job, result runtimeapi.Result, files
 				}
 				if childParent != "" && action.Type == "report" {
 					completedChildInResult = true
+				}
+				if action.Type == "hold_task" {
+					heldInResult = true
 				}
 			}
 		}
@@ -1331,7 +1346,7 @@ func (s *Service) applyAction(tx *sql.Tx, a agent, j job, action runtimeapi.Acti
 	case "hold_task":
 		return s.poHoldAction(tx, j, a, action)
 	case "report_progress":
-		return s.reportPOProgress(tx, j, a, action, false)
+		return s.reportPOProgress(tx, j, a, action, false, false)
 	case "queue_worker":
 		return s.queueWorker(tx, j, a, action)
 	case "create_worker", "create_one_shot_worker":

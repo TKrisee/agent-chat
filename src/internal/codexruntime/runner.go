@@ -200,6 +200,9 @@ func fingerprint(req runtimeapi.Request) string {
 	if req.ReportOnly {
 		add("report-only")
 	}
+	if req.ParentHoldProgressReview {
+		add("parent-hold-progress-review")
+	}
 	if req.ChildHoldReview {
 		add("child-hold-review")
 	}
@@ -265,6 +268,9 @@ func validate(req runtimeapi.Request) error {
 	}
 	if req.ReportOnly && (req.Role != "po" || req.Kind != "po_followup") {
 		return errors.New("report-only requires a PO follow-up")
+	}
+	if req.ParentHoldProgressReview && (req.Role != "po" || req.Kind != "po_followup" || req.TaskID == "" || req.ReportOnly || req.ChildReceiptOnly || req.ChildHoldReview) {
+		return errors.New("parent hold progress review requires a PO follow-up")
 	}
 	if req.ChildHoldReview && (req.Role != "po" || req.Kind != "po_followup" || req.ReportOnly || req.ChildReceiptOnly) {
 		return errors.New("child hold review requires a PO follow-up")

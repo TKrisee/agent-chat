@@ -86,6 +86,37 @@ func (s *Service) continuePO(w http.ResponseWriter, r *http.Request) {
 			return err
 		}
 		if !eligible {
+			holdRecovery, holdOK, err := s.parentHoldProgressRecovery(tx, r.PathValue("id"))
+			if err != nil {
+				return err
+			}
+			if holdOK {
+				if err := addMessage(tx, id, operator, holdRecovery.po, "operator", note, holdRecovery.project, r.PathValue("id")); err != nil {
+					return err
+				}
+				res, err := tx.Exec(`UPDATE tasks SET status='assigned' WHERE id=? AND project_id=? AND owner_id=? AND status='blocked'`, r.PathValue("id"), holdRecovery.project, holdRecovery.po)
+				if err != nil {
+					return err
+				}
+				n, err := res.RowsAffected()
+				if err != nil {
+					return err
+				}
+				if n != 1 {
+					return errConflict
+				}
+				if _, err = tx.Exec(`INSERT INTO po_followups(source_id,trigger_id,ordinal,phase,assignment_id,note_id) VALUES(?,?,1,'assigned',?,?)`, id, holdRecovery.failed, holdRecovery.assignment, id); err != nil {
+					return err
+				}
+				if _, err = tx.Exec(`INSERT INTO po_parent_hold_progress_recoveries(source_id,task_id,failed_job_id) VALUES(?,?,?)`, id, r.PathValue("id"), holdRecovery.failed); err != nil {
+					return err
+				}
+				a, err := getAgent(tx, holdRecovery.po)
+				if err != nil {
+					return err
+				}
+				return s.enqueue(tx, a, holdRecovery.project, r.PathValue("id"), id, "po_followup", "The prior hold and progress proposal was rejected before any app action applied. Reassess the pinned original assignment and existing receipts; do not replay saved actions, dispatch or rerun workers, or change approvals. You may return a hold, a progress note, both in that order, or no action; no attachments. Preserve all stops and existing child states.")
+			}
 			ambiguous, ambiguityOK, err := s.parentAmbiguityRecoveryEligible(tx, r.PathValue("id"))
 			if err != nil {
 				return err

@@ -32,6 +32,10 @@ func (s *Service) continuationEligible(tx *sql.Tx, task, status string) (bool, e
 	if err != nil || ok {
 		return ok, err
 	}
+	_, ok, err = s.parentHoldProgressRecovery(tx, task)
+	if err != nil || ok {
+		return ok, err
+	}
 	_, ok, err = s.parentAmbiguityRecoveryEligible(tx, task)
 	return ok, err
 }
