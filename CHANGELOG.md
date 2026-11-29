@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.28.3](https://github.com/TKrisee/agent-chat/compare/v0.28.2...v0.28.3) (2026-11-29)
+
+
+### Bug Fixes
+
+* recover PO receipt reviews and retain workspace reuse ([#123](https://github.com/TKrisee/agent-chat/issues/123)) ([1b12538](https://github.com/TKrisee/agent-chat/commit/1b12538350202e5480d789b0c70fcda19cb079e4))
+
 ## [0.28.2](https://github.com/TKrisee/agent-chat/compare/v0.28.1...v0.28.2) (2026-11-29)
 
 
