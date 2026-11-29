@@ -6,12 +6,14 @@ test('retired one-shot workers stay discoverable without crowding active team', 
   await page.goto(serviceURL);
   await page.locator('[data-project="atlas"]').click();
   await expect(page.locator('[data-agent="active"]')).toBeVisible();
+  await expect(page.locator('.agent-count')).toContainText('2 agents');
+  const panel=page.getByLabel('Atlas activity');
+  await expect(panel.locator('.pa-team')).toContainText('Active');
+  await expect(panel.locator('.pa-team')).not.toContainText('Past');
+  await expect(panel.getByText(/Past one-shot workers/)).toHaveCount(0);
   const history=page.locator('.project-agents details').filter({hasText:'Past one-shot workers'});
   await expect(history).not.toHaveAttribute('open', '');
   await history.locator('summary').click();
   await history.locator('[data-agent="past"]').click();
   await expect(page.getByRole('region', {name:'Conversation with Past'}).getByText('Saved result')).toBeVisible();
-  const team=page.locator('.project-activity details').filter({hasText:'Past one-shot workers'});
-  await team.locator('summary').click();
-  await expect(team.getByText('terra')).toBeVisible();
 });

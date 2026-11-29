@@ -71,3 +71,54 @@ test('reloads once only after the expected update is committed and healthy', asy
   await pollOnce();
   expect(navigations).toBe(1);
 });
+
+test('a separate installer reloads an open tab after commit and after its drafts are cleared', async ({page,serviceURL}) => {
+  test.setTimeout(60000);
+  let version='1.0.0', committed=true, polls=0, reloads=0;
+  await page.route('**/api/update',route=>{
+    polls++;
+    return route.fulfill({status:200,headers:{
+      'X-AgentChat-Update-Available':'true',
+      'X-AgentChat-Update-Current':version,
+      'X-AgentChat-Update-State':'idle',
+      'X-AgentChat-Update-Committed':String(committed),
+    }});
+  });
+  await page.route('**/api/state',route=>route.fulfill({json:{
+    approvals:[{id:'decision',status:'pending'}],
+    messages:[{id:'approval-message',room_id:'dm:operator:root',sender:'root',recipient:'operator',role:'root',text:'Choose an outcome.',at:'2026-01-01T00:00:00Z',approval_id:'decision'}],
+  }}));
+  await page.goto(serviceURL+'/root');
+  await expect.poll(()=>polls).toBeGreaterThan(0);
+  page.on('domcontentloaded',()=>reloads++);
+  const composer=page.getByLabel('Message Root');
+  await composer.fill('Preserve this draft');
+  const approvalNote=page.getByLabel('Optional note');
+  await approvalNote.fill('Preserve this decision note');
+
+  version='2.0.0';
+  committed=false;
+  const beforeTrial=polls;
+  await expect.poll(()=>polls,{timeout:10000}).toBeGreaterThan(beforeTrial);
+  expect(reloads).toBe(0);
+
+  committed=true;
+  await page.getByRole('link',{name:'Settings',exact:true}).click();
+  await page.getByRole('tab',{name:'Updates'}).click();
+  await expect(page.locator('#update-panel')).toContainText('Update ready. Finish or clear drafts to reload.',{timeout:12000});
+  await page.getByRole('link',{name:/Root conversation/}).click();
+  await expect(composer).toHaveValue('Preserve this draft');
+  expect(reloads).toBe(0);
+  await composer.fill('');
+  const beforeNotePoll=polls;
+  await expect.poll(()=>polls,{timeout:10000}).toBeGreaterThan(beforeNotePoll);
+  await expect(approvalNote).toHaveValue('Preserve this decision note');
+  expect(reloads).toBe(0);
+  await approvalNote.fill('');
+  await expect.poll(()=>reloads,{timeout:12000}).toBe(1);
+  await expect(page).toHaveURL(serviceURL+'/root');
+  await expect(composer).toBeVisible();
+  const afterReload=polls;
+  await expect.poll(()=>polls,{timeout:10000}).toBeGreaterThan(afterReload);
+  expect(reloads).toBe(1);
+});

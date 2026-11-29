@@ -22,9 +22,72 @@ test('retired team chats remain readable outside the active roster', async ({pag
   await currentWork.locator(':scope > summary').click();
   await expect(currentWork.getByText('Previous work')).toHaveCount(0);
   const archive = page.locator('[data-diagnostic="retired-team:atlas"]');
+  await expect(archive.locator('summary')).toHaveText('Archived agents (1)');
   await expect(archive.locator('[data-agent="old-worker"]')).not.toBeVisible();
   await archive.locator('summary').click();
   await archive.locator('[data-agent="old-worker"]').click();
   await expect(page.getByRole('region',{name:'Conversation with Previous worker'}).getByText('Archived chat evidence',{exact:true})).toBeVisible();
   await expect(page.locator('#composer')).not.toBeVisible();
+});
+
+test('an open project moves retired agents out of both active rosters when the feed advances', async ({page,serviceURL}) => {
+  const initialProject={id:'atlas',name:'Atlas',status:'running',po_id:'old-po'};
+  const oldPO={id:'old-po',name:'Previous PO',role:'po',project_id:'atlas',status:'busy'};
+  const oldWorker={id:'old-worker',name:'Previous worker',role:'worker',project_id:'atlas',status:'idle'};
+  let resetReady=false, snapshots=0, sends=0;
+  await page.route('**/api/state',route=>{
+    snapshots++;
+    return route.fulfill({json:{
+      cursor:'before-reset',projects:[initialProject],agents:[oldPO,oldWorker],tasks:[],jobs:[],approvals:[],
+      messages:[{id:'history',room_id:'dm:old-worker:operator',sender:'old-worker',recipient:'operator',role:'worker',text:'Saved before reset',at:'2026-01-01T00:00:00Z'}],
+    }});
+  });
+  await page.route('**/api/state/changes?*',route=>{
+    const after=new URL(route.request().url()).searchParams.get('after');
+    if(!resetReady || after!=='before-reset')return route.fulfill({json:{cursor:after}});
+    return route.fulfill({json:{
+      cursor:'after-reset',projects:[{...initialProject,po_id:'new-po'}],
+      agents:[{...oldWorker,status:'retired'},
+        {...oldPO,id:'new-po',name:'Current PO',status:'idle'},
+        {...oldWorker,id:'new-worker',name:'Current worker',parent_id:'new-po'}],
+    }});
+  });
+  await page.route('**/api/messages/upload',route=>{sends++;return route.fulfill({status:400});});
+  await page.goto(serviceURL+'/atlas');
+
+  const sidebar=page.locator('.project-agents');
+  const team=page.getByLabel('Atlas activity').locator('.pa-team');
+  const composer=page.locator('#message');
+  const mentions=page.getByRole('listbox',{name:'Choose a project agent'});
+  await expect(sidebar.locator(':scope > [data-agent="old-po"]')).toBeVisible();
+  await expect(team).toContainText('Previous worker');
+  await composer.pressSequentially('@Previous worker');
+  await mentions.getByRole('option',{name:/Mention Previous worker/}).click();
+
+  resetReady=true;
+  const archive=sidebar.locator('[data-diagnostic="retired-team:atlas"]');
+  await expect(archive.locator('summary')).toHaveText('Archived agents (2)',{timeout:12000});
+  await expect(sidebar.locator('.agent-count')).toContainText('2 agents');
+  await expect(sidebar.locator(':scope > [data-agent]')).toHaveCount(2);
+  await expect(archive.locator('[data-agent="old-po"]')).not.toBeVisible();
+  await expect(archive.locator('[data-agent="old-worker"]')).not.toBeVisible();
+  await expect(team).toContainText('Current PO');
+  await expect(team).toContainText('Current worker');
+  await expect(team).not.toContainText('Previous');
+  await expect(page.getByLabel('Atlas activity').getByText(/Archived agents/)).toHaveCount(0);
+
+  await composer.press('Enter');
+  await expect(page.getByText('A selected mention is no longer valid. Remove it and choose the agent again.')).toBeVisible();
+  expect(sends).toBe(0);
+  await composer.fill('');
+  await composer.pressSequentially('@');
+  await expect(mentions.getByRole('option')).toHaveCount(2);
+  await expect(mentions.getByRole('option',{name:/Mention Previous/})).toHaveCount(0);
+  await composer.press('Escape');
+
+  await archive.locator('summary').click();
+  await archive.locator('[data-agent="old-worker"]').click();
+  await expect(page.getByRole('region',{name:'Conversation with Previous worker'}).getByText('Saved before reset',{exact:true})).toBeVisible();
+  await expect(page.locator('#composer')).not.toBeVisible();
+  expect(snapshots).toBe(1);
 });

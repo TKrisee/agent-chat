@@ -38,7 +38,6 @@ export class ReadReceipts {
   }
   private onScroll() {
     if (this.pausedForJump) return;
-    if (!this.options.recipient().startsWith('group:')) { this.schedule(); return; }
     if (Date.now() <= this.userScrollUntil) this.collectScrolledVisible();
     const target = this.options.recipient();
     window.clearTimeout(this.scrollTimer);

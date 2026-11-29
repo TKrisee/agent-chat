@@ -8,6 +8,10 @@ export type ActivityTask = {id:string; project_id:string; title:string; status:s
 export type ActivityState = {projects:ActivityProject[]; agents:ActivityAgent[]; jobs:ActivityJob[]; messages:ActivityMessage[]; tasks:ActivityTask[]};
 export type WorkspaceBudgetEditor = {draft?:string; saving?:boolean; notice?:string; error?:boolean};
 export const maxWorkspaceBudgetMiB = 1_048_576;
+export function isArchivedAgent(agent:ActivityAgent, project?:ActivityProject):boolean {
+ return agent.retired===true || agent.status==='retired' ||
+  (agent.role==='po' && !!project?.po_id && agent.id!==project.po_id);
+}
 const escape = (value:unknown) => String(value ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]!));
 const short = (value:string, limit:number) => Array.from(value).slice(0,limit).join('') + (Array.from(value).length > limit ? '…' : '');
 const time = (at:string) => {const d=new Date(at);return Number.isNaN(d.getTime())?'':d.toLocaleString(undefined,{month:'short',day:'numeric',hour:'numeric',minute:'2-digit'});};
@@ -58,9 +62,7 @@ export function renderProjectActivity(state:ActivityState, projectId:string, roo
  const tasks=[...projectTasks.slice(0,-5).filter(task=>cleanupTasks.has(task.id)),...projectTasks.slice(-5)].reverse();
  const isOpen=(key:string)=>open.has(key)?'open':'';
  const teamRow=(a:ActivityAgent)=>{const status=statusFor(a.id);const model=a.model?[a.model,a.model_provider_label || a.model_provider].filter(Boolean).join(' · '):'';return `<li><span class="activity-dot ${status.active?'busy':''}" aria-hidden="true"></span><strong>${escape(a.name)}</strong><small>${escape(a.role)} · ${escape(status.label)}${model?`<span class="pa-model">${escape(model)}</span>`:''}</small></li>`;};
- const team=members.filter(a=>!a.retired && !a.one_shot_retired).map(teamRow).join('');
- const past=members.filter(a=>!a.retired && a.one_shot_retired);
- const pastTeam=past.length?`<details data-diagnostic="panel:past-team:${escape(projectId)}" ${isOpen('panel:past-team:'+projectId)}><summary>Past one-shot workers (${past.length})</summary><ul class="pa-team">${past.map(teamRow).join('')}</ul></details>`:'';
+ const team=members.filter(a=>!isArchivedAgent(a,project) && !a.one_shot_retired).map(teamRow).join('');
  const work=tasks.map(t=>{
   const taskJobs=jobs.filter(j=>j.task_id===t.id);
   const latest=taskJobs.filter(j=>!j.superseded).at(-1);
@@ -72,5 +74,5 @@ export function renderProjectActivity(state:ActivityState, projectId:string, roo
  const exchanges=messages.map(m=>`<li><small>${escape(who(m.sender))} · ${escape(time(m.at))}</small><p>${escape(short(m.text,180))}</p></li>`).join('');
  const goal=project.goal_objective?`<details data-diagnostic="panel:goal:${escape(projectId)}" ${isOpen('panel:goal:'+projectId)}><summary>PO goal <small>${escape(project.goal_status || '')}</small></summary><p class="pa-goal">${escape(project.goal_objective)}</p></details>`:'';
  const cleanupCount=tasks.filter(task=>cleanupTasks.has(task.id)).length;
- return `<section class="project-activity" aria-label="${escape(project.name)} activity"><h2>${escape(project.name)}</h2><h3>Team</h3>${team?`<ul class="pa-team">${team}</ul>`:'<p class="pa-empty">No team members available yet.</p>'}${pastTeam}${goal}${renderWorkspaceBudget(project,open.has('panel:storage:'+projectId),budgetEditor)}<details data-diagnostic="panel:work:${escape(projectId)}" ${isOpen('panel:work:'+projectId)}><summary>Work <small>${cleanupCount?`${cleanupCount} ${cleanupCount===1?'needs':'need'} cleanup`:tasks.length}</small></summary>${work?`<ul class="pa-work">${work}</ul>`:'<p class="pa-empty">No recent work to show yet.</p>'}</details><details data-diagnostic="panel:activity:${escape(projectId+':'+roomId)}" ${isOpen('panel:activity:'+projectId+':'+roomId)}><summary>Activity</summary>${exchanges?`<ol class="pa-exchanges">${exchanges}</ol>`:'<p class="pa-empty">No messages in this conversation yet.</p>'}</details></section>`;
+ return `<section class="project-activity" aria-label="${escape(project.name)} activity"><h2>${escape(project.name)}</h2><h3>Team</h3>${team?`<ul class="pa-team">${team}</ul>`:'<p class="pa-empty">No team members available yet.</p>'}${goal}${renderWorkspaceBudget(project,open.has('panel:storage:'+projectId),budgetEditor)}<details data-diagnostic="panel:work:${escape(projectId)}" ${isOpen('panel:work:'+projectId)}><summary>Work <small>${cleanupCount?`${cleanupCount} ${cleanupCount===1?'needs':'need'} cleanup`:tasks.length}</small></summary>${work?`<ul class="pa-work">${work}</ul>`:'<p class="pa-empty">No recent work to show yet.</p>'}</details><details data-diagnostic="panel:activity:${escape(projectId+':'+roomId)}" ${isOpen('panel:activity:'+projectId+':'+roomId)}><summary>Activity</summary>${exchanges?`<ol class="pa-exchanges">${exchanges}</ol>`:'<p class="pa-empty">No messages in this conversation yet.</p>'}</details></section>`;
 }
