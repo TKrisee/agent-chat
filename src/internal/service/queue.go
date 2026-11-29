@@ -149,6 +149,7 @@ const pendingClaimPredicate = `j.status='pending' AND ((?=0 AND NOT EXISTS (SELE
 			        (j.kind!='po_uncertain_evidence' OR EXISTS (SELECT 1 FROM uncertain_evidence_reviews e JOIN projects p ON p.id=j.project_id AND p.po_id=e.po_id AND p.po_id=j.agent_id AND p.stopped=0 JOIN root_evidence_handoffs eh ON eh.message_id=e.evidence_id AND eh.project_id=p.id JOIN messages em ON em.id=eh.message_id AND em.project_id=p.id AND em.sender='root' AND em.role='root' AND em.recipient=p.po_id AND em.room_id=('dm:'||CASE WHEN 'root'<p.po_id THEN 'root:'||p.po_id ELSE p.po_id||':root' END) JOIN messages origin ON origin.id=eh.source_id AND origin.sender='operator' AND origin.recipient='root' AND origin.role='operator' AND origin.room_id='dm:operator:root' JOIN tasks t ON t.id=e.parent_task_id AND t.id=j.task_id AND t.status='blocked' AND t.owner_id=e.po_id JOIN task_holds h ON h.job_id=e.hold_job_id AND h.task_id=t.id AND h.status='active' JOIN po_work_items i ON i.parent_task_id=t.id AND i.child_task_id=e.child_task_id JOIN tasks c ON c.id=i.child_task_id AND c.status='blocked' JOIN jobs w ON w.id=e.work_job_id AND w.task_id=c.id AND w.agent_id=c.owner_id AND w.kind='work' AND w.status='uncertain' WHERE e.source_id=j.source_id AND e.assessment_id IS NULL AND (SELECT count(*) FROM task_holds WHERE task_id=t.id AND status='active')=1 AND NOT EXISTS(SELECT 1 FROM task_holds WHERE task_id=c.id AND status='active') AND NOT EXISTS(SELECT 1 FROM approvals WHERE task_id IN (t.id,c.id) AND status='pending') AND NOT EXISTS(SELECT 1 FROM jobs x WHERE x.task_id=t.id AND x.id<>j.id AND x.status IN ('pending','submitted','running','uncertain')) AND NOT EXISTS(SELECT 1 FROM jobs x WHERE x.task_id=c.id AND x.id<>w.id AND x.status IN ('pending','submitted','running','uncertain')))) AND
 			        (j.kind!='po_hold_investigation' OR EXISTS (SELECT 1 FROM local_hold_investigations i JOIN task_holds h ON h.job_id=i.hold_job_id AND h.status='active' JOIN tasks t ON t.id=h.task_id AND t.status='blocked' AND t.owner_id=h.po_id JOIN projects p ON p.id=h.project_id AND p.po_id=h.po_id WHERE i.source_id=j.source_id AND h.task_id=j.task_id AND h.project_id=j.project_id AND h.po_id=j.agent_id AND i.assessment_id IS NULL AND NOT EXISTS (SELECT 1 FROM approvals ap WHERE ap.task_id=h.task_id AND ap.status='pending') AND NOT EXISTS (SELECT 1 FROM jobs other WHERE other.task_id=h.task_id AND other.id<>j.id AND other.status IN ('pending','submitted','running','uncertain')))) AND
 			        (j.kind!='root_backlog' OR EXISTS (SELECT 1 FROM eligible_root_backlog_wakes w WHERE w.source_id=j.source_id AND w.project_id=j.project_id AND w.parent_task_id=j.task_id)) AND
+			        NOT EXISTS (SELECT 1 FROM independent_parent_wakes w WHERE w.wake_source_id=j.source_id AND (EXISTS(SELECT 1 FROM project_goals g WHERE g.project_id=w.project_id AND g.status='paused') OR (w.outcome='po' AND (EXISTS(SELECT 1 FROM task_holds h WHERE h.task_id=w.target_task_id AND h.status='active') OR EXISTS(SELECT 1 FROM approvals ap WHERE ap.task_id=w.target_task_id AND ap.status='pending'))))) AND
 			        (j.kind NOT IN ('root_coordination','po_coordination') OR NOT EXISTS (SELECT 1 FROM po_coordination_requests cr WHERE (cr.source_id=j.source_id OR cr.response_id=j.source_id) AND (EXISTS(SELECT 1 FROM task_holds h WHERE h.task_id=cr.task_id AND h.status='active') OR EXISTS(SELECT 1 FROM approvals ap WHERE ap.task_id=cr.task_id AND ap.status='pending') OR EXISTS(SELECT 1 FROM project_goals g WHERE g.project_id=cr.project_id AND g.status='paused')))) AND
 			        (j.kind!='work' OR NOT EXISTS (SELECT 1 FROM po_coordination_children cc JOIN po_coordination_requests cr ON cr.response_id=cc.response_id WHERE cc.job_id=j.id AND (EXISTS(SELECT 1 FROM task_holds h WHERE h.task_id=cr.task_id AND h.status='active') OR EXISTS(SELECT 1 FROM approvals ap WHERE ap.task_id=cr.task_id AND ap.status='pending') OR EXISTS(SELECT 1 FROM project_goals g WHERE g.project_id=cr.project_id AND g.status='paused')))) AND
 			        (j.kind!='work' OR NOT EXISTS (SELECT 1 FROM po_work_dependencies d JOIN tasks prerequisite ON prerequisite.id=d.prerequisite_task_id WHERE d.child_task_id=j.task_id AND prerequisite.status!='completed')) AND
@@ -200,6 +201,37 @@ func (s *Service) claimLockedMode(active map[string]bool, controlOnly bool) (*jo
 		}
 		if err := json.Unmarshal(candidate.request, &candidate.Request); err != nil {
 			return fmt.Errorf("decode durable job %s: %w", candidate.ID, err)
+		}
+		if candidate.Status == "pending" && (candidate.Kind == "po_followup" || candidate.Kind == "root_independent_backlog") {
+			bound, ok, err := independentWakeValid(tx, candidate.job)
+			if err != nil {
+				return err
+			}
+			if bound && !ok {
+				if _, err = tx.Exec(`UPDATE jobs SET status='completed',diagnostic='Independent wake authority changed; no action was taken.' WHERE id=? AND status='pending'`, candidate.ID); err != nil {
+					return err
+				}
+				return s.reconcileCoordinationWakes(tx, candidate.Project)
+			}
+			if bound && candidate.Kind == "root_independent_backlog" {
+				ready, err := independentTargetAvailable(tx, candidate.Source)
+				if err != nil {
+					return err
+				}
+				if ready {
+					var sourceJob string
+					if err = tx.QueryRow(`SELECT source_job_id FROM independent_parent_wakes WHERE wake_source_id=? AND outcome='root' AND next_task_id IS NULL`, candidate.Source).Scan(&sourceJob); err != nil {
+						return err
+					}
+					if _, err = tx.Exec(`UPDATE jobs SET status='completed',diagnostic='Existing authorized assignment became ready; Root assessment did not start.' WHERE id=? AND status='pending'`, candidate.ID); err != nil {
+						return err
+					}
+					if _, err = tx.Exec(`UPDATE independent_parent_wakes SET outcome='pending',wake_source_id=NULL,grant_origin=NULL,root_disposition='existing assignment became ready; assessment not started' WHERE source_job_id=? AND outcome='root' AND next_task_id IS NULL`, sourceJob); err != nil {
+						return err
+					}
+					return s.tryDispatchIndependentParent(tx, sourceJob)
+				}
+			}
 		}
 		if candidate.Status == "pending" && (candidate.Kind == "root_coordination" || candidate.Kind == "po_coordination") {
 			ok, err := coordinationValid(tx, candidate.Source, candidate.Project, candidate.Task)
@@ -780,6 +812,9 @@ func (s *Service) disposition(id, status, diagnostic string, delay time.Duration
 			}
 		}
 		if project.Valid {
+			if err := s.recordIndependentParentSource(tx, id); err != nil {
+				return err
+			}
 			return s.reconcileProjectWakes(tx, project.String)
 		}
 		return nil

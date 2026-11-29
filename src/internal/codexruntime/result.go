@@ -127,7 +127,7 @@ func newJobSchema(req runtimeapi.Request) string {
 			ok = action == "post_group"
 		case req.Role == "root" && req.Kind == "scope_decision":
 			ok = action == "delegate"
-		case req.Role == "root" && req.Kind == "root_backlog":
+		case req.Role == "root" && (req.Kind == "root_backlog" || req.Kind == "root_independent_backlog"):
 			ok = action == "delegate"
 		case req.Role == "root" && req.Kind == "task_blocked":
 			ok = action == "resolve_hold" || action == "request_approval"
@@ -145,14 +145,14 @@ func newJobSchema(req runtimeapi.Request) string {
 	if len(req.ReviewBatch) > 0 || req.FastHandoff {
 		schema = strings.Replace(schema, `"attachments":{"type":"array","items":`, `"attachments":{"type":"array","maxItems":0,"items":`, 1)
 	}
-	if req.Kind == "root_backlog" || req.Kind == "root_coordination" || req.Kind == "po_coordination" || req.Kind == "po_hold_investigation" || req.Kind == "po_uncertain_evidence" {
+	if (req.Kind == "root_backlog" || req.Kind == "root_independent_backlog") || req.Kind == "root_coordination" || req.Kind == "po_coordination" || req.Kind == "po_hold_investigation" || req.Kind == "po_uncertain_evidence" {
 		schema = strings.Replace(schema, `"attachments":{"type":"array","items":`, `"attachments":{"type":"array","maxItems":0,"items":`, 1)
 	}
 	if len(allowed) == 0 {
 		schema = strings.Replace(schema, `"actions":{"type":"array","items":`, `"actions":{"type":"array","maxItems":0,"items":`, 1)
 		return schema
 	}
-	if req.POIntake || req.FastHandoff || req.Kind == "root_coordination" || req.Kind == "po_coordination" || (req.Role == "root" && (req.Kind == "task_blocked" || req.Kind == "root_backlog")) || (req.Role == "worker" && req.Kind == "operator_message") {
+	if req.POIntake || req.FastHandoff || req.Kind == "root_coordination" || req.Kind == "po_coordination" || (req.Role == "root" && (req.Kind == "task_blocked" || (req.Kind == "root_backlog" || req.Kind == "root_independent_backlog"))) || (req.Role == "worker" && req.Kind == "operator_message") {
 		schema = strings.Replace(schema, `"actions":{"type":"array","items":`, `"actions":{"type":"array","maxItems":1,"items":`, 1)
 	}
 	return strings.Replace(schema, oldEnum, `"enum":[`+strings.Join(allowed, ",")+`]`, 1)
@@ -403,7 +403,7 @@ func (r *Runner) readResult(ctx context.Context, dir string, req runtimeapi.Requ
 			if values[0] == "investigate_hold" && (!req.LocalHoldSupervisor || req.Role != "root" || req.Kind != "task_blocked" || values[1] != req.ProjectID || values[5] != req.TaskID || values[2] != "" || strings.TrimSpace(values[3]) == "" || len(values[3]) > 4096 || values[4] != "" || values[6] != "") {
 				return result, errRoleAction
 			}
-			if req.Kind == "root_backlog" && (req.Role != "root" || values[0] != "delegate" || values[1] != req.ProjectID || strings.TrimSpace(values[2]) == "" || strings.TrimSpace(values[3]) == "" || values[5] != "") {
+			if (req.Kind == "root_backlog" || req.Kind == "root_independent_backlog") && (req.Role != "root" || values[0] != "delegate" || values[1] != req.ProjectID || strings.TrimSpace(values[2]) == "" || strings.TrimSpace(values[3]) == "" || values[5] != "") {
 				return result, errRoleAction
 			}
 			if values[0] == "handoff_evidence" && (req.Role != "root" || req.Kind != "operator_message" || strings.TrimSpace(values[1]) == "" || values[2] != "" || strings.TrimSpace(values[3]) == "" || values[4] != "" || values[5] != "" || values[6] != "") {
@@ -507,10 +507,10 @@ func (r *Runner) readResult(ctx context.Context, dir string, req runtimeapi.Requ
 			return result, errors.New("unknown structured result row")
 		}
 	}
-	if (req.POIntake || req.FastHandoff || req.LocalHoldSupervisor || req.Kind == "root_backlog" || req.Kind == "root_coordination" || req.Kind == "po_coordination" || (req.Role == "worker" && req.Kind == "operator_message")) && len(result.Actions) > 1 {
+	if (req.POIntake || req.FastHandoff || req.LocalHoldSupervisor || (req.Kind == "root_backlog" || req.Kind == "root_independent_backlog") || req.Kind == "root_coordination" || req.Kind == "po_coordination" || (req.Role == "worker" && req.Kind == "operator_message")) && len(result.Actions) > 1 {
 		return result, errRoleAction
 	}
-	if (req.Kind == "root_backlog" || req.FastHandoff || (req.POIntake && len(result.Actions) != 0)) && len(result.Attachments) != 0 {
+	if ((req.Kind == "root_backlog" || req.Kind == "root_independent_backlog") || req.FastHandoff || (req.POIntake && len(result.Actions) != 0)) && len(result.Attachments) != 0 {
 		return result, errRoleAction
 	}
 	return result, nil
