@@ -169,6 +169,12 @@ func (s *Service) queuePOWorkItem(tx *sql.Tx, j job, po agent, action runtimeapi
 	if busy != 0 {
 		return fmt.Errorf("%w: worker has unsettled work", errWorkflow)
 	}
+	if err := tx.QueryRow(`SELECT count(*) FROM workspace_receipt_recoveries r JOIN jobs old ON old.id=r.job_id JOIN tasks c ON c.id=old.task_id WHERE old.agent_id=? AND c.status<>'completed'`, id).Scan(&busy); err != nil {
+		return err
+	}
+	if busy != 0 {
+		return workItemPlanning("worker has a recovered receipt awaiting PO acceptance")
+	}
 	worker, err = getAgent(tx, id)
 	if err != nil {
 		return err

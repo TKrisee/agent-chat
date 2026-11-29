@@ -110,6 +110,11 @@ CREATE TABLE IF NOT EXISTS workspace_reuse_leases (
  job_id TEXT PRIMARY KEY REFERENCES jobs(id), source_job_id TEXT NOT NULL REFERENCES jobs(id),
  path TEXT NOT NULL, identity TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS workspace_receipt_recoveries (
+ job_id TEXT PRIMARY KEY REFERENCES jobs(id), request_id TEXT NOT NULL UNIQUE,
+ prior_diagnostic TEXT NOT NULL, receipt_id TEXT NOT NULL REFERENCES messages(id),
+ review_job_id TEXT NOT NULL REFERENCES jobs(id)
+);
 CREATE TABLE IF NOT EXISTS job_scratch (
  job_id TEXT PRIMARY KEY REFERENCES jobs(id), created INTEGER NOT NULL DEFAULT 0,
  cleaned INTEGER NOT NULL DEFAULT 0

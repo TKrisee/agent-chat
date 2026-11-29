@@ -7,6 +7,8 @@ import (
 	"agentchat/src/internal/runtimeapi"
 	"context"
 	"database/sql"
+	"net/http/httptest"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -14,11 +16,26 @@ import (
 	"testing"
 )
 
+type completedReceiptRunner struct {
+	result           runtimeapi.Result
+	state            runtimeapi.State
+	execute, recover int
+}
+
+func (r *completedReceiptRunner) Execute(context.Context, runtimeapi.Request) (runtimeapi.Result, error) {
+	r.execute++
+	return runtimeapi.Result{}, nil
+}
+func (r *completedReceiptRunner) Recover(context.Context, runtimeapi.Request) (runtimeapi.Result, runtimeapi.State, error) {
+	r.recover++
+	return r.result, r.state, nil
+}
+
 func TestWorkspaceReuse(t *testing.T) {
 	for _, tc := range []struct {
 		name, fence string
 		ok          bool
-	}{{"same owner", "", true}, {"foreign worker", "worker", false}, {"stopped", "stop", false}, {"source uncertain", "uncertain", false}, {"active hold", "hold", false}, {"competing work", "busy", false}, {"multiple attempts", "multi", false}} {
+	}{{"same owner", "", true}, {"approval after launch", "laterapproval", true}, {"recover receipt", "recover", true}, {"no completed journal", "recoverunknown", true}, {"unsafe saved action", "recoveraction", true}, {"replacement directory", "recoveridentity", true}, {"foreign worker", "worker", false}, {"stopped", "stop", false}, {"source uncertain", "uncertain", false}, {"active hold", "hold", false}, {"competing work", "busy", false}, {"multiple attempts", "multi", false}} {
 		t.Run(tc.name, func(t *testing.T) {
 			s, parent, child, worker := parentReportFixture(t)
 			defer s.Close()
@@ -125,6 +142,187 @@ func TestWorkspaceReuse(t *testing.T) {
 			}
 			if reused, e := s.prepareWorkWorkspace("alpha", next, path); !reused || e != nil {
 				t.Fatalf("prepare retained workspace: %v", e)
+			}
+			if tc.fence == "laterapproval" {
+				if _, e := s.db.Exec(`INSERT INTO approvals VALUES(?,'alpha',?,?,'decision','body','pending')`, newID(), parent, po); e != nil {
+					t.Fatal(e)
+				}
+				if _, e := s.validateWorkspaceReuse(next, path); e == nil {
+					t.Fatal("pending parent approval allowed a new launch")
+				}
+				if e := s.finish(*claimed, runtimeapi.Result{Text: "Evidence", Actions: []runtimeapi.Action{{Type: "post_group", Project: "alpha", Body: "Do not publish"}}}); e != nil {
+					t.Fatal(e)
+				}
+				var state string
+				var receipts, posts int
+				_ = s.db.QueryRow(`SELECT status FROM jobs WHERE id=?`, next).Scan(&state)
+				_ = s.db.QueryRow(`SELECT count(*) FROM messages WHERE task_id=? AND sender=? AND recipient=? AND role='worker'`, claimed.Task, worker, po).Scan(&receipts)
+				_ = s.db.QueryRow(`SELECT count(*) FROM messages WHERE text='Do not publish'`).Scan(&posts)
+				if state != "completed" || receipts != 1 || posts != 0 {
+					t.Fatalf("state=%s receipts=%d posts=%d", state, receipts, posts)
+				}
+				return
+			}
+			if strings.HasPrefix(tc.fence, "recover") {
+				if _, e := s.db.Exec(`INSERT INTO approvals VALUES(?,'alpha',?,?,'decision','body','pending')`, newID(), parent, po); e != nil {
+					t.Fatal(e)
+				}
+				if _, e := s.db.Exec(`UPDATE jobs SET status='uncertain',diagnostic=?,result=NULL WHERE id=?`, retainedReceiptDiagnostic, next); e != nil {
+					t.Fatal(e)
+				}
+				if _, e := s.db.Exec(`UPDATE tasks SET status='blocked' WHERE id=?`, claimed.Task); e != nil {
+					t.Fatal(e)
+				}
+				p := filepath.Join(path, "preflight.txt")
+				if e := os.WriteFile(p, []byte("verified evidence"), 0600); e != nil {
+					t.Fatal(e)
+				}
+				runner := &completedReceiptRunner{state: runtimeapi.Completed, result: runtimeapi.Result{Text: "Verified preflight", Actions: []runtimeapi.Action{{Type: "post_group", Project: "alpha", Body: "must not post"}}, Attachments: []runtimeapi.Attachment{{Path: p, Name: "preflight.txt", MediaType: "text/plain"}}}}
+				if tc.fence == "recoverunknown" {
+					runner.state = runtimeapi.Unknown
+				}
+				if tc.fence == "recoveraction" {
+					runner.result.Actions = []runtimeapi.Action{{Type: "send_operator_previews"}}
+				}
+				if tc.fence == "recoveridentity" {
+					if e := os.Rename(path, path+"-old"); e != nil {
+						t.Fatal(e)
+					}
+					if e := os.Mkdir(path, 0700); e != nil {
+						t.Fatal(e)
+					}
+				}
+				id := newID()
+				form := url.Values{"id": {id}, "job": {next}}
+				request := func() int {
+					r := httptest.NewRequest("POST", "/", strings.NewReader(form.Encode()))
+					r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+					r.SetPathValue("id", claimed.Task)
+					w := httptest.NewRecorder()
+					s.recoverRetainedReceiptWithRunner(w, r, runner)
+					return w.Code
+				}
+				if tc.fence != "recover" {
+					if got := request(); got != 409 {
+						t.Fatalf("unsafe recovery=%d", got)
+					}
+					var state string
+					_ = s.db.QueryRow(`SELECT status FROM jobs WHERE id=?`, next).Scan(&state)
+					if state != "uncertain" || runner.execute != 0 {
+						t.Fatalf("state=%s execute=%d", state, runner.execute)
+					}
+					return
+				}
+				if got := request(); got != 202 {
+					t.Fatalf("recovery=%d", got)
+				}
+				if got := request(); got != 202 {
+					t.Fatalf("retry=%d", got)
+				}
+				bad := httptest.NewRequest("POST", "/", strings.NewReader(form.Encode()))
+				bad.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+				bad.SetPathValue("id", newID())
+				badResponse := httptest.NewRecorder()
+				s.recoverRetainedReceiptWithRunner(badResponse, bad, runner)
+				if badResponse.Code != 409 {
+					t.Fatalf("wrong-task retry=%d", badResponse.Code)
+				}
+				if runner.execute != 0 || runner.recover != 1 {
+					t.Fatalf("execute=%d recover=%d", runner.execute, runner.recover)
+				}
+				var state, oldDiag string
+				var posts, holds, receipts, approvals int
+				_ = s.db.QueryRow(`SELECT status FROM jobs WHERE id=?`, next).Scan(&state)
+				_ = s.db.QueryRow(`SELECT prior_diagnostic FROM workspace_receipt_recoveries WHERE job_id=?`, next).Scan(&oldDiag)
+				_ = s.db.QueryRow(`SELECT count(*) FROM messages WHERE text='must not post'`).Scan(&posts)
+				_ = s.db.QueryRow(`SELECT count(*) FROM task_holds WHERE task_id=? AND status='active'`, parent).Scan(&holds)
+				_ = s.db.QueryRow(`SELECT count(*) FROM workspace_receipt_recoveries r JOIN message_attachments a ON a.message_id=r.receipt_id WHERE r.job_id=?`, next).Scan(&receipts)
+				_ = s.db.QueryRow(`SELECT count(*) FROM approvals WHERE task_id=? AND status='pending'`, parent).Scan(&approvals)
+				if state != "completed" || oldDiag != retainedReceiptDiagnostic || posts != 0 || holds != 0 || receipts != 1 || approvals != 1 {
+					t.Fatalf("state=%s diagnostic=%q posts=%d holds=%d receipts=%d approvals=%d", state, oldDiag, posts, holds, receipts, approvals)
+				}
+				other := action
+				other.Title = "No work before review"
+				if err := s.write(func(tx *sql.Tx) error {
+					a, e := getAgent(tx, po)
+					if e != nil {
+						return e
+					}
+					return s.queuePOWorkItem(tx, j, a, other)
+				}); err == nil {
+					t.Fatal("worker reused before recovered receipt review")
+				}
+				review, e := s.claim(nil)
+				if e != nil || review == nil || review.Kind != "review" {
+					t.Fatalf("review claim: %v", e)
+				}
+				if e = s.complete(*review, runtimeapi.Result{Actions: []runtimeapi.Action{{Type: "accept_result", Project: "alpha", Recipient: worker}, {Type: "report", Project: "alpha", Recipient: worker, Body: "Reviewed"}}}, nil, nil, nil); e != nil {
+					t.Fatal(e)
+				}
+				var childStatus string
+				_ = s.db.QueryRow(`SELECT status FROM tasks WHERE id=?`, claimed.Task).Scan(&childStatus)
+				if childStatus != "completed" {
+					var diag string
+					_ = s.db.QueryRow(`SELECT COALESCE(diagnostic,'') FROM jobs WHERE id=?`, review.ID).Scan(&diag)
+					t.Fatalf("reviewed child status=%s diagnostic=%s", childStatus, diag)
+				}
+				var stillPending int
+				_ = s.db.QueryRow(`SELECT count(*) FROM approvals WHERE task_id=? AND status='pending'`, parent).Scan(&stillPending)
+				if stillPending != 1 {
+					t.Fatal("parent approval changed")
+				}
+				other.Title = "After review"
+				if err := s.write(func(tx *sql.Tx) error {
+					a, e := getAgent(tx, po)
+					if e != nil {
+						return e
+					}
+					return s.queuePOWorkItem(tx, j, a, other)
+				}); err == nil {
+					t.Fatal("pending parent approval did not block next phase")
+				}
+				if _, e := s.db.Exec(`UPDATE approvals SET status='approved' WHERE task_id=? AND status='pending'`, parent); e != nil {
+					t.Fatal(e)
+				}
+				// Simulate normal completion of any parent notification turn before
+				// requesting the distinct subsequent phase.
+				if _, e := s.db.Exec(`UPDATE jobs SET status='completed' WHERE task_id=? AND kind='po_followup' AND status='pending'`, parent); e != nil {
+					t.Fatal(e)
+				}
+				unrelatedTask, unrelatedSource, unrelatedJob := newID(), newID(), newID()
+				if _, e := s.db.Exec(`INSERT INTO tasks VALUES(?,'alpha','Other','blocked',?)`, unrelatedTask, worker); e != nil {
+					t.Fatal(e)
+				}
+				if e := s.write(func(tx *sql.Tx) error {
+					return addMessage(tx, unrelatedSource, po, worker, "po", "Other", "alpha", unrelatedTask)
+				}); e != nil {
+					t.Fatal(e)
+				}
+				if _, e := s.db.Exec(`INSERT INTO jobs(id,agent_id,project_id,task_id,source_id,kind,status,request,next_at) VALUES(?,?,'alpha',?,?,'work','uncertain',?,0)`, unrelatedJob, worker, unrelatedTask, unrelatedSource, []byte("{}")); e != nil {
+					t.Fatal(e)
+				}
+				if err := s.write(func(tx *sql.Tx) error {
+					a, e := getAgent(tx, po)
+					if e != nil {
+						return e
+					}
+					return s.queuePOWorkItem(tx, j, a, other)
+				}); err == nil {
+					t.Fatal("unrelated worker uncertainty was bypassed")
+				}
+				if _, e := s.db.Exec(`UPDATE jobs SET status='completed' WHERE id=?`, unrelatedJob); e != nil {
+					t.Fatal(e)
+				}
+				if err := s.write(func(tx *sql.Tx) error {
+					a, e := getAgent(tx, po)
+					if e != nil {
+						return e
+					}
+					return s.queuePOWorkItem(tx, j, a, other)
+				}); err != nil {
+					t.Fatalf("reviewed, authorized subsequent phase: %v", err)
+				}
+				return
 			}
 			for _, part := range []string{"App-managed workspace reservation", source, next, worker, `"Worker"`, "display name is informational", "mount state or free space", "No legacy agent-chat-client"} {
 				if !strings.Contains(claimed.Request.Instructions, part) {
