@@ -126,6 +126,16 @@ func (s *Service) dispatchIndependentParent(tx *sql.Tx, jobID string) error {
 	if err != nil {
 		return err
 	}
+	// A fallback-created successor is not a new grant to repeat the same
+	// assessment. Walk only durable successor links under this exact authority.
+	inherited, err := independentInheritedGrant(tx, sourceTask, project, po, revision, origin)
+	if err != nil {
+		return err
+	}
+	if inherited {
+		_, err = tx.Exec(`UPDATE independent_parent_wakes SET outcome='unavailable',root_disposition='existing backlog grant already produced this successor; fresh authority required' WHERE source_job_id=? AND outcome='pending'`, jobID)
+		return err
+	}
 	source := newID()
 	if err = addMessage(tx, source, "service", root, "system", "Assess one distinct ready assignment within the exact existing backlog grant; do not repeat blocked or uncertain work.", project, ""); err != nil {
 		return err
@@ -142,6 +152,20 @@ func (s *Service) dispatchIndependentParent(tx *sql.Tx, jobID string) error {
 	}
 	_, err = tx.Exec(`UPDATE independent_parent_wakes SET root_job_id=(SELECT id FROM jobs WHERE source_id=? AND agent_id='root' AND kind='root_independent_backlog') WHERE source_job_id=?`, source, jobID)
 	return err
+}
+
+func independentInheritedGrant(tx *sql.Tx, task, project, po, revision, origin string) (bool, error) {
+	var n int
+	err := tx.QueryRow(`WITH RECURSIVE ancestors(task_id) AS (SELECT ? UNION SELECT w.source_task_id FROM independent_parent_wakes w JOIN ancestors a ON w.next_task_id=a.task_id WHERE w.project_id=? AND w.po_id=? AND w.goal_revision=? AND w.grant_origin=?) SELECT count(*) FROM independent_parent_wakes w JOIN ancestors a ON w.next_task_id=a.task_id WHERE w.project_id=? AND w.po_id=? AND w.goal_revision=? AND w.grant_origin=?`, task, project, po, revision, origin, project, po, revision, origin).Scan(&n)
+	return n != 0, err
+}
+
+func independentQueuedInheritedGrant(tx *sql.Tx, source string) (bool, error) {
+	var task, project, po, revision, origin string
+	if err := tx.QueryRow(`SELECT source_task_id,project_id,po_id,goal_revision,grant_origin FROM independent_parent_wakes WHERE wake_source_id=? AND outcome='root'`, source).Scan(&task, &project, &po, &revision, &origin); err != nil {
+		return false, err
+	}
+	return independentInheritedGrant(tx, task, project, po, revision, origin)
 }
 
 func (s *Service) applyIndependentBacklog(tx *sql.Tx, a agent, j job, result runtimeapi.Result, files []attachmentData) error {
@@ -172,6 +196,14 @@ func (s *Service) applyIndependentBacklog(tx *sql.Tx, a agent, j job, result run
 			return err
 		}
 		return s.tryDispatchIndependentParent(tx, sourceJob)
+	}
+	inherited, err := independentQueuedInheritedGrant(tx, j.Source)
+	if err != nil {
+		return err
+	}
+	if inherited {
+		_, err = tx.Exec(`UPDATE independent_parent_wakes SET root_disposition='existing backlog grant already produced this successor; fresh authority required' WHERE wake_source_id=? AND outcome='root'`, j.Source)
+		return err
 	}
 	if len(result.Actions) == 0 {
 		_, err = tx.Exec(`UPDATE independent_parent_wakes SET root_disposition='no ready assignment' WHERE wake_source_id=? AND outcome='root'`, j.Source)

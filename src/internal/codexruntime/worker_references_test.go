@@ -23,7 +23,7 @@ func TestWorkerReferenceCapabilityAndResult(t *testing.T) {
 	if fingerprint(req) == old || !strings.Contains(prompt(req), "reference_ids") {
 		t.Fatal("capability not bound or described")
 	}
-	c = exec.Command("jq", "-e", `.properties.actions.items.properties.reference_ids.maxItems==32`)
+	c = exec.Command("jq", "-e", `.properties.actions.items.properties.reference_ids | .maxItems==32 and (has("uniqueItems")|not)`)
 	c.Stdin = strings.NewReader(newJobSchema(req))
 	if err := c.Run(); err != nil {
 		t.Fatal(err)
