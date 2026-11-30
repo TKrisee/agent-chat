@@ -215,6 +215,9 @@ func fingerprint(req runtimeapi.Request) string {
 	if req.IndependentPOContinuationIsolation {
 		add("independent-po-continuation-isolation")
 	}
+	if req.IndependentParentOutcome {
+		add("independent-parent-outcome")
+	}
 	if req.ParentPlanning {
 		add("parent-planning")
 	}
@@ -310,6 +313,9 @@ func retiredScopeTurn(kind string) bool {
 }
 
 func validate(req runtimeapi.Request) error {
+	if req.IndependentParentOutcome && (req.Role != "po" || req.Kind != "po_followup" || req.ProjectID == "" || req.TaskID == "" || req.IndependentReviewIsolation || req.IndependentPOContinuationIsolation || req.ModelSelection || req.ReferenceSelection || req.InitialProjectPlan || req.ArtifactRecovery || req.CleanWorkspaceSelection || req.FastHandoff || req.FastRouting || req.POIntake || req.POCoordination || req.LocalHoldSupervisor || req.ChildHoldReview || req.ChildReceiptOnly || req.ParentHoldProgressReview || req.ParentPlanning || req.ReportOnly || len(req.ReviewBatch) != 0) {
+		return errors.New("invalid independent parent outcome capability")
+	}
 	if req.IndependentReviewIsolation && (req.IndependentPOContinuationIsolation || req.Role != "po" || req.ProjectID == "" || req.TaskID == "" || !((req.Kind == "review" && !req.ChildReceiptOnly) || (req.Kind == "po_followup" && req.ChildReceiptOnly)) || req.ModelSelection || req.ReferenceSelection || req.InitialProjectPlan || req.ArtifactRecovery || req.CleanWorkspaceSelection || req.FastHandoff || req.FastRouting || req.POIntake || req.POCoordination || req.LocalHoldSupervisor || req.ChildHoldReview || req.ParentHoldProgressReview || req.ParentPlanning || req.ReportOnly || len(req.ReviewBatch) != 0) {
 		return errors.New("invalid independent review isolation capability")
 	}
@@ -564,6 +570,9 @@ func prompt(req runtimeapi.Request) string {
 	}
 	if req.IndependentPOContinuationIsolation {
 		b.WriteString("Consider only the supplied current child continuation and its necessary context. Do not replay earlier effects, modify files, contact external tools or services, or use unrelated history. Preserve the existing task and hold restrictions.\n\n")
+	}
+	if req.IndependentParentOutcome {
+		b.WriteString("Consider only the supplied independently delivered outcomes and current constraints. You may report progress or propose a queue_work_item only for a distinct issue in the pinned plan, naming its exact external issue source, ID and role and an existing worker. Use no dependencies, workspace reuse, configuration or references. The service verifies authority and may reject the proposal. Do not replay earlier effects, modify files, contact external tools or services, or resolve holds.\n\n")
 	}
 	if (req.Role == "po" || req.Role == "worker") && req.TaskID != "" {
 		b.WriteString("Keep the structured result concise. If an attachment is too large, use existing tools to inspect its size and create a smaller useful deliverable within the app limits, or report the exact blocker; do not bypass limits. For long work, write a concise checkpoint in your assigned workspace before the deadline, recording completed work, remaining work and any uncertain effects. A checkpoint is not proof of completion or permission to replay an uncertain action. Remove only your own known disposable scratch when authorized; preserve project files and evidence.\n\n")
@@ -822,7 +831,7 @@ func (r *Runner) Execute(ctx context.Context, req runtimeapi.Request) (runtimeap
 		}
 	}
 	args := []string{"exec", "--ephemeral", "--color", "never", "--skip-git-repo-check", "--cd", req.Workspace, "--output-schema", filepath.Join(dir, "schema.json"), "--output-last-message", filepath.Join(dir, "result.json")}
-	if req.Kind == runtimeapi.BacklogPlanKind || req.IndependentReviewIsolation || req.IndependentPOContinuationIsolation {
+	if req.Kind == runtimeapi.BacklogPlanKind || req.IndependentReviewIsolation || req.IndependentPOContinuationIsolation || req.IndependentParentOutcome {
 		args = append(args, "--sandbox", "read-only", "--ignore-user-config", "--disable", "apps", "--disable", "multi_agent", "--disable", "multi_agent_v2")
 	}
 	if source == "managed" && !req.FastHandoff && poNativeSubagentTurn(req) {

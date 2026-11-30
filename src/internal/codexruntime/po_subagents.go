@@ -7,7 +7,7 @@ import (
 )
 
 func poNativeSubagentTurn(req runtimeapi.Request) bool {
-	if req.Role != "po" || req.IndependentReviewIsolation || req.IndependentPOContinuationIsolation {
+	if req.Role != "po" || req.IndependentReviewIsolation || req.IndependentPOContinuationIsolation || req.IndependentParentOutcome {
 		return false
 	}
 	switch req.Kind {

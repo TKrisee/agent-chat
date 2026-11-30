@@ -371,7 +371,13 @@ func (s *Service) maybeFollowParent(tx *sql.Tx, j job) error {
 	if err = tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM po_parent_outcome_events e JOIN tasks c ON c.id=e.child_task_id JOIN jobs outcome ON outcome.id=e.job_id WHERE e.parent_task_id=? AND e.delivered_source_id IS NULL AND (c.status='blocked' OR outcome.status='uncertain'))`, parent).Scan(&blockedPending); err != nil {
 		return err
 	}
-	if parentStatus != "assigned" || stopped != 0 || (open != 0 && !blockedPending) || busy != 0 {
+	if parentStatus != "assigned" || stopped != 0 {
+		return nil
+	}
+	if busy != 0 {
+		return s.enqueueIndependentParentOutcome(tx, j.Project, parent, poID)
+	}
+	if open != 0 && !blockedPending {
 		return nil
 	}
 	var trigger string

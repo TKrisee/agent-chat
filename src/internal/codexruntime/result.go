@@ -108,6 +108,15 @@ func newJobSchema(req runtimeapi.Request) string {
 		}
 		schema = strings.Replace(schema, `"depends_on":{"type":"array"`, `"external_issue_source":{"type":"string"},"external_issue_id":{"type":"string"},"external_issue_role":{"type":"string"},"plan_key":{"type":"string"},"plan_blocked_reason":{"type":"string"},"depends_on":{"type":"array"`, 1)
 	}
+	if req.IndependentParentOutcome {
+		const start = `"required":["type","project","title","body","recipient","task","reply_to","depends_on"`
+		i := strings.Index(schema, start)
+		if i >= 0 {
+			j := strings.Index(schema[i:], "]") + i
+			schema = schema[:j] + `,"external_issue_source","external_issue_id","external_issue_role"` + schema[j:]
+		}
+		schema = strings.Replace(schema, `"depends_on":{"type":"array"`, `"external_issue_source":{"type":"string"},"external_issue_id":{"type":"string"},"external_issue_role":{"type":"string"},"depends_on":{"type":"array"`, 1)
+	}
 	if cleanWorkspaceSelectionAllowed(req) {
 		const start = `"required":["type","project","title","body","recipient","task","reply_to","depends_on"`
 		i := strings.Index(schema, start)
@@ -121,6 +130,8 @@ func newJobSchema(req runtimeapi.Request) string {
 	for _, action := range actionTypes[req.Role] {
 		ok := true
 		switch {
+		case req.IndependentParentOutcome:
+			ok = action == "report_progress" || action == "queue_work_item"
 		case retiredScopeTurn(req.Kind):
 			ok = false
 		case req.FastHandoff:
@@ -184,7 +195,7 @@ func newJobSchema(req runtimeapi.Request) string {
 			allowed = append(allowed, `"`+action+`"`)
 		}
 	}
-	if len(req.ReviewBatch) > 0 || req.FastHandoff {
+	if len(req.ReviewBatch) > 0 || req.FastHandoff || req.IndependentParentOutcome {
 		schema = strings.Replace(schema, `"attachments":{"type":"array","items":`, `"attachments":{"type":"array","maxItems":0,"items":`, 1)
 	}
 	if (req.Kind == "root_backlog" || req.Kind == "root_independent_backlog") || req.Kind == "root_coordination" || req.Kind == "po_coordination" || req.Kind == "po_hold_investigation" || req.Kind == "po_uncertain_evidence" {
@@ -413,6 +424,9 @@ func (r *Runner) readResult(ctx context.Context, dir string, req runtimeapi.Requ
 			}
 			result.Actions = append(result.Actions, action)
 		case "action":
+			if req.IndependentParentOutcome && (len(values) == 0 || (values[0] != "report_progress" && values[0] != "queue_work_item")) {
+				return result, errRoleAction
+			}
 			if req.Kind == "root_coordination" && (req.Role != "root" || len(values) == 0 || values[0] != "answer_po_decision") {
 				return result, errRoleAction
 			}
@@ -424,6 +438,9 @@ func (r *Runner) readResult(ctx context.Context, dir string, req runtimeapi.Requ
 			}
 			if len(values) != 21 {
 				return result, errors.New("malformed action")
+			}
+			if req.IndependentParentOutcome && values[0] == "queue_work_item" && (values[1] != req.ProjectID || strings.TrimSpace(values[2]) == "" || strings.TrimSpace(values[3]) == "" || strings.TrimSpace(values[4]) == "" || values[5] != "" || values[6] != "" || values[7] != "" || values[8] != "" || values[9] != "" || values[10] != "" || values[11] != "" || values[12] != "" || values[13] != "" || values[14] != "" || strings.TrimSpace(values[15]) == "" || strings.TrimSpace(values[16]) == "" || strings.TrimSpace(values[17]) == "" || values[18] != "" || values[19] != "" || (values[20] != "" && values[20] != "false")) {
+				return result, errRoleAction
 			}
 			if req.Kind == "po_coordination" && (values[7] != "" || values[13] != "") {
 				return result, errRoleAction
@@ -549,7 +566,7 @@ func (r *Runner) readResult(ctx context.Context, dir string, req runtimeapi.Requ
 					referenceIDs = append(referenceIDs, id)
 				}
 			}
-			if (values[15] != "" || values[16] != "" || values[17] != "" || values[18] != "" || values[19] != "") && (!initialProjectPlanAllowed(req) || (values[0] != "queue_work_item" && values[0] != "request_artifact")) {
+			if (values[15] != "" || values[16] != "" || values[17] != "" || values[18] != "" || values[19] != "") && ((!initialProjectPlanAllowed(req) && !(req.IndependentParentOutcome && values[0] == "queue_work_item")) || (values[0] != "queue_work_item" && values[0] != "request_artifact")) {
 				return result, errRoleAction
 			}
 			if values[0] == "request_artifact" && (!artifactRecoveryAllowed(req) || values[1] != req.ProjectID || values[2] != "" || strings.TrimSpace(values[3]) == "" || values[4] != "" || values[5] != "" || values[6] == "" || values[7] != "" || values[13] != "" || values[14] != "" || values[15] != "" || values[16] != "" || values[17] != "" || values[18] == "" || values[19] != "") {
@@ -563,7 +580,7 @@ func (r *Runner) readResult(ctx context.Context, dir string, req runtimeapi.Requ
 			}
 			result.Actions = append(result.Actions, runtimeapi.Action{Type: values[0], Project: values[1], Title: values[2], Body: values[3], Recipient: values[4], Task: values[5], ReplyTo: values[6], DependsOn: dependencies, Model: values[8], Category: values[9], ModelReason: values[10], Provider: values[11], Effort: values[12], ReuseWorkspaceJob: values[13], ReferenceIDs: referenceIDs, ExternalIssueSource: values[15], ExternalIssueID: values[16], ExternalIssueRole: values[17], PlanKey: values[18], PlanBlockedReason: values[19], CleanWorkspace: values[20] == "true"})
 		case "attachment":
-			if req.Kind == "root_coordination" || req.Kind == "po_coordination" {
+			if req.Kind == "root_coordination" || req.Kind == "po_coordination" || req.IndependentParentOutcome {
 				return result, errRoleAction
 			}
 			if len(req.ReviewBatch) > 0 {

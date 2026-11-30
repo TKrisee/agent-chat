@@ -158,6 +158,7 @@ const pendingClaimPredicate = `j.status='pending' AND ((?=0 AND NOT EXISTS (SELE
 			        (j.kind NOT IN ('root_coordination','po_coordination') OR NOT EXISTS (SELECT 1 FROM po_coordination_requests cr WHERE (cr.source_id=j.source_id OR cr.response_id=j.source_id) AND (EXISTS(SELECT 1 FROM task_holds h WHERE h.task_id=cr.task_id AND h.status='active') OR EXISTS(SELECT 1 FROM approvals ap WHERE ap.task_id=cr.task_id AND ap.status='pending') OR EXISTS(SELECT 1 FROM project_goals g WHERE g.project_id=cr.project_id AND g.status='paused')))) AND
 			        (j.kind!='po_followup' OR NOT EXISTS (SELECT 1 FROM po_child_receipt_corrections c JOIN jobs first ON first.id=c.review_job_id AND first.kind='po_followup' WHERE c.source_id=j.source_id AND (EXISTS(SELECT 1 FROM task_holds h WHERE h.task_id IN (c.task_id,c.parent_task_id) AND h.status='active') OR EXISTS(SELECT 1 FROM approvals ap WHERE ap.task_id IN (c.task_id,c.parent_task_id) AND ap.status='pending') OR EXISTS(SELECT 1 FROM project_goals g WHERE g.project_id=j.project_id AND g.status='paused')))) AND
 			        (j.kind!='po_followup' OR NOT EXISTS (SELECT 1 FROM (SELECT source_id,task_id FROM po_parent_attachment_corrections UNION ALL SELECT source_id,task_id FROM po_parent_attachment_second_corrections) pc WHERE pc.source_id=j.source_id AND (EXISTS(SELECT 1 FROM task_holds h WHERE h.task_id=pc.task_id AND h.status='active') OR EXISTS(SELECT 1 FROM approvals ap WHERE ap.task_id=pc.task_id AND ap.status='pending') OR EXISTS(SELECT 1 FROM project_goals g WHERE g.project_id=j.project_id AND g.status='paused') OR EXISTS(SELECT 1 FROM jobs other WHERE other.task_id=pc.task_id AND other.id<>j.id AND other.status IN ('pending','submitted','running','uncertain'))))) AND
+				        NOT EXISTS (SELECT 1 FROM po_independent_outcome_wakes o WHERE o.source_id=j.source_id AND (EXISTS(SELECT 1 FROM task_holds h WHERE h.task_id=o.parent_task_id AND h.status='active') OR EXISTS(SELECT 1 FROM approvals ap WHERE ap.task_id=o.parent_task_id AND ap.status='pending') OR EXISTS(SELECT 1 FROM project_goals g WHERE g.project_id=j.project_id AND g.status='paused'))) AND
 			        (j.kind!='work' OR NOT EXISTS (SELECT 1 FROM po_coordination_children cc JOIN po_coordination_requests cr ON cr.response_id=cc.response_id WHERE cc.job_id=j.id AND (EXISTS(SELECT 1 FROM task_holds h WHERE h.task_id=cr.task_id AND h.status='active') OR EXISTS(SELECT 1 FROM approvals ap WHERE ap.task_id=cr.task_id AND ap.status='pending') OR EXISTS(SELECT 1 FROM project_goals g WHERE g.project_id=cr.project_id AND g.status='paused')))) AND
 			        (j.kind!='work' OR NOT EXISTS (SELECT 1 FROM po_work_dependencies d JOIN tasks prerequisite ON prerequisite.id=d.prerequisite_task_id WHERE d.child_task_id=j.task_id AND prerequisite.status!='completed')) AND
 			        (j.kind!='work' OR NOT EXISTS(SELECT 1 FROM backlog_snapshot_issues bi JOIN backlog_snapshots b ON b.id=bi.snapshot_id WHERE bi.child_id=j.task_id AND (EXISTS(SELECT 1 FROM task_holds h WHERE h.task_id=b.parent_id AND h.status='active') OR EXISTS(SELECT 1 FROM approvals ap WHERE ap.task_id=b.parent_id AND ap.status='pending') OR EXISTS(SELECT 1 FROM project_goals g WHERE g.project_id=b.project_id AND g.status='paused')))) AND
@@ -217,6 +218,30 @@ func (s *Service) claimLockedMode(active map[string]bool, controlOnly bool) (*jo
 		}
 		if err := json.Unmarshal(candidate.request, &candidate.Request); err != nil {
 			return fmt.Errorf("decode durable job %s: %w", candidate.ID, err)
+		}
+		if candidate.Status == "pending" && candidate.Kind == "po_followup" {
+			bound, current, err := s.validIndependentParentOutcome(tx, candidate.job)
+			if err != nil {
+				return err
+			}
+			if bound && !current {
+				return settleStaleIndependentParentOutcome(tx, candidate.job)
+			}
+		}
+		if candidate.Status == "pending" && candidate.Kind == "work" {
+			bound, current, err := independentOutcomeChildCurrent(tx, candidate.job)
+			if err != nil {
+				return err
+			}
+			if bound && !current {
+				if _, err = tx.Exec(`UPDATE jobs SET status='completed',diagnostic='Independent child work authority changed; no execution started.' WHERE id=? AND status='pending'`, candidate.ID); err != nil {
+					return err
+				}
+				if _, err = tx.Exec(`UPDATE tasks SET status='blocked' WHERE id=? AND status='queued'`, candidate.Task); err != nil {
+					return err
+				}
+				return workflowNotice(tx, candidate.Project, "independent-stale:"+candidate.ID, "An independent worker assignment was not started because its authority changed; request a current assignment before continuing.")
+			}
 		}
 		if candidate.Status == "pending" {
 			if bound, valid, err := s.currentReceiptRetry(tx, candidate.job); err != nil {
@@ -682,6 +707,18 @@ func (s *Service) runJob(ctx context.Context, runner runtimeapi.Runner, j job) e
 		cleanPath, clean, cleanErr := s.prepareCleanWorkspace(j)
 		var blockErr error
 		if clean && cleanErr != nil {
+			if j.Kind == "po_followup" && j.Request.IndependentParentOutcome {
+				var handled bool
+				err := s.write(func(tx *sql.Tx) error {
+					var e error
+					handled, e = settleIndependentOutcomeStorageFailure(tx, j, false)
+					return e
+				})
+				if handled || err != nil {
+					s.startMu.Unlock()
+					return err
+				}
+			}
 			_, blockErr = s.db.Exec(`UPDATE clean_workspace_jobs SET blocked=1 WHERE job_id=?`, j.ID)
 		}
 		var bound bool
@@ -821,7 +858,10 @@ func (s *Service) runJob(ctx context.Context, runner runtimeapi.Runner, j job) e
 			}
 		}
 		monitorCtx, monitorCancel := context.WithCancel(ctx)
-		runCtx := runtimeapi.WithStartGate(monitorCtx, func(start func() error) error { return s.startGate(monitorCtx, j, start) })
+		var callbackEntered bool
+		runCtx := runtimeapi.WithStartGate(monitorCtx, func(start func() error) error {
+			return s.startGateForAttempt(monitorCtx, j, start, &callbackEntered)
+		})
 		if j.Kind == "work" && j.Project != "" {
 			runCtx = runtimeapi.WithStartNotification(runCtx, func() {
 				if err := s.workerStarted(j); err != nil {
@@ -994,9 +1034,27 @@ func (s *Service) disposition(id, status, diagnostic string, delay time.Duration
 		}
 		var project sql.NullString
 		var task sql.NullString
-		var kind string
-		if err = tx.QueryRow("SELECT project_id,task_id,kind FROM jobs WHERE id=?", id).Scan(&project, &task, &kind); err != nil {
+		var kind, source, recordedStatus string
+		if err = tx.QueryRow("SELECT project_id,task_id,kind,source_id,status FROM jobs WHERE id=?", id).Scan(&project, &task, &kind, &source, &recordedStatus); err != nil {
 			return err
+		}
+		if kind == "po_followup" {
+			bound, err := independentOutcomeBound(tx, source)
+			if err != nil {
+				return err
+			}
+			if bound {
+				if recordedStatus != "uncertain" {
+					return nil
+				}
+				var events, pairs int
+				if err := tx.QueryRow(`SELECT (SELECT count(*) FROM po_parent_outcome_events WHERE delivered_source_id=?),
+					(SELECT count(*) FROM po_independent_outcome_issues WHERE source_id=?)`, source, source).Scan(&events, &pairs); err != nil {
+					return err
+				}
+				message := fmt.Sprintf("Independent parent planning job %s has an uncertain outcome. Its %d delivered child events and %d issue–worker pairs remain reserved. Further planning for this parent is fenced while effects are unresolved.", id, events, pairs)
+				return workflowNotice(tx, project.String, "independent-outcome-uncertain:"+id, message)
+			}
 		}
 		if kind == "po_review_batch" {
 			_, err = tx.Exec(`UPDATE jobs SET diagnostic='Batched review outcome uncertain; ask Root for reconciliation before retrying.' WHERE id IN (SELECT member_id FROM po_review_batch_members WHERE leader_id=?) AND status='pending'`, id)

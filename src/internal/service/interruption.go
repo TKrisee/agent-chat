@@ -56,6 +56,10 @@ func (s *Service) cancelStoppedRuns() {
 	}
 }
 func (s *Service) startGate(ctx context.Context, j job, start func() error) error {
+	return s.startGateForAttempt(ctx, j, start, nil)
+}
+
+func (s *Service) startGateForAttempt(ctx context.Context, j job, start func() error, callbackEntered *bool) error {
 	if j.Kind == "root_backlog" {
 		var active bool
 		err := s.write(func(tx *sql.Tx) error { var e error; active, e = backlogPlanActive(tx, j.Project); return e })
@@ -85,9 +89,19 @@ func (s *Service) startGate(ctx context.Context, j job, start func() error) erro
 	}
 	s.startMu.Lock()
 	defer s.startMu.Unlock()
+	if j.Request.IndependentParentOutcome && callbackEntered != nil && *callbackEntered {
+		return errors.New("independent parent launch callback was already entered")
+	}
 	if j.Kind == "po_followup" {
 		if err := s.write(func(tx *sql.Tx) error {
-			bound, valid, err := s.currentReceiptRetry(tx, j)
+			bound, valid, err := s.validIndependentParentOutcome(tx, j)
+			if err != nil {
+				return err
+			}
+			if bound && !valid {
+				return runtimeapi.ErrStartWithheld
+			}
+			bound, valid, err = s.currentReceiptRetry(tx, j)
 			if err != nil {
 				return err
 			}
@@ -161,6 +175,12 @@ func (s *Service) startGate(ctx context.Context, j job, start func() error) erro
 	if err := s.write(func(tx *sql.Tx) error {
 		clean, cleanErr = s.verifyCleanWorkspace(tx, j)
 		if clean && cleanErr != nil {
+			if callbackEntered != nil && !*callbackEntered {
+				handled, err := settleIndependentOutcomeStorageFailure(tx, j, true)
+				if handled || err != nil {
+					return err
+				}
+			}
 			_, e := tx.Exec(`UPDATE clean_workspace_jobs SET blocked=1 WHERE job_id=?`, j.ID)
 			return e
 		}
@@ -190,6 +210,9 @@ func (s *Service) startGate(ctx context.Context, j job, start func() error) erro
 				bound, ok, e = directRootAssignmentValid(tx, j)
 			} else {
 				bound, ok, e = directRootChildValid(tx, j)
+				if e == nil && (!bound || ok) {
+					bound, ok, e = independentOutcomeChildCurrent(tx, j)
+				}
 			}
 			return e
 		})
@@ -331,6 +354,9 @@ func (s *Service) startGate(ctx context.Context, j job, start func() error) erro
 		if fast && !ok {
 			return runtimeapi.ErrStartWithheld
 		}
+	}
+	if callbackEntered != nil {
+		*callbackEntered = true
 	}
 	return start()
 }

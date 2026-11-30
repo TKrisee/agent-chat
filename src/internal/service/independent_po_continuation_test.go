@@ -185,4 +185,33 @@ func TestIndependentContinuationModesStartAndPreserveOldFence(t *testing.T) {
 	}
 	waitProjectPlanCount(t, f.s, 4, `SELECT count(*) FROM accepted_task_reports a JOIN independent_po_continuation_workspaces m ON m.job_id=a.job_id`)
 	waitProjectPlanCount(t, f.s, 2, `SELECT count(*) FROM local_hold_investigations i JOIN jobs j ON j.source_id=i.source_id JOIN independent_po_continuation_workspaces m ON m.job_id=j.id WHERE i.assessment_id IS NOT NULL`)
+	if err := f.s.write(func(tx *sql.Tx) error {
+		if err := f.s.registerHoldAssessmentOutcomes(tx, "alpha"); err != nil {
+			return err
+		}
+		return f.s.registerHoldAssessmentOutcomes(tx, "alpha")
+	}); err != nil {
+		t.Fatal(err)
+	}
+	var recorded, active int
+	if err := f.s.db.QueryRow(`SELECT count(*),sum(CASE WHEN h.status='active' THEN 1 ELSE 0 END) FROM po_parent_outcome_events e JOIN jobs j ON j.id=e.job_id JOIN local_hold_investigations i ON i.source_id=j.source_id JOIN task_holds h ON h.job_id=i.hold_job_id WHERE j.kind='po_hold_investigation'`).Scan(&recorded, &active); err != nil || recorded != 2 || active != 2 {
+		t.Fatalf("assessment events=%d active holds=%d: %v", recorded, active, err)
+	}
+	tx, err := f.s.db.Begin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	if _, err = tx.Exec(`DELETE FROM po_parent_outcome_events WHERE job_id IN (SELECT j.id FROM jobs j JOIN local_hold_investigations i ON i.source_id=j.source_id)`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = tx.Exec(`UPDATE messages SET sender='root' WHERE id IN (SELECT assessment_id FROM local_hold_investigations WHERE assessment_id IS NOT NULL)`); err != nil {
+		t.Fatal(err)
+	}
+	if err = f.s.registerHoldAssessmentOutcomes(tx, "alpha"); err != nil {
+		t.Fatal(err)
+	}
+	if err = tx.QueryRow(`SELECT count(*) FROM po_parent_outcome_events e JOIN jobs j ON j.id=e.job_id WHERE j.kind='po_hold_investigation'`).Scan(&recorded); err != nil || recorded != 0 {
+		t.Fatalf("foreign assessments registered=%d: %v", recorded, err)
+	}
 }
