@@ -144,7 +144,7 @@ func (s *Service) claim(active map[string]bool) (*job, error) {
 // pendingClaimPredicate uses job alias j and one paused boolean parameter.
 const pendingClaimPredicate = `j.status='pending' AND ((?=0 AND NOT EXISTS (SELECT 1 FROM agent_model_providers route WHERE route.agent_id=j.agent_id)) OR EXISTS (SELECT 1 FROM agent_model_providers route WHERE route.agent_id=j.agent_id AND route.provider LIKE 'local:%')) AND NOT EXISTS
 			        (SELECT 1 FROM projects p WHERE p.id=j.project_id AND p.stopped=1) AND
-			        COALESCE(j.diagnostic,'') NOT IN ('Persistent workspace requires inspection before launch.','Clean workspace requires inspection before launch.','Independent review requires inspection before launch.') AND
+			        COALESCE(j.diagnostic,'') NOT IN ('Persistent workspace requires inspection before launch.','Clean workspace requires inspection before launch.','Independent review requires inspection before launch.','Isolated assignment requires inspection before launch.') AND
 			        NOT EXISTS (SELECT 1 FROM persistent_workspace_jobs pw WHERE pw.job_id=j.id AND (EXISTS(SELECT 1 FROM persistent_workspace_faults f WHERE f.project_id=pw.project_id AND f.agent_id=pw.agent_id) OR EXISTS(SELECT 1 FROM persistent_workspace_jobs other JOIN jobs x ON x.id=other.job_id WHERE other.project_id=pw.project_id AND other.agent_id=pw.agent_id AND x.id!=j.id AND x.status IN ('submitted','running','uncertain')))) AND
 			        NOT EXISTS (SELECT 1 FROM clean_workspace_jobs cw WHERE cw.job_id=j.id AND cw.blocked=1) AND
 			        NOT EXISTS (SELECT 1 FROM agent_model_providers b WHERE b.agent_id=j.agent_id AND NOT EXISTS (SELECT 1 FROM local_model_providers lp WHERE lp.id=b.provider AND lp.enabled=1 AND lp.port=b.port)) AND
@@ -188,7 +188,7 @@ func (s *Service) claimLockedMode(active map[string]bool, controlOnly bool) (*jo
 		paused := enabled && s.usageBlocked(reserve)
 		query := `
 			SELECT ` + jobColumns + ` FROM jobs j
-			WHERE j.next_at<=? AND NOT EXISTS(SELECT 1 FROM po_review_batch_members bm WHERE bm.member_id=j.id) AND NOT EXISTS(SELECT 1 FROM project_team_retired x WHERE x.kind='job' AND x.id=j.id) AND NOT EXISTS(SELECT 1 FROM independent_review_workspaces iw WHERE iw.job_id=j.id AND (iw.blocked=1 OR EXISTS(SELECT 1 FROM jobs live WHERE live.agent_id=j.agent_id AND live.id<>j.id AND live.status IN ('submitted','running')))) AND NOT EXISTS(SELECT 1 FROM independent_po_continuation_workspaces iw WHERE iw.job_id=j.id AND (iw.blocked=1 OR EXISTS(SELECT 1 FROM jobs live WHERE live.agent_id=j.agent_id AND live.id<>j.id AND live.status IN ('submitted','running')))) AND
+			WHERE j.next_at<=? AND NOT EXISTS(SELECT 1 FROM po_review_batch_members bm WHERE bm.member_id=j.id) AND NOT EXISTS(SELECT 1 FROM project_team_retired x WHERE x.kind='job' AND x.id=j.id) AND NOT EXISTS(SELECT 1 FROM isolated_direct_assignments iw WHERE iw.job_id=j.id AND (iw.blocked=1 OR EXISTS(SELECT 1 FROM jobs live WHERE live.agent_id=j.agent_id AND live.id<>j.id AND live.status IN ('submitted','running')))) AND NOT EXISTS(SELECT 1 FROM independent_review_workspaces iw WHERE iw.job_id=j.id AND (iw.blocked=1 OR EXISTS(SELECT 1 FROM jobs live WHERE live.agent_id=j.agent_id AND live.id<>j.id AND live.status IN ('submitted','running')))) AND NOT EXISTS(SELECT 1 FROM independent_po_continuation_workspaces iw WHERE iw.job_id=j.id AND (iw.blocked=1 OR EXISTS(SELECT 1 FROM jobs live WHERE live.agent_id=j.agent_id AND live.id<>j.id AND live.status IN ('submitted','running')))) AND
 			  (j.status IN ('submitted','running') OR
 			    (` + pendingClaimPredicate + `))`
 		args := []any{now(), paused}
@@ -229,6 +229,17 @@ func (s *Service) claimLockedMode(active map[string]bool, controlOnly bool) (*jo
 			}
 		}
 		if candidate.Status == "pending" && candidate.Kind == "work" {
+			if bound, ok, err := isolatedChildAllowed(tx, candidate.job); err != nil {
+				return err
+			} else if bound && !ok {
+				if _, err = tx.Exec(`UPDATE jobs SET status='completed',diagnostic='Isolated work scope changed; no execution started.' WHERE id=? AND status='pending'`, candidate.ID); err != nil {
+					return err
+				}
+				if _, err = tx.Exec(`UPDATE tasks SET status='blocked' WHERE id=? AND status='queued'`, candidate.Task); err != nil {
+					return err
+				}
+				return workflowNotice(tx, candidate.Project, "isolated-stale:"+candidate.ID, "An isolated worker assignment was not started because its scope changed.")
+			}
 			bound, current, err := independentOutcomeChildCurrent(tx, candidate.job)
 			if err != nil {
 				return err
@@ -288,6 +299,17 @@ func (s *Service) claimLockedMode(active map[string]bool, controlOnly bool) (*jo
 			}
 		}
 		if candidate.Status == "pending" && candidate.Kind == "assignment" {
+			if bound, ok, err := validIsolatedDirectAssignment(tx, candidate.job); err != nil {
+				return err
+			} else if bound && !ok {
+				if _, err = tx.Exec(`UPDATE isolated_direct_assignments SET blocked=1 WHERE job_id=?`, candidate.ID); err != nil {
+					return err
+				}
+				if _, err = tx.Exec(`UPDATE jobs SET diagnostic='Isolated assignment requires inspection before launch.' WHERE id=? AND status='pending'`, candidate.ID); err != nil {
+					return err
+				}
+				return workflowNotice(tx, candidate.Project, "isolated-assignment-stale:"+candidate.ID, "An isolated PO assignment was not started because its authority or custody changed.")
+			}
 			bound, ok, err := directRootAssignmentValid(tx, candidate.job)
 			if err != nil {
 				return err

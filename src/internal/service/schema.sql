@@ -610,3 +610,10 @@ CREATE TABLE IF NOT EXISTS independent_po_continuation_workspaces (
  work_source_id TEXT NOT NULL REFERENCES messages(id), note_id TEXT NOT NULL DEFAULT '', hold_job_id TEXT NOT NULL DEFAULT '', hold_source_id TEXT NOT NULL DEFAULT '',
  blocked INTEGER NOT NULL DEFAULT 0 CHECK(blocked IN (0,1))
 );
+
+CREATE TABLE IF NOT EXISTS isolated_direct_assignments (
+ job_id TEXT PRIMARY KEY REFERENCES jobs(id), uncertain_job_id TEXT NOT NULL REFERENCES jobs(id),
+ old_workspace_path TEXT NOT NULL, project_id TEXT NOT NULL REFERENCES projects(id),
+ po_id TEXT NOT NULL REFERENCES agents(id), task_id TEXT NOT NULL REFERENCES tasks(id),
+ source_id TEXT NOT NULL REFERENCES messages(id), blocked INTEGER NOT NULL DEFAULT 0 CHECK(blocked IN (0,1))
+);

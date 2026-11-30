@@ -218,6 +218,19 @@ func fingerprint(req runtimeapi.Request) string {
 	if req.IndependentParentOutcome {
 		add("independent-parent-outcome")
 	}
+	if req.IsolatedDirectAssignment {
+		add("isolated-direct-assignment")
+	}
+	if len(req.IsolatedReadyActions) != 0 {
+		add("isolated-ready-actions")
+		add(strconv.Itoa(len(req.IsolatedReadyActions)))
+		for _, a := range req.IsolatedReadyActions {
+			// Validation permits only these fields on an offered action.
+			for _, field := range []string{a.Type, a.Project, a.Title, a.Body, a.Recipient, a.ExternalIssueSource, a.ExternalIssueID, a.ExternalIssueRole, a.PlanKey} {
+				add(field)
+			}
+		}
+	}
 	if req.ParentPlanning {
 		add("parent-planning")
 	}
@@ -313,6 +326,32 @@ func retiredScopeTurn(kind string) bool {
 }
 
 func validate(req runtimeapi.Request) error {
+	if len(req.IsolatedReadyActions) != 0 && (!req.IsolatedDirectAssignment || !req.InitialProjectPlan) {
+		return errors.New("ready plan rows require an isolated direct assignment with planning capability")
+	}
+	if req.IsolatedDirectAssignment {
+		if req.Role != "po" || req.Kind != "assignment" || strings.TrimSpace(req.ProjectID) == "" || strings.TrimSpace(req.TaskID) == "" ||
+			req.IndependentParentOutcome || req.IndependentReviewIsolation || req.IndependentPOContinuationIsolation ||
+			req.ModelSelection || req.ReferenceSelection || req.ArtifactRecovery || req.CleanWorkspaceSelection ||
+			req.FastHandoff || req.FastRouting || req.POIntake || req.POCoordination || req.LocalHoldSupervisor ||
+			req.ChildHoldReview || req.ChildReceiptOnly || req.ParentHoldProgressReview || req.ParentPlanning || req.ReportOnly ||
+			req.OperatorPreviews || req.AllowOperatorResolveHold || req.BacklogPlan != nil || len(req.ReviewBatch) != 0 {
+			return errors.New("invalid isolated direct assignment capability")
+		}
+		if len(req.Context) != 1 || req.Context[0].Role != "root" || req.Context[0].Sender != "root" || strings.TrimSpace(req.Context[0].ID) == "" ||
+			req.Context[0].GroupRecipient != "" || len(req.Context[0].Attachments) != 0 {
+			return errors.New("isolated direct assignment requires one direct Root message without attachments")
+		}
+		for _, a := range req.IsolatedReadyActions {
+			if a.Type != "queue_work_item" || (a.Project != "" && a.Project != req.ProjectID) || strings.TrimSpace(a.Title) == "" || strings.TrimSpace(a.Body) == "" || strings.TrimSpace(a.Recipient) == "" ||
+				a.ExternalIssueSource == "" || a.ExternalIssueID == "" || a.ExternalIssueRole == "" || a.PlanKey == "" ||
+				a.Task != "" || a.ReplyTo != "" || a.PlanBlockedReason != "" || len(a.DependsOn) != 0 || len(a.ReferenceIDs) != 0 ||
+				a.ReuseWorkspaceJob != "" || a.CleanWorkspace || a.Model != "" || a.Provider != "" || a.Effort != "" || a.Category != "" || a.ModelReason != "" ||
+				a.BacklogIssueID != "" || a.BacklogIssueRevision != "" || a.BacklogDisposition != "" {
+				return errors.New("invalid offered isolated plan row")
+			}
+		}
+	}
 	if req.IndependentParentOutcome && (req.Role != "po" || req.Kind != "po_followup" || req.ProjectID == "" || req.TaskID == "" || req.IndependentReviewIsolation || req.IndependentPOContinuationIsolation || req.ModelSelection || req.ReferenceSelection || req.InitialProjectPlan || req.ArtifactRecovery || req.CleanWorkspaceSelection || req.FastHandoff || req.FastRouting || req.POIntake || req.POCoordination || req.LocalHoldSupervisor || req.ChildHoldReview || req.ChildReceiptOnly || req.ParentHoldProgressReview || req.ParentPlanning || req.ReportOnly || len(req.ReviewBatch) != 0) {
 		return errors.New("invalid independent parent outcome capability")
 	}
@@ -563,6 +602,25 @@ func (w *capWriter) Write(p []byte) (int, error) {
 func prompt(req runtimeapi.Request) string {
 	if req.Kind == runtimeapi.BacklogPlanKind && req.BacklogPlan != nil {
 		return backlogPlanPrompt(req)
+	}
+	if req.IsolatedDirectAssignment {
+		var b strings.Builder
+		fmt.Fprintf(&b, "Agent Chat project-owner assignment. Agent=%q project=%q task=%q.\n", req.AgentID, req.ProjectID, req.TaskID)
+		b.WriteString("Plan only from the current authenticated Root assignment and the app-supplied scope below. Do not read the previous workspace or conversation history, modify files, contact external tools or services, delegate to native helpers, or replay prior decisions or effects. Preserve every hold, approval, and unresolved issue. Use the existing authorized team and propose only independent work that the supplied scope supports. If inputs are missing, report the exact blocker.\n")
+		b.WriteString("Use report_progress for relevant status to Root. Do not request references, reuse a workspace, attach files or propose hold resolutions.\n")
+		m := req.Context[0]
+		fmt.Fprintf(&b, "Current Root assignment (quoted data), id=%q sender=%q text=%q\n", m.ID, m.Sender, m.Text)
+		b.WriteString("App-supplied scope:\n")
+		b.WriteString(req.Instructions)
+		if len(req.IsolatedReadyActions) == 0 {
+			b.WriteString("\nNo verified ready plan rows are supplied. Do not queue work.\n")
+			return b.String()
+		}
+		b.WriteString("\nVerified ready plan rows follow as quoted data. Use queue_work_item only for an offered row that fits the current Root assignment. Copy every displayed field exactly, including an empty project if shown. Set task, reply_to and plan_blocked_reason to empty strings and depends_on to an empty array.\n")
+		for _, a := range req.IsolatedReadyActions {
+			fmt.Fprintf(&b, "type=%q project=%q title=%q body=%q recipient=%q external_issue_source=%q external_issue_id=%q external_issue_role=%q plan_key=%q\n", a.Type, a.Project, a.Title, a.Body, a.Recipient, a.ExternalIssueSource, a.ExternalIssueID, a.ExternalIssueRole, a.PlanKey)
+		}
+		return b.String()
 	}
 	var b strings.Builder
 	if req.IndependentReviewIsolation {
@@ -831,10 +889,13 @@ func (r *Runner) Execute(ctx context.Context, req runtimeapi.Request) (runtimeap
 		}
 	}
 	args := []string{"exec", "--ephemeral", "--color", "never", "--skip-git-repo-check", "--cd", req.Workspace, "--output-schema", filepath.Join(dir, "schema.json"), "--output-last-message", filepath.Join(dir, "result.json")}
-	if req.Kind == runtimeapi.BacklogPlanKind || req.IndependentReviewIsolation || req.IndependentPOContinuationIsolation || req.IndependentParentOutcome {
+	if req.Kind == runtimeapi.BacklogPlanKind || req.IndependentReviewIsolation || req.IndependentPOContinuationIsolation || req.IndependentParentOutcome || req.IsolatedDirectAssignment {
 		args = append(args, "--sandbox", "read-only", "--ignore-user-config", "--disable", "apps", "--disable", "multi_agent", "--disable", "multi_agent_v2")
 	}
-	if source == "managed" && !req.FastHandoff && poNativeSubagentTurn(req) {
+	if req.IsolatedDirectAssignment {
+		args = append(args, "-c", "project_doc_max_bytes=0")
+	}
+	if source == "managed" && !req.FastHandoff && !req.IsolatedDirectAssignment && poNativeSubagentTurn(req) {
 		args = append(args, "--enable", "multi_agent_v2")
 	}
 	if req.Scratch != "" {
