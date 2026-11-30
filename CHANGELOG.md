@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.31.2](https://github.com/TKrisee/agent-chat/compare/v0.31.1...v0.31.2) (2026-11-30)
+
+
+### Bug Fixes
+
+* validate project plan rows independently ([#168](https://github.com/TKrisee/agent-chat/issues/168)) ([57bf192](https://github.com/TKrisee/agent-chat/commit/57bf19221ea7e47a72428bd8b9c08ec9cc72434a))
+
 ## [0.31.1](https://github.com/TKrisee/agent-chat/compare/v0.31.0...v0.31.1) (2026-11-30)
 
 
