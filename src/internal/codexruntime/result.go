@@ -344,6 +344,32 @@ func declaredSourceAlias(req runtimeapi.Request, path string) bool {
 	return false
 }
 
+func decodeExtractedActionList(value string) ([]string, error) {
+	if value == "" {
+		return nil, nil
+	}
+	encodedValues := strings.Split(value, ",")
+	items := make([]string, len(encodedValues))
+	for i, encoded := range encodedValues {
+		decoded, err := base64.StdEncoding.DecodeString(encoded)
+		if err != nil {
+			return nil, errResultShape
+		}
+		items[i] = string(decoded)
+	}
+	return items, nil
+}
+
+func extractedAction(values []string, dependencies, references []string) runtimeapi.Action {
+	return runtimeapi.Action{
+		Type: values[0], Project: values[1], Title: values[2], Body: values[3], Recipient: values[4],
+		Task: values[5], ReplyTo: values[6], DependsOn: dependencies,
+		Model: values[8], Category: values[9], ModelReason: values[10], Provider: values[11], Effort: values[12],
+		ReuseWorkspaceJob: values[13], ReferenceIDs: references, ExternalIssueSource: values[15], ExternalIssueID: values[16], ExternalIssueRole: values[17],
+		PlanKey: values[18], PlanBlockedReason: values[19], CleanWorkspace: values[20] == "true",
+	}
+}
+
 func (r *Runner) readResult(ctx context.Context, dir string, req runtimeapi.Request) (runtimeapi.Result, error) {
 	result := runtimeapi.Result{Actions: make([]runtimeapi.Action, 0), Attachments: make([]runtimeapi.Attachment, 0)}
 	file := filepath.Join(dir, "result.json")
@@ -424,7 +450,7 @@ func (r *Runner) readResult(ctx context.Context, dir string, req runtimeapi.Requ
 			}
 			result.Actions = append(result.Actions, action)
 		case "action":
-			if req.IndependentParentOutcome && (len(values) == 0 || (values[0] != "report_progress" && values[0] != "queue_work_item")) {
+			if req.IndependentParentOutcome && (req.Role != "po" || req.Kind != "po_followup" || req.ProjectID == "" || req.TaskID == "" || len(values) == 0 || (values[0] != "report_progress" && values[0] != "queue_work_item")) {
 				return result, errRoleAction
 			}
 			if req.Kind == "root_coordination" && (req.Role != "root" || len(values) == 0 || values[0] != "answer_po_decision") {
@@ -439,8 +465,20 @@ func (r *Runner) readResult(ctx context.Context, dir string, req runtimeapi.Requ
 			if len(values) != 21 {
 				return result, errors.New("malformed action")
 			}
-			if req.IndependentParentOutcome && values[0] == "queue_work_item" && (values[1] != req.ProjectID || strings.TrimSpace(values[2]) == "" || strings.TrimSpace(values[3]) == "" || strings.TrimSpace(values[4]) == "" || values[5] != "" || values[6] != "" || values[7] != "" || values[8] != "" || values[9] != "" || values[10] != "" || values[11] != "" || values[12] != "" || values[13] != "" || values[14] != "" || strings.TrimSpace(values[15]) == "" || strings.TrimSpace(values[16]) == "" || strings.TrimSpace(values[17]) == "" || values[18] != "" || values[19] != "" || (values[20] != "" && values[20] != "false")) {
-				return result, errRoleAction
+			if req.IndependentParentOutcome {
+				// This mode has a service-side transaction for each allowed row.
+				// Preserve its typed fields so invalid optional proposals can be
+				// rejected there without dropping sibling work or progress.
+				dependencies, err := decodeExtractedActionList(values[7])
+				if err != nil {
+					return result, err
+				}
+				references, err := decodeExtractedActionList(values[14])
+				if err != nil {
+					return result, err
+				}
+				result.Actions = append(result.Actions, extractedAction(values, dependencies, references))
+				continue
 			}
 			if req.Kind == "po_coordination" && (values[7] != "" || values[13] != "") {
 				return result, errRoleAction
@@ -566,7 +604,7 @@ func (r *Runner) readResult(ctx context.Context, dir string, req runtimeapi.Requ
 					referenceIDs = append(referenceIDs, id)
 				}
 			}
-			if (values[15] != "" || values[16] != "" || values[17] != "" || values[18] != "" || values[19] != "") && ((!initialProjectPlanAllowed(req) && !(req.IndependentParentOutcome && values[0] == "queue_work_item")) || (values[0] != "queue_work_item" && values[0] != "request_artifact")) {
+			if (values[15] != "" || values[16] != "" || values[17] != "" || values[18] != "" || values[19] != "") && (!initialProjectPlanAllowed(req) || (values[0] != "queue_work_item" && values[0] != "request_artifact")) {
 				return result, errRoleAction
 			}
 			if values[0] == "request_artifact" && (!artifactRecoveryAllowed(req) || values[1] != req.ProjectID || values[2] != "" || strings.TrimSpace(values[3]) == "" || values[4] != "" || values[5] != "" || values[6] == "" || values[7] != "" || values[13] != "" || values[14] != "" || values[15] != "" || values[16] != "" || values[17] != "" || values[18] == "" || values[19] != "") {
@@ -578,7 +616,7 @@ func (r *Runner) readResult(ctx context.Context, dir string, req runtimeapi.Requ
 			if values[20] != "" && (!cleanWorkspaceSelectionAllowed(req) || (values[0] != "queue_work_item" && values[20] != "false") || (values[20] == "true" && values[13] != "")) {
 				return result, errRoleAction
 			}
-			result.Actions = append(result.Actions, runtimeapi.Action{Type: values[0], Project: values[1], Title: values[2], Body: values[3], Recipient: values[4], Task: values[5], ReplyTo: values[6], DependsOn: dependencies, Model: values[8], Category: values[9], ModelReason: values[10], Provider: values[11], Effort: values[12], ReuseWorkspaceJob: values[13], ReferenceIDs: referenceIDs, ExternalIssueSource: values[15], ExternalIssueID: values[16], ExternalIssueRole: values[17], PlanKey: values[18], PlanBlockedReason: values[19], CleanWorkspace: values[20] == "true"})
+			result.Actions = append(result.Actions, extractedAction(values, dependencies, referenceIDs))
 		case "attachment":
 			if req.Kind == "root_coordination" || req.Kind == "po_coordination" || req.IndependentParentOutcome {
 				return result, errRoleAction

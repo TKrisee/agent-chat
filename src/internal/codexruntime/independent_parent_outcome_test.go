@@ -43,20 +43,31 @@ func TestIndependentParentOutcomeNativeBoundary(t *testing.T) {
 	if strings.Contains(args, "\n--enable\nmulti_agent_v2\n") {
 		t.Fatal("helper enabled")
 	}
-	for _, action := range []string{`[{"type":"queue_work_item","project":"alpha","title":"Next","body":"Do work","recipient":"worker"}]`, `[{"type":"hold_task","project":"alpha","title":"","body":"Hold","recipient":""}]`} {
-		if err := os.WriteFile(filepath.Join(req.Workspace, "result.json"), []byte(`{"text":"","actions":`+action+`,"attachments":[]}`), 0600); err != nil {
+	for _, payload := range []string{
+		`{"text":"","actions":[{"type":"hold_task","project":"alpha","title":"","body":"Hold","recipient":""}],"attachments":[]}`,
+		`{"text":"","actions":[],"attachments":[{"path":"fixture.txt","name":"fixture","media_type":"text/plain"}]}`,
+	} {
+		if err := os.WriteFile(filepath.Join(req.Workspace, "result.json"), []byte(payload), 0600); err != nil {
 			t.Fatal(err)
 		}
 		if _, err := r.readResult(context.Background(), req.Workspace, req); err == nil {
 			t.Fatal("invalid action accepted")
 		}
 	}
-	valid := `{"text":"","actions":[{"type":"queue_work_item","project":"alpha","title":"Next","body":"Do work","recipient":"worker","external_issue_source":"linear","external_issue_id":"INL-1","external_issue_role":"implementation"}],"attachments":[]}`
+	valid := `{"text":"","actions":[
+	{"type":"report_progress","project":"alpha","title":"","body":"Planned the next scope","recipient":"root","external_issue_source":"linear","external_issue_id":"INL-1","external_issue_role":"planning"},
+	{"type":"queue_work_item","project":"foreign","title":"Invalid","body":"Use prohibited routing","recipient":"worker","model":"fixture","depends_on":["blocker"],"reference_ids":["fixture"],"external_issue_source":"linear","external_issue_id":"INL-1","external_issue_role":"implementation"},
+	{"type":"queue_work_item","project":"alpha","title":"Next","body":"Do work","recipient":"worker","external_issue_source":"linear","external_issue_id":"INL-1","external_issue_role":"implementation"}
+	],"attachments":[]}`
 	if err := os.WriteFile(filepath.Join(req.Workspace, "result.json"), []byte(valid), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := r.readResult(context.Background(), req.Workspace, req); err != nil {
+	result, err := r.readResult(context.Background(), req.Workspace, req)
+	if err != nil {
 		t.Fatal(err)
+	}
+	if len(result.Actions) != 3 || result.Actions[0].ExternalIssueRole != "planning" || result.Actions[1].Model != "fixture" || len(result.Actions[1].DependsOn) != 1 || len(result.Actions[1].ReferenceIDs) != 1 || result.Actions[2].Project != "alpha" {
+		t.Fatalf("independent rows or their original metadata were lost: %+v", result.Actions)
 	}
 	req.ParentPlanning = true
 	if err := validate(req); err == nil {
