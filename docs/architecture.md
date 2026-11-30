@@ -61,9 +61,11 @@ classDiagram
 
 These are workflow concepts. A work item records the desired outcome. An assignment gives one worker a bounded contribution. A job is a scheduled invocation that can return a receipt, and a receipt can carry managed evidence for review.
 
-For tracker-backed work, identity comes from the tracker namespace and its stable issue identifier. Agent Chat can associate implementation, verification and evidence gathering with one issue while tracking their assignments separately. Titles are editable display data. Each saved plan uses its own item keys; the app assigns a durable task identity when it admits an item. Cross-plan issue identity requires the tracker namespace, issue identifier and work role.
+For tracker-backed work, identity comes from the tracker namespace and its stable issue identifier. Agent Chat can associate implementation, verification and evidence gathering with one issue while tracking their assignments separately. Titles are editable display data. Each work row has an exact key within its plan. Dependencies match the original key, including case and interior spaces. The app assigns a durable task identity when it admits an item. Cross-plan issue identity requires the tracker namespace, issue identifier and work role.
 
 The service records a plan before processing its effectful entries. Worker declarations are resolved before assignments referencing them. Item-level admission preserves independent work when an individual dependency, hold, or validation failure prevents its own start. Recorded dispositions let reconciliation continue after restart while preserving ownership and deduplication. Input shape and authority are validated before effectful processing starts.
+
+Invalid work rows record a reason while independent rows continue. A duplicate key is ambiguous and cannot satisfy a prerequisite. Rows with missing or cyclic prerequisites keep their own blocked disposition. Name-addressed work also waits when its worker declaration is ambiguous. An exact current worker ID can still identify an authorized recipient.
 
 Optional progress notes and project-group posts have separate outcomes. A rejected note does not cancel staffing or eligible work. A group reply must name the current project and a message in its shared room. Approval, hold, and ownership changes keep their normal workflow rules.
 

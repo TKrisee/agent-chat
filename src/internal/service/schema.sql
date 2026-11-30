@@ -547,3 +547,8 @@ CREATE TABLE IF NOT EXISTS po_assignment_plan_recoveries (
  job_id TEXT PRIMARY KEY REFERENCES jobs(id), original_diagnostic TEXT NOT NULL,
  outcome TEXT NOT NULL CHECK(outcome IN ('admitted','rejected')), reason TEXT NOT NULL DEFAULT ''
 );
+
+CREATE TABLE IF NOT EXISTS po_assignment_plan_row_retries (
+ job_id TEXT PRIMARY KEY REFERENCES po_assignment_plan_recoveries(job_id),
+ first_reason TEXT NOT NULL, outcome TEXT NOT NULL CHECK(outcome IN ('admitted','rejected')), reason TEXT NOT NULL DEFAULT ''
+);
