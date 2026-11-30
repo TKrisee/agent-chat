@@ -50,7 +50,15 @@ func (s *Service) prepareCleanWorkspace(j job) (string, bool, error) {
 	if err != nil {
 		return "", true, err
 	}
-	if j.Kind != "work" || j.Project != project || j.Agent != agentID || root != filepath.Join(base, project) || path != filepath.Join(root, "clean", j.ID) {
+	allowedKind := j.Kind == "work"
+	if !allowedKind && j.Request.IndependentReviewIsolation && (j.Kind == "review" || j.Kind == "po_followup") {
+		var marker int
+		if err = s.db.QueryRow(`SELECT count(*) FROM independent_review_workspaces WHERE job_id=? AND project_id=? AND po_id=? AND blocked=0`, j.ID, project, agentID).Scan(&marker); err != nil {
+			return "", true, err
+		}
+		allowedKind = marker == 1
+	}
+	if !allowedKind || j.Project != project || j.Agent != agentID || root != filepath.Join(base, project) || path != filepath.Join(root, "clean", j.ID) {
 		return "", true, errors.New("clean workspace binding changed")
 	}
 	actual, err := persistentReservedDirectory(root, rootID)
@@ -98,7 +106,15 @@ func (s *Service) verifyCleanWorkspace(tx *sql.Tx, j job) (bool, error) {
 	if err != nil {
 		return true, err
 	}
-	if j.Kind != "work" || j.Project != project || j.Agent != agentID || j.Request.Workspace != path || root != filepath.Join(base, project) || path != filepath.Join(root, "clean", j.ID) {
+	allowedKind := j.Kind == "work"
+	if !allowedKind && j.Request.IndependentReviewIsolation && (j.Kind == "review" || j.Kind == "po_followup") {
+		var marker int
+		if err = tx.QueryRow(`SELECT count(*) FROM independent_review_workspaces WHERE job_id=? AND project_id=? AND po_id=? AND blocked=0`, j.ID, project, agentID).Scan(&marker); err != nil {
+			return true, err
+		}
+		allowedKind = marker == 1
+	}
+	if !allowedKind || j.Project != project || j.Agent != agentID || j.Request.Workspace != path || root != filepath.Join(base, project) || path != filepath.Join(root, "clean", j.ID) {
 		return true, errors.New("clean workspace binding changed")
 	}
 	for _, p := range []string{root, filepath.Join(root, "clean"), path} {
