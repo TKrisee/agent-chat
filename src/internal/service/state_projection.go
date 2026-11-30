@@ -194,7 +194,7 @@ func (s *Service) projectState(tx *sql.Tx, selected stateSelection, view *State)
 	}
 	view.Jobs, err = queryStateRows(tx, selected, "job", " WHERE j.id", "j.rowid", `SELECT j.rowid,j.id,j.agent_id,COALESCE(j.project_id,''),COALESCE(j.task_id,''),
 		j.kind,j.source_id,j.status,COALESCE(j.diagnostic,''),
-		EXISTS(SELECT 1 FROM scope_draft_confirmations c WHERE c.review_job_id=j.id AND c.task_id=j.task_id AND c.confirmed_by='operator' AND c.effects_unknown_ack=1 AND j.kind='scope_review' AND j.status='uncertain'),
+		(EXISTS(SELECT 1 FROM scope_draft_confirmations c WHERE c.review_job_id=j.id AND c.task_id=j.task_id AND c.confirmed_by='operator' AND c.effects_unknown_ack=1 AND j.kind='scope_review' AND j.status='uncertain') OR EXISTS(SELECT 1 FROM po_assignment_plan_recoveries r JOIN po_assignment_plans p ON p.job_id=r.job_id WHERE r.job_id=j.id AND r.outcome='admitted' AND r.original_diagnostic=j.diagnostic AND p.parent_task_id=j.task_id AND p.project_id=j.project_id)),
 		(j.status='pending' AND EXISTS(SELECT 1 FROM agent_model_providers b WHERE b.agent_id=j.agent_id AND NOT EXISTS(SELECT 1 FROM local_model_providers lp WHERE lp.id=b.provider AND lp.enabled=1 AND lp.port=b.port))),
 		EXISTS(SELECT 1 FROM project_team_retired x WHERE x.kind='job' AND x.id=j.id) FROM jobs j`, func(rows *sql.Rows) (Job, error) {
 		var j Job

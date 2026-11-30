@@ -89,7 +89,13 @@ func (s *Service) carryWorkerReferences(tx *sql.Tx, current job, po agent, worke
 			return err
 		}
 		if diagnostic != "" {
-			return workItemPlanning("reference authority was rejected")
+			ok, e := recoveredPlanAssignment(tx, original.ID, diagnostic)
+			if e != nil {
+				return e
+			}
+			if !ok {
+				return workItemPlanning("reference authority was rejected")
+			}
 		}
 		if err = s.shareWorkerReferences(tx, original, po, target, ids, false); err != nil {
 			return err
@@ -430,7 +436,13 @@ func (s *Service) verifyWorkerReferencesAtStart(tx *sql.Tx, worker job) error {
 			return err
 		}
 		if diagnostic != "" {
-			return invalidWorkerReference("authorizing turn was rejected")
+			ok, e := recoveredPlanAssignment(tx, original.ID, diagnostic)
+			if e != nil {
+				return e
+			}
+			if !ok {
+				return invalidWorkerReference("authorizing turn was rejected")
+			}
 		}
 		po, err := getAgent(tx, original.Agent)
 		if err != nil {

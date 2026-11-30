@@ -1092,7 +1092,11 @@ func (s *Service) applyResult(tx *sql.Tx, j job, result runtimeapi.Result, files
 	if err := validateBacklogIntakeResult(tx, j, result.Actions); err != nil {
 		return err
 	}
+	durableCommunications := j.Request.InitialProjectPlan && slices.ContainsFunc(result.Actions, isPlanWorkAction)
 	for _, action := range result.Actions {
+		if durableCommunications && isPlanAncillaryAction(action) {
+			continue
+		}
 		if len(action.ReferenceIDs) != 0 && (a.Role != "po" || action.Type != "queue_work_item" || !j.Request.ReferenceSelection || j.Request.FastHandoff || j.Request.ReportOnly || j.Request.ChildReceiptOnly || j.Request.ChildHoldReview || j.Request.ParentHoldProgressReview || j.Request.POIntake || j.Request.LocalHoldSupervisor || len(j.Request.ReviewBatch) != 0 || j.Kind == "po_coordination") {
 			return fmt.Errorf("%w: worker references unavailable in this turn", errWorkflow)
 		}
@@ -1215,6 +1219,9 @@ func (s *Service) applyResult(tx *sql.Tx, j job, result runtimeapi.Result, files
 		}
 	}
 	for _, action := range result.Actions {
+		if durableCommunications && isPlanAncillaryAction(action) {
+			continue
+		}
 		if action.Task != "" && action.Type != "resolve_hold" && !(a.ID == root && j.Request.LocalHoldSupervisor && action.Type == "investigate_hold") && !(a.ID == root && action.Type == "fast_delegate" && j.Kind == "operator_message") && !(a.ID == root && j.Kind == "root_coordination" && action.Type == "answer_po_decision" && action.Task == j.Task) {
 			return fmt.Errorf("%w: task field is reserved for resolve_hold", errWorkflow)
 		}

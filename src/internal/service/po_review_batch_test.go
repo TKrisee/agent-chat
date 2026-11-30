@@ -2,8 +2,10 @@ package service
 
 import (
 	"agentchat/src/internal/runtimeapi"
+	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"strings"
 	"testing"
 )
@@ -14,15 +16,32 @@ func (batchNoLaunch) Error() string           { return "verified no launch" }
 func (batchNoLaunch) PermanentNoLaunch() bool { return true }
 
 func TestReviewBatchClaimsAndCommitsEachReceipt(t *testing.T) {
-	for _, mode := range []string{"complete", "partial", "invalid-child", "hold", "approval", "singleton", "private", "private-after-claim", "recovered-receipt", "different-model", "different-parent", "receipt-file", "parent-hold", "active-leader", "foreign", "stopped", "unknown", "no-launch"} {
+	for _, mode := range []string{"complete", "persistent", "partial", "invalid-child", "hold", "approval", "singleton", "private", "private-after-claim", "recovered-receipt", "different-model", "different-parent", "receipt-file", "parent-hold", "active-leader", "foreign", "stopped", "unknown", "no-launch"} {
 		t.Run(mode, func(t *testing.T) {
 			s, first, parent, worker, other := childReviewFixture(t)
 			defer s.Close()
 			if _, err := s.db.Exec(`UPDATE jobs SET status='pending' WHERE id=?`, first.ID); err != nil {
 				t.Fatal(err)
 			}
+			workspace := s.workspace("alpha")
+			if mode == "persistent" {
+				if err := s.write(func(tx *sql.Tx) error {
+					a, e := getAgent(tx, first.Agent)
+					if e != nil {
+						return e
+					}
+					var bound bool
+					workspace, bound, e = s.bindPersistentWorkspace(tx, a, "alpha", first.ID)
+					if e == nil && !bound {
+						return errors.New("missing persistent binding")
+					}
+					return e
+				}); err != nil {
+					t.Fatal(err)
+				}
+			}
 			makeRequest := func(id, task, receipt string) []byte {
-				raw, err := json.Marshal(runtimeapi.Request{ID: id, AgentID: first.Agent, Role: "po", ProjectID: "alpha", TaskID: task, Kind: "review", Workspace: s.workspace("alpha"), Instructions: "Review exact receipt", Context: []runtimeapi.Message{{ID: receipt, Role: "worker", Text: "Receipt"}}})
+				raw, err := json.Marshal(runtimeapi.Request{ID: id, AgentID: first.Agent, Role: "po", ProjectID: "alpha", TaskID: task, Kind: "review", Workspace: workspace, Instructions: "Review exact receipt", Context: []runtimeapi.Message{{ID: receipt, Role: "worker", Text: "Receipt"}}})
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -102,6 +121,15 @@ func TestReviewBatchClaimsAndCommitsEachReceipt(t *testing.T) {
 				}
 			}
 			batch, err := s.claim(nil)
+			if mode == "persistent" && err == nil && batch != nil {
+				if bound, e := s.preparePersistentWorkspace(*batch); e != nil || !bound {
+					t.Fatalf("leader workspace: bound=%v err=%v", bound, e)
+				}
+				started := false
+				if e := s.startGate(context.Background(), *batch, func() error { started = true; return nil }); e != nil || !started {
+					t.Fatalf("leader start=%v err=%v", started, e)
+				}
+			}
 			if mode == "singleton" || mode == "private" || mode == "recovered-receipt" || mode == "different-model" || mode == "different-parent" || mode == "receipt-file" || mode == "parent-hold" {
 				if err != nil || batch == nil || batch.ID != first.ID || batch.Kind != "review" {
 					t.Fatalf("file-bearing review was batched: %+v %v", batch, err)
@@ -214,7 +242,7 @@ func TestReviewBatchClaimsAndCommitsEachReceipt(t *testing.T) {
 			for i, id := range []string{first.ID, second} {
 				var status string
 				want := "pending"
-				if mode == "complete" || mode == "hold" || mode == "approval" || ((mode == "partial" || mode == "invalid-child") && i == 0) {
+				if mode == "complete" || mode == "persistent" || mode == "hold" || mode == "approval" || ((mode == "partial" || mode == "invalid-child") && i == 0) {
 					want = "completed"
 				}
 				if err = s.db.QueryRow(`SELECT status FROM jobs WHERE id=?`, id).Scan(&status); err != nil || status != want {
@@ -244,7 +272,7 @@ func TestReviewBatchClaimsAndCommitsEachReceipt(t *testing.T) {
 				}
 				return
 			}
-			if mode != "complete" {
+			if mode != "complete" && mode != "persistent" {
 				claimed, e := s.claim(nil)
 				if e != nil {
 					t.Fatal(e)

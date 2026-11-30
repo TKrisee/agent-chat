@@ -28,7 +28,7 @@ func (s *Service) poAssignmentSource(tx *sql.Tx, j job, po string) (string, erro
 	} else if !errors.Is(err, sql.ErrNoRows) {
 		return "", err
 	}
-	err := tx.QueryRow(`SELECT count(*),COALESCE(min(m.id),'') FROM jobs a JOIN messages m ON m.id=a.source_id WHERE a.task_id=? AND a.project_id=? AND a.agent_id=? AND a.kind='assignment' AND (a.status='completed' OR a.id=?) AND COALESCE(a.diagnostic,'')='' AND m.task_id=a.task_id AND m.project_id=a.project_id AND m.sender=? AND m.recipient=? AND m.role='root' AND m.room_id=? AND length(trim(m.text))>0`, assignmentTask, j.Project, po, j.ID, root, po, directRoom(root, po)).Scan(&count, &id)
+	err := tx.QueryRow(`SELECT count(*),COALESCE(min(m.id),'') FROM jobs a JOIN messages m ON m.id=a.source_id WHERE a.task_id=? AND a.project_id=? AND a.agent_id=? AND a.kind='assignment' AND (a.status='completed' OR a.id=?) AND (COALESCE(a.diagnostic,'')='' OR EXISTS(SELECT 1 FROM po_assignment_plan_recoveries r JOIN po_assignment_plans plan ON plan.job_id=r.job_id WHERE r.job_id=a.id AND r.outcome='admitted' AND r.original_diagnostic=a.diagnostic AND plan.parent_task_id=a.task_id AND plan.project_id=a.project_id)) AND m.task_id=a.task_id AND m.project_id=a.project_id AND m.sender=? AND m.recipient=? AND m.role='root' AND m.room_id=? AND length(trim(m.text))>0`, assignmentTask, j.Project, po, j.ID, root, po, directRoom(root, po)).Scan(&count, &id)
 	if err != nil {
 		return "", err
 	}
