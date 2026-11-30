@@ -208,8 +208,14 @@ func (s *Service) startGateForAttempt(ctx context.Context, j job, start func() e
 			var e error
 			if j.Kind == "assignment" {
 				bound, ok, e = directRootAssignmentValid(tx, j)
+				if e == nil && (!bound || ok) {
+					bound, ok, e = validIsolatedDirectAssignment(tx, j)
+				}
 			} else {
 				bound, ok, e = directRootChildValid(tx, j)
+				if e == nil && (!bound || ok) {
+					bound, ok, e = isolatedChildAllowed(tx, j)
+				}
 				if e == nil && (!bound || ok) {
 					bound, ok, e = independentOutcomeChildCurrent(tx, j)
 				}

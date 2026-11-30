@@ -71,6 +71,11 @@ func (s *Service) prepareCleanWorkspace(j job) (string, bool, error) {
 			return "", true, err
 		}
 	}
+	if !allowedKind && j.Request.IsolatedDirectAssignment && j.Kind == "assignment" {
+		if err = s.db.QueryRow(`SELECT EXISTS(SELECT 1 FROM isolated_direct_assignments WHERE job_id=? AND project_id=? AND po_id=? AND source_id=? AND blocked=0)`, j.ID, project, agentID, j.Source).Scan(&allowedKind); err != nil {
+			return "", true, err
+		}
+	}
 	if !allowedKind || j.Project != project || j.Agent != agentID || root != filepath.Join(base, project) || path != filepath.Join(root, "clean", j.ID) {
 		return "", true, errors.New("clean workspace binding changed")
 	}
@@ -137,6 +142,11 @@ func (s *Service) verifyCleanWorkspace(tx *sql.Tx, j job) (bool, error) {
 	if !allowedKind && j.Request.IndependentParentOutcome && j.Kind == "po_followup" {
 		if err = tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM po_independent_outcome_wakes w JOIN jobs j ON j.source_id=w.source_id AND j.task_id=w.parent_task_id
 			WHERE j.id=? AND j.project_id=? AND j.agent_id=? AND w.source_id=?)`, j.ID, project, agentID, j.Source).Scan(&allowedKind); err != nil {
+			return true, err
+		}
+	}
+	if !allowedKind && j.Request.IsolatedDirectAssignment && j.Kind == "assignment" {
+		if err = tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM isolated_direct_assignments WHERE job_id=? AND project_id=? AND po_id=? AND source_id=? AND blocked=0)`, j.ID, project, agentID, j.Source).Scan(&allowedKind); err != nil {
 			return true, err
 		}
 	}

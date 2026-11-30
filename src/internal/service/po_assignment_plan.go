@@ -56,8 +56,14 @@ func isPlanAncillaryAction(action runtimeapi.Action) bool {
 }
 
 func projectPlanOffered(tx *sql.Tx, req runtimeapi.Request) (bool, error) {
-	if req.Role != "po" || !req.ReferenceSelection || req.FastHandoff || req.ReportOnly || req.ChildReceiptOnly || req.ChildHoldReview || req.ParentHoldProgressReview {
+	if req.Role != "po" || (!req.ReferenceSelection && !req.IsolatedDirectAssignment) || req.FastHandoff || req.ReportOnly || req.ChildReceiptOnly || req.ChildHoldReview || req.ParentHoldProgressReview {
 		return false, nil
+	}
+	if req.IsolatedDirectAssignment {
+		var marked bool
+		if err := tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM isolated_direct_assignments WHERE job_id=? AND project_id=? AND po_id=? AND blocked=0)`, req.ID, req.ProjectID, req.AgentID).Scan(&marked); err != nil || !marked {
+			return false, err
+		}
 	}
 	switch req.Kind {
 	case "assignment", "po_continue", "po_followup":
@@ -275,7 +281,7 @@ func orderPlanDependencies(ordered, work []indexedPlanAction, byKey, keyCounts m
 }
 
 func (s *Service) saveProjectPlan(tx *sql.Tx, j job, po agent, actions []runtimeapi.Action) (bool, []runtimeapi.Action, error) {
-	if !slices.ContainsFunc(actions, hasPlanMetadata) {
+	if !slices.ContainsFunc(actions, hasPlanMetadata) && !(j.Request.IsolatedDirectAssignment && slices.ContainsFunc(actions, func(a runtimeapi.Action) bool { return a.Type == "queue_work_item" })) {
 		return false, actions, nil
 	}
 	for _, action := range actions {
@@ -312,7 +318,7 @@ func (s *Service) saveProjectPlan(tx *sql.Tx, j job, po agent, actions []runtime
 	}
 	for i, row := range ordered {
 		action := row.action
-		if row.reason == "" && action.ExternalIssueSource != "" {
+		if !j.Request.IsolatedDirectAssignment && row.reason == "" && action.ExternalIssueSource != "" {
 			if _, err = tx.Exec(`INSERT INTO project_tracked_issues(project_id,source,issue_id) VALUES(?,?,?) ON CONFLICT DO NOTHING`, j.Project, action.ExternalIssueSource, action.ExternalIssueID); err != nil {
 				return false, nil, err
 			}
@@ -506,6 +512,43 @@ func (s *Service) admitProjectPlanRow(tx *sql.Tx, j job, po agent, action runtim
 		return "blocked", "", action.PlanBlockedReason, nil
 	}
 	issue := issueRoleFor(action)
+	var priorJob string
+	var priorOrdinal int
+	if j.Request.IsolatedDirectAssignment {
+		fingerprint, e := planActionFingerprint(action)
+		if e != nil {
+			return "", "", "", e
+		}
+		offered := false
+		for _, pinned := range j.Request.IsolatedReadyActions {
+			pinnedHash, e := planActionFingerprint(pinned)
+			if e != nil {
+				return "", "", "", e
+			}
+			if pinnedHash == fingerprint {
+				offered = true
+				break
+			}
+		}
+		if !offered {
+			return "blocked", "", "Work was not in the exact isolated ready-row snapshot.", nil
+		}
+		priorJob, priorOrdinal, e = isolatedReadyPlanRow(tx, j, action)
+		if e != nil {
+			return "", "", "", e
+		}
+		if priorJob == "" {
+			return "blocked", "", "No unique previously authorized ready row matches this exact work.", nil
+		}
+	}
+	if j.Request.IsolatedDirectAssignment && (action.Task != "" || action.ReplyTo != "" || action.Model != "" || action.Provider != "" || action.Effort != "" || action.Category != "" || action.ModelReason != "" || action.ReuseWorkspaceJob != "" || action.CleanWorkspace || len(action.ReferenceIDs) != 0) {
+		return "", "", "", workItemPlanning("invalid isolated work scope")
+	}
+	if allowed, e := isolatedIssueAllowed(tx, j, issue.source, issue.issue, ""); e != nil {
+		return "", "", "", e
+	} else if !allowed {
+		return "blocked", "", "Unresolved earlier scope or missing exact tracker identity; no work started.", nil
+	}
 	if issue != (trackedIssueRole{}) {
 		err = tx.QueryRow(`SELECT child_task_id FROM project_tracked_issue_work WHERE project_id=? AND source=? AND issue_id=? AND work_role=?`, j.Project, issue.source, issue.issue, issue.role).Scan(&child)
 		if err == nil {
@@ -540,6 +583,19 @@ func (s *Service) admitProjectPlanRow(tx *sql.Tx, j job, po agent, action runtim
 	}
 	if err = s.queuePOWorkItem(tx, j, po, action, plannedWorkItem{child: child, prerequisites: prerequisites, artifact: artifact}); err != nil {
 		return "", "", "", err
+	}
+	if priorJob != "" {
+		res, e := tx.Exec(`UPDATE po_assignment_plan_rows SET status='applied',child_task_id=?,reason='Transferred to the current authorized assignment.' WHERE plan_job_id=? AND ordinal=? AND status='pending' AND child_task_id IS NULL AND reason=''`, child, priorJob, priorOrdinal)
+		if e != nil {
+			return "", "", "", e
+		}
+		n, e := res.RowsAffected()
+		if e != nil {
+			return "", "", "", e
+		}
+		if n != 1 {
+			return "", "", "", workItemPlanning("Previously authorized work changed before admission")
+		}
 	}
 	if issue != (trackedIssueRole{}) {
 		_, err = tx.Exec(`INSERT INTO project_tracked_issue_work(project_id,source,issue_id,work_role,child_task_id) VALUES(?,?,?,?,?)`, j.Project, issue.source, issue.issue, issue.role, child)

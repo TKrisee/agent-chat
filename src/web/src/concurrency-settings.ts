@@ -40,7 +40,7 @@ function render(): void {
         <label for="parallel-turn-limit">Turn limit</label>
         <input id="parallel-turn-limit" name="capacity" type="number" min="1" max="32" step="1" required aria-describedby="parallel-turn-help parallel-turn-tuning parallel-turn-coordination">
         <p id="parallel-turn-help" class="settings-muted">Limits how many agent jobs can run at once across Agent Chat. Start with the startup default shown above.</p>
-        <p id="parallel-turn-tuning" class="settings-muted">Raise it when ready jobs are waiting for a slot and your machine and model provider can handle more. Lower it if Unity, builds, or local models slow your machine down.</p>
+        <p id="parallel-turn-tuning" class="settings-muted">Raise it when ready jobs are waiting for a slot and your machine and model provider can handle more. Lower it if builds, tests, or local models slow your machine down.</p>
         <p id="parallel-turn-coordination" class="settings-muted">Above the startup default, one slot is reserved for Root or a project owner. Lowering the limit lets active turns finish.</p>
         <div class="parallel-turn-actions"><button type="submit" id="save-parallel-turn-limit">${saving ? 'Saving…' : 'Save limit'}</button><button type="button" id="reset-parallel-turn-limit">Use startup default</button></div>
       </form>`);

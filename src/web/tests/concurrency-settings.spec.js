@@ -24,7 +24,7 @@ test('parallel turn settings save and reset independently of the weekly limit', 
   const save=section.getByRole('button',{name:'Save limit'});
   const reset=section.getByRole('button',{name:'Use startup default'});
   await expect(section.getByText('Current limit: 4 · Startup default: 4')).toBeVisible();
-  await expect(limit).toHaveAccessibleDescription(/across Agent Chat.*Start with the startup default.*ready jobs are waiting for a slot.*model provider can handle more.*Unity, builds, or local models.*one slot is reserved for Root or a project owner.*lets active turns finish/);
+  await expect(limit).toHaveAccessibleDescription(/across Agent Chat.*Start with the startup default.*ready jobs are waiting for a slot.*model provider can handle more.*builds, tests, or local models.*one slot is reserved for Root or a project owner.*lets active turns finish/);
   await expect(section.getByText(/Raise it when ready jobs are waiting/)).toBeVisible();
   await expect(reset).toBeDisabled();
   expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(320);

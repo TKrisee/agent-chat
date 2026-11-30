@@ -48,6 +48,10 @@ func actionAllowed(role, action string) bool {
 	return false
 }
 
+func isolatedPlanningAction(action string) bool {
+	return action == "report_progress" || action == "queue_work_item"
+}
+
 func coordinationRequestAllowed(req runtimeapi.Request) bool {
 	return req.POCoordination && req.Role == "po" && req.ProjectID != "" && req.TaskID != "" && (req.Kind == "assignment" || req.Kind == "po_continue" || req.Kind == "po_followup") && !req.FastHandoff && !req.POIntake && !req.LocalHoldSupervisor && !req.ParentHoldProgressReview && !req.ChildHoldReview && !req.ChildReceiptOnly && !req.ReportOnly && !req.ParentPlanning && len(req.ReviewBatch) == 0
 }
@@ -80,7 +84,7 @@ func newJobSchema(req runtimeapi.Request) string {
 		return backlogPlanSelectorSchema(req)
 	}
 	schema, oldEnum := outputSchema, `"enum":["create_project","delegate","stop_project","resume_project","set_project_goal","set_project_goal_status","queue_worker","accept_result","report","report_progress","request_approval","post_group","hold_task","resolve_hold","create_worker","queue_work_item"]`
-	if req.Role == "po" {
+	if req.Role == "po" && !req.IsolatedDirectAssignment {
 		schema = strings.Replace(schema, `"depends_on":{"type":"array"`, `"reuse_workspace_job":{"type":"string"},"depends_on":{"type":"array"`, 1)
 		schema = strings.Replace(schema, `"reply_to","depends_on"]`, `"reply_to","depends_on","reuse_workspace_job"]`, 1)
 	}
@@ -130,8 +134,8 @@ func newJobSchema(req runtimeapi.Request) string {
 	for _, action := range actionTypes[req.Role] {
 		ok := true
 		switch {
-		case req.IndependentParentOutcome:
-			ok = action == "report_progress" || action == "queue_work_item"
+		case req.IndependentParentOutcome || req.IsolatedDirectAssignment:
+			ok = isolatedPlanningAction(action)
 		case retiredScopeTurn(req.Kind):
 			ok = false
 		case req.FastHandoff:
@@ -195,7 +199,7 @@ func newJobSchema(req runtimeapi.Request) string {
 			allowed = append(allowed, `"`+action+`"`)
 		}
 	}
-	if len(req.ReviewBatch) > 0 || req.FastHandoff || req.IndependentParentOutcome {
+	if len(req.ReviewBatch) > 0 || req.FastHandoff || req.IndependentParentOutcome || req.IsolatedDirectAssignment {
 		schema = strings.Replace(schema, `"attachments":{"type":"array","items":`, `"attachments":{"type":"array","maxItems":0,"items":`, 1)
 	}
 	if (req.Kind == "root_backlog" || req.Kind == "root_independent_backlog") || req.Kind == "root_coordination" || req.Kind == "po_coordination" || req.Kind == "po_hold_investigation" || req.Kind == "po_uncertain_evidence" {
@@ -450,7 +454,7 @@ func (r *Runner) readResult(ctx context.Context, dir string, req runtimeapi.Requ
 			}
 			result.Actions = append(result.Actions, action)
 		case "action":
-			if req.IndependentParentOutcome && (req.Role != "po" || req.Kind != "po_followup" || req.ProjectID == "" || req.TaskID == "" || len(values) == 0 || (values[0] != "report_progress" && values[0] != "queue_work_item")) {
+			if req.IndependentParentOutcome && (req.Role != "po" || req.Kind != "po_followup" || req.ProjectID == "" || req.TaskID == "" || len(values) == 0 || !isolatedPlanningAction(values[0])) {
 				return result, errRoleAction
 			}
 			if req.Kind == "root_coordination" && (req.Role != "root" || len(values) == 0 || values[0] != "answer_po_decision") {
@@ -465,7 +469,10 @@ func (r *Runner) readResult(ctx context.Context, dir string, req runtimeapi.Requ
 			if len(values) != 21 {
 				return result, errors.New("malformed action")
 			}
-			if req.IndependentParentOutcome {
+			if req.IsolatedDirectAssignment && (req.Role != "po" || req.Kind != "assignment" || req.ProjectID == "" || req.TaskID == "" || !isolatedPlanningAction(values[0])) {
+				return result, errRoleAction
+			}
+			if req.IndependentParentOutcome || req.IsolatedDirectAssignment {
 				// This mode has a service-side transaction for each allowed row.
 				// Preserve its typed fields so invalid optional proposals can be
 				// rejected there without dropping sibling work or progress.
@@ -618,7 +625,7 @@ func (r *Runner) readResult(ctx context.Context, dir string, req runtimeapi.Requ
 			}
 			result.Actions = append(result.Actions, extractedAction(values, dependencies, referenceIDs))
 		case "attachment":
-			if req.Kind == "root_coordination" || req.Kind == "po_coordination" || req.IndependentParentOutcome {
+			if req.Kind == "root_coordination" || req.Kind == "po_coordination" || req.IndependentParentOutcome || req.IsolatedDirectAssignment {
 				return result, errRoleAction
 			}
 			if len(req.ReviewBatch) > 0 {

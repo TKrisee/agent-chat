@@ -1027,6 +1027,21 @@ func (s *Service) applyResult(tx *sql.Tx, j job, result runtimeapi.Result, files
 		return fmt.Errorf("%w: legacy scope handoff is retired", errWorkflow)
 	}
 	if j.Kind == "assignment" {
+		if bound, ok, err := validIsolatedDirectAssignment(tx, j); err != nil {
+			return err
+		} else if bound && !ok {
+			return fmt.Errorf("%w: isolated assignment authority changed", errWorkflow)
+		}
+		if j.Request.IsolatedDirectAssignment {
+			if len(result.Attachments) != 0 || len(files) != 0 {
+				return fmt.Errorf("%w: isolated assignment cannot send attachments", errWorkflow)
+			}
+			for _, a := range result.Actions {
+				if a.Type != "queue_work_item" && a.Type != "report_progress" {
+					return fmt.Errorf("%w: isolated assignment permits only scoped work and progress", errWorkflow)
+				}
+			}
+		}
 		bound, ok, err := directRootAssignmentValid(tx, j)
 		if err != nil {
 			return err
@@ -1184,7 +1199,7 @@ func (s *Service) applyResult(tx *sql.Tx, j job, result runtimeapi.Result, files
 		return err
 	}
 	result.Actions = core
-	durablePlanRows := j.Request.InitialProjectPlan && slices.ContainsFunc(result.Actions, isPlanWorkAction)
+	durablePlanRows := j.Request.InitialProjectPlan && (slices.ContainsFunc(result.Actions, isPlanWorkAction) || (j.Request.IsolatedDirectAssignment && slices.ContainsFunc(result.Actions, func(a runtimeapi.Action) bool { return a.Type == "queue_work_item" })))
 	for _, action := range result.Actions {
 		if durablePlanRows && isPlanLocalAction(action) {
 			continue
@@ -2126,7 +2141,10 @@ func (s *Service) rootAssignment(tx *sql.Tx, a agent, j job, action runtimeapi.A
 	if err := workflowNotice(tx, action.Project, "assignment:"+task, "Root sent an executable assignment to the project owner."); err != nil {
 		return err
 	}
-	return s.enqueue(tx, po, action.Project, task, id, "assignment", action.Body)
+	if err = s.enqueue(tx, po, action.Project, task, id, "assignment", action.Body); err != nil {
+		return err
+	}
+	return s.rehomeIsolatedDirectAssignments(tx, action.Project)
 }
 
 func (s *Service) queueWorker(tx *sql.Tx, j job, po agent, action runtimeapi.Action) error {
