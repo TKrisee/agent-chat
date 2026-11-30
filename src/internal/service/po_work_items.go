@@ -122,6 +122,20 @@ type plannedWorkItem struct {
 	artifact      string
 }
 
+func resolveProjectWorkItemWorker(tx *sql.Tx, project, recipient string) (string, error) {
+	rows, err := querySlice(tx, `SELECT id FROM agents WHERE project_id=? AND role='worker' AND (id=? OR name=?)
+		AND NOT EXISTS(SELECT 1 FROM project_team_retired x WHERE x.kind='agent' AND x.id=agents.id)`,
+		func(rows *sql.Rows) (string, error) {
+			var id string
+			err := rows.Scan(&id)
+			return id, err
+		}, project, recipient, recipient)
+	if err != nil || len(rows) != 1 {
+		return "", err
+	}
+	return rows[0], nil
+}
+
 func (s *Service) queuePOWorkItem(tx *sql.Tx, j job, po agent, action runtimeapi.Action, planned ...plannedWorkItem) error {
 	if err := parentTaskOwned(tx, j, po); err != nil {
 		return err
@@ -144,17 +158,13 @@ func (s *Service) queuePOWorkItem(tx *sql.Tx, j job, po agent, action runtimeapi
 			return err
 		}
 	}
-	var worker agent
-	var id string
-	rows, err := querySlice(tx, `SELECT id FROM agents WHERE project_id=? AND role='worker' AND (id=? OR name=?)
-		AND NOT EXISTS(SELECT 1 FROM project_team_retired x WHERE x.kind='agent' AND x.id=agents.id)`, func(rows *sql.Rows) (string, error) { var id string; e := rows.Scan(&id); return id, e }, j.Project, action.Recipient, action.Recipient)
+	id, err := resolveProjectWorkItemWorker(tx, j.Project, action.Recipient)
 	if err != nil {
 		return err
 	}
-	if len(rows) != 1 {
+	if id == "" {
 		return workItemPlanning("worker must identify one same-project worker")
 	}
-	id = rows[0]
 	var alreadyBound int
 	if err := tx.QueryRow(`SELECT count(*) FROM one_shot_workers WHERE agent_id=? AND child_task_id IS NOT NULL`, id).Scan(&alreadyBound); err != nil {
 		return err
@@ -175,7 +185,7 @@ func (s *Service) queuePOWorkItem(tx *sql.Tx, j job, po agent, action runtimeapi
 	if busy != 0 {
 		return workItemPlanning("worker has a recovered receipt awaiting PO acceptance")
 	}
-	worker, err = getAgent(tx, id)
+	worker, err := getAgent(tx, id)
 	if err != nil {
 		return err
 	}
