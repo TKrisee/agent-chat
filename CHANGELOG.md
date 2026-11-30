@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.30.10](https://github.com/TKrisee/agent-chat/compare/v0.30.9...v0.30.10) (2026-11-30)
+
+
+### Bug Fixes
+
+* keep authorized backlog work queued across reviews ([8c2fba1](https://github.com/TKrisee/agent-chat/commit/8c2fba183054d3353251f96ba5ea10e440af47d6))
+
 ## [0.30.9](https://github.com/TKrisee/agent-chat/compare/v0.30.8...v0.30.9) (2026-11-29)
 
 
