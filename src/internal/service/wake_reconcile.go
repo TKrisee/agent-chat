@@ -6,6 +6,9 @@ import "database/sql"
 // work, once when the runtime starts. Normal parent gates remain authoritative.
 func (s *Service) reconcileFencedParentOutcomes() error {
 	return s.write(func(tx *sql.Tx) error {
+		if err := s.reconcileProjectPlans(tx, ""); err != nil {
+			return err
+		}
 		snapshots, err := querySlice(tx, `SELECT id FROM backlog_snapshots WHERE status='planning' ORDER BY rowid`, func(rows *sql.Rows) (string, error) { var id string; e := rows.Scan(&id); return id, e })
 		if err != nil {
 			return err
@@ -46,6 +49,9 @@ func (s *Service) reconcileFencedParentOutcomes() error {
 func (s *Service) reconcileProjectWakes(tx *sql.Tx, project string) error {
 	if project == "" {
 		return nil
+	}
+	if err := s.reconcileProjectPlans(tx, project); err != nil {
+		return err
 	}
 	snapshots, err := querySlice(tx, `SELECT id FROM backlog_snapshots WHERE project_id=? AND status='planning' ORDER BY rowid`, func(rows *sql.Rows) (string, error) { var id string; e := rows.Scan(&id); return id, e }, project)
 	if err != nil {

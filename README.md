@@ -2,6 +2,8 @@
 
 Agent Chat is a local chat workspace for coordinating Codex agents across projects. It runs a service on your computer and opens in a browser.
 
+See [the architecture overview](docs/architecture.md) for project coordination, workspaces, and recovery.
+
 ## Install
 
 1. Download the latest stable archive for your computer from [Agent Chat releases](https://github.com/TKrisee/agent-chat/releases/latest): `darwin-arm64` for Apple silicon, `linux-amd64` for 64-bit Linux, or `windows-amd64` for 64-bit Windows.

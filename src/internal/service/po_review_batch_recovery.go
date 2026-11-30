@@ -90,8 +90,8 @@ func (s *Service) applySavedReviewBatchMember(ctx context.Context, ids reviewBat
 		return fmt.Errorf("%w: batch has no completed journal result, so this member still needs reconciliation", errConflict)
 	}
 	var req runtimeapi.Request
-	var result runtimeapi.Result
-	if json.Unmarshal(leaderRequest, &req) != nil || json.Unmarshal(leaderResult, &result) != nil ||
+	result, resultErr := decodePersistedResult(leaderResult)
+	if json.Unmarshal(leaderRequest, &req) != nil || resultErr != nil ||
 		req.ID != ids.leader || req.AgentID != po || req.ProjectID != project || req.TaskID != leaderTask || req.Role != "po" || req.Kind != "po_review_batch" {
 		return fmt.Errorf("%w: saved batch identity or result is invalid; member remains fenced", errConflict)
 	}

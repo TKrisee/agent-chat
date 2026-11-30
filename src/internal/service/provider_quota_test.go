@@ -72,6 +72,9 @@ func TestCodexQuotaDoesNotStarvePersistedLocalJobs(t *testing.T) {
 			if err != nil || hold {
 				t.Fatalf("local prelaunch held: %t %v", hold, err)
 			}
+			if bound, err := s.preparePersistentWorkspace(*local); err != nil || !bound {
+				t.Fatalf("prepare local workspace: bound=%t err=%v", bound, err)
+			}
 			launched := false
 			if err = s.startGate(context.Background(), *local, func() error { launched = true; return nil }); err != nil || !launched {
 				t.Fatalf("local gate: %v", err)

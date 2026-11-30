@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http/httptest"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -102,7 +103,7 @@ func TestProjectGroupMessages(t *testing.T) {
 	call(t, base+"/api/messages", "POST", map[string]any{
 		"id": newID(), "recipient": po, "text": "invalid DM mentions", "mention_ids": []string{},
 	}, 400)
-	if afterRejected := state(); len(afterRejected.Messages) != len(before.Messages) || !slices.Equal(afterRejected.Jobs, before.Jobs) {
+	if afterRejected := state(); len(afterRejected.Messages) != len(before.Messages) || !reflect.DeepEqual(afterRejected.Jobs, before.Jobs) {
 		t.Fatal("rejecting a bad mention partially stored or dispatched a group post")
 	}
 	broadcast := newID()
@@ -253,7 +254,7 @@ func TestProjectGroupMessages(t *testing.T) {
 	read(204, firstReply.ID)
 	readback := state()
 	persisted := message(readback, func(m Message) bool { return m.ID == firstReply.ID }).OperatorReadAt
-	if receipt == nil || persisted == nil || !persisted.Equal(*receipt) || !slices.Equal(readback.Jobs, multicast.Jobs) ||
+	if receipt == nil || persisted == nil || !persisted.Equal(*receipt) || !reflect.DeepEqual(readback.Jobs, multicast.Jobs) ||
 		message(readback, func(m Message) bool { return m.ID == workerReply.ID }).OperatorReadAt == nil ||
 		func() bool {
 			requireHidden(t, readback, internal.ID)
@@ -323,7 +324,7 @@ func TestProjectGroupMessages(t *testing.T) {
 	postGroup(both, "atlas", "both recipients", workerReply.ID, 200, worker, po)
 	durable := state()
 	if m := message(durable, func(m Message) bool { return m.ID == both }); !slices.Equal(m.MentionIDs, ids) ||
-		!slices.Equal(durable.Jobs, finished.Jobs) || len(durable.Messages) != len(finished.Messages) {
+		!reflect.DeepEqual(durable.Jobs, finished.Jobs) || len(durable.Messages) != len(finished.Messages) {
 		t.Fatal("the mention set or exact retry was lost across reopen")
 	}
 }

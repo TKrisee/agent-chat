@@ -115,36 +115,34 @@ func (s *Service) createProjectWorker(tx *sql.Tx, j job, po agent, action runtim
 	}
 	return nil
 }
-func (s *Service) queuePOWorkItem(tx *sql.Tx, j job, po agent, action runtimeapi.Action) error {
+
+type plannedWorkItem struct {
+	child         string
+	prerequisites []string
+	artifact      string
+}
+
+func (s *Service) queuePOWorkItem(tx *sql.Tx, j job, po agent, action runtimeapi.Action, planned ...plannedWorkItem) error {
 	if err := parentTaskOwned(tx, j, po); err != nil {
 		return err
 	}
 	if strings.TrimSpace(action.Title) == "" || strings.TrimSpace(action.Body) == "" || action.Recipient == "" {
 		return workItemPlanning("work item requires title, instructions, and worker")
 	}
-	var duplicate int
-	if err := tx.QueryRow(`SELECT count(*) FROM po_work_items i JOIN tasks c ON c.id=i.child_task_id WHERE i.parent_task_id=? AND lower(trim(c.title))=lower(trim(?))`, j.Task, action.Title).Scan(&duplicate); err != nil {
-		return err
-	}
-	if duplicate != 0 {
-		return workItemPlanning("work item title already exists; use the recorded item and do not duplicate work")
+	if action.CleanWorkspace && (!j.Request.CleanWorkspaceSelection || j.Request.FastHandoff || j.Request.ReportOnly || j.Request.ParentHoldProgressReview || j.Request.ChildHoldReview || j.Request.ChildReceiptOnly || action.ReuseWorkspaceJob != "") {
+		return workItemPlanning("clean workspace is unavailable or conflicts with workspace reuse")
 	}
 	var prerequisites []string
-	seen := make(map[string]bool)
-	for _, title := range action.DependsOn {
-		var id string
-		err := tx.QueryRow(`SELECT c.id FROM po_work_items i JOIN tasks c ON c.id=i.child_task_id WHERE i.parent_task_id=? AND c.title=?`, j.Task, title).Scan(&id)
-		if errors.Is(err, sql.ErrNoRows) || title == "" {
-			return workItemPlanning("dependency must name an existing earlier work item in this parent")
-		}
+	var child string
+	if len(planned) != 0 {
+		child, prerequisites = planned[0].child, planned[0].prerequisites
+	} else {
+		child = newID()
+		var err error
+		prerequisites, err = legacyWorkItemDependencies(tx, j.Task, action)
 		if err != nil {
 			return err
 		}
-		if seen[id] {
-			return workItemPlanning("duplicate work item dependency")
-		}
-		seen[id] = true
-		prerequisites = append(prerequisites, id)
 	}
 	var worker agent
 	var id string
@@ -181,7 +179,7 @@ func (s *Service) queuePOWorkItem(tx *sql.Tx, j job, po agent, action runtimeapi
 	if err != nil {
 		return err
 	}
-	child, source := newID(), newID()
+	source := newID()
 	if _, err = tx.Exec(`INSERT INTO tasks(id,project_id,title,status,owner_id) VALUES(?,?,?,'queued',?)`, child, j.Project, action.Title, id); err != nil {
 		return err
 	}
@@ -198,6 +196,15 @@ func (s *Service) queuePOWorkItem(tx *sql.Tx, j job, po agent, action runtimeapi
 	}
 	if err = addMessage(tx, source, po.ID, id, "po", action.Body, j.Project, child); err != nil {
 		return err
+	}
+	if len(planned) != 0 && planned[0].artifact != "" {
+		bound, err := tx.Exec(`UPDATE po_artifact_requests SET admitted_child_task_id=? WHERE plan_job_id=? AND item_key=? AND replacement_attachment_id=? AND admitted_child_task_id IS NULL`, child, j.ID, action.PlanKey, planned[0].artifact)
+		if err != nil {
+			return err
+		}
+		if n, err := bound.RowsAffected(); err != nil || n != 1 {
+			return workItemPlanning("replacement no longer belongs to this exact work item")
+		}
 	}
 	if err = s.shareWorkerReferences(tx, j, po, source, action.ReferenceIDs, true); err != nil {
 		return err
@@ -224,8 +231,17 @@ func (s *Service) queuePOWorkItem(tx *sql.Tx, j job, po agent, action runtimeapi
 	if err = s.enqueue(tx, worker, j.Project, child, source, "work", action.Body); err != nil {
 		return err
 	}
+	if action.CleanWorkspace {
+		if err = s.bindCleanWorkspace(tx, j.Project, worker.ID, source); err != nil {
+			return err
+		}
+	}
 	if j.Kind == "assignment" {
 		if _, err = tx.Exec(`INSERT INTO direct_root_children(job_id,child_task_id,parent_task_id) SELECT w.id,?,d.task_id FROM direct_root_assignments d JOIN jobs w ON w.source_id=? AND w.kind='work' AND w.task_id=? WHERE d.task_id=? AND d.assignment_id=?`, child, source, child, j.Task, j.Source); err != nil {
+			return err
+		}
+	} else if len(planned) != 0 {
+		if _, err = tx.Exec(`INSERT INTO direct_root_children(job_id,child_task_id,parent_task_id) SELECT id,task_id,? FROM jobs WHERE source_id=? AND task_id=? AND kind='work'`, j.Task, source, child); err != nil {
 			return err
 		}
 	}
@@ -269,6 +285,34 @@ func (s *Service) queuePOWorkItem(tx *sql.Tx, j job, po agent, action runtimeapi
 	return nil
 }
 
+func legacyWorkItemDependencies(tx *sql.Tx, parent string, action runtimeapi.Action) ([]string, error) {
+	var duplicate bool
+	if err := tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM po_work_items i JOIN tasks c ON c.id=i.child_task_id WHERE i.parent_task_id=? AND lower(trim(c.title))=lower(trim(?)))`, parent, action.Title).Scan(&duplicate); err != nil {
+		return nil, err
+	}
+	if duplicate {
+		return nil, workItemPlanning("work item title already exists; use the recorded item and do not duplicate work")
+	}
+	var prerequisites []string
+	seen := make(map[string]bool)
+	for _, title := range action.DependsOn {
+		var id string
+		err := tx.QueryRow(`SELECT c.id FROM po_work_items i JOIN tasks c ON c.id=i.child_task_id WHERE i.parent_task_id=? AND c.title=?`, parent, title).Scan(&id)
+		if errors.Is(err, sql.ErrNoRows) || title == "" {
+			return nil, workItemPlanning("dependency must name an existing earlier work item in this parent")
+		}
+		if err != nil {
+			return nil, err
+		}
+		if seen[id] {
+			return nil, workItemPlanning("duplicate work item dependency")
+		}
+		seen[id] = true
+		prerequisites = append(prerequisites, id)
+	}
+	return prerequisites, nil
+}
+
 // c is a review child. Only a terminal batch with the exact persisted fence
 // may be ignored; another active task job or a hold still blocks the parent.
 const fencedBatchReview = `c.status='review' AND EXISTS(SELECT 1 FROM jobs q JOIN po_review_batch_members b ON b.member_id=q.id JOIN jobs l ON l.id=b.leader_id AND l.kind='po_review_batch' AND l.agent_id=q.agent_id AND l.project_id=q.project_id WHERE q.task_id=c.id AND q.project_id=c.project_id AND q.kind='review' AND q.status='pending' AND NOT EXISTS(SELECT 1 FROM project_team_retired r WHERE (r.kind='task' AND r.id=c.id) OR (r.kind='job' AND r.id IN (q.id,l.id)) OR (r.kind='agent' AND r.id=q.agent_id)) AND ((l.status='completed' AND q.diagnostic='Batched review needs reconciliation; ask Root before retrying.') OR (l.status='uncertain' AND q.diagnostic='Batched review outcome uncertain; ask Root for reconciliation before retrying.')) AND NOT EXISTS(SELECT 1 FROM jobs x WHERE x.task_id=c.id AND x.id NOT IN (q.id,l.id) AND x.status IN ('pending','submitted','running','uncertain')) AND NOT EXISTS(SELECT 1 FROM task_holds h WHERE h.task_id=c.id AND h.status='active') AND NOT EXISTS(SELECT 1 FROM approvals a WHERE a.task_id=c.id AND a.status='pending'))`
@@ -297,6 +341,18 @@ func (s *Service) maybeFollowParent(tx *sql.Tx, j job) error {
 	}
 	if _, err = tx.Exec(`INSERT INTO po_parent_outcome_events(job_id,parent_task_id,child_task_id) VALUES(?,?,?) ON CONFLICT(job_id) DO NOTHING`, j.ID, parent, j.Task); err != nil {
 		return err
+	}
+	if childStatus == "completed" {
+		var finishingPlanReview bool
+		if err = tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM jobs review WHERE review.id=? AND review.kind IN ('review','po_followup') AND review.status<>'completed'
+			AND (EXISTS(SELECT 1 FROM po_assignment_plan_rows r WHERE r.child_task_id=?) OR EXISTS(SELECT 1 FROM po_artifact_requests r WHERE r.sender_child_task_id=?)))`, j.ID, j.Task, j.Task).Scan(&finishingPlanReview); err != nil {
+			return err
+		}
+		if finishingPlanReview {
+			// Reconciliation runs after this job is marked completed. Waiting to
+			// enqueue pins the accepted receipt and its current reference authority.
+			return nil
+		}
 	}
 	var pending int
 	if err = tx.QueryRow(`SELECT count(*) FROM po_parent_outcome_events WHERE parent_task_id=? AND delivered_source_id IS NULL`, parent).Scan(&pending); err != nil || pending == 0 {

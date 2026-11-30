@@ -28,15 +28,31 @@ func issueTokenInTitle(title, issue string) bool {
 	}
 	return false
 }
-func backlogIssueOverlaps(tx *sql.Tx, project, parent, issue, ownChild string) ([]string, error) {
-	type candidate struct{ id, title string }
-	rows, err := querySlice(tx, `SELECT t.id,t.title FROM tasks t WHERE t.project_id=? AND t.id<>? AND t.id<>? AND instr(upper(t.title),?)>0 AND NOT EXISTS(SELECT 1 FROM project_team_retired x WHERE x.kind='task' AND x.id=t.id) ORDER BY t.id`, func(r *sql.Rows) (candidate, error) { var c candidate; e := r.Scan(&c.id, &c.title); return c, e }, project, parent, ownChild, issue)
+func backlogIssueOverlaps(tx *sql.Tx, snapshot, project, parent, issue, ownChild string) ([]string, error) {
+	type candidate struct {
+		id, title string
+		exact     bool
+	}
+	// Earlier snapshots have a durable source/issue binding. Only historical
+	// tasks without a comparable snapshot binding use the old title-token fence.
+	rows, err := querySlice(tx, `WITH recorded AS (
+		SELECT old_issue.child_id,MAX(old.source_project=current.source_project AND old_issue.issue_id=?) AS matches
+		FROM backlog_snapshots old JOIN backlog_snapshots current ON current.id=? AND current.project_id=old.project_id
+		JOIN backlog_snapshot_issues old_issue ON old_issue.snapshot_id=old.id AND old_issue.child_id IS NOT NULL
+		GROUP BY old_issue.child_id)
+		SELECT t.id,t.title,COALESCE(recorded.matches,0) FROM tasks t LEFT JOIN recorded ON recorded.child_id=t.id
+		WHERE t.project_id=? AND t.id<>? AND t.id<>? AND (recorded.matches=1 OR (recorded.child_id IS NULL AND instr(upper(t.title),?)>0))
+		AND NOT EXISTS(SELECT 1 FROM project_team_retired x WHERE x.kind='task' AND x.id=t.id) ORDER BY t.id`, func(r *sql.Rows) (candidate, error) {
+		var c candidate
+		err := r.Scan(&c.id, &c.title, &c.exact)
+		return c, err
+	}, issue, snapshot, project, parent, ownChild, issue)
 	if err != nil {
 		return nil, err
 	}
 	var ids []string
 	for _, r := range rows {
-		if issueTokenInTitle(r.title, issue) {
+		if r.exact || issueTokenInTitle(r.title, issue) {
 			ids = append(ids, r.id)
 		}
 	}
@@ -93,7 +109,7 @@ func backlogDistinctValid(tx *sql.Tx, snapshot, issue string) (bool, error) {
 	if revision != b.revision || worker != b.worker || title != b.title || brief != b.brief || plan != b.plan {
 		return false, nil
 	}
-	overlaps, err := backlogIssueOverlaps(tx, b.project, b.parent, issue, b.child)
+	overlaps, err := backlogIssueOverlaps(tx, snapshot, b.project, b.parent, issue, b.child)
 	if err != nil {
 		return false, err
 	}
@@ -191,7 +207,7 @@ func (s *Service) reconcileBacklogDistinctScope(w http.ResponseWriter, r *http.R
 		if used != 0 {
 			return errConflict
 		}
-		overlaps, e := backlogIssueOverlaps(tx, project, b.parent, issue, "")
+		overlaps, e := backlogIssueOverlaps(tx, snapshot, project, b.parent, issue, "")
 		if e != nil {
 			return e
 		}

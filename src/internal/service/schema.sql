@@ -488,3 +488,53 @@ CREATE TABLE IF NOT EXISTS direct_root_assignments (
  root_job_id TEXT NOT NULL REFERENCES jobs(id), origin_id TEXT NOT NULL REFERENCES messages(id), assignment_id TEXT NOT NULL UNIQUE REFERENCES messages(id),
  goal_status TEXT NOT NULL, goal_revision TEXT NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS po_assignment_plans (
+ job_id TEXT PRIMARY KEY REFERENCES jobs(id), parent_task_id TEXT NOT NULL REFERENCES tasks(id), project_id TEXT NOT NULL REFERENCES projects(id)
+);
+CREATE TABLE IF NOT EXISTS po_assignment_plan_rows (
+ plan_job_id TEXT NOT NULL REFERENCES po_assignment_plans(job_id), ordinal INTEGER NOT NULL, item_key TEXT NOT NULL,
+ source_index INTEGER NOT NULL, action_sha256 TEXT NOT NULL, status TEXT NOT NULL CHECK(status IN ('pending','applied','blocked')), reason TEXT NOT NULL DEFAULT '',
+ artifact_attempted INTEGER NOT NULL DEFAULT 0 CHECK(artifact_attempted IN (0,1)),
+ child_task_id TEXT REFERENCES tasks(id), PRIMARY KEY(plan_job_id,ordinal), UNIQUE(plan_job_id,source_index)
+);
+CREATE INDEX IF NOT EXISTS po_assignment_plan_pending ON po_assignment_plan_rows(plan_job_id) WHERE status='pending';
+CREATE UNIQUE INDEX IF NOT EXISTS po_assignment_plan_keys ON po_assignment_plan_rows(plan_job_id,item_key) WHERE item_key<>'';
+CREATE TABLE IF NOT EXISTS project_tracked_issues (
+ project_id TEXT NOT NULL REFERENCES projects(id), source TEXT NOT NULL, issue_id TEXT NOT NULL,
+ PRIMARY KEY(project_id,source,issue_id)
+);
+CREATE TABLE IF NOT EXISTS project_tracked_issue_work (
+ project_id TEXT NOT NULL, source TEXT NOT NULL, issue_id TEXT NOT NULL, work_role TEXT NOT NULL, child_task_id TEXT NOT NULL UNIQUE REFERENCES tasks(id),
+ PRIMARY KEY(project_id,source,issue_id,work_role),
+ FOREIGN KEY(project_id,source,issue_id) REFERENCES project_tracked_issues(project_id,source,issue_id)
+);
+
+CREATE TABLE IF NOT EXISTS persistent_project_workspaces (
+ project_id TEXT PRIMARY KEY REFERENCES projects(id), path TEXT NOT NULL, identity TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS persistent_agent_workspaces (
+ project_id TEXT NOT NULL REFERENCES persistent_project_workspaces(project_id), agent_id TEXT NOT NULL REFERENCES agents(id),
+ path TEXT NOT NULL, identity TEXT NOT NULL, PRIMARY KEY(project_id,agent_id)
+);
+CREATE TABLE IF NOT EXISTS persistent_workspace_jobs (
+ job_id TEXT PRIMARY KEY REFERENCES jobs(id) DEFERRABLE INITIALLY DEFERRED, project_id TEXT NOT NULL, agent_id TEXT NOT NULL, path TEXT NOT NULL,
+ FOREIGN KEY(project_id,agent_id) REFERENCES persistent_agent_workspaces(project_id,agent_id)
+);
+CREATE TABLE IF NOT EXISTS persistent_workspace_faults (
+ project_id TEXT NOT NULL, agent_id TEXT NOT NULL, diagnostic TEXT NOT NULL, PRIMARY KEY(project_id,agent_id),
+ FOREIGN KEY(project_id,agent_id) REFERENCES persistent_agent_workspaces(project_id,agent_id)
+);
+CREATE TABLE IF NOT EXISTS clean_workspace_jobs (
+ job_id TEXT PRIMARY KEY REFERENCES jobs(id), project_id TEXT NOT NULL REFERENCES projects(id), agent_id TEXT NOT NULL REFERENCES agents(id),
+ path TEXT NOT NULL, identity TEXT NOT NULL, blocked INTEGER NOT NULL DEFAULT 0 CHECK(blocked IN (0,1))
+);
+
+CREATE TABLE IF NOT EXISTS po_artifact_requests (
+ plan_job_id TEXT NOT NULL REFERENCES po_assignment_plans(job_id),
+ item_key TEXT NOT NULL, project_id TEXT NOT NULL REFERENCES projects(id),
+ parent_task_id TEXT NOT NULL REFERENCES tasks(id), po_id TEXT NOT NULL REFERENCES agents(id),
+ original_message_id TEXT NOT NULL REFERENCES messages(id), original_sender TEXT NOT NULL, goal_revision TEXT NOT NULL,
+ request_message_id TEXT NOT NULL UNIQUE REFERENCES messages(id), replacement_message_id TEXT UNIQUE REFERENCES messages(id), replacement_attachment_id TEXT REFERENCES attachments(id), sender_child_task_id TEXT UNIQUE REFERENCES tasks(id), sender_wait_reason TEXT NOT NULL DEFAULT '', admitted_child_task_id TEXT UNIQUE REFERENCES tasks(id),
+ PRIMARY KEY(plan_job_id,item_key)
+);
