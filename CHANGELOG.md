@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.31.8](https://github.com/TKrisee/agent-chat/compare/v0.31.7...v0.31.8) (2026-11-30)
+
+
+### Bug Fixes
+
+* resume independent PO planning after a rejected turn ([#180](https://github.com/TKrisee/agent-chat/issues/180)) ([ba53016](https://github.com/TKrisee/agent-chat/commit/ba53016439a408db04642ed595966f218a20ddca))
+
 ## [0.31.7](https://github.com/TKrisee/agent-chat/compare/v0.31.6...v0.31.7) (2026-11-30)
 
 
