@@ -350,11 +350,18 @@ func (s *Service) admitBacklogReady(tx *sql.Tx, snapshot string) error {
 		return err
 	}
 	for _, v := range items {
-		var overlap int
-		if err = tx.QueryRow(`SELECT count(*) FROM tasks t WHERE t.project_id=? AND t.id<>? AND instr(upper(t.title),?)>0 AND NOT EXISTS(SELECT 1 FROM project_team_retired x WHERE x.kind='task' AND x.id=t.id)`, project, parent, v.id).Scan(&overlap); err != nil {
+		overlaps, err := backlogIssueOverlaps(tx, project, parent, v.id, "")
+		if err != nil {
 			return err
 		}
-		if overlap != 0 {
+		valid := false
+		if len(overlaps) > 0 {
+			valid, err = backlogDistinctValid(tx, snapshot, v.id)
+			if err != nil {
+				return err
+			}
+		}
+		if len(overlaps) > 0 && !valid {
 			if _, err = tx.Exec(`UPDATE backlog_snapshot_issues SET reason='Existing task references this issue; reconcile it before admission.' WHERE snapshot_id=? AND issue_id=?`, snapshot, v.id); err != nil {
 				return err
 			}
@@ -393,8 +400,8 @@ func backlogPlanActive(tx *sql.Tx, project string) (bool, error) {
 }
 
 func backlogChildCurrent(tx *sql.Tx, task string) (bool, bool, error) {
-	var snapshot string
-	err := tx.QueryRow(`SELECT snapshot_id FROM backlog_snapshot_issues WHERE child_id=?`, task).Scan(&snapshot)
+	var snapshot, issue string
+	err := tx.QueryRow(`SELECT snapshot_id,issue_id FROM backlog_snapshot_issues WHERE child_id=?`, task).Scan(&snapshot, &issue)
 	if errors.Is(err, sql.ErrNoRows) {
 		return false, true, nil
 	}
@@ -402,6 +409,16 @@ func backlogChildCurrent(tx *sql.Tx, task string) (bool, bool, error) {
 		return false, false, err
 	}
 	ok, err := backlogSnapshotCurrent(tx, snapshot)
+	if err != nil || !ok {
+		return true, ok, err
+	}
+	var marker int
+	if err = tx.QueryRow(`SELECT count(*) FROM backlog_distinct_scopes WHERE snapshot_id=? AND issue_id=?`, snapshot, issue).Scan(&marker); err != nil {
+		return true, false, err
+	}
+	if marker != 0 {
+		ok, err = backlogDistinctValid(tx, snapshot, issue)
+	}
 	return true, ok, err
 }
 

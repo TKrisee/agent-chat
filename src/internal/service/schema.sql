@@ -470,3 +470,14 @@ CREATE TABLE IF NOT EXISTS backlog_plan_reconciliations (
  prior_job_id TEXT NOT NULL UNIQUE REFERENCES jobs(id),
  replacement_job_id TEXT NOT NULL UNIQUE REFERENCES jobs(id)
 );
+
+CREATE TABLE IF NOT EXISTS backlog_distinct_scopes (
+ request_id TEXT PRIMARY KEY REFERENCES messages(id), snapshot_id TEXT NOT NULL REFERENCES backlog_snapshots(id), issue_id TEXT NOT NULL,
+ revision TEXT NOT NULL, worker_id TEXT NOT NULL, work_title TEXT NOT NULL, brief TEXT NOT NULL, plan_job_id TEXT NOT NULL REFERENCES jobs(id),
+ UNIQUE(snapshot_id,issue_id), FOREIGN KEY(snapshot_id,issue_id) REFERENCES backlog_snapshot_issues(snapshot_id,issue_id)
+);
+CREATE TABLE IF NOT EXISTS backlog_distinct_scope_tasks (
+ request_id TEXT NOT NULL REFERENCES backlog_distinct_scopes(request_id), task_id TEXT NOT NULL REFERENCES tasks(id),
+ work_job_id TEXT NOT NULL REFERENCES jobs(id), receipt_id TEXT NOT NULL REFERENCES messages(id),
+ review_job_id TEXT NOT NULL REFERENCES jobs(id), report_id TEXT NOT NULL REFERENCES messages(id), PRIMARY KEY(request_id,task_id)
+);
