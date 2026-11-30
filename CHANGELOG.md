@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.31.10](https://github.com/TKrisee/agent-chat/compare/v0.31.9...v0.31.10) (2026-11-30)
+
+
+### Bug Fixes
+
+* clarify authorization for assigned tracker tickets ([#184](https://github.com/TKrisee/agent-chat/issues/184)) ([9218879](https://github.com/TKrisee/agent-chat/commit/921887929a389699303c9337fce15a7b0e5f5341))
+
 ## [0.31.9](https://github.com/TKrisee/agent-chat/compare/v0.31.8...v0.31.9) (2026-11-30)
 
 
