@@ -195,6 +195,10 @@ CREATE TABLE IF NOT EXISTS po_independent_outcome_wakes (
  assignment_id TEXT NOT NULL REFERENCES messages(id), fenced_job_id TEXT NOT NULL REFERENCES jobs(id),
  uncertain_job_id TEXT NOT NULL REFERENCES jobs(id), goal_revision TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS po_independent_outcome_storage_failures (
+ event_job_id TEXT PRIMARY KEY REFERENCES po_parent_outcome_events(job_id),
+ wake_source_id TEXT NOT NULL REFERENCES po_independent_outcome_wakes(source_id)
+);
 CREATE TABLE IF NOT EXISTS po_independent_outcome_proposals (
  job_id TEXT NOT NULL REFERENCES jobs(id), source_index INTEGER NOT NULL,
  status TEXT NOT NULL CHECK(status IN ('queued','rejected')), reason TEXT NOT NULL,

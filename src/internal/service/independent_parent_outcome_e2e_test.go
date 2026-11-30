@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"os"
 	"testing"
 	"time"
 
@@ -12,6 +13,20 @@ import (
 )
 
 func TestAssessmentOutcomeStartsIndependentTrackedWork(t *testing.T) {
+	runAssessmentOutcome(t, false, "")
+}
+
+func TestIndependentOutcomeStaleChildNotifiesWithoutStarting(t *testing.T) {
+	runAssessmentOutcome(t, true, "")
+}
+
+func TestIndependentOutcomeCleanPreparationFailure(t *testing.T) {
+	for _, state := range []string{"first-attempt", "previous-attempt"} {
+		t.Run(state, func(t *testing.T) { runAssessmentOutcome(t, false, state) })
+	}
+}
+
+func runAssessmentOutcome(t *testing.T, stale bool, storageFailure string) {
 	f := newFastHandoffE2E(t)
 	t.Cleanup(func() { _ = f.s.Close() })
 	worker, oldChild, heldChild, oldJob, parentWake, holdJob := newID(), newID(), newID(), newID(), newID(), newID()
@@ -163,6 +178,10 @@ func TestAssessmentOutcomeStartsIndependentTrackedWork(t *testing.T) {
 	if _, _, err = f.s.prepareCleanWorkspace(*candidate); err != nil {
 		t.Fatal(err)
 	}
+	if storageFailure != "" {
+		testIndependentOutcomeStorageFailure(t, f.s, *candidate, oldJob, storageFailure == "previous-attempt")
+		return
+	}
 	if _, err = f.s.db.Exec(`UPDATE project_goal_revisions SET revision=? WHERE project_id='alpha'`, newID()); err != nil {
 		t.Fatal(err)
 	}
@@ -177,7 +196,28 @@ func TestAssessmentOutcomeStartsIndependentTrackedWork(t *testing.T) {
 	if err := f.s.disposition(candidate.ID, "pending", "execution withheld before launch", 0); err != nil {
 		t.Fatal(err)
 	}
-	started := make(chan string, 1)
+	if stale {
+		j, e := f.s.claim(nil)
+		if e != nil || j == nil || !j.Request.IndependentParentOutcome {
+			t.Fatalf("claim parent: %v", e)
+		}
+		a := runtimeapi.Action{Type: "queue_work_item", Project: "alpha", Title: "Scoped prerequisite", Body: "Produce scoped evidence.", Recipient: worker, ExternalIssueSource: "tracker:fixture", ExternalIssueID: "new", ExternalIssueRole: "evidence"}
+		if e = f.s.complete(*j, runtimeapi.Result{Actions: []runtimeapi.Action{a}}, nil, nil, nil); e != nil {
+			t.Fatal(e)
+		}
+		if _, e = f.s.db.Exec(`UPDATE project_goal_revisions SET revision=? WHERE project_id='alpha'`, newID()); e != nil {
+			t.Fatal(e)
+		}
+		if _, e = f.s.claim(nil); e != nil {
+			t.Fatal(e)
+		}
+		var notices, blocked, starts int
+		if e = f.s.db.QueryRow(`SELECT (SELECT count(*) FROM workflow_notices WHERE event_key LIKE 'independent-stale:%'), (SELECT count(*) FROM po_independent_outcome_children c JOIN jobs j ON j.id=c.job_id JOIN tasks t ON t.id=j.task_id WHERE j.status='completed' AND t.status='blocked' AND j.diagnostic='Independent child work authority changed; no execution started.'), (SELECT count(*) FROM po_independent_outcome_children c JOIN workflow_notices n ON n.event_key='start:'||c.job_id)`).Scan(&notices, &blocked, &starts); e != nil || notices != 1 || blocked != 1 || starts != 0 {
+			t.Fatalf("notices=%d blocked=%d starts=%d: %v", notices, blocked, starts, e)
+		}
+		return
+	}
+	started := make(chan runtimeapi.Request, 1)
 	runner := fastHandoffTestRunner(func(ctx context.Context, req runtimeapi.Request) (runtimeapi.Result, error) {
 		if req.IndependentParentOutcome {
 			if err := runtimeapi.StartThroughGate(ctx, func() error { return nil }); err != nil {
@@ -196,15 +236,16 @@ func TestAssessmentOutcomeStartsIndependentTrackedWork(t *testing.T) {
 				return runtimeapi.Result{}, err
 			}
 			runtimeapi.NotifyStart(ctx)
-			started <- req.ID
+			started <- req
 			return runtimeapi.Result{Text: "Fixture result"}, nil
 		}
 		return runtimeapi.Result{Text: "Fixture complete"}, nil
 	})
 	stop := runTest(t, f.s, runner)
 	defer stop()
+	var startedRequest runtimeapi.Request
 	select {
-	case <-started:
+	case startedRequest = <-started:
 	case <-time.After(12 * time.Second):
 		rows, _ := f.s.db.Query(`SELECT kind,status,COALESCE(diagnostic,'') FROM jobs ORDER BY rowid`)
 		if rows != nil {
@@ -223,11 +264,85 @@ func TestAssessmentOutcomeStartsIndependentTrackedWork(t *testing.T) {
 	}
 	waitProjectPlanCount(t, f.s, 1, `SELECT count(*) FROM po_independent_outcome_proposals WHERE status='queued'`)
 	waitProjectPlanCount(t, f.s, 3, `SELECT count(*) FROM po_independent_outcome_proposals WHERE status='rejected'`)
+	if startedRequest.AgentID != worker {
+		t.Fatalf("started worker=%s, want %s", startedRequest.AgentID, worker)
+	}
+	var tracker, issue, role string
+	if err = f.s.db.QueryRow(`SELECT tracker,issue_id,work_role FROM po_independent_outcome_children WHERE job_id=?`, startedRequest.ID).Scan(&tracker, &issue, &role); err != nil || tracker != "tracker:fixture" || issue != "new" || role != "evidence" {
+		t.Fatalf("started binding=%s/%s/%s: %v", tracker, issue, role, err)
+	}
+	for index, want := range []string{"rejected", "rejected", "rejected", "queued"} {
+		var got string
+		if err = f.s.db.QueryRow(`SELECT status FROM po_independent_outcome_proposals WHERE source_index=?`, index).Scan(&got); err != nil || got != want {
+			t.Fatalf("proposal %d=%s want %s: %v", index, got, want, err)
+		}
+	}
 	var oldState, path, holdState, wakeState string
 	if err = f.s.db.QueryRow(`SELECT j.status,p.path,h.status,w.status FROM jobs j JOIN persistent_workspace_jobs p ON p.job_id=j.id JOIN task_holds h ON h.job_id=? JOIN jobs w ON w.id=? WHERE j.id=?`, holdJob, parentWake, oldJob).Scan(&oldState, &path, &holdState, &wakeState); err != nil {
 		t.Fatal(err)
 	}
 	if oldState != "uncertain" || path != oldPath || holdState != "active" || wakeState != "pending" {
 		t.Fatalf("fence changed: %s %s %s", oldState, holdState, wakeState)
+	}
+}
+
+func testIndependentOutcomeStorageFailure(t *testing.T, s *Service, candidate job, old string, previousAttempt bool) {
+	t.Helper()
+	if previousAttempt {
+		runner := fastHandoffTestRunner(func(context.Context, runtimeapi.Request) (runtimeapi.Result, error) {
+			return runtimeapi.Result{}, runtimeapi.ErrStartWithheld
+		})
+		if err := s.runJob(context.Background(), runner, candidate); err != nil {
+			t.Fatal(err)
+		}
+		again, err := s.claim(nil)
+		if err != nil || again == nil || again.ID != candidate.ID {
+			t.Fatalf("previously attempted outcome was not retried: %v", err)
+		}
+		candidate = *again
+	}
+	// Break actual directory custody after claim and before the provider wrapper.
+	if err := os.Remove(candidate.Request.Workspace); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(candidate.Request.Workspace, []byte("Unexpected replacement"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	invoked := false
+	runner := fastHandoffTestRunner(func(context.Context, runtimeapi.Request) (runtimeapi.Result, error) {
+		invoked = true
+		return runtimeapi.Result{}, nil
+	})
+	if err := s.runJob(context.Background(), runner, candidate); err != nil || invoked {
+		t.Fatalf("storage failure invoked=%v error=%v", invoked, err)
+	}
+	var status, diagnostic, oldStatus string
+	var blocked, notice, reserved, released, storageFences, oldDelivery int
+	err := s.db.QueryRow(`SELECT j.status,j.diagnostic,c.blocked,old.status,
+		(SELECT count(*) FROM workflow_notices WHERE event_key=?),
+		(SELECT count(*) FROM po_parent_outcome_events WHERE delivered_source_id=j.source_id),
+		(SELECT count(*) FROM po_parent_outcome_events WHERE parent_task_id=j.task_id AND delivered_source_id IS NULL),
+		(SELECT count(*) FROM po_independent_outcome_storage_failures WHERE wake_source_id=j.source_id),
+		(SELECT count(*) FROM po_parent_outcome_events WHERE job_id=old.id AND delivered_source_id IS NOT NULL AND delivered_source_id<>j.source_id)
+		FROM jobs j JOIN clean_workspace_jobs c ON c.job_id=j.id JOIN jobs old ON old.id=? WHERE j.id=?`, "independent-outcome-storage:"+candidate.ID, old, candidate.ID).
+		Scan(&status, &diagnostic, &blocked, &oldStatus, &notice, &reserved, &released, &storageFences, &oldDelivery)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantReserved, wantReleased := 0, 1
+	if previousAttempt {
+		wantReserved, wantReleased = 1, 0
+	}
+	if status != "completed" || diagnostic == "" || blocked != 1 || notice != 1 || reserved != wantReserved || released != wantReleased || storageFences != wantReleased || oldStatus != "uncertain" || oldDelivery != 1 {
+		t.Fatalf("status=%s diagnostic=%q blocked=%d notice=%d reserved=%d released=%d storage fences=%d old status=%s old delivery=%d", status, diagnostic, blocked, notice, reserved, released, storageFences, oldStatus, oldDelivery)
+	}
+	for range 2 {
+		if err := s.reconcileFencedParentOutcomes(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var wakes int
+	if err := s.db.QueryRow(`SELECT count(*) FROM po_independent_outcome_wakes WHERE parent_task_id=?`, candidate.Task).Scan(&wakes); err != nil || wakes != 1 {
+		t.Fatalf("reconciliation recreated a failed storage wake: count=%d error=%v", wakes, err)
 	}
 }

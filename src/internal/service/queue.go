@@ -225,8 +225,7 @@ func (s *Service) claimLockedMode(active map[string]bool, controlOnly bool) (*jo
 				return err
 			}
 			if bound && !current {
-				_, err = tx.Exec(`UPDATE jobs SET status='completed',diagnostic='Independent parent outcome authority changed; no action was taken.' WHERE id=? AND status='pending'`, candidate.ID)
-				return err
+				return settleStaleIndependentParentOutcome(tx, candidate.job)
 			}
 		}
 		if candidate.Status == "pending" && candidate.Kind == "work" {
@@ -238,8 +237,10 @@ func (s *Service) claimLockedMode(active map[string]bool, controlOnly bool) (*jo
 				if _, err = tx.Exec(`UPDATE jobs SET status='completed',diagnostic='Independent child work authority changed; no execution started.' WHERE id=? AND status='pending'`, candidate.ID); err != nil {
 					return err
 				}
-				_, err = tx.Exec(`UPDATE tasks SET status='blocked' WHERE id=? AND status='queued'`, candidate.Task)
-				return err
+				if _, err = tx.Exec(`UPDATE tasks SET status='blocked' WHERE id=? AND status='queued'`, candidate.Task); err != nil {
+					return err
+				}
+				return workflowNotice(tx, candidate.Project, "independent-stale:"+candidate.ID, "An independent worker assignment was not started because its authority changed; request a current assignment before continuing.")
 			}
 		}
 		if candidate.Status == "pending" {
@@ -706,6 +707,11 @@ func (s *Service) runJob(ctx context.Context, runner runtimeapi.Runner, j job) e
 		cleanPath, clean, cleanErr := s.prepareCleanWorkspace(j)
 		var blockErr error
 		if clean && cleanErr != nil {
+			handled, err := s.settleIndependentOutcomePreparationFailure(j)
+			if handled || err != nil {
+				s.startMu.Unlock()
+				return err
+			}
 			_, blockErr = s.db.Exec(`UPDATE clean_workspace_jobs SET blocked=1 WHERE job_id=?`, j.ID)
 		}
 		var bound bool
@@ -1018,14 +1024,26 @@ func (s *Service) disposition(id, status, diagnostic string, delay time.Duration
 		}
 		var project sql.NullString
 		var task sql.NullString
-		var kind, source string
-		if err = tx.QueryRow("SELECT project_id,task_id,kind,source_id FROM jobs WHERE id=?", id).Scan(&project, &task, &kind, &source); err != nil {
+		var kind, source, recordedStatus string
+		if err = tx.QueryRow("SELECT project_id,task_id,kind,source_id,status FROM jobs WHERE id=?", id).Scan(&project, &task, &kind, &source, &recordedStatus); err != nil {
 			return err
 		}
 		if kind == "po_followup" {
 			bound, err := independentOutcomeBound(tx, source)
-			if err != nil || bound {
+			if err != nil {
 				return err
+			}
+			if bound {
+				if recordedStatus != "uncertain" {
+					return nil
+				}
+				var events, pairs int
+				if err := tx.QueryRow(`SELECT (SELECT count(*) FROM po_parent_outcome_events WHERE delivered_source_id=?),
+					(SELECT count(*) FROM po_independent_outcome_issues WHERE source_id=?)`, source, source).Scan(&events, &pairs); err != nil {
+					return err
+				}
+				message := fmt.Sprintf("Independent parent planning job %s has an uncertain outcome. Its %d delivered child events and %d issue–worker pairs remain reserved. Further planning for this parent is fenced while effects are unresolved.", id, events, pairs)
+				return workflowNotice(tx, project.String, "independent-outcome-uncertain:"+id, message)
 			}
 		}
 		if kind == "po_review_batch" {

@@ -899,6 +899,12 @@ func (s *Service) complete(j job, result runtimeapi.Result, uploads []runtimeapi
 		if err != nil {
 			return err
 		}
+		if invalid != nil && (outcomeBound || j.Request.IndependentParentOutcome) {
+			message := fmt.Sprintf("Independent parent planning job %s returned a result the app could not apply. No proposed dispatch was committed. The job diagnostic and delivered events remain recorded.", j.ID)
+			if err := workflowNotice(tx, j.Project, "independent-outcome-rejected:"+j.ID, message); err != nil {
+				return err
+			}
+		}
 		retriedIncompleteReceipt := false
 		if errors.As(invalid, &incompleteReceipt) && len(files) == 0 && len(uploads) == 0 {
 			var err error
