@@ -16,13 +16,11 @@ test('group and agent conversations stay in their own rooms', async ({ page, ser
   await expect(group).toBeVisible();
   await expect(group).toHaveAttribute('placeholder', 'Message atlas chat');
   await page.setViewportSize({width: 1280, height: 720});
-  const scopeNotice = page.getByRole('article', {name:'Agent Chat workflow notice'}).filter({hasText:'Root sent the project owner a request for scope assessment.'});
-  const scopeButton = scopeNotice.getByRole('button', {name:'View scope request'});
-  await expect(scopeButton).toBeVisible({timeout:20000});
-  await scopeButton.click();
-  await expect(scopeNotice.locator('.scope-detail')).toContainText('Check room visibility');
-  await scopeNotice.getByRole('button', {name:'Hide scope request'}).click();
-  await expect(scopeNotice.locator('.scope-detail')).toBeHidden();
+  const assignmentNotice = page.getByRole('article', {name:'Agent Chat workflow notice'}).filter({hasText:'Root sent an executable assignment to the project owner.'});
+  await expect(assignmentNotice).toBeVisible({timeout:20000});
+  await expect(assignmentNotice.locator('[data-reply]')).toHaveCount(0);
+  await expect(page.getByRole('button', {name:'View scope request'})).toHaveCount(0);
+  await expect(page.locator('.chat').getByText('Check room visibility', {exact:true})).toHaveCount(0);
 
   const dispatchNotice = page.getByRole('article', {name:'Agent Chat workflow notice'}).filter({hasText:'The project owner queued a work item for a worker.'});
   await expect(dispatchNotice).toBeVisible({timeout:20000});
@@ -63,6 +61,7 @@ test('group and agent conversations stay in their own rooms', async ({ page, ser
   await expect(direct).toBeVisible();
   await expect(direct).toHaveAttribute('placeholder', directName);
   await page.setViewportSize({width: 1280, height: 720});
+  await expect(assignmentNotice).toHaveCount(0);
   await expect(dispatchNotice).toHaveCount(0);
   await expect(page.getByRole('button', {name:'View scope request'})).toHaveCount(0);
   await expect(page.locator('.chat').getByText('Shared untagged message', {exact:true})).toHaveCount(0);
@@ -121,14 +120,32 @@ test('group and agent conversations stay in their own rooms', async ({ page, ser
   await expect(page.locator('.chat').getByText('Private direct message', {exact:true})).toBeVisible();
 });
 
+test('historical scope requests remain readable', async ({page, serviceURL}) => {
+  const state = `{
+    "projects":[{"id":"atlas","name":"Atlas","status":"running","po_id":"po"}],
+    "agents":[{"id":"root","name":"Root","role":"root","status":"idle"},{"id":"po","name":"Atlas-PO","role":"po","project_id":"atlas","status":"idle"}],
+    "tasks":[],
+    "jobs":[],
+    "messages":[{"id":"old-scope","room_id":"group:atlas","sender":"service","recipient":"group:atlas","role":"system","project_id":"atlas","notice_detail":"scope_request","text":"Root sent the project owner a request for scope assessment.","at":"2026-01-01T00:00:00Z"}]
+  }`;
+  await page.route('**/api/state', route=>route.fulfill({status:200,contentType:'application/json',body:state}));
+  await page.route('**/api/workflow-notices/old-scope/scope-request', route=>route.fulfill({status:200,body:'Historical release checklist'}));
+  await page.goto(serviceURL);
+  await page.locator('[data-project="atlas"]').click();
+
+  const notice = page.getByRole('article', {name:'Agent Chat workflow notice'}).filter({hasText:'request for scope assessment'});
+  await notice.getByRole('button', {name:'View scope request'}).click();
+  await expect(notice.locator('.scope-detail')).toContainText('Historical release checklist');
+  await notice.getByRole('button', {name:'Hide scope request'}).click();
+  await expect(notice.locator('.scope-detail')).toBeHidden();
+});
+
 test('project panel shows current work once and preserves earlier uncertainty', async ({page, serviceURL}) => {
   // Fixed state models an older uncertain attempt and a newer submitted attempt.
   const state = `{"projects":[{"id":"sample","name":"Sample","status":"running","po_id":"11111111-1111-4111-8111-111111111111","goal_objective":"Deliver the full goal","goal_status":"active"}],"agents":[{"id":"root","name":"Root","role":"root","project_id":"","status":"idle","model":"test"},{"id":"11111111-1111-4111-8111-111111111111","name":"Sample-PO","role":"po","project_id":"sample","status":"busy","model":"test"}],"tasks":[{"id":"22222222-2222-4222-8222-222222222222","project_id":"sample","title":"Deliver launch","status":"blocked","owner_id":"11111111-1111-4111-8111-111111111111","continue_po_eligible":true,"resolve_hold_eligible":true},{"id":"55555555-5555-4555-8555-555555555555","project_id":"sample","title":"Finalize handoff","status":"blocked","owner_id":"11111111-1111-4111-8111-111111111111","retry_handoff_eligible":true}],"jobs":[{"id":"33333333-3333-4333-8333-333333333333","agent_id":"11111111-1111-4111-8111-111111111111","project_id":"sample","task_id":"22222222-2222-4222-8222-222222222222","status":"uncertain","diagnostic":"Earlier run outcome unknown"},{"id":"44444444-4444-4444-8444-444444444444","agent_id":"11111111-1111-4111-8111-111111111111","project_id":"sample","task_id":"22222222-2222-4222-8222-222222222222","status":"submitted"}],"messages":[{"id":"m1","room_id":"group:sample","sender":"11111111-1111-4111-8111-111111111111","recipient":"operator","role":"po","text":"@operator please review","at":"2026-01-01T00:00:00Z"},{"id":"m2","room_id":"group:sample","sender":"11111111-1111-4111-8111-111111111111","recipient":"operator","role":"po","text":"Ordinary update and email@example.com","at":"2026-01-01T00:00:01Z"},{"id":"m3","room_id":"group:sample","sender":"11111111-1111-4111-8111-111111111111","recipient":"operator","role":"po","text":"Quoted > not a ping: \`@operator\`","at":"2026-01-01T00:00:02Z"},{"id":"m4","room_id":"group:sample","sender":"operator","recipient":"operator","role":"operator","text":"@operator own message","at":"2026-01-01T00:00:03Z"},{"id":"m5","room_id":"dm:operator:root","sender":"root","recipient":"operator","role":"root","text":"@operator direct message","at":"2026-01-01T00:00:04Z"},{"id":"m6","room_id":"group:sample","sender":"11111111-1111-4111-8111-111111111111","recipient":"operator","role":"po","text":"Reply to you","reply_to":"m4","at":"2026-01-01T00:00:05Z"},{"id":"m7","room_id":"group:sample","sender":"11111111-1111-4111-8111-111111111111","recipient":"operator","role":"po","text":"Reply to teammate","reply_to":"m2","at":"2026-01-01T00:00:06Z"}]}`;
   await page.route('**/api/state', route=>route.fulfill({status:200,contentType:'application/json',body:state}));
-  let releaseRetry;
-  const heldRetry=new Promise(resolve=>{releaseRetry=resolve;});
   let retries=0;
-  await page.route('**/api/tasks/55555555-5555-4555-8555-555555555555/retry-handoff', async route=>{retries++;await heldRetry;await route.fulfill({status:202,body:'Handoff correction queued.'});});
+  await page.route('**/api/tasks/*/retry-handoff', route=>{retries++;return route.fulfill({status:404,body:'Retired'});});
   let releasePO;
   const heldPO=new Promise(resolve=>{releasePO=resolve;});
   let continuations=0, submittedNote='';
@@ -175,9 +192,8 @@ test('project panel shows current work once and preserves earlier uncertainty', 
   await expect(page.getByRole('status').filter({hasText:'PO continuation queued.'})).toBeVisible();
   await composer.fill('/retry-handoff ');
   await composer.press('Enter');
-  await expect.poll(()=>retries).toBe(1);
-  releaseRetry();
-  await expect(page.getByRole('status').filter({hasText:'Handoff correction queued'})).toBeVisible();
+  await expect(page.getByRole('status').filter({hasText:'This legacy handoff command is retired.'})).toBeVisible();
+  expect(retries).toBe(0);
   await composer.fill('/work');
   await expect(page.getByRole('listbox',{name:'Slash commands'}).getByRole('option')).toContainText('/workspace');
   await composer.press('Tab');
