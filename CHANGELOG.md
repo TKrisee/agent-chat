@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.31.11](https://github.com/TKrisee/agent-chat/compare/v0.31.10...v0.31.11) (2026-11-30)
+
+
+### Bug Fixes
+
+* track reconsidered project plan work ([#186](https://github.com/TKrisee/agent-chat/issues/186)) ([6e2f837](https://github.com/TKrisee/agent-chat/commit/6e2f837fe8c3848378cb248544fd8edd2f0cde83))
+
 ## [0.31.10](https://github.com/TKrisee/agent-chat/compare/v0.31.9...v0.31.10) (2026-11-30)
 
 
