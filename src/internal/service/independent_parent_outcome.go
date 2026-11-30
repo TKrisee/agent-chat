@@ -530,6 +530,10 @@ func independentOutcomeFields(action runtimeapi.Action) bool {
 		action.BacklogDisposition == "" && len(action.DependsOn) == 0 && len(action.ReferenceIDs) == 0
 }
 
+func validIndependentOutcomeIssueMetadata(issue trackedIssueRole) bool {
+	return issueSourcePattern.MatchString(issue.source) && issueIDPattern.MatchString(issue.issue) && issueRolePattern.MatchString(issue.role)
+}
+
 func (s *Service) applyIndependentParentOutcome(tx *sql.Tx, j job, po agent, result runtimeapi.Result, files []attachmentData) error {
 	if len(files) != 0 || len(result.Attachments) != 0 || len(result.Text) > 128*1024 {
 		return fmt.Errorf("%w: independent outcomes cannot send attachments or oversized text", errWorkflow)
@@ -548,7 +552,10 @@ func (s *Service) applyIndependentParentOutcome(tx *sql.Tx, j job, po agent, res
 			return err
 		}
 		var actionErr error
-		if action.Type == "report_progress" && independentOutcomeFields(action) && issueRoleFor(action) == (trackedIssueRole{}) {
+		issue := issueRoleFor(action)
+		if action.Type == "report_progress" && independentOutcomeFields(action) && (issue == (trackedIssueRole{}) || validIndependentOutcomeIssueMetadata(issue)) {
+			// A progress note's tracker metadata is retained with the typed
+			// result. It conveys no issue, worker, or routing authority.
 			actionErr = s.reportPOProgress(tx, j, po, action, false, false)
 		} else if action.Type == "queue_work_item" {
 			actionErr = s.queueIndependentOutcomeWork(tx, j, po, action, issues, roles)
@@ -581,7 +588,7 @@ func (s *Service) applyIndependentParentOutcome(tx *sql.Tx, j job, po agent, res
 
 func (s *Service) queueIndependentOutcomeWork(tx *sql.Tx, j job, po agent, action runtimeapi.Action, issues []parentOutcomeIssue, roles map[trackedIssueRole]bool) error {
 	issue := issueRoleFor(action)
-	if !independentOutcomeFields(action) || planRowShapeReason(j.Project, action) != "" || action.Project != j.Project || !issueSourcePattern.MatchString(issue.source) || !issueIDPattern.MatchString(issue.issue) || !issueRolePattern.MatchString(issue.role) {
+	if !independentOutcomeFields(action) || planRowShapeReason(j.Project, action) != "" || action.Project != j.Project || !validIndependentOutcomeIssueMetadata(issue) {
 		return workItemPlanning("work proposal requires an exact scoped tracker issue, distinct role, and ordinary worker brief")
 	}
 	if !parentOutcomePair(issues, issue.source, issue.issue, action.Recipient) {
