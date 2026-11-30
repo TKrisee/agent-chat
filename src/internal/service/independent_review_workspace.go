@@ -199,6 +199,7 @@ func (s *Service) rehomeIndependentReviews(tx *sql.Tx, project string) error {
 		j.Request.ReferenceSelection = false
 		j.Request.CleanWorkspaceSelection = false
 		j.Request.InitialProjectPlan = false
+		j.Request.ReplanPlanRows = nil
 		j.Request.ArtifactRecovery = false
 		j.Request.POCoordination = false
 		j.Request.ChildReceiptOnly = j.Kind == "po_followup"

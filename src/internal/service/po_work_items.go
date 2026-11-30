@@ -327,6 +327,8 @@ func legacyWorkItemDependencies(tx *sql.Tx, parent string, action runtimeapi.Act
 // may be ignored; another active task job or a hold still blocks the parent.
 const fencedBatchReview = `c.status='review' AND EXISTS(SELECT 1 FROM jobs q JOIN po_review_batch_members b ON b.member_id=q.id JOIN jobs l ON l.id=b.leader_id AND l.kind='po_review_batch' AND l.agent_id=q.agent_id AND l.project_id=q.project_id WHERE q.task_id=c.id AND q.project_id=c.project_id AND q.kind='review' AND q.status='pending' AND NOT EXISTS(SELECT 1 FROM project_team_retired r WHERE (r.kind='task' AND r.id=c.id) OR (r.kind='job' AND r.id IN (q.id,l.id)) OR (r.kind='agent' AND r.id=q.agent_id)) AND ((l.status='completed' AND q.diagnostic='Batched review needs reconciliation; ask Root before retrying.') OR (l.status='uncertain' AND q.diagnostic='Batched review outcome uncertain; ask Root for reconciliation before retrying.')) AND NOT EXISTS(SELECT 1 FROM jobs x WHERE x.task_id=c.id AND x.id NOT IN (q.id,l.id) AND x.status IN ('pending','submitted','running','uncertain')) AND NOT EXISTS(SELECT 1 FROM task_holds h WHERE h.task_id=c.id AND h.status='active') AND NOT EXISTS(SELECT 1 FROM approvals a WHERE a.task_id=c.id AND a.status='pending'))`
 
+const parentOutcomeContextMaxBytes = 64000
+
 func (s *Service) maybeFollowParent(tx *sql.Tx, j job) error {
 	var parent string
 	err := tx.QueryRow(`SELECT parent_task_id FROM po_work_items WHERE child_task_id=?`, j.Task).Scan(&parent)
@@ -424,14 +426,14 @@ func (s *Service) maybeFollowParent(tx *sql.Tx, j job) error {
 	selected := make([]bool, len(rows))
 	used := 0
 	for i, row := range rows {
-		if row.id == j.Task && len(row.line)+1 <= 64000-256 {
+		if row.id == j.Task && len(row.line)+1 <= parentOutcomeContextMaxBytes-256 {
 			selected[i] = true
 			used += len(row.line) + 1
 			break
 		}
 	}
 	for i := len(rows) - 1; i >= 0; i-- {
-		if !selected[i] && used+len(rows[i].line)+1 <= 64000-256 {
+		if !selected[i] && used+len(rows[i].line)+1 <= parentOutcomeContextMaxBytes-256 {
 			selected[i] = true
 			used += len(rows[i].line) + 1
 		}

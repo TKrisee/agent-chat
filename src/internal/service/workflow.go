@@ -319,6 +319,11 @@ func (s *Service) enqueue(tx *sql.Tx, a agent, project, task, source, kind, inst
 	if err != nil {
 		return err
 	}
+	if req.InitialProjectPlan {
+		if err := offerReconsiderationRows(tx, &req); err != nil {
+			return err
+		}
+	}
 	req.ArtifactRecovery = req.InitialProjectPlan
 	req.CleanWorkspaceSelection = req.ReferenceSelection && persistent
 	body, err := json.Marshal(req)
@@ -1023,6 +1028,14 @@ func (s *Service) complete(j job, result runtimeapi.Result, uploads []runtimeapi
 }
 
 func (s *Service) applyResult(tx *sql.Tx, j job, result runtimeapi.Result, files []attachmentData) error {
+	for _, a := range result.Actions {
+		if a.ReplanFromTask != "" && (j.Agent != root || j.Kind != "operator_message" || a.Type != "delegate") {
+			return fmt.Errorf("%w: a prior assignment may be selected only by an ordinary Root delegation", errWorkflow)
+		}
+		if a.PlanPredecessor != "" && (a.Type != "queue_work_item" || !j.Request.InitialProjectPlan || j.Request.IsolatedDirectAssignment) {
+			return fmt.Errorf("%w: a plan predecessor requires an ordinary project plan work item", errWorkflow)
+		}
+	}
 	if j.Kind == "scope_review" || j.Kind == "scope_decision" {
 		return fmt.Errorf("%w: legacy scope handoff is retired", errWorkflow)
 	}
@@ -1962,7 +1975,11 @@ func (s *Service) applyActionWithApproval(tx *sql.Tx, a agent, j job, action run
 			return fmt.Errorf("%w: pinned backlog has unfinished or blocked items", errWorkflow)
 		}
 		var planned, openPlan int
-		if err := tx.QueryRow(`SELECT count(*),COALESCE(sum(CASE WHEN row.status<>'applied' OR COALESCE(child.status,'')<>'completed' THEN 1 ELSE 0 END),0)
+		if err := tx.QueryRow(`SELECT count(*),COALESCE(sum(CASE WHEN (row.status<>'applied' OR COALESCE(child.status,'')<>'completed')
+				AND NOT EXISTS(SELECT 1 FROM po_plan_supersessions x JOIN tasks successor ON successor.id=x.child_task_id AND successor.status='completed'
+				JOIN accepted_task_reports report ON report.task_id=successor.id
+				JOIN po_assignment_plan_rows next ON next.plan_job_id=x.plan_id AND next.ordinal=x.ordinal AND next.child_task_id=successor.id AND next.status='applied'
+				WHERE x.prior_plan_id=row.plan_job_id AND x.prior_ordinal=row.ordinal) THEN 1 ELSE 0 END),0)
 			FROM po_assignment_plans plan JOIN po_assignment_plan_rows row ON row.plan_job_id=plan.job_id AND row.item_key<>''
 			LEFT JOIN tasks child ON child.id=row.child_task_id WHERE plan.parent_task_id=?`, j.Task).Scan(&planned, &openPlan); err != nil {
 			return err
@@ -2136,6 +2153,9 @@ func (s *Service) rootAssignment(tx *sql.Tx, a agent, j job, action runtimeapi.A
 		return err
 	}
 	if err := recordDirectRootAssignment(tx, j, action.Project, task, po.ID, id); err != nil {
+		return err
+	}
+	if err := bindRootReplan(tx, j, task, action.Project, po.ID, action.ReplanFromTask); err != nil {
 		return err
 	}
 	if err := workflowNotice(tx, action.Project, "assignment:"+task, "Root sent an executable assignment to the project owner."); err != nil {

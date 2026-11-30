@@ -535,6 +535,17 @@ CREATE TABLE IF NOT EXISTS po_assignment_plan_rows (
 );
 CREATE INDEX IF NOT EXISTS po_assignment_plan_pending ON po_assignment_plan_rows(plan_job_id) WHERE status='pending';
 CREATE UNIQUE INDEX IF NOT EXISTS po_assignment_plan_keys ON po_assignment_plan_rows(plan_job_id,item_key) WHERE item_key<>'';
+CREATE TABLE IF NOT EXISTS po_replan_assignments (
+ task_id TEXT PRIMARY KEY REFERENCES direct_root_assignments(task_id),
+ prior_task_id TEXT NOT NULL REFERENCES direct_root_assignments(task_id), CHECK(task_id<>prior_task_id)
+);
+CREATE TABLE IF NOT EXISTS po_plan_supersessions (
+ prior_plan_id TEXT NOT NULL, prior_ordinal INTEGER NOT NULL,
+ plan_id TEXT NOT NULL, ordinal INTEGER NOT NULL, child_task_id TEXT NOT NULL UNIQUE REFERENCES tasks(id),
+ PRIMARY KEY(prior_plan_id,prior_ordinal), UNIQUE(plan_id,ordinal), CHECK(prior_plan_id<>plan_id),
+ FOREIGN KEY(prior_plan_id,prior_ordinal) REFERENCES po_assignment_plan_rows(plan_job_id,ordinal),
+ FOREIGN KEY(plan_id,ordinal) REFERENCES po_assignment_plan_rows(plan_job_id,ordinal)
+);
 CREATE TABLE IF NOT EXISTS po_assignment_plan_communications (
  plan_job_id TEXT NOT NULL REFERENCES po_assignment_plans(job_id), source_index INTEGER NOT NULL, action_type TEXT NOT NULL,
  status TEXT NOT NULL CHECK(status IN ('applied','rejected')), reason TEXT NOT NULL DEFAULT '', PRIMARY KEY(plan_job_id,source_index)

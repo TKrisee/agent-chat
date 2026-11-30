@@ -24,7 +24,7 @@ const admittedPlanDiagnostic = `(COALESCE(j.diagnostic,'')='' OR EXISTS(
 	AND EXISTS(SELECT 1 FROM po_assignment_plan_row_retries retry WHERE retry.job_id=r.job_id AND retry.first_reason=r.reason AND retry.outcome='admitted')))))`
 
 func hasPlanMetadata(action runtimeapi.Action) bool {
-	return action.PlanKey != "" || action.PlanBlockedReason != "" || action.ExternalIssueSource != "" || action.ExternalIssueID != "" || action.ExternalIssueRole != ""
+	return action.PlanKey != "" || action.PlanBlockedReason != "" || action.ExternalIssueSource != "" || action.ExternalIssueID != "" || action.ExternalIssueRole != "" || action.PlanPredecessor != ""
 }
 
 func isPlanWorkAction(action runtimeapi.Action) bool {
@@ -318,7 +318,7 @@ func (s *Service) saveProjectPlan(tx *sql.Tx, j job, po agent, actions []runtime
 	}
 	for i, row := range ordered {
 		action := row.action
-		if !j.Request.IsolatedDirectAssignment && row.reason == "" && action.ExternalIssueSource != "" {
+		if !j.Request.IsolatedDirectAssignment && row.reason == "" && action.ExternalIssueSource != "" && action.PlanPredecessor == "" {
 			if _, err = tx.Exec(`INSERT INTO project_tracked_issues(project_id,source,issue_id) VALUES(?,?,?) ON CONFLICT DO NOTHING`, j.Project, action.ExternalIssueSource, action.ExternalIssueID); err != nil {
 				return false, nil, err
 			}
@@ -444,7 +444,8 @@ func (s *Service) applyPlanArtifactRequest(tx *sql.Tx, j job, po agent, action r
 }
 
 const unsettledProjectPlanRow = `(r.status='pending' OR (r.status='blocked' AND r.artifact_attempted=0 AND EXISTS(
-	SELECT 1 FROM po_artifact_requests a WHERE a.plan_job_id=r.plan_job_id AND a.item_key=r.item_key AND a.replacement_attachment_id IS NOT NULL)))`
+	SELECT 1 FROM po_artifact_requests a WHERE a.plan_job_id=r.plan_job_id AND a.item_key=r.item_key AND a.replacement_attachment_id IS NOT NULL)))
+	AND NOT EXISTS(SELECT 1 FROM po_plan_supersessions x WHERE x.prior_plan_id=r.plan_job_id AND x.prior_ordinal=r.ordinal)`
 
 func (s *Service) admitProjectPlan(tx *sql.Tx, j job, po agent, actions []runtimeapi.Action) error {
 	type item struct {
@@ -484,7 +485,7 @@ func (s *Service) admitProjectPlan(tx *sql.Tx, j job, po agent, actions []runtim
 		if _, err = tx.Exec(`SAVEPOINT assignment_plan_item`); err != nil {
 			return err
 		}
-		status, child, reason, itemErr := s.admitProjectPlanRow(tx, j, po, action, artifact)
+		status, child, reason, itemErr := s.admitProjectPlanRow(tx, j, po, row.ordinal, action, artifact, actions)
 		if itemErr != nil {
 			if !errors.Is(itemErr, errWorkflow) {
 				return itemErr
@@ -504,7 +505,7 @@ func (s *Service) admitProjectPlan(tx *sql.Tx, j job, po agent, actions []runtim
 	return nil
 }
 
-func (s *Service) admitProjectPlanRow(tx *sql.Tx, j job, po agent, action runtimeapi.Action, artifact string) (status, child, reason string, err error) {
+func (s *Service) admitProjectPlanRow(tx *sql.Tx, j job, po agent, ordinal int, action runtimeapi.Action, artifact string, actions []runtimeapi.Action) (status, child, reason string, err error) {
 	if action.Type != "queue_work_item" {
 		return "applied", "", "", s.staffProjectPlanRow(tx, j, po, action)
 	}
@@ -512,6 +513,13 @@ func (s *Service) admitProjectPlanRow(tx *sql.Tx, j job, po agent, action runtim
 		return "blocked", "", action.PlanBlockedReason, nil
 	}
 	issue := issueRoleFor(action)
+	var predecessor reconsiderationRow
+	if action.PlanPredecessor != "" {
+		predecessor, err = exactReconsideration(tx, j.Request, action, actions)
+		if err != nil {
+			return "", "", "", err
+		}
+	}
 	var priorJob string
 	var priorOrdinal int
 	if j.Request.IsolatedDirectAssignment {
@@ -598,9 +606,16 @@ func (s *Service) admitProjectPlanRow(tx *sql.Tx, j job, po agent, action runtim
 		}
 	}
 	if issue != (trackedIssueRole{}) {
-		_, err = tx.Exec(`INSERT INTO project_tracked_issue_work(project_id,source,issue_id,work_role,child_task_id) VALUES(?,?,?,?,?)`, j.Project, issue.source, issue.issue, issue.role, child)
+		if _, err = tx.Exec(`INSERT INTO project_tracked_issue_work(project_id,source,issue_id,work_role,child_task_id) VALUES(?,?,?,?,?)`, j.Project, issue.source, issue.issue, issue.role, child); err != nil {
+			return "", "", "", err
+		}
 	}
-	return "applied", child, "", err
+	if predecessor.plan != "" {
+		if _, err = tx.Exec(`INSERT INTO po_plan_supersessions(prior_plan_id,prior_ordinal,plan_id,ordinal,child_task_id) VALUES(?,?,?,?,?)`, predecessor.plan, predecessor.ordinal, j.ID, ordinal, child); err != nil {
+			return "", "", "", err
+		}
+	}
+	return "applied", child, "", nil
 }
 
 // A replacement does not amend the archived model request. Only the exact
