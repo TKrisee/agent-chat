@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.30.13](https://github.com/TKrisee/agent-chat/compare/v0.30.12...v0.30.13) (2026-11-30)
+
+
+### Bug Fixes
+
+* dispatch ordinary Root handoffs directly through the PO ([728d0ff](https://github.com/TKrisee/agent-chat/commit/728d0ff3d102a4f543a3e802572cfb78bad71250))
+
 ## [0.30.12](https://github.com/TKrisee/agent-chat/compare/v0.30.11...v0.30.12) (2026-11-30)
 
 
