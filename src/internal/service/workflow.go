@@ -327,6 +327,46 @@ func (s *Service) enqueue(tx *sql.Tx, a agent, project, task, source, kind, inst
 	return err
 }
 
+// A backlog parent gets an app-authored assignment. Its follow-up can carry
+// that exact assignment when the known planning or parent turn caused the wake.
+func backlogFollowupAssignmentCurrent(tx *sql.Tx, a agent, project, task, source string, f poFollowup) (bool, error) {
+	if a.Role != "po" || a.Project != project || f.phase != "assigned" || f.note != "" || f.review != "" {
+		return false, nil
+	}
+	var snapshot string
+	err := tx.QueryRow(`SELECT b.id FROM backlog_snapshots b
+		JOIN task_origins origin ON origin.task_id=b.parent_id AND origin.message_id=b.id
+		JOIN messages intake ON intake.id=b.id AND intake.project_id=b.project_id AND intake.task_id IS NULL
+			AND intake.sender='operator' AND intake.recipient=b.po_id AND intake.role='operator' AND intake.room_id=?
+		JOIN messages assignment ON assignment.id=b.assignment_id AND assignment.project_id=b.project_id
+			AND assignment.task_id=b.parent_id AND assignment.sender='service' AND assignment.recipient=b.po_id
+			AND assignment.role='system' AND assignment.room_id=?
+		JOIN messages wake ON wake.id=? AND wake.project_id=b.project_id AND wake.task_id=b.parent_id
+			AND wake.sender='service' AND wake.recipient=b.po_id AND wake.role='system' AND wake.room_id=assignment.room_id
+		JOIN jobs trigger ON trigger.id=? AND trigger.project_id=b.project_id AND trigger.agent_id=b.po_id
+			AND trigger.status='completed' AND COALESCE(trigger.diagnostic,'')='' AND trigger.result IS NOT NULL
+		WHERE b.parent_id=? AND b.project_id=? AND b.po_id=? AND b.assignment_id=?
+		AND NOT EXISTS(SELECT 1 FROM project_team_retired r WHERE r.kind='job' AND r.id=trigger.id)
+		AND (
+			(trigger.kind=? AND trigger.task_id IS NULL
+				AND EXISTS(SELECT 1 FROM backlog_plan_turns turn WHERE turn.source_id=trigger.source_id AND turn.snapshot_id=b.id))
+			OR (trigger.kind='po_followup' AND trigger.task_id=b.parent_id
+				AND EXISTS(SELECT 1 FROM po_followups previous JOIN messages previous_wake ON previous_wake.id=previous.source_id
+					WHERE previous.source_id=trigger.source_id AND previous.assignment_id=b.assignment_id
+					AND previous.phase='assigned' AND previous_wake.project_id=b.project_id AND previous_wake.task_id=b.parent_id
+					AND previous_wake.sender='service' AND previous_wake.recipient=b.po_id AND previous_wake.role='system'
+					AND previous_wake.room_id=assignment.room_id))
+		)`, directRoom(operator, a.ID), directRoom("service", a.ID), source, f.trigger,
+		task, project, a.ID, f.assignment, runtimeapi.BacklogPlanKind).Scan(&snapshot)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return backlogSnapshotCurrent(tx, snapshot)
+}
+
 func (s *Service) runtimeContext(tx *sql.Tx, a agent, project, task, parent, kind string, source ...string) ([]runtimeapi.Message, error) {
 	return s.runtimeContextForApplying(tx, a, project, task, parent, kind, "", source...)
 }
@@ -571,6 +611,7 @@ func (s *Service) runtimeContextForApplying(tx *sql.Tx, a agent, project, task, 
 			args = append(args, approvedDecision, task, project, operator, a.ID, directRoom(operator, a.ID))
 		}
 		var valid int
+		backlogWake := false
 		err = tx.QueryRow(`SELECT count(*) FROM jobs j JOIN messages m ON m.id=? WHERE j.id=? AND j.task_id=? AND j.project_id=? AND j.agent_id=? AND (m.task_id=j.task_id OR EXISTS(SELECT 1 FROM po_work_items i WHERE i.child_task_id=j.task_id AND i.parent_task_id=m.task_id)) AND m.project_id=j.project_id AND m.sender=? AND m.recipient=? AND m.role='root' AND m.room_id=?`, f.assignment, f.trigger, task, project, a.ID, root, a.ID, directRoom(root, a.ID)).Scan(&valid)
 		if err != nil {
 			return nil, err
@@ -594,7 +635,13 @@ func (s *Service) runtimeContextForApplying(tx *sql.Tx, a agent, project, task, 
 				}
 			}
 			if !ok || id != f.assignment {
-				return nil, fmt.Errorf("%w: follow-up assignment unavailable", errWorkflow)
+				backlogWake, e = backlogFollowupAssignmentCurrent(tx, a, project, task, source[0], f)
+				if e != nil {
+					return nil, e
+				}
+				if !backlogWake {
+					return nil, fmt.Errorf("%w: follow-up assignment unavailable", errWorkflow)
+				}
 			}
 		}
 		if f.note != "" {
@@ -636,17 +683,21 @@ func (s *Service) runtimeContextForApplying(tx *sql.Tx, a agent, project, task, 
 				return nil, err
 			}
 		}
-		oldNotes, notesOK, err := legacyReviewNotes(tx, f.trigger, task, project, a.ID)
-		if err != nil {
-			return nil, err
-		}
-		if !notesOK {
-			return nil, fmt.Errorf("%w: earlier continuation instructions unavailable", errWorkflow)
-		}
-		if len(oldNotes) > 0 {
-			query += ` UNION SELECT ` + privateColumns + ` FROM messages WHERE id IN (` + strings.TrimRight(strings.Repeat("?,", len(oldNotes)), ",") + `)`
-			for _, id := range oldNotes {
-				args = append(args, id)
+		// A verified backlog wake has a planner or parent follow-up trigger,
+		// not a task-bound legacy review or its continuation notes.
+		if !backlogWake {
+			oldNotes, notesOK, err := legacyReviewNotes(tx, f.trigger, task, project, a.ID)
+			if err != nil {
+				return nil, err
+			}
+			if !notesOK {
+				return nil, fmt.Errorf("%w: earlier continuation instructions unavailable", errWorkflow)
+			}
+			if len(oldNotes) > 0 {
+				query += ` UNION SELECT ` + privateColumns + ` FROM messages WHERE id IN (` + strings.TrimRight(strings.Repeat("?,", len(oldNotes)), ",") + `)`
+				for _, id := range oldNotes {
+					args = append(args, id)
+				}
 			}
 		}
 		// Carry authenticated parent-task decisions into a child review without widening rooms.
