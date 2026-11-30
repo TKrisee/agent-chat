@@ -156,7 +156,8 @@ func TestPersistentWorkspaceUnknownWriterFencesOnlyItsAgent(t *testing.T) {
 	if _, err = s.db.Exec(`UPDATE jobs SET status='uncertain' WHERE id=?`, first.ID); err != nil {
 		t.Fatal(err)
 	}
-	if _, err = s.userMessage(context.Background(), newID(), worker, "", "Next work.", "", nil); err != nil {
+	workerSource := newID()
+	if _, err = s.userMessage(context.Background(), workerSource, worker, "", "Next work.", "", nil); err != nil {
 		t.Fatal(err)
 	}
 	if _, err = s.userMessage(context.Background(), newID(), po, "", "Independent planning.", "", nil); err != nil {
@@ -166,8 +167,16 @@ func TestPersistentWorkspaceUnknownWriterFencesOnlyItsAgent(t *testing.T) {
 	if err != nil || next == nil || next.Agent != po {
 		t.Fatalf("independent agent did not proceed: %+v %v", next, err)
 	}
-	if next, err = s.claim(nil); err != nil || next != nil {
+	// The scheduler keeps a claimed PO turn active even after its recovery poll is due.
+	if _, err = s.db.Exec(`UPDATE jobs SET next_at=0 WHERE id=?`, next.ID); err != nil {
+		t.Fatal(err)
+	}
+	if next, err = s.claim(map[string]bool{po: true}); err != nil || next != nil {
 		t.Fatalf("uncertain workspace admitted another turn: %+v %v", next, err)
+	}
+	var status string
+	if err = s.db.QueryRow(`SELECT status FROM jobs WHERE source_id=? AND agent_id=?`, workerSource, worker).Scan(&status); err != nil || status != "pending" {
+		t.Fatalf("next worker turn is not parked: status=%q err=%v", status, err)
 	}
 }
 
