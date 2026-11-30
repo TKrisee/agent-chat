@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.30.12](https://github.com/TKrisee/agent-chat/compare/v0.30.11...v0.30.12) (2026-11-30)
+
+
+### Bug Fixes
+
+* admit distinct backlog work after an accepted prior scope ([158ba58](https://github.com/TKrisee/agent-chat/commit/158ba58eaa5e37fccc42da6fadbcd0dda62aca34))
+
 ## [0.30.11](https://github.com/TKrisee/agent-chat/compare/v0.30.10...v0.30.11) (2026-11-30)
 
 
