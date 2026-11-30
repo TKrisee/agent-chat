@@ -30,6 +30,10 @@ const (
 )
 
 func newOutcomeCycle(t *testing.T) *outcomeCycle {
+	return newOutcomeCycleWithReplan(t, false)
+}
+
+func newOutcomeCycleWithReplan(t *testing.T, blockedPlanRow bool) *outcomeCycle {
 	t.Helper()
 	f := newFastHandoffE2E(t)
 	c := &outcomeCycle{f: f, dir: f.s.dir, worker: newID(), wrongWorker: newID(), oldChild: newID(), heldChild: newID(), oldJob: newID(), holdJob: newID(),
@@ -140,6 +144,9 @@ func newOutcomeCycle(t *testing.T) *outcomeCycle {
 			return e
 		}
 		actions := []runtimeapi.Action{{Type: "queue_work_item", Title: "Old", PlanKey: "old", ExternalIssueSource: "tracker:fixture", ExternalIssueID: "old", ExternalIssueRole: "implementation"}, {Type: "queue_work_item", Title: "New", PlanKey: "new", ExternalIssueSource: "tracker:fixture", ExternalIssueID: "new", ExternalIssueRole: "implementation"}}
+		if blockedPlanRow {
+			actions = append(actions, runtimeapi.Action{Type: "queue_work_item", Title: "Wait for input", PlanKey: "waiting", ExternalIssueSource: "tracker:fixture", ExternalIssueID: "waiting", ExternalIssueRole: "verification", PlanBlockedReason: "Input is missing."})
+		}
 		for i := range actions {
 			actions[i].Recipient = worker
 		}
@@ -158,7 +165,11 @@ func newOutcomeCycle(t *testing.T) *outcomeCycle {
 			if e != nil {
 				return e
 			}
-			if _, e = tx.Exec(`INSERT INTO po_assignment_plan_rows(plan_job_id,ordinal,item_key,source_index,action_sha256,status) VALUES(?,?,?,?,?,'applied')`, assignment, idx, a.PlanKey, idx, hash); e != nil {
+			status := "applied"
+			if a.PlanBlockedReason != "" {
+				status = "blocked"
+			}
+			if _, e = tx.Exec(`INSERT INTO po_assignment_plan_rows(plan_job_id,ordinal,item_key,source_index,action_sha256,status,reason) VALUES(?,?,?,?,?,?,?)`, assignment, idx, a.PlanKey, idx, hash, status, a.PlanBlockedReason); e != nil {
 				return e
 			}
 			if _, e = tx.Exec(`INSERT INTO project_tracked_issues VALUES('alpha',?,?)`, a.ExternalIssueSource, a.ExternalIssueID); e != nil {

@@ -18,6 +18,82 @@ const replanParentOpen = `prior.status IN ('assigned','blocked')
 	AND NOT EXISTS(SELECT 1 FROM approvals a WHERE a.task_id=prior.id AND a.status IN ('pending','denied'))
 	AND NOT EXISTS(SELECT 1 FROM project_team_retired r WHERE r.kind='task' AND r.id=prior.id)`
 
+// A supersession is only effective after the exact successor's accepted review
+// has committed. The archived work row itself remains unchanged.
+const acceptedPlanSupersessions = `SELECT x.prior_plan_id,x.prior_ordinal,earlier.parent_task_id AS prior_parent_id,
+	newer.parent_task_id AS successor_parent_id,x.child_task_id
+	FROM po_plan_supersessions x JOIN po_assignment_plans earlier ON earlier.job_id=x.prior_plan_id
+	JOIN po_assignment_plans newer ON newer.job_id=x.plan_id AND newer.project_id=earlier.project_id
+	JOIN po_assignment_plan_rows next ON next.plan_job_id=x.plan_id AND next.ordinal=x.ordinal AND next.child_task_id=x.child_task_id AND next.status='applied'
+	JOIN po_work_items item ON item.child_task_id=x.child_task_id AND item.parent_task_id=newer.parent_task_id
+	JOIN projects p ON p.id=earlier.project_id
+	JOIN tasks prior ON prior.id=earlier.parent_task_id AND prior.project_id=p.id AND prior.owner_id=p.po_id
+	JOIN tasks child ON child.id=x.child_task_id AND child.project_id=p.id AND child.owner_id=p.po_id AND child.status='completed'
+	JOIN accepted_task_reports accepted ON accepted.task_id=child.id
+	JOIN jobs review ON review.id=accepted.job_id AND review.task_id=child.id AND review.project_id=p.id AND review.agent_id=p.po_id
+		AND review.status='completed' AND COALESCE(review.diagnostic,'')=''
+	JOIN messages report ON report.id=accepted.message_id AND report.task_id=child.id AND report.project_id=p.id
+		AND report.sender=p.po_id AND report.recipient=p.po_id AND report.role='po' AND report.room_id='dm:'||p.po_id||':'||p.po_id
+	WHERE NOT EXISTS(SELECT 1 FROM project_team_retired r WHERE (r.kind='task' AND r.id IN (prior.id,child.id,newer.parent_task_id))
+		OR (r.kind='job' AND r.id IN (review.id,earlier.job_id,newer.job_id)) OR (r.kind='agent' AND r.id=p.po_id))`
+
+const effectivePlanDependency = `SELECT CASE WHEN replacement.child_task_id IS NOT NULL THEN 'applied' ELSE r.status END,
+	COALESCE(replacement.child_task_id,r.child_task_id,''),
+	CASE WHEN replacement.child_task_id IS NOT NULL THEN 'completed' ELSE COALESCE(child.status,'') END
+	FROM po_assignment_plan_rows r LEFT JOIN tasks child ON child.id=r.child_task_id
+	LEFT JOIN (` + acceptedPlanSupersessions + `) replacement ON replacement.prior_plan_id=r.plan_job_id AND replacement.prior_ordinal=r.ordinal
+	WHERE r.plan_job_id=? AND r.item_key=?`
+
+const incompletePlanRow = `(r.status<>'applied' OR COALESCE(child.status,'')<>'completed')
+	AND NOT EXISTS(SELECT 1 FROM (` + acceptedPlanSupersessions + `) replacement WHERE replacement.prior_plan_id=r.plan_job_id AND replacement.prior_ordinal=r.ordinal)`
+
+const currentReplanParentWake = `NOT EXISTS(SELECT 1 FROM po_replan_parent_wakes wake WHERE wake.source_id=j.source_id AND NOT EXISTS(
+	SELECT 1 FROM tasks prior JOIN direct_root_assignments d ON d.task_id=prior.id AND d.project_id=prior.project_id AND d.po_id=prior.owner_id
+	JOIN projects p ON p.id=prior.project_id AND p.po_id=prior.owner_id AND p.stopped=0
+	WHERE prior.id=wake.prior_task_id AND prior.id=j.task_id AND p.id=j.project_id AND p.po_id=j.agent_id AND prior.status='assigned'
+	AND ` + replanParentOpen + `
+	AND d.goal_status=COALESCE((SELECT status FROM project_goals WHERE project_id=p.id),'')
+	AND d.goal_revision=COALESCE((SELECT revision FROM project_goal_revisions WHERE project_id=p.id),'')
+	AND NOT EXISTS(SELECT 1 FROM jobs old WHERE old.task_id=prior.id AND old.id<>j.id AND old.status='uncertain')
+	AND NOT EXISTS(SELECT 1 FROM project_team_retired r WHERE (r.kind='agent' AND r.id=p.po_id) OR (r.kind='job' AND r.id=d.root_job_id))))`
+
+func (s *Service) reconcileSupersededParentReports(tx *sql.Tx, project string) error {
+	jobs, err := querySlice(tx, `WITH replacement AS (`+acceptedPlanSupersessions+`)
+		SELECT j.id,j.agent_id,j.project_id,j.task_id,j.source_id,j.kind,j.status,j.request
+		FROM direct_root_assignments d JOIN tasks prior ON prior.id=d.task_id AND prior.status='assigned'
+		JOIN projects p ON p.id=d.project_id AND p.po_id=d.po_id AND p.stopped=0
+		JOIN jobs j ON j.task_id=prior.id AND j.agent_id=p.po_id AND j.project_id=p.id AND j.source_id=d.assignment_id AND j.kind='assignment' AND j.status='completed'
+		WHERE (?='' OR p.id=?) AND `+replanParentOpen+`
+		AND EXISTS(SELECT 1 FROM replacement a WHERE a.prior_parent_id=prior.id AND a.successor_parent_id<>prior.id)
+		AND NOT EXISTS(SELECT 1 FROM po_replan_parent_wakes w WHERE w.prior_task_id=prior.id)
+		AND NOT EXISTS(SELECT 1 FROM jobs busy WHERE busy.task_id=prior.id AND busy.status IN ('pending','submitted','running','uncertain'))
+		AND NOT EXISTS(SELECT 1 FROM po_work_items i JOIN tasks child ON child.id=i.child_task_id WHERE i.parent_task_id=prior.id AND child.status<>'completed')
+		AND NOT EXISTS(SELECT 1 FROM po_assignment_plans plan JOIN po_assignment_plan_rows r ON r.plan_job_id=plan.job_id AND r.item_key<>''
+			LEFT JOIN tasks child ON child.id=r.child_task_id WHERE plan.parent_task_id=prior.id AND `+incompletePlanRow+`)
+		AND NOT EXISTS(SELECT 1 FROM backlog_snapshots b JOIN backlog_snapshot_issues i ON i.snapshot_id=b.id LEFT JOIN tasks c ON c.id=i.child_id
+			WHERE b.parent_id=prior.id AND b.status='planning' AND (i.disposition IN ('','blocked') OR (i.disposition='ready' AND COALESCE(c.status,'')<>'completed')))`,
+		func(r *sql.Rows) (rawJob, error) { return scanJob(r) }, project, project)
+	if err != nil {
+		return err
+	}
+	for _, raw := range jobs {
+		if err = raw.decodeRequest(); err != nil {
+			return err
+		}
+		j := raw.job
+		bound, valid, err := directRootAssignmentValid(tx, j)
+		if err != nil {
+			return err
+		}
+		if bound && valid {
+			if err := s.enqueueParentOutcomeFollowup(tx, job{Project: j.Project}, j.Task, j.Agent, true); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
 // Used both when selecting a pending worker job and at the native start gate.
 // A hold added to the earlier scope after queueing parks this child only.
 const replanChildReady = `NOT EXISTS(
@@ -188,10 +264,16 @@ func offerReconsiderationRows(tx *sql.Tx, req *runtimeapi.Request) error {
 func unresolvedEarlierDependencies(tx *sql.Tx, plan string, dependencies []string) ([]string, error) {
 	var unresolved []string
 	for _, key := range dependencies {
-		var reviewed bool
-		if err := tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM po_assignment_plan_rows r JOIN tasks child ON child.id=r.child_task_id AND child.status='completed'
-			JOIN accepted_task_reports report ON report.task_id=child.id WHERE r.plan_job_id=? AND r.item_key=? AND r.status='applied')`, plan, key).Scan(&reviewed); err != nil {
+		var status, child, phase string
+		err := tx.QueryRow(effectivePlanDependency, plan, key).Scan(&status, &child, &phase)
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
 			return nil, err
+		}
+		var reviewed bool
+		if status == "applied" && phase == "completed" {
+			if err := tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM accepted_task_reports WHERE task_id=?)`, child).Scan(&reviewed); err != nil {
+				return nil, err
+			}
 		}
 		if !reviewed {
 			unresolved = append(unresolved, plan+"/"+key)

@@ -392,6 +392,10 @@ func (s *Service) maybeFollowParent(tx *sql.Tx, j job) error {
 	if open != 0 && !blockedPending {
 		return nil
 	}
+	return s.enqueueParentOutcomeFollowup(tx, j, parent, poID, false)
+}
+
+func (s *Service) enqueueParentOutcomeFollowup(tx *sql.Tx, j job, parent, poID string, reconsidered bool) error {
 	var trigger string
 	assignment, err := s.poAssignmentSource(tx, job{Task: parent, Project: j.Project}, poID)
 	if err != nil {
@@ -402,7 +406,9 @@ func (s *Service) maybeFollowParent(tx *sql.Tx, j job) error {
 		return err
 	}
 	type outcome struct{ id, line string }
-	rows, err := querySlice(tx, `SELECT c.id,c.title,c.status,COALESCE((SELECT m.text FROM messages m WHERE m.task_id=c.id AND m.sender=? AND m.recipient=? ORDER BY m.seq DESC LIMIT 1),''),COALESCE((SELECT q.diagnostic FROM jobs q JOIN po_review_batch_members b ON b.member_id=q.id JOIN jobs l ON l.id=b.leader_id WHERE q.task_id=c.id AND q.status='pending' AND l.status IN ('completed','uncertain') AND q.diagnostic IN ('Batched review needs reconciliation; ask Root before retrying.','Batched review outcome uncertain; ask Root for reconciliation before retrying.') LIMIT 1),'') FROM po_work_items i JOIN tasks c ON c.id=i.child_task_id WHERE i.parent_task_id=? ORDER BY c.rowid`, func(rows *sql.Rows) (outcome, error) {
+	rows, err := querySlice(tx, `SELECT c.id,c.title,c.status,COALESCE((SELECT m.text FROM messages m WHERE m.task_id=c.id AND m.sender=? AND m.recipient=? ORDER BY m.seq DESC LIMIT 1),''),COALESCE((SELECT q.diagnostic FROM jobs q JOIN po_review_batch_members b ON b.member_id=q.id JOIN jobs l ON l.id=b.leader_id WHERE q.task_id=c.id AND q.status='pending' AND l.status IN ('completed','uncertain') AND q.diagnostic IN ('Batched review needs reconciliation; ask Root before retrying.','Batched review outcome uncertain; ask Root for reconciliation before retrying.') LIMIT 1),'')
+		FROM tasks c WHERE c.id IN (SELECT child_task_id FROM po_work_items WHERE parent_task_id=? UNION
+		SELECT child_task_id FROM (`+acceptedPlanSupersessions+`) WHERE prior_parent_id=?) ORDER BY c.rowid`, func(rows *sql.Rows) (outcome, error) {
 		var id, title, status, text, diagnostic string
 		e := rows.Scan(&id, &title, &status, &text, &diagnostic)
 		if diagnostic != "" {
@@ -417,7 +423,7 @@ func (s *Service) maybeFollowParent(tx *sql.Tx, j job) error {
 			text = text[:end] + "…"
 		}
 		return outcome{id, strings.ToValidUTF8(title, "�") + " [" + status + "]: " + text}, e
-	}, poID, poID, parent)
+	}, poID, poID, parent, parent)
 	if err != nil {
 		return err
 	}
@@ -460,8 +466,17 @@ func (s *Service) maybeFollowParent(tx *sql.Tx, j job) error {
 	if err != nil {
 		return err
 	}
-	if err := s.enqueue(tx, po, j.Project, parent, source, "po_followup", "Review the recorded child work item outcomes. Continue independent authorized work via new work items, or report the completed full scope only after all required child work is complete. Preserve stops and uncertain effects; do not repeat prior work.", j.ID); err != nil {
+	instructions := "Review the recorded child work item outcomes. Continue independent authorized work via new work items, or report the completed full scope only after all required child work is complete. Preserve stops and uncertain effects; do not repeat prior work."
+	if reconsidered {
+		instructions = "The reconsidered work for this assignment has been accepted. Report the verified outcomes for this original scope to Root. Preserve stops and uncertain effects and do not repeat the successor work."
+	}
+	if err := s.enqueue(tx, po, j.Project, parent, source, "po_followup", instructions, j.ID); err != nil {
 		return err
+	}
+	if reconsidered {
+		if _, err = tx.Exec(`INSERT INTO po_replan_parent_wakes(prior_task_id,source_id) VALUES(?,?)`, parent, source); err != nil {
+			return err
+		}
 	}
 	_, err = tx.Exec(`UPDATE po_parent_outcome_events SET delivered_source_id=? WHERE parent_task_id=? AND delivered_source_id IS NULL`, source, parent)
 	return err

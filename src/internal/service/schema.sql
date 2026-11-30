@@ -546,6 +546,10 @@ CREATE TABLE IF NOT EXISTS po_plan_supersessions (
  FOREIGN KEY(prior_plan_id,prior_ordinal) REFERENCES po_assignment_plan_rows(plan_job_id,ordinal),
  FOREIGN KEY(plan_id,ordinal) REFERENCES po_assignment_plan_rows(plan_job_id,ordinal)
 );
+CREATE TABLE IF NOT EXISTS po_replan_parent_wakes (
+ prior_task_id TEXT PRIMARY KEY REFERENCES direct_root_assignments(task_id),
+ source_id TEXT NOT NULL UNIQUE REFERENCES messages(id)
+);
 CREATE TABLE IF NOT EXISTS po_assignment_plan_communications (
  plan_job_id TEXT NOT NULL REFERENCES po_assignment_plans(job_id), source_index INTEGER NOT NULL, action_type TEXT NOT NULL,
  status TEXT NOT NULL CHECK(status IN ('applied','rejected')), reason TEXT NOT NULL DEFAULT '', PRIMARY KEY(plan_job_id,source_index)

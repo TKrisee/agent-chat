@@ -12,7 +12,8 @@ import (
 const acceptedChildReports = `WITH accepted_child_reports AS (
 	SELECT child.id AS child_id, child.project_id, review.agent_id AS po_id,
 		report.id AS report_id, report.seq AS report_seq, review.kind, review.source_id
-	FROM po_work_items item
+	FROM (SELECT parent_task_id,child_task_id FROM po_work_items
+		UNION SELECT prior_parent_id,child_task_id FROM (` + acceptedPlanSupersessions + `)) item
 	JOIN tasks parent ON parent.id=item.parent_task_id
 	JOIN projects p ON p.id=parent.project_id AND p.po_id=parent.owner_id
 	JOIN tasks child ON child.id=item.child_task_id AND child.project_id=p.id AND child.status='completed' AND child.owner_id=p.po_id

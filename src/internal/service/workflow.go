@@ -1028,6 +1028,15 @@ func (s *Service) complete(j job, result runtimeapi.Result, uploads []runtimeapi
 }
 
 func (s *Service) applyResult(tx *sql.Tx, j job, result runtimeapi.Result, files []attachmentData) error {
+	if j.Kind == "po_followup" {
+		var current bool
+		if err := tx.QueryRow(`SELECT `+currentReplanParentWake+` FROM jobs j WHERE j.id=?`, j.ID).Scan(&current); err != nil {
+			return err
+		}
+		if !current {
+			return fmt.Errorf("%w: reconsidered parent authority changed", errWorkflow)
+		}
+	}
 	for _, a := range result.Actions {
 		if a.ReplanFromTask != "" && (j.Agent != root || j.Kind != "operator_message" || a.Type != "delegate") {
 			return fmt.Errorf("%w: a prior assignment may be selected only by an ordinary Root delegation", errWorkflow)
@@ -1975,13 +1984,9 @@ func (s *Service) applyActionWithApproval(tx *sql.Tx, a agent, j job, action run
 			return fmt.Errorf("%w: pinned backlog has unfinished or blocked items", errWorkflow)
 		}
 		var planned, openPlan int
-		if err := tx.QueryRow(`SELECT count(*),COALESCE(sum(CASE WHEN (row.status<>'applied' OR COALESCE(child.status,'')<>'completed')
-				AND NOT EXISTS(SELECT 1 FROM po_plan_supersessions x JOIN tasks successor ON successor.id=x.child_task_id AND successor.status='completed'
-				JOIN accepted_task_reports report ON report.task_id=successor.id
-				JOIN po_assignment_plan_rows next ON next.plan_job_id=x.plan_id AND next.ordinal=x.ordinal AND next.child_task_id=successor.id AND next.status='applied'
-				WHERE x.prior_plan_id=row.plan_job_id AND x.prior_ordinal=row.ordinal) THEN 1 ELSE 0 END),0)
-			FROM po_assignment_plans plan JOIN po_assignment_plan_rows row ON row.plan_job_id=plan.job_id AND row.item_key<>''
-			LEFT JOIN tasks child ON child.id=row.child_task_id WHERE plan.parent_task_id=?`, j.Task).Scan(&planned, &openPlan); err != nil {
+		if err := tx.QueryRow(`SELECT count(*),COALESCE(sum(CASE WHEN `+incompletePlanRow+` THEN 1 ELSE 0 END),0)
+			FROM po_assignment_plans plan JOIN po_assignment_plan_rows r ON r.plan_job_id=plan.job_id AND r.item_key<>''
+			LEFT JOIN tasks child ON child.id=r.child_task_id WHERE plan.parent_task_id=?`, j.Task).Scan(&planned, &openPlan); err != nil {
 			return err
 		}
 		if openPlan != 0 {
@@ -2011,7 +2016,11 @@ func (s *Service) applyActionWithApproval(tx *sql.Tx, a agent, j job, action run
 		if err != nil {
 			return err
 		}
-		if total > 0 {
+		var reconsidered bool
+		if err := tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM (`+acceptedPlanSupersessions+`) WHERE prior_parent_id=?)`, j.Task).Scan(&reconsidered); err != nil {
+			return err
+		}
+		if total > 0 || reconsidered {
 			// Forward only the latest worker receipt behind each completed child report.
 			_, err = tx.Exec(`INSERT INTO attachment_shares(message_id,attachment_id)
 			 SELECT ?,links.attachment_id FROM po_work_items i JOIN tasks c ON c.id=i.child_task_id AND c.status='completed'

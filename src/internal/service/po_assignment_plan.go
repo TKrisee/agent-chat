@@ -569,7 +569,7 @@ func (s *Service) admitProjectPlanRow(tx *sql.Tx, j job, po agent, ordinal int, 
 	var prerequisites []string
 	for _, key := range action.DependsOn {
 		var dependencyStatus, taskID, taskStatus string
-		err = tx.QueryRow(`SELECT r.status,COALESCE(r.child_task_id,''),COALESCE(t.status,'') FROM po_assignment_plan_rows r LEFT JOIN tasks t ON t.id=r.child_task_id WHERE r.plan_job_id=? AND r.item_key=?`, j.ID, key).
+		err = tx.QueryRow(effectivePlanDependency, j.ID, key).
 			Scan(&dependencyStatus, &taskID, &taskStatus)
 		if err != nil {
 			return "", "", "", err
