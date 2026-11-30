@@ -85,7 +85,7 @@ jobs:
           gh api "repos/$REPO/git/matching-refs/tags/v$version" > "$RUNNER_TEMP/refs.json"
           skip=$(bash .github/scripts/release-pr-boundary.sh "$version" "$RUNNER_TEMP/releases.json" "$RUNNER_TEMP/refs.json")
           printf 'skip_pr=%s\n' "$skip" >> "$GITHUB_OUTPUT"
-      - uses: googleapis/release-please-action@v4
+      - uses: googleapis/release-please-action@v5
         id: release
         with:
           config-file: release-please-config.json
@@ -268,7 +268,7 @@ jobs:
         id: next_pr
         if: steps.next_boundary.outcome == 'success' && steps.next_boundary.outputs.skip_pr == 'false'
         continue-on-error: true
-        uses: googleapis/release-please-action@v4
+        uses: googleapis/release-please-action@v5
         with:
           config-file: release-please-config.json
           manifest-file: .release-please-manifest.json
