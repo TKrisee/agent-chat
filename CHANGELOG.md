@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.31.6](https://github.com/TKrisee/agent-chat/compare/v0.31.5...v0.31.6) (2026-11-30)
+
+
+### Bug Fixes
+
+* keep saved worker bindings in isolated planning ([#176](https://github.com/TKrisee/agent-chat/issues/176)) ([663b636](https://github.com/TKrisee/agent-chat/commit/663b6365c11c8aff7024d0f8881b271f7010deea))
+
 ## [0.31.5](https://github.com/TKrisee/agent-chat/compare/v0.31.4...v0.31.5) (2026-11-30)
 
 
