@@ -16,6 +16,17 @@ func (s *Service) prepareReviewBatch(tx *sql.Tx, first rawJob) (rawJob, error) {
 	if first.Kind != "review" || first.Status != "pending" || first.Request.Role != "po" {
 		return first, nil
 	}
+	var markerProject, markerAgent, markerPath string
+	markerErr := tx.QueryRow(`SELECT project_id,agent_id,path FROM persistent_workspace_jobs WHERE job_id=?`, first.ID).Scan(&markerProject, &markerAgent, &markerPath)
+	if markerErr != nil && !errors.Is(markerErr, sql.ErrNoRows) {
+		return first, markerErr
+	}
+	if markerErr == nil && (markerProject != first.Project || markerAgent != first.Agent || markerPath != first.Request.Workspace) {
+		return first, nil
+	}
+	if errors.Is(markerErr, sql.ErrNoRows) && s.isNewWorkspacePath(first.job, "workspaces", first.Agent) {
+		return first, nil
+	}
 	var excluded int
 	if err := tx.QueryRow(`SELECT count(*) FROM po_review_batch_exclusions WHERE member_id=?`, first.ID).Scan(&excluded); err != nil {
 		return first, err
@@ -144,6 +155,14 @@ func (s *Service) prepareReviewBatch(tx *sql.Tx, first rawJob) (rawJob, error) {
 	}
 	if _, err = tx.Exec(`INSERT INTO jobs(id,agent_id,project_id,task_id,source_id,kind,status,request,next_at) VALUES(?,?,?,?,?,?,'pending',?,?)`, leader.ID, leader.Agent, leader.Project, leader.Task, leader.Source, leader.Kind, leader.request, now()); err != nil {
 		return first, err
+	}
+	// The synthetic leader uses the first member's exact PO workspace. Carry
+	// its durable custody binding, rather than turning that path into an
+	// unbound legacy request. Legacy/external members have no such marker.
+	if markerErr == nil {
+		if _, err = tx.Exec(`INSERT INTO persistent_workspace_jobs(job_id,project_id,agent_id,path) VALUES(?,?,?,?)`, leader.ID, markerProject, markerAgent, markerPath); err != nil {
+			return first, err
+		}
 	}
 	for _, m := range rows {
 		if _, err = tx.Exec(`INSERT INTO po_review_batch_members(leader_id,member_id) VALUES(?,?)`, leader.ID, m.ID); err != nil {

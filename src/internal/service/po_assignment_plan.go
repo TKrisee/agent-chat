@@ -17,8 +17,31 @@ var issueSourcePattern = regexp.MustCompile(`^[a-z0-9][a-z0-9_.:/-]{0,255}$`)
 var issueIDPattern = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_.:/-]{0,255}$`)
 var issueRolePattern = regexp.MustCompile(`^[a-z0-9][a-z0-9_.-]{0,99}$`)
 
+const admittedPlanDiagnostic = `(COALESCE(j.diagnostic,'')='' OR EXISTS(
+	SELECT 1 FROM po_assignment_plan_recoveries r JOIN po_assignment_plans p ON p.job_id=r.job_id
+	WHERE r.job_id=j.id AND r.outcome='admitted' AND r.original_diagnostic=j.diagnostic AND p.parent_task_id=j.task_id AND p.project_id=j.project_id))`
+
 func hasPlanMetadata(action runtimeapi.Action) bool {
 	return action.PlanKey != "" || action.PlanBlockedReason != "" || action.ExternalIssueSource != "" || action.ExternalIssueID != "" || action.ExternalIssueRole != ""
+}
+
+func isPlanWorkAction(action runtimeapi.Action) bool {
+	return action.Type == "queue_work_item" && hasPlanMetadata(action)
+}
+
+// Only the existing communication actions can have ancillary effects. Keep
+// approval, ownership, task progression, and other authority changes in the
+// required plan validation path even when the model mixes them into a plan.
+func isPlanAncillaryAction(action runtimeapi.Action) bool {
+	switch action.Type {
+	case "create_worker", "create_one_shot_worker", "queue_work_item", "request_artifact",
+		"create_project", "delegate", "fast_delegate", "stop_project", "resume_project", "set_project_goal", "set_project_goal_status",
+		"request_approval", "resolve_hold", "hold_task", "handoff_evidence", "investigate_hold", "answer_po_decision", "propose_work",
+		"queue_worker", "accept_result", "report", "request_root_decision":
+		return false
+	default:
+		return true
+	}
 }
 
 func projectPlanOffered(tx *sql.Tx, req runtimeapi.Request) (bool, error) {
@@ -42,7 +65,7 @@ func projectPlanCurrent(tx *sql.Tx, j job) (bool, error) {
 	err := tx.QueryRow(`SELECT j.id,j.agent_id,j.project_id,j.task_id,j.source_id,j.kind,j.request
 		FROM direct_root_assignments d JOIN jobs j ON j.source_id=d.assignment_id AND j.task_id=d.task_id AND j.agent_id=d.po_id AND j.kind='assignment'
 		WHERE d.task_id=? AND d.project_id=? AND d.po_id=?
-		AND (j.id=? OR (j.status='completed' AND COALESCE(j.diagnostic,'')=''))`, j.Task, j.Project, j.Agent, j.ID).
+		AND (j.id=? OR (j.status='completed' AND `+admittedPlanDiagnostic+`))`, j.Task, j.Project, j.Agent, j.ID).
 		Scan(&assignment.ID, &assignment.Agent, &assignment.Project, &assignment.Task, &assignment.Source, &assignment.Kind, &assignment.request)
 	if errors.Is(err, sql.ErrNoRows) {
 		return false, nil
@@ -78,11 +101,15 @@ func issueRoleFor(action runtimeapi.Action) trackedIssueRole {
 
 // Order the exact row keys by their dependencies. Validate the entire plan
 // before saving it so a corrupt graph cannot partially change the roster.
-func orderedProjectPlan(actions []runtimeapi.Action) (ordered []indexedPlanAction, remaining []runtimeapi.Action, err error) {
+func orderedProjectPlan(actions []runtimeapi.Action) (ordered, remaining []indexedPlanAction, err error) {
 	workers := make(map[string]bool)
 	rows := make(map[string]indexedPlanAction)
 	seenIssues := make(map[trackedIssueRole]bool)
 	for index, action := range actions {
+		if isPlanAncillaryAction(action) {
+			remaining = append(remaining, indexedPlanAction{index, action})
+			continue
+		}
 		if len(action.Title) > 250 || len(action.Body) > 64*1024 || action.PlanBlockedReason != strings.TrimSpace(action.PlanBlockedReason) || len(action.PlanBlockedReason) > 64*1024 {
 			return nil, nil, fmt.Errorf("%w: assignment plan contains an oversized or malformed row", errWorkflow)
 		}
@@ -105,19 +132,15 @@ func orderedProjectPlan(actions []runtimeapi.Action) (ordered []indexedPlanActio
 				seenIssues[issue] = true
 			}
 			rows[action.PlanKey] = indexedPlanAction{index, action}
-		case "report_progress":
-			if hasPlanMetadata(action) {
-				return nil, nil, fmt.Errorf("%w: plan metadata belongs to a work item", errWorkflow)
-			}
-			remaining = append(remaining, action)
 		case "request_artifact":
-			remaining = append(remaining, action)
+			remaining = append(remaining, indexedPlanAction{index, action})
 		default:
 			return nil, nil, fmt.Errorf("%w: assignment plan cannot mix %s with staffing and dispatch", errWorkflow, action.Type)
 		}
 	}
 	artifactRequests := make(map[string]bool)
-	for _, action := range remaining {
+	for _, entry := range remaining {
+		action := entry.action
 		if action.Type == "request_artifact" {
 			if action.PlanKey == "" || rows[action.PlanKey].action.PlanBlockedReason == "" || artifactRequests[action.PlanKey] {
 				return nil, nil, fmt.Errorf("%w: artifact request requires one explicitly blocked work row", errWorkflow)
@@ -152,6 +175,9 @@ func orderedProjectPlan(actions []runtimeapi.Action) (ordered []indexedPlanActio
 		return nil
 	}
 	for _, action := range actions {
+		if isPlanAncillaryAction(action) {
+			continue
+		}
 		if action.Type == "queue_work_item" {
 			if err := visit(action.PlanKey); err != nil {
 				return nil, nil, err
@@ -212,17 +238,74 @@ func (s *Service) saveProjectPlan(tx *sql.Tx, j job, po agent, actions []runtime
 	if err = s.admitProjectPlan(tx, j, po, actions); err != nil {
 		return false, nil, err
 	}
-	progress := remaining[:0]
-	for _, action := range remaining {
-		if action.Type != "request_artifact" {
-			progress = append(progress, action)
-			continue
+	for _, entry := range remaining {
+		if entry.action.Type == "request_artifact" {
+			err = s.applyPlanArtifactRequest(tx, j, po, entry.action)
+		} else {
+			err = s.applyPlanAncillaryAction(tx, j, po, entry)
 		}
-		if err = s.applyPlanArtifactRequest(tx, j, po, action); err != nil {
+		if err != nil {
 			return false, nil, err
 		}
 	}
-	return true, progress, nil
+	return true, nil, nil
+}
+
+func (s *Service) applyPlanAncillaryAction(tx *sql.Tx, j job, po agent, entry indexedPlanAction) error {
+	if _, err := tx.Exec(`SAVEPOINT assignment_plan_communication`); err != nil {
+		return err
+	}
+	action := entry.action
+	var actionErr error
+	switch action.Type {
+	case "post_group", "report_progress":
+		if hasPlanMetadata(action) || action.Task != "" || action.Model != "" || action.Provider != "" || action.Effort != "" ||
+			action.Category != "" || action.ModelReason != "" || action.CleanWorkspace || len(action.DependsOn) != 0 || len(action.ReferenceIDs) != 0 ||
+			action.BacklogIssueID != "" || action.BacklogIssueRevision != "" || action.BacklogDisposition != "" {
+			actionErr = fmt.Errorf("%w: communication includes fields outside its scope", errWorkflow)
+		} else {
+			actionErr = s.applyPlanCommunication(tx, j, po, action)
+		}
+	default:
+		actionErr = fmt.Errorf("%w: unsupported ancillary action", errWorkflow)
+	}
+	status, reason := "applied", ""
+	if actionErr != nil {
+		if !errors.Is(actionErr, errWorkflow) {
+			return actionErr
+		}
+		if _, err := tx.Exec(`ROLLBACK TO assignment_plan_communication`); err != nil {
+			return err
+		}
+		status, reason = "rejected", actionErr.Error()
+	}
+	if _, err := tx.Exec(`INSERT INTO po_assignment_plan_communications(plan_job_id,source_index,action_type,status,reason) VALUES(?,?,?,?,?)`, j.ID, entry.index, action.Type, status, reason); err != nil {
+		return err
+	}
+	_, err := tx.Exec(`RELEASE assignment_plan_communication`)
+	return err
+}
+
+func (s *Service) applyPlanCommunication(tx *sql.Tx, j job, po agent, action runtimeapi.Action) error {
+	if action.Type == "post_group" && action.Project == j.Project {
+		protected, err := poHasPrivateOperatorInput(tx, j, po)
+		if err != nil {
+			return err
+		}
+		if protected {
+			return fmt.Errorf("%w: plan with private operator input cannot post to the group", errWorkflow)
+		}
+		if action.ReplyTo != "" {
+			err = checkReplyParent(tx, action.ReplyTo, "", j.Project)
+			if errors.Is(err, errAbsent) {
+				return fmt.Errorf("%w: group reply target is outside this project room", errWorkflow)
+			}
+			if err != nil {
+				return err
+			}
+		}
+	}
+	return s.applyAction(tx, po, j, action)
 }
 
 func (s *Service) applyPlanArtifactRequest(tx *sql.Tx, j job, po agent, action runtimeapi.Action) error {
@@ -414,7 +497,7 @@ func (s *Service) staffProjectPlanRow(tx *sql.Tx, j job, po agent, action runtim
 
 func (s *Service) reconcileProjectPlans(tx *sql.Tx, project string) error {
 	jobs, err := querySlice(tx, `SELECT `+jobColumns+` FROM jobs j
-		WHERE (?='' OR j.project_id=?) AND j.status='completed' AND COALESCE(j.diagnostic,'')=''
+		WHERE (?='' OR j.project_id=?) AND j.status='completed' AND `+admittedPlanDiagnostic+`
 		AND EXISTS(SELECT 1 FROM po_assignment_plans plan WHERE plan.job_id=j.id AND plan.parent_task_id=j.task_id AND plan.project_id=j.project_id)
 		AND EXISTS(SELECT 1 FROM po_assignment_plan_rows r WHERE r.plan_job_id=j.id AND `+unsettledProjectPlanRow+`)
 		AND NOT EXISTS(SELECT 1 FROM project_team_retired r WHERE (r.kind='job' AND r.id=j.id) OR (r.kind='task' AND r.id=j.task_id) OR (r.kind='agent' AND r.id=j.agent_id))
@@ -439,7 +522,7 @@ func (s *Service) reconcileProjectPlans(tx *sql.Tx, project string) error {
 			return e
 		}
 		var payload []byte
-		if e = tx.QueryRow(`SELECT result FROM jobs WHERE id=? AND status='completed' AND COALESCE(diagnostic,'')=''`, j.ID).Scan(&payload); e != nil {
+		if e = tx.QueryRow(`SELECT j.result FROM jobs j WHERE j.id=? AND j.status='completed' AND `+admittedPlanDiagnostic, j.ID).Scan(&payload); e != nil {
 			return e
 		}
 		result, e := decodePersistedResult(payload)

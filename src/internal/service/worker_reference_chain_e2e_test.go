@@ -70,6 +70,14 @@ func TestOperatorReferenceContinuationThroughScheduler(t *testing.T) {
 	var started atomic.Int32
 	var secondQueued, thirdQueued atomic.Bool
 	var firstJob, secondJob string
+	reviewed := func(workID string) bool {
+		if workID == "" {
+			return false
+		}
+		var n int
+		err := f.s.db.QueryRow(`SELECT count(*) FROM jobs w JOIN tasks child ON child.id=w.task_id AND child.status='completed' JOIN jobs r ON r.task_id=child.id AND r.kind='review' AND r.status='completed' AND COALESCE(r.diagnostic,'')='' JOIN messages receipt ON receipt.id=r.source_id AND receipt.task_id=child.id AND receipt.sender=w.agent_id AND receipt.role='worker' WHERE w.id=? AND w.kind='work' AND w.status='completed'`, workID).Scan(&n)
+		return err == nil && n == 1
+	}
 	runner := fastHandoffTestRunner(func(ctx context.Context, req runtimeapi.Request) (runtimeapi.Result, error) {
 		switch req.Kind {
 		case "assignment":
@@ -115,10 +123,10 @@ func TestOperatorReferenceContinuationThroughScheduler(t *testing.T) {
 		case "review":
 			return runtimeapi.Result{Actions: []runtimeapi.Action{{Type: "accept_result", Recipient: f.worker}, {Type: "report", Body: "Reviewed fixture."}}}, nil
 		case "po_followup":
-			if started.Load() == 1 && secondQueued.CompareAndSwap(false, true) {
+			if started.Load() == 1 && reviewed(firstJob) && secondQueued.CompareAndSwap(false, true) {
 				return runtimeapi.Result{Actions: []runtimeapi.Action{{Type: "queue_work_item", Project: "alpha", Recipient: f.worker, Title: "reused continuation", Body: "Inspect both", ReferenceIDs: []string{ids[1]}, ReuseWorkspaceJob: firstJob}}}, nil
 			}
-			if started.Load() == 2 && thirdQueued.CompareAndSwap(false, true) {
+			if started.Load() == 2 && reviewed(secondJob) && thirdQueued.CompareAndSwap(false, true) {
 				return runtimeapi.Result{Actions: []runtimeapi.Action{{Type: "queue_work_item", Project: "alpha", Recipient: f.worker, Title: "third retained continuation", Body: "Inspect both again", ReuseWorkspaceJob: secondJob}}}, nil
 			}
 			return runtimeapi.Result{Text: "done"}, nil

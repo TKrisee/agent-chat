@@ -65,6 +65,10 @@ For tracker-backed work, identity comes from the tracker namespace and its stabl
 
 The service records a plan before processing its effectful entries. Worker declarations are resolved before assignments referencing them. Item-level admission preserves independent work when an individual dependency, hold, or validation failure prevents its own start. Recorded dispositions let reconciliation continue after restart while preserving ownership and deduplication. Input shape and authority are validated before effectful processing starts.
 
+Optional progress notes and project-group posts have separate outcomes. A rejected note does not cancel staffing or eligible work. A group reply must name the current project and a message in its shared room. Approval, hold, and ownership changes keep their normal workflow rules.
+
+Upgrade reconciliation can apply a saved plan once when the old workflow rejected it before admitting any rows because it contained a group post. It requires the original authenticated assignment and current authority. It leaves stopped, held, or changed scopes untouched and never reruns the model.
+
 ## Workspaces and custody
 
 ```text

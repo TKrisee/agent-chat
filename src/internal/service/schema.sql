@@ -500,6 +500,10 @@ CREATE TABLE IF NOT EXISTS po_assignment_plan_rows (
 );
 CREATE INDEX IF NOT EXISTS po_assignment_plan_pending ON po_assignment_plan_rows(plan_job_id) WHERE status='pending';
 CREATE UNIQUE INDEX IF NOT EXISTS po_assignment_plan_keys ON po_assignment_plan_rows(plan_job_id,item_key) WHERE item_key<>'';
+CREATE TABLE IF NOT EXISTS po_assignment_plan_communications (
+ plan_job_id TEXT NOT NULL REFERENCES po_assignment_plans(job_id), source_index INTEGER NOT NULL, action_type TEXT NOT NULL,
+ status TEXT NOT NULL CHECK(status IN ('applied','rejected')), reason TEXT NOT NULL DEFAULT '', PRIMARY KEY(plan_job_id,source_index)
+);
 CREATE TABLE IF NOT EXISTS project_tracked_issues (
  project_id TEXT NOT NULL REFERENCES projects(id), source TEXT NOT NULL, issue_id TEXT NOT NULL,
  PRIMARY KEY(project_id,source,issue_id)
@@ -537,4 +541,9 @@ CREATE TABLE IF NOT EXISTS po_artifact_requests (
  original_message_id TEXT NOT NULL REFERENCES messages(id), original_sender TEXT NOT NULL, goal_revision TEXT NOT NULL,
  request_message_id TEXT NOT NULL UNIQUE REFERENCES messages(id), replacement_message_id TEXT UNIQUE REFERENCES messages(id), replacement_attachment_id TEXT REFERENCES attachments(id), sender_child_task_id TEXT UNIQUE REFERENCES tasks(id), sender_wait_reason TEXT NOT NULL DEFAULT '', admitted_child_task_id TEXT UNIQUE REFERENCES tasks(id),
  PRIMARY KEY(plan_job_id,item_key)
+);
+
+CREATE TABLE IF NOT EXISTS po_assignment_plan_recoveries (
+ job_id TEXT PRIMARY KEY REFERENCES jobs(id), original_diagnostic TEXT NOT NULL,
+ outcome TEXT NOT NULL CHECK(outcome IN ('admitted','rejected')), reason TEXT NOT NULL DEFAULT ''
 );
