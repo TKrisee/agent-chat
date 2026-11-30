@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.30.11](https://github.com/TKrisee/agent-chat/compare/v0.30.10...v0.30.11) (2026-11-30)
+
+
+### Bug Fixes
+
+* bind backlog planner worker selections to the roster ([cefc3f4](https://github.com/TKrisee/agent-chat/commit/cefc3f4821f23db155d6e89edffbf8ddc5460bc2))
+
 ## [0.30.10](https://github.com/TKrisee/agent-chat/compare/v0.30.9...v0.30.10) (2026-11-30)
 
 
