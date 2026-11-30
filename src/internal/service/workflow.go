@@ -1029,8 +1029,8 @@ func (s *Service) complete(j job, result runtimeapi.Result, uploads []runtimeapi
 
 func (s *Service) applyResult(tx *sql.Tx, j job, result runtimeapi.Result, files []attachmentData) error {
 	if j.Kind == "po_followup" {
-		var current bool
-		if err := tx.QueryRow(`SELECT `+currentReplanParentWake+` FROM jobs j WHERE j.id=?`, j.ID).Scan(&current); err != nil {
+		current, err := replanParentWakeCurrent(tx, j)
+		if err != nil {
 			return err
 		}
 		if !current {

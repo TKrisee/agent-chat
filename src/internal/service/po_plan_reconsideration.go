@@ -57,6 +57,13 @@ const currentReplanParentWake = `NOT EXISTS(SELECT 1 FROM po_replan_parent_wakes
 	AND NOT EXISTS(SELECT 1 FROM jobs old WHERE old.task_id=prior.id AND old.id<>j.id AND old.status='uncertain')
 	AND NOT EXISTS(SELECT 1 FROM project_team_retired r WHERE (r.kind='agent' AND r.id=p.po_id) OR (r.kind='job' AND r.id=d.root_job_id))))`
 
+func replanParentWakeCurrent(tx *sql.Tx, j job) (bool, error) {
+	var current bool
+	err := tx.QueryRow(`SELECT `+currentReplanParentWake+` FROM (SELECT ? AS id,? AS source_id,? AS task_id,? AS project_id,? AS agent_id) j`,
+		j.ID, j.Source, j.Task, j.Project, j.Agent).Scan(&current)
+	return current, err
+}
+
 func (s *Service) reconcileSupersededParentReports(tx *sql.Tx, project string) error {
 	jobs, err := querySlice(tx, `WITH replacement AS (`+acceptedPlanSupersessions+`)
 		SELECT j.id,j.agent_id,j.project_id,j.task_id,j.source_id,j.kind,j.status,j.request

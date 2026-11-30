@@ -94,8 +94,8 @@ func (s *Service) startGateForAttempt(ctx context.Context, j job, start func() e
 	}
 	if j.Kind == "po_followup" {
 		if err := s.write(func(tx *sql.Tx) error {
-			var current bool
-			if err := tx.QueryRow(`SELECT `+currentReplanParentWake+` FROM jobs j WHERE j.id=?`, j.ID).Scan(&current); err != nil {
+			current, err := replanParentWakeCurrent(tx, j)
+			if err != nil {
 				return err
 			}
 			if !current {
