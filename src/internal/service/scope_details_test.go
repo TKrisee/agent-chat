@@ -19,7 +19,21 @@ func TestScopeNoticeDetailsRequireUniqueFormalHandoff(t *testing.T) {
 		if err := addMessage(tx, origin, operator, root, "operator", "original request", "", ""); err != nil {
 			return err
 		}
-		return s.rootAssignment(tx, agent{ID: root, Role: "root"}, job{ID: newID(), Source: origin}, runtimeapi.Action{Type: "create_project", Project: "alpha", Title: "Original title", Body: body})
+		j, e := durableOperatorRootJob(tx, origin)
+		if e != nil {
+			return e
+		}
+		if e = s.rootAssignment(tx, agent{ID: root, Role: "root"}, j, runtimeapi.Action{Type: "create_project", Project: "alpha", Title: "Original title", Body: body}); e != nil {
+			return e
+		}
+		var task string
+		if e = tx.QueryRow(`SELECT id FROM tasks WHERE project_id='alpha'`).Scan(&task); e != nil {
+			return e
+		}
+		if _, e = tx.Exec(`UPDATE jobs SET kind='scope_review',status='completed' WHERE task_id=? AND kind='assignment'`, task); e != nil {
+			return e
+		}
+		return workflowNotice(tx, "alpha", "scope:"+task, "Historical scope assessment notice.")
 	}); err != nil {
 		t.Fatal(err)
 	}

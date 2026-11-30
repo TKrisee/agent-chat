@@ -71,22 +71,15 @@ func TestLocalHoldSupervisionWaitsForIdleAndPreservesHold(t *testing.T) {
 			if err := s.db.QueryRow(`SELECT o.message_id FROM task_local_supervisions x JOIN task_origins o ON o.task_id=x.recovery_task_id`).Scan(&newOrigin); err != nil || newOrigin != origin {
 				t.Fatalf("origin %q: %v", newOrigin, err)
 			}
-			scope, err := s.claim(nil)
-			if err != nil || scope == nil || scope.Kind != "scope_review" {
-				t.Fatalf("scope review: %v", err)
+			assignment, err := s.claim(nil)
+			if err != nil || assignment == nil || assignment.Kind != "assignment" {
+				t.Fatalf("direct assignment: %v", err)
 			}
 			var quoted string
-			if err := s.db.QueryRow(`SELECT parent_id FROM message_replies WHERE message_id=?`, scope.Source).Scan(&quoted); err != nil || quoted != supervisor.Source {
+			if err := s.db.QueryRow(`SELECT parent_id FROM message_replies WHERE message_id=?`, assignment.Source).Scan(&quoted); err != nil || quoted != supervisor.Source {
 				t.Fatalf("supervision quote: %v", err)
 			}
-			if err := s.complete(*scope, runtimeapi.Result{Text: "Assess independent scope."}, nil, nil, nil); err != nil {
-				t.Fatal(err)
-			}
-			decision, err := s.claim(nil)
-			if err != nil || decision == nil || decision.Kind != "scope_decision" {
-				t.Fatalf("scope decision: %v", err)
-			}
-			if err := s.complete(*decision, runtimeapi.Result{Text: "No safe independent scope identified."}, nil, nil, nil); err != nil {
+			if err := s.complete(*assignment, runtimeapi.Result{Text: "No safe independent scope identified."}, nil, nil, nil); err != nil {
 				t.Fatal(err)
 			}
 			if err := s.db.QueryRow(`SELECT count(*) FROM messages WHERE sender=? AND recipient=? AND text='No safe independent scope identified.'`, root, operator).Scan(&operatorOut); err != nil || operatorOut != 0 {

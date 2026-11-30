@@ -181,7 +181,7 @@ func TestHTTPVerticalSliceAndRestart(t *testing.T) {
 	state := await(t, second.URL, func(s State) bool {
 		return completedTasks(s) == 1 && hasMessage(s, "root", "operator", "PO reviewed: Completed: check launch")
 	})
-	if len(state.Projects) != 1 || len(state.Tasks) != 2 || state.Jobs[0].ID != submitted.ID || len(state.Jobs) != 9 {
+	if len(state.Projects) != 1 || len(state.Tasks) != 2 || len(state.Jobs) != 7 || state.Jobs[0].ID != submitted.ID {
 		t.Fatalf("duplicate work after restart: %+v", state)
 	}
 	acceptedMessages := 0
@@ -238,7 +238,7 @@ func TestHTTPVerticalSliceAndRestart(t *testing.T) {
 	state = await(t, third.URL, func(s State) bool {
 		return completedTasks(s) == 2 && hasMessage(s, "root", "operator", "PO reviewed: Completed: verify logs")
 	})
-	if len(state.Projects) != 1 || state.Projects[0].PO != po || len(state.Tasks) != 4 || len(state.Jobs) != 19 {
+	if len(state.Projects) != 1 || state.Projects[0].PO != po || len(state.Tasks) != 4 || len(state.Jobs) != 15 {
 		t.Fatalf("delegation failed or duplicated: %+v", state)
 	}
 	if earlier := assertReportAttachment(t, s, state, state.Tasks[0].ID, "check launch"); earlier != attachment {
@@ -607,8 +607,7 @@ func TestSlateSmokeCreatesServiceOwnedPOAndDeliversChecklist(t *testing.T) {
 	defer server.Close()
 	var createProposals atomic.Int32
 	var poNominations, rootNominations atomic.Int32
-	const assessment = "The checklist belongs at the workspace root. Three lines are sufficient."
-	const finalBrief = "Write checklist.txt in the rehearsal workspace root. It must have exactly three actionable lines."
+	const workerBrief = "Write checklist.txt in the rehearsal workspace root. It must have exactly three actionable lines."
 	r := runnerFuncs{recover: f.Recover, execute: func(ctx context.Context, req runtimeapi.Request) (runtimeapi.Result, error) {
 		if req.Role == "root" {
 			if _, text, found := strings.Cut(req.Instructions, "Event: operator_message\n"); found {
@@ -623,27 +622,23 @@ func TestSlateSmokeCreatesServiceOwnedPOAndDeliversChecklist(t *testing.T) {
 				}
 			}
 		}
-		if req.Kind == "scope_review" {
-			return runtimeapi.Result{Text: assessment}, nil
-		}
-		if req.Kind == "scope_decision" {
-			contextWithoutNotice := make([]runtimeapi.Message, 0, len(req.Context))
-			for _, m := range req.Context {
-				if m.Sender == "service" && m.Role == "system" && m.GroupRecipient == "group:slate-smoke" && m.Text == "Root sent the project owner a request for scope assessment." {
-					continue
-				}
-				contextWithoutNotice = append(contextWithoutNotice, m)
+		if req.Role == "po" && req.Kind == "assignment" && req.ProjectID == create.Project {
+			if !strings.HasSuffix(req.Instructions, "Event: assignment\n"+create.Body) {
+				return runtimeapi.Result{}, fmt.Errorf("PO did not receive the exact executable Root brief")
 			}
-			if len(contextWithoutNotice) != 3 || contextWithoutNotice[0].Role != "operator" || contextWithoutNotice[0].Text != prompt ||
-				contextWithoutNotice[1].Role != "root" || contextWithoutNotice[1].Text != create.Body ||
-				contextWithoutNotice[2].Role != "po" || contextWithoutNotice[2].Text != assessment {
-				return runtimeapi.Result{}, fmt.Errorf("scope decision did not receive the original request, distinct draft and PO assessment")
-			}
-			return runtimeapi.Result{Actions: []runtimeapi.Action{{Type: "delegate", Project: req.ProjectID, Title: create.Title, Body: finalBrief}}}, nil
+			return runtimeapi.Result{Actions: []runtimeapi.Action{
+				{Type: "create_worker", Title: "Slate-Writer"},
+				{Type: "queue_work_item", Title: "Write checklist.txt", Body: workerBrief, Recipient: "Slate-Writer"},
+			}}, nil
 		}
 		if req.Role == "worker" && req.ProjectID == "slate-smoke" {
-			if !strings.HasSuffix(req.Instructions, "Event: work\n"+finalBrief) {
-				return runtimeapi.Result{}, fmt.Errorf("worker did not receive the final brief")
+			if !strings.HasSuffix(req.Instructions, "Event: work\n"+workerBrief) {
+				return runtimeapi.Result{}, fmt.Errorf("worker did not receive the PO's scoped brief")
+			}
+			for _, m := range req.Context {
+				if m.Text == prompt || m.Text == create.Body {
+					return runtimeapi.Result{}, fmt.Errorf("worker received the private original request or Root brief")
+				}
 			}
 			path := filepath.Join(req.Workspace, "checklist.txt")
 			if err := os.WriteFile(path, []byte(checklist), 0600); err != nil {
@@ -684,7 +679,7 @@ func TestSlateSmokeCreatesServiceOwnedPOAndDeliversChecklist(t *testing.T) {
 	state := await(t, server.URL, func(s State) bool {
 		return len(s.Jobs) > 0 && s.Jobs[0].Diagnostic != "" || hasMessage(s, "root", "operator", report)
 	})
-	if len(state.Projects) != 1 || len(state.Tasks) != 2 || state.Tasks[0].Status != "completed" || len(state.Jobs) != 9 {
+	if len(state.Projects) != 1 || len(state.Tasks) != 2 || state.Tasks[0].Status != "completed" || len(state.Jobs) != 7 {
 		t.Fatalf("Slate Smoke workflow failed: projects=%+v tasks=%+v jobs=%+v", state.Projects, state.Tasks, state.Jobs)
 	}
 	project, task := state.Projects[0], state.Tasks[0]
@@ -799,7 +794,7 @@ func TestSlateSmokeCreatesServiceOwnedPOAndDeliversChecklist(t *testing.T) {
 	state = await(t, server.URL, func(s State) bool {
 		return hasMessage(s, "service", "operator", "delegation requires the existing project and its PO")
 	})
-	if len(state.Projects) != 1 || len(state.Tasks) != 2 || len(state.Jobs) != 11 || createProposals.Load() != 2 {
+	if len(state.Projects) != 1 || len(state.Tasks) != 2 || len(state.Jobs) != 9 || createProposals.Load() != 2 {
 		t.Fatalf("project, task or runtime submission duplicated: jobs=%+v proposals=%d", state.Jobs, createProposals.Load())
 	}
 }

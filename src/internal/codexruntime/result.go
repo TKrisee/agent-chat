@@ -84,6 +84,8 @@ func newJobSchema(req runtimeapi.Request) string {
 	for _, action := range actionTypes[req.Role] {
 		ok := true
 		switch {
+		case retiredScopeTurn(req.Kind):
+			ok = false
 		case req.FastHandoff:
 			ok = action == "queue_work_item"
 		case req.Kind == "root_coordination":
@@ -126,10 +128,6 @@ func newJobSchema(req runtimeapi.Request) string {
 			ok = req.OperatorPreviews
 		case req.Role == "po" && req.Kind == "operator_message":
 			ok = action == "request_approval"
-		case req.Role == "po" && req.Kind == "scope_review":
-			ok = action == "post_group"
-		case req.Role == "root" && req.Kind == "scope_decision":
-			ok = action == "delegate"
 		case req.Role == "root" && (req.Kind == "root_backlog" || req.Kind == "root_independent_backlog"):
 			ok = action == "delegate"
 		case req.Role == "root" && req.Kind == "task_blocked":
@@ -453,7 +451,7 @@ func (r *Runner) readResult(ctx context.Context, dir string, req runtimeapi.Requ
 			if values[0] == "share_with_po" && (req.Role != "worker" || req.Kind != "operator_message" || values[1] != "" || values[2] != "" || strings.TrimSpace(values[3]) == "" || len(values[3]) > 4096 || values[4] != "" || values[5] != "" || values[6] != "") {
 				return result, errRoleAction
 			}
-			if values[0] == "report_progress" && (req.TaskID == "" || req.Kind == "scope_review" || req.Kind == "operator_message" || req.Kind == "project_message" || (values[1] != "" && values[1] != req.ProjectID) || values[2] != "" || strings.TrimSpace(values[3]) == "" || (values[4] != "" && values[4] != "root")) {
+			if values[0] == "report_progress" && (req.TaskID == "" || req.Kind == "operator_message" || req.Kind == "project_message" || (values[1] != "" && values[1] != req.ProjectID) || values[2] != "" || strings.TrimSpace(values[3]) == "" || (values[4] != "" && values[4] != "root")) {
 				return result, errRoleAction
 			}
 			if values[0] == "hold_task" && ((values[1] != "" && values[1] != req.ProjectID) || strings.TrimSpace(values[3]) == "" || (values[4] != "" && values[4] != "root")) {

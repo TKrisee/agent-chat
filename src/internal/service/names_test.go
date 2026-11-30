@@ -25,7 +25,11 @@ func TestProjectAndAgentNames(t *testing.T) {
 		if err := addMessage(tx, "source", operator, root, "operator", "request", "", ""); err != nil {
 			return err
 		}
-		return s.rootAssignment(tx, agent{ID: root, Role: "root"}, job{Source: "source"}, action)
+		j, e := durableOperatorRootJob(tx, "source")
+		if e != nil {
+			return e
+		}
+		return s.rootAssignment(tx, agent{ID: root, Role: "root"}, j, action)
 	})
 	if err != nil {
 		t.Fatal(err)

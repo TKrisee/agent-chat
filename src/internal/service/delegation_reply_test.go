@@ -34,13 +34,17 @@ func TestDelegationReplyUsesOnlyRecipientVisibleConversation(t *testing.T) {
 				if tc.target == "foreign" {
 					target = foreign
 				}
-				return s.rootAssignment(tx, agent{ID: root, Role: "root"}, job{Source: origin}, runtimeapi.Action{Type: "delegate", Project: "alpha", Title: "Independent review", Body: "Review the evidence.", ReplyTo: target})
+				j, e := durableOperatorRootJob(tx, origin)
+				if e != nil {
+					return e
+				}
+				return s.rootAssignment(tx, agent{ID: root, Role: "root"}, j, runtimeapi.Action{Type: "delegate", Project: "alpha", Title: "Independent review", Body: "Review the evidence.", ReplyTo: target})
 			}); err != nil {
 				t.Fatal(err)
 			}
 			scope, err := s.claim(nil)
-			if err != nil || scope == nil || scope.Kind != "scope_review" {
-				t.Fatalf("scope review: %v", err)
+			if err != nil || scope == nil || scope.Kind != "assignment" {
+				t.Fatalf("assignment: %v", err)
 			}
 			var parent string
 			err = s.db.QueryRow(`SELECT parent_id FROM message_replies WHERE message_id=?`, scope.Source).Scan(&parent)
@@ -62,32 +66,7 @@ func TestDelegationReplyUsesOnlyRecipientVisibleConversation(t *testing.T) {
 			if tc.linked && !seen {
 				t.Fatal("authorized quoted message missing from PO context")
 			}
-			if err := s.complete(*scope, runtimeapi.Result{Text: "Scope assessment."}, nil, nil, nil); err != nil {
-				t.Fatal(err)
-			}
-			decision, err := s.claim(nil)
-			if err != nil || decision == nil || decision.Kind != "scope_decision" {
-				t.Fatalf("scope decision: %v", err)
-			}
-			if err := s.complete(*decision, runtimeapi.Result{Actions: []runtimeapi.Action{{Type: "delegate", Project: "alpha", Title: "Final review", Body: "Proceed with review.", ReplyTo: decision.Source}}}, nil, nil, nil); err != nil {
-				t.Fatal(err)
-			}
-			assignment, err := s.claim(nil)
-			if err != nil || assignment == nil || assignment.Kind != "assignment" {
-				t.Fatalf("assignment: %v", err)
-			}
-			if err := s.db.QueryRow(`SELECT parent_id FROM message_replies WHERE message_id=?`, assignment.Source).Scan(&parent); err != nil || parent != decision.Source {
-				t.Fatalf("final delegation quote: %v", err)
-			}
-			seen = false
-			for _, m := range assignment.Request.Context {
-				if m.ID == decision.Source {
-					seen = true
-				}
-			}
-			if !seen {
-				t.Fatal("quoted assessment missing from assignment context")
-			}
+
 		})
 	}
 }

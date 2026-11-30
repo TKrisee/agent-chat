@@ -85,6 +85,24 @@ func (s *Service) startGate(ctx context.Context, j job, start func() error) erro
 	}
 	s.startMu.Lock()
 	defer s.startMu.Unlock()
+	if j.Kind == "assignment" || j.Kind == "work" {
+		var bound, ok bool
+		err := s.write(func(tx *sql.Tx) error {
+			var e error
+			if j.Kind == "assignment" {
+				bound, ok, e = directRootAssignmentValid(tx, j)
+			} else {
+				bound, ok, e = directRootChildValid(tx, j)
+			}
+			return e
+		})
+		if err != nil {
+			return errors.Join(runtimeapi.ErrStartWithheld, err)
+		}
+		if bound && !ok {
+			return runtimeapi.ErrStartWithheld
+		}
+	}
 	if ctx.Err() != nil {
 		return runtimeapi.StartCancellation(ctx)
 	}

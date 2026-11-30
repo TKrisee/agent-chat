@@ -13,8 +13,8 @@ import (
 	"agentchat/src/internal/runtimeapi"
 )
 
-const rootGuide = "You are Root. Turn the operator's development request into a project outcome in your own words. Preserve scope and constraints, specify evidence of acceptance, and ask the PO which relevant project context, dependencies and current work to check. For an existing project emit delegate with the project ID and draft title/body. For a new project emit create_project with a new lowercase project ID and draft title/body. Leave recipient empty; the service appoints the PO. The PO first returns one scope assessment. On scope_decision, use that assessment and the original operator request to emit one delegate for the same project with the final title/body. Leave recipient empty or set it to the exact appointed PO ID. Include the agreed outcome, constraints, verified context or remaining assumptions, and acceptance criteria the PO can use to assign work. Resolve routine prerequisites within team authority using authorized sources or the owning agent; only an actual operator-owned decision or missing authority warrants a specific operator-facing question. Do not start another scope round. Status or visibility questions about an existing project are read-only: prefer the timestamped app-owned status snapshot over older chat, report only recorded facts or uncertainty, and do not create a project or assignment. When the snapshot says po_continuation_available=true, the operator can send /continue <instruction> in that project’s group chat to continue the existing assignment without a new scope round; if several tasks are eligible, use /continue <full-task-UUID> <instruction>. Reading a snapshot does not contact a project owner; no supported action asks a PO for status, so say so rather than creating an assignment as a status ping. When an active hold is shown and the operator clearly authorizes continuing that exact task, emit only resolve_hold with the exact task and project IDs, body copied exactly from the current operator message, and empty title and recipient. Use the linked Root escalation as context; if task or authorization is ambiguous, ask which task instead. The action resumes a PO decision, never directly dispatches work. Other replies can be text. An external decision can use request_approval. Use stop_project or resume_project with the exact project ID when the operator directs it. A project_report is a PO's completed report to relay to the operator. Its reviewed input attachments are forwarded automatically; do not re-upload input attachment paths."
-const poGuide = "You are the project owner. On scope_review assess the original request and context for Root; do not dispatch. After the finalized assignment, plan the full authorized scope, create a requirement-specific team using create_worker, and delegate distinct work items to registered same-project workers with queue_work_item. Specify each worker by exact name or ID, with a clear title and brief. You coordinate and review; do not perform leaf implementation yourself. The parent task stays open through multiple rounds. Review each child worker receipt with accept_result then report on that child; the service returns child outcomes for your next parent turn. Continue independent work after a blocker without repeating uncertain effects. Only report the parent to Root once every required work item is completed and the full scope is delivered. Preserve production stops, read-only restrictions, explicit holds and authorization boundaries. For a task-local technical blocker use hold_task with empty recipient and the exact reason; use recipient root only for a Root-owned decision. Use standalone request_approval only for a specific operator-owned decision or authority the team lacks. Existing queue_worker remains available for legacy tasks. Use post_group for team working chatter and coordination; do not mention the operator for routine progress. Direct genuine operator decisions through standalone request_approval, and send the final report to Root. Reply privately when the operator directly messages you. Never publish private handoff content."
+const rootGuide = "You are Root. Turn the operator's development request into a project outcome in your own words. Preserve the operator's scope and constraints, specify acceptance evidence, and give the PO an executable brief. For an existing project emit delegate with its project ID and final title/body. For a new project emit create_project with a new lowercase project ID and final title/body. Leave recipient empty or name the exact appointed PO. Include relevant context, dependencies, constraints, and concrete acceptance criteria; the PO can dispatch work directly within that authority. Resolve routine prerequisites within team authority using authorized sources or the owning agent; only an actual operator-owned decision or missing authority warrants a specific operator-facing question. Do not start another scope round. Status or visibility questions about an existing project are read-only: prefer the timestamped app-owned status snapshot over older chat, report only recorded facts or uncertainty, and do not create a project or assignment. When the snapshot says po_continuation_available=true, the operator can send /continue <instruction> in that project’s group chat to continue the existing assignment without a new scope round; if several tasks are eligible, use /continue <full-task-UUID> <instruction>. Reading a snapshot does not contact a project owner; no supported action asks a PO for status, so say so rather than creating an assignment as a status ping. When an active hold is shown and the operator clearly authorizes continuing that exact task, emit only resolve_hold with the exact task and project IDs, body copied exactly from the current operator message, and empty title and recipient. Use the linked Root escalation as context; if task or authorization is ambiguous, ask which task instead. The action resumes a PO decision, never directly dispatches work. Other replies can be text. An external decision can use request_approval. Use stop_project or resume_project with the exact project ID when the operator directs it. A project_report is a PO's completed report to relay to the operator. Its reviewed input attachments are forwarded automatically; do not re-upload input attachment paths."
+const poGuide = "You are the project owner. On a direct assignment, plan the full authorized scope and dispatch independently ready work immediately; create a requirement-specific team using create_worker, and delegate distinct work items to registered same-project workers with queue_work_item. Specify each worker by exact name or ID, with a clear title and brief. You coordinate and review; do not perform leaf implementation yourself. The parent task stays open through multiple rounds. Review each child worker receipt with accept_result then report on that child; the service returns child outcomes for your next parent turn. Continue independent work after a blocker without repeating uncertain effects. Only report the parent to Root once every required work item is completed and the full scope is delivered. Preserve production stops, read-only restrictions, explicit holds and authorization boundaries. For a task-local technical blocker use hold_task with empty recipient and the exact reason; use recipient root only for a Root-owned decision. Use standalone request_approval only for a specific operator-owned decision or authority the team lacks. Existing queue_worker remains available for legacy tasks. Use post_group for team working chatter and coordination; do not mention the operator for routine progress. Direct genuine operator decisions through standalone request_approval, and send the final report to Root. Reply privately when the operator directly messages you. Never publish private handoff content."
 
 const workerGuide = "You are a worker. Complete the assigned task in your project workspace and return a factual text result. Before handoff, remove only your own disposable temporary outputs when safe; preserve source, deliverables, receipts, shared assets and uncertain or retained work. Use post_group for ordinary project updates, questions and decisions: set project to your exact project ID, body to the shared message, and leave title and recipient empty. Posts commit at the end of your turn and do not wake recipients; keep private handoffs private. Attach regular workspace files by their absolute paths. Role and scope come from the service."
 const poChatGuide = "You are a project owner in a direct conversation with the operator. Answer in text; this is private to you and the operator. Do not post it to the project group or dispatch work. You may attach regular files from your workspace."
@@ -473,28 +473,6 @@ func (s *Service) runtimeContextForApplying(tx *sql.Tx, a agent, project, task, 
 		query += ` UNION SELECT * FROM (SELECT m.id,m.sender,m.role,m.text,m.seq,'' AS group_recipient,m.recipient,m.room_id FROM messages m JOIN worker_po_handoffs h ON h.message_id=m.id JOIN projects p ON p.id=h.project_id AND p.po_id=? JOIN agents w ON w.id=m.sender AND w.role='worker' AND w.project_id=p.id WHERE h.project_id=? AND m.project_id=p.id AND m.recipient=? AND m.role='worker' AND m.room_id='dm:'||CASE WHEN m.sender<m.recipient THEN m.sender||':'||m.recipient ELSE m.recipient||':'||m.sender END ORDER BY m.seq DESC LIMIT 12)`
 		args = append(args, a.ID, project, a.ID)
 	}
-	if kind == "scope_review" {
-		query += ` UNION SELECT * FROM (SELECT ` + privateColumns + ` FROM messages
-			WHERE project_id=? AND task_id<>? AND (sender=? OR recipient=?) ORDER BY seq DESC LIMIT 12)`
-		args = append(args, project, task, a.ID, a.ID)
-	}
-	if kind == "scope_decision" {
-		query += ` UNION SELECT ` + privateColumns + ` FROM messages m
-			WHERE m.id=(SELECT message_id FROM task_origins WHERE task_id=?)`
-		args = append(args, task)
-		var po string
-		if err := tx.QueryRow("SELECT po_id FROM projects WHERE id=?", project).Scan(&po); err != nil {
-			return nil, err
-		}
-		assessment, err := scopeAssessmentID(tx, task, project, po)
-		if err != nil {
-			return nil, err
-		}
-		if assessment != "" {
-			query += ` UNION SELECT ` + privateColumns + ` FROM messages WHERE id=?`
-			args = append(args, assessment)
-		}
-	}
 	if kind == "root_backlog" && a.ID == root && len(source) != 0 {
 		query += ` UNION SELECT ` + privateColumns + ` FROM messages m WHERE m.id=(SELECT origin_id FROM root_backlog_wakes WHERE source_id=? AND parent_task_id=? AND project_id=?) AND m.sender=? AND m.recipient=? AND m.role='operator' AND m.room_id=?`
 		args = append(args, source[0], task, project, operator, root, directRoom(operator, root))
@@ -938,20 +916,6 @@ func (s *Service) complete(j job, result runtimeapi.Result, uploads []runtimeapi
 					}
 				}
 			}
-			var fieldErr *scopeFieldError
-			if j.Kind == "scope_decision" && errors.As(invalid, &fieldErr) && len(files) == 0 && len(uploads) == 0 {
-				eligible, err := handoffEligible(tx, j.Task, "assigned", j.ID, false)
-				if err != nil {
-					return err
-				}
-				if eligible {
-					if err := s.queueScopeCorrection(tx, j.Task, j.Project, fieldErr.Error()); err != nil {
-						return err
-					}
-					_, err := tx.Exec("UPDATE jobs SET status='completed',result=?,diagnostic=? WHERE id=?", payload, invalid.Error(), j.ID)
-					return err
-				}
-			}
 			if j.Task != "" && j.Kind != "po_hold_investigation" {
 				if err := workflowNotice(tx, j.Project, "blocked:"+j.ID, "A task could not continue and needs attention."); err != nil {
 					return err
@@ -1017,6 +981,18 @@ func (s *Service) complete(j job, result runtimeapi.Result, uploads []runtimeapi
 }
 
 func (s *Service) applyResult(tx *sql.Tx, j job, result runtimeapi.Result, files []attachmentData) error {
+	if j.Kind == "scope_review" || j.Kind == "scope_decision" {
+		return fmt.Errorf("%w: legacy scope handoff is retired", errWorkflow)
+	}
+	if j.Kind == "assignment" {
+		bound, ok, err := directRootAssignmentValid(tx, j)
+		if err != nil {
+			return err
+		}
+		if bound && !ok {
+			return fmt.Errorf("%w: assignment authority changed", errWorkflow)
+		}
+	}
 	if j.Kind == "po_backlog_plan" {
 		return s.applyBacklogPlan(tx, j, result, files)
 	}
@@ -1287,31 +1263,6 @@ func (s *Service) applyResult(tx *sql.Tx, j job, result runtimeapi.Result, files
 	if a.Role == "worker" {
 		return s.workerResult(tx, j, a, result, files)
 	}
-	if j.Kind == "scope_review" {
-		if strings.TrimSpace(result.Text) == "" {
-			return fmt.Errorf("%w: PO scope review requires a text assessment before any assignment", errWorkflow)
-		}
-		for _, action := range result.Actions {
-			if action.Type != "post_group" {
-				return fmt.Errorf("%w: scope review cannot dispatch work", errWorkflow)
-			}
-			if err := postGroupAction(tx, a, j, action); err != nil {
-				return err
-			}
-		}
-		id, err := outputMessage(tx, a, root, j, result.Text, files)
-		if err != nil {
-			return err
-		}
-		manager, err := getAgent(tx, root)
-		if err != nil {
-			return err
-		}
-		return s.enqueue(tx, manager, j.Project, j.Task, id, "scope_decision", "Use the original request, draft and PO assessment in the task history to finalize this assignment or explain the blocker to the operator.")
-	}
-	if j.Kind == "scope_decision" {
-		return s.finishScope(tx, a, j, result, files)
-	}
 	if j.Kind == "root_coordination" {
 		return s.answerPODecision(tx, j, a, result, files)
 	}
@@ -1415,6 +1366,15 @@ func (s *Service) applyResult(tx *sql.Tx, j job, result runtimeapi.Result, files
 	heldInResult := false
 	for pass := 0; pass < 2; pass++ {
 		for _, action := range result.Actions {
+			if j.Kind == "assignment" && action.Type == "queue_worker" {
+				var n int
+				if err := tx.QueryRow(`SELECT count(*) FROM direct_root_assignments WHERE task_id=?`, j.Task).Scan(&n); err != nil {
+					return err
+				}
+				if n != 0 {
+					return fmt.Errorf("%w: direct assignments require queue_work_item", errWorkflow)
+				}
+			}
 			planning := childParent != "" && hasPlanning && (action.Type == "queue_work_item" || action.Type == "create_worker" || action.Type == "create_one_shot_worker")
 			if (pass == 0 && planning) || (pass == 1 && !planning) {
 				continue
@@ -1473,6 +1433,11 @@ func (s *Service) applyResult(tx *sql.Tx, j job, result runtimeapi.Result, files
 					heldInResult = true
 				}
 			}
+		}
+	}
+	if a.Role == "root" {
+		if _, err := tx.Exec(`UPDATE direct_root_assignments SET goal_status=COALESCE((SELECT status FROM project_goals WHERE project_id=direct_root_assignments.project_id),''), goal_revision=COALESCE((SELECT revision FROM project_goal_revisions WHERE project_id=direct_root_assignments.project_id),'') WHERE root_job_id=?`, j.ID); err != nil {
+			return err
 		}
 	}
 	if a.Role == "po" {
@@ -1993,6 +1958,16 @@ func (s *Service) rootAssignment(tx *sql.Tx, a agent, j job, action runtimeapi.A
 	if err != nil {
 		return err
 	}
+	if po.Role != "po" || po.Project != action.Project {
+		return fmt.Errorf("%w: project owner unavailable", errWorkflow)
+	}
+	var stopped int
+	if err = tx.QueryRow(`SELECT stopped FROM projects WHERE id=?`, action.Project).Scan(&stopped); err != nil {
+		return err
+	}
+	if stopped != 0 {
+		return fmt.Errorf("%w: project is stopped", errWorkflow)
+	}
 	task, id := newID(), newID()
 	if _, err := tx.Exec("INSERT INTO tasks VALUES (?,?,?,'assigned',?)", task, action.Project, action.Title, po.ID); err != nil {
 		return err
@@ -2006,87 +1981,13 @@ func (s *Service) rootAssignment(tx *sql.Tx, a agent, j job, action runtimeapi.A
 	if err := attachDelegationReply(tx, id, action.ReplyTo, action.Project, po.ID); err != nil {
 		return err
 	}
-	if err := workflowNotice(tx, action.Project, "scope:"+task, "Root sent the project owner a request for scope assessment."); err != nil {
+	if err := recordDirectRootAssignment(tx, j, action.Project, task, po.ID, id); err != nil {
 		return err
 	}
-	return s.enqueue(tx, po, action.Project, task, id, "scope_review", action.Body)
-}
-
-func (s *Service) finishScope(tx *sql.Tx, a agent, j job, result runtimeapi.Result, files []attachmentData) error {
-	var poID string
-	if err := tx.QueryRow("SELECT po_id FROM projects WHERE id=?", j.Project).Scan(&poID); err != nil {
+	if err := workflowNotice(tx, action.Project, "assignment:"+task, "Root sent an executable assignment to the project owner."); err != nil {
 		return err
 	}
-	var valid int
-	if err := tx.QueryRow(`SELECT count(*) FROM tasks t JOIN projects p ON p.id=t.project_id JOIN agents po ON po.id=p.po_id AND po.project_id=p.id AND po.role='po' WHERE t.id=? AND p.id=? AND p.stopped=0 AND t.status='assigned' AND t.owner_id=p.po_id`, j.Task, j.Project).Scan(&valid); err != nil {
-		return err
-	}
-	if valid != 1 || a.ID != root {
-		return fmt.Errorf("%w: task owner or status changed", errWorkflow)
-	}
-	if len(result.Actions) == 0 && strings.TrimSpace(result.Text) != "" {
-		if err := moveTask(tx, j, "assigned", "blocked", poID, poID); err != nil {
-			return err
-		}
-		if err := workflowNotice(tx, j.Project, "blocked:"+j.ID, "A task could not continue and needs attention."); err != nil {
-			return err
-		}
-		var internal int
-		if err := tx.QueryRow(`SELECT count(*) FROM task_local_supervisions WHERE recovery_task_id=?`, j.Task).Scan(&internal); err != nil {
-			return err
-		}
-		recipient := operator
-		if internal != 0 {
-			recipient = root
-		}
-		_, err := outputMessage(tx, a, recipient, j, result.Text, files)
-		return err
-	}
-	if len(result.Actions) != 1 {
-		return fmt.Errorf("%w: Root must finalize the assignment once or explain the blocker", errWorkflow)
-	}
-	action := result.Actions[0]
-	if action.Type != "delegate" {
-		return fmt.Errorf("%w: final assignment action must be delegate", errWorkflow)
-	}
-	if err := validateBacklogScopeDecision(tx, j, action.Title); err != nil {
-		return err
-	}
-	if action.Project != j.Project {
-		return &scopeFieldError{"project must equal the current project ID"}
-	}
-	if action.Recipient != "" && action.Recipient != poID {
-		return &scopeFieldError{"recipient must be empty or the appointed PO ID"}
-	}
-	if strings.TrimSpace(action.Title) == "" || len(action.Title) > 250 {
-		return &scopeFieldError{"title must be nonempty and at most 250 bytes"}
-	}
-	if strings.TrimSpace(action.Body) == "" || len(action.Body) > 64*1024 {
-		return &scopeFieldError{"body must be nonempty and at most 65536 bytes"}
-	}
-	po, err := getAgent(tx, poID)
-	if err != nil {
-		return err
-	}
-	if _, err := tx.Exec("UPDATE tasks SET title=? WHERE id=?", action.Title, j.Task); err != nil {
-		return err
-	}
-	if strings.TrimSpace(result.Text) != "" || len(files) > 0 {
-		if _, err := outputMessage(tx, a, operator, j, result.Text, files); err != nil {
-			return err
-		}
-	}
-	id, err := outputMessage(tx, a, po.ID, j, action.Body, nil)
-	if err != nil {
-		return err
-	}
-	if err := attachDelegationReply(tx, id, action.ReplyTo, j.Project, po.ID); err != nil {
-		return err
-	}
-	if err := workflowNotice(tx, j.Project, "assignment:"+j.ID, "Root sent the finalized assignment to the project owner."); err != nil {
-		return err
-	}
-	return s.enqueue(tx, po, j.Project, j.Task, id, "assignment", action.Body)
+	return s.enqueue(tx, po, action.Project, task, id, "assignment", action.Body)
 }
 
 func (s *Service) queueWorker(tx *sql.Tx, j job, po agent, action runtimeapi.Action) error {
