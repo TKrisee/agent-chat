@@ -388,3 +388,11 @@ func TestStaleDirectChildDoesNotStarveLaterSameWorker(t *testing.T) {
 		t.Fatalf("attempts=%d", workerAttempts.Load())
 	}
 }
+
+// durableOperatorRootJob creates the app-owned Root turn that authenticates
+// direct-assignment tests; the caller has already inserted the operator source.
+func durableOperatorRootJob(tx *sql.Tx, source string) (job, error) {
+	id := newID()
+	_, err := tx.Exec(`INSERT INTO jobs(id,agent_id,source_id,kind,status,request,next_at) VALUES(?,'root',?,'operator_message','completed','{}',0)`, id, source)
+	return job{ID: id, Agent: root, Source: source, Kind: "operator_message"}, err
+}

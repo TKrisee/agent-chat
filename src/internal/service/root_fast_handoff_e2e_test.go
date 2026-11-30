@@ -269,6 +269,7 @@ func TestRootFastHandoffOrdinaryIntakeKeepsItsRoute(t *testing.T) {
 				addFastHandoffAssignment(t, f, fastHandoffFixtureTitle, "blocked")
 			}
 			requestID := newID()
+			const newBrief = "Identify checks for the separate fixture and flag changes requiring approval."
 			runner := fastHandoffTestRunner(func(_ context.Context, req runtimeapi.Request) (runtimeapi.Result, error) {
 				if req.FastRouting || req.FastHandoff {
 					t.Errorf("ordinary %s turn received a fast capability", mode)
@@ -284,12 +285,14 @@ func TestRootFastHandoffOrdinaryIntakeKeepsItsRoute(t *testing.T) {
 						return runtimeapi.Result{Text: "No verified existing assignment was continued."}, nil
 					}
 					return runtimeapi.Result{Actions: []runtimeapi.Action{
-						{Type: "delegate", Project: "alpha", Title: "New fixture scope", Body: "Assess the separate fixture."},
+						{Type: "delegate", Project: "alpha", Title: "New fixture scope", Body: newBrief},
 					}}, nil
-				case "scope_review":
-					return runtimeapi.Result{Text: "The new scope needs an operator decision."}, nil
-				case "scope_decision":
-					return runtimeapi.Result{Text: "The new scope remains unapproved."}, nil
+				case "assignment":
+					if mode != "new-scope" || req.AgentID != f.po || req.TaskID == f.task ||
+						!strings.HasSuffix(req.Instructions, "Event: assignment\n"+newBrief) {
+						t.Error("ordinary assignment did not deliver the new Root brief to the appointed PO")
+					}
+					return runtimeapi.Result{Text: "Changes to the fixture require a separate operator decision."}, nil
 				case "project_message":
 					if req.AgentID != f.po || req.Role != "po" || !hasFastHandoffInput(req, requestID) {
 						t.Error("ordinary group message did not reach the current PO")
@@ -303,11 +306,11 @@ func TestRootFastHandoffOrdinaryIntakeKeepsItsRoute(t *testing.T) {
 			defer stop()
 			server := httptest.NewServer(f.s.Handler(nil))
 			defer server.Close()
-			body := map[string]string{"id": requestID, "recipient": root, "text": "Assess a separate new fixture."}
+			body := map[string]string{"id": requestID, "recipient": root, "text": "Plan checks for a new fixture. Ask before making changes."}
 			doneKind := "operator_message"
 			switch mode {
 			case "new-scope":
-				doneKind = "scope_decision"
+				doneKind = "assignment"
 			case "project-group":
 				body = map[string]string{"id": requestID, "project_id": "alpha", "text": "What is the current project status?"}
 				doneKind = "project_message"
@@ -329,13 +332,26 @@ func TestRootFastHandoffOrdinaryIntakeKeepsItsRoute(t *testing.T) {
 			}
 			await(t, server.URL, func(view State) bool {
 				return slices.ContainsFunc(view.Jobs, func(j Job) bool {
-					return j.Kind == doneKind && j.Status == "completed" && j.Diagnostic == ""
+					if j.Kind != doneKind || j.Status != "completed" || j.Diagnostic != "" {
+						return false
+					}
+					if doneKind == "assignment" {
+						return j.Agent == f.po && j.Task != f.task
+					}
+					return j.Source == requestID
 				})
 			})
-			var fast, workers int
-			err := f.s.db.QueryRow(`SELECT (SELECT count(*) FROM root_fast_handoffs WHERE operator_source_id=?), (SELECT count(*) FROM jobs WHERE kind='work')`, requestID).Scan(&fast, &workers)
-			if err != nil || fast != 0 || workers != 0 {
-				t.Fatalf("ordinary ingress created fast=%d worker=%d: %v", fast, workers, err)
+			wantDirect := 0
+			if mode == "new-scope" {
+				wantDirect = 1
+			}
+			var fast, direct, scope, workers int
+			err := f.s.db.QueryRow(`SELECT (SELECT count(*) FROM root_fast_handoffs WHERE operator_source_id=?),
+				(SELECT count(*) FROM direct_root_assignments WHERE origin_id=? AND project_id='alpha' AND po_id=?),
+				(SELECT count(*) FROM jobs WHERE kind IN ('scope_review','scope_decision')),
+				(SELECT count(*) FROM jobs WHERE kind='work')`, requestID, requestID, f.po).Scan(&fast, &direct, &scope, &workers)
+			if err != nil || fast != 0 || direct != wantDirect || scope != 0 || workers != 0 {
+				t.Fatalf("ordinary ingress created fast=%d direct=%d scope=%d worker=%d: %v", fast, direct, scope, workers, err)
 			}
 		})
 	}

@@ -24,21 +24,6 @@ func TestPOTeamBacklogRoundTrip(t *testing.T) {
 	if err := s.complete(*rootJob, runtimeapi.Result{Actions: []runtimeapi.Action{{Type: "create_project", Project: "alpha", Title: "Review approved sources", Body: "Review approved art and map sources."}}}, nil, nil, nil); err != nil {
 		t.Fatal(err)
 	}
-	scope, err := s.claim(nil)
-	if err != nil || scope == nil || scope.Kind != "scope_review" {
-		t.Fatalf("scope %+v: %v", scope, err)
-	}
-	parent, po := scope.Task, scope.Agent
-	if err := s.complete(*scope, runtimeapi.Result{Text: "The sources can be checked independently."}, nil, nil, nil); err != nil {
-		t.Fatal(err)
-	}
-	decision, err := s.claim(nil)
-	if err != nil || decision == nil || decision.Kind != "scope_decision" {
-		t.Fatalf("decision %+v: %v", decision, err)
-	}
-	if err := s.complete(*decision, runtimeapi.Result{Actions: []runtimeapi.Action{{Type: "delegate", Project: "alpha", Title: "Review approved sources", Body: "Review art and map sources, then report."}}}, nil, nil, nil); err != nil {
-		t.Fatal(err)
-	}
 	workspaceRoot, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
@@ -47,9 +32,10 @@ func TestPOTeamBacklogRoundTrip(t *testing.T) {
 		t.Fatal(err)
 	}
 	assignmentJob, err := s.claim(nil)
-	if err != nil || assignmentJob == nil || assignmentJob.Kind != "assignment" || assignmentJob.Agent != po {
+	if err != nil || assignmentJob == nil || assignmentJob.Kind != "assignment" {
 		t.Fatalf("assignment %+v: %v", assignmentJob, err)
 	}
+	parent := assignmentJob.Task
 	assignment := *assignmentJob
 	actions := []runtimeapi.Action{
 		{Type: "create_worker", Title: "Character-Art"},

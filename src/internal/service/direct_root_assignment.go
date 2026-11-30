@@ -75,7 +75,7 @@ func directRootChildValid(tx *sql.Tx, j job) (bool, bool, error) {
 
 func recordDirectRootAssignment(tx *sql.Tx, j job, project, task, po, assignment string) error {
 	var n int
-	err := tx.QueryRow(`SELECT count(*) FROM jobs j JOIN messages m ON m.id=? AND m.sender='operator' AND m.recipient='root' AND m.role='operator' AND m.room_id=? WHERE j.id=? AND j.agent_id='root' AND j.status IN ('submitted','running','completed') AND (j.kind NOT IN ('operator_message','approval_approved') OR j.source_id=m.id)`, j.Source, directRoom(operator, "root"), j.ID).Scan(&n)
+	err := tx.QueryRow(`SELECT count(*) FROM jobs j JOIN messages m ON m.id=? AND m.sender='operator' AND m.recipient='root' AND m.role='operator' AND m.room_id=? WHERE j.id=? AND j.agent_id='root' AND j.status IN ('submitted','running','completed') AND ((j.kind IN ('operator_message','approval_approved') AND j.source_id=m.id) OR j.kind IN ('root_backlog','root_independent_backlog','task_blocked'))`, j.Source, directRoom(operator, "root"), j.ID).Scan(&n)
 	if err != nil {
 		return err
 	}

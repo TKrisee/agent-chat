@@ -13,9 +13,14 @@ func TestWorkflowNoticesReflectCommittedTransitions(t *testing.T) {
 	s := openTest(t, t.TempDir())
 	defer s.Close()
 	source := newID()
-	rootJob := job{ID: newID(), Source: source}
+	var rootJob job
 	if err := s.write(func(tx *sql.Tx) error {
 		if err := addMessage(tx, source, operator, root, "operator", "private request", "", ""); err != nil {
+			return err
+		}
+		var err error
+		rootJob, err = durableOperatorRootJob(tx, source)
+		if err != nil {
 			return err
 		}
 		return s.rootAssignment(tx, agent{ID: root, Role: "root"}, rootJob, runtimeapi.Action{Type: "create_project", Project: "atlas", Title: "private title", Body: "secret handoff"})

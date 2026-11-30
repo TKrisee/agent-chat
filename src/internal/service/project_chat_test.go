@@ -13,31 +13,37 @@ import (
 	"agentchat/src/internal/runtimeapi"
 )
 
-func TestScopeExchangeCannotDispatchEarlyOrRepeat(t *testing.T) {
-	for _, stage := range []string{"scope_review", "scope_decision"} {
-		t.Run(stage, func(t *testing.T) {
+func TestDirectHandoffRejectsDispatchOutsideRoleOrChild(t *testing.T) {
+	for _, tc := range []struct {
+		kind, diagnostic string
+		taskCount        int
+		action           runtimeapi.Action
+	}{
+		{"operator_message", "outside role or task scope", 0, runtimeapi.Action{Type: "queue_work_item", Title: "Work", Body: "Run it now", Recipient: "Worker"}},
+		{"assignment", "direct assignments require queue_work_item", 1, runtimeapi.Action{Type: "queue_worker", Body: "Run it now"}},
+	} {
+		t.Run(tc.kind, func(t *testing.T) {
 			dir := t.TempDir()
 			s := openTest(t, dir)
 			server := httptest.NewServer(s.Handler(nil))
 			defer server.Close()
 			f := fixture.Runner{Dir: filepath.Join(dir, "fixture")}
 			defer runTest(t, s, runnerFuncs{recover: f.Recover, execute: func(ctx context.Context, req runtimeapi.Request) (runtimeapi.Result, error) {
-				if req.Kind == stage {
-					if stage == "scope_review" {
-						return runtimeapi.Result{Actions: []runtimeapi.Action{{Type: "queue_worker", Body: "Work now"}}}, nil
-					}
-					final := runtimeapi.Action{Type: "delegate", Project: req.ProjectID, Title: "Final", Body: "Final brief"}
-					return runtimeapi.Result{Actions: []runtimeapi.Action{final, final}}, nil
+				if req.Kind == tc.kind {
+					return runtimeapi.Result{Actions: []runtimeapi.Action{tc.action}}, nil
 				}
 				return f.Execute(ctx, req)
 			}})()
-			post(t, server.URL, newID(), root, "Start project atlas: verify the scope", 201)
-			state := await(t, server.URL, func(state State) bool { return len(state.Tasks) == 1 && state.Tasks[0].Status == "blocked" })
+			post(t, server.URL, newID(), root, "Start project atlas: verify the launch", 201)
+			state := await(t, server.URL, func(state State) bool {
+				return hasMessage(state, "service", operator, tc.diagnostic)
+			})
 			last := state.Jobs[len(state.Jobs)-1]
-			if last.Kind != stage || last.Diagnostic == "" || slices.ContainsFunc(state.Jobs, func(j Job) bool {
-				return j.Kind == "assignment" || j.Kind == "work"
-			}) {
-				t.Fatalf("scope stage admitted work after an invalid response: %+v", state.Jobs)
+			if last.Kind != tc.kind || !strings.Contains(last.Diagnostic, tc.diagnostic) || len(state.Tasks) != tc.taskCount ||
+				slices.ContainsFunc(state.Jobs, func(j Job) bool {
+					return j.Kind == "work" || j.Kind == "scope_review" || j.Kind == "scope_decision"
+				}) {
+				t.Fatalf("invalid dispatch changed scope: jobs=%+v tasks=%+v", state.Jobs, state.Tasks)
 			}
 		})
 	}
@@ -88,7 +94,7 @@ func TestProjectAgentDirectChat(t *testing.T) {
 		}
 	}
 	task := initial.Tasks[0]
-	if worker == "" || len(initial.Jobs) != 9 {
+	if worker == "" || len(initial.Jobs) != 7 {
 		t.Fatalf("unexpected task jobs: %+v", initial.Jobs)
 	}
 	message := func(state State, id string) Message {
@@ -107,15 +113,17 @@ func TestProjectAgentDirectChat(t *testing.T) {
 			relevant = append(relevant, j)
 		}
 	}
-	for i, want := range []struct{ kind, agent, from, to string }{
+	wantJobs := []struct{ kind, agent, from, to string }{
 		{"operator_message", root, operator, root},
-		{"scope_review", po, root, po},
-		{"scope_decision", root, po, root},
 		{"assignment", po, root, po},
 		{"work", worker, po, worker},
 		{"review", po, worker, po},
 		{"project_report", root, po, root},
-	} {
+	}
+	if len(relevant) != len(wantJobs) {
+		t.Fatalf("unexpected handoff jobs: %+v", relevant)
+	}
+	for i, want := range wantJobs {
 		j := relevant[i]
 		m := message(initial, j.Source)
 		if j.Kind != want.kind || j.Agent != want.agent || j.Status != "completed" ||

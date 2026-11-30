@@ -37,20 +37,6 @@ func TestPreferredModelIsAdvisoryOnWorkerDispatch(t *testing.T) {
 		t.Fatal(err)
 	}
 	j, err = s.claim(nil)
-	if err != nil || j == nil {
-		t.Fatalf("scope %v", err)
-	}
-	if err = s.complete(*j, runtimeapi.Result{Text: "Assess."}, nil, nil, nil); err != nil {
-		t.Fatal(err)
-	}
-	j, err = s.claim(nil)
-	if err != nil || j == nil {
-		t.Fatalf("decision %v", err)
-	}
-	if err = s.complete(*j, runtimeapi.Result{Actions: []runtimeapi.Action{{Type: "delegate", Project: "alpha", Title: "Evidence", Body: "Review evidence."}}}, nil, nil, nil); err != nil {
-		t.Fatal(err)
-	}
-	j, err = s.claim(nil)
 	if err != nil || j == nil || !strings.Contains(j.Request.Instructions, "reasoning: gpt-terra (reasoning high)") || !strings.Contains(j.Request.Instructions, "gpt-astra [reasoning: medium, ultra]") {
 		t.Fatalf("assignment preferences unavailable: %v", err)
 	}

@@ -154,7 +154,7 @@ func TestProjectGroupMessages(t *testing.T) {
 		for i, m := range req.Context {
 			if m.Sender == "service" && m.Role == "system" && m.GroupRecipient == group {
 				switch m.Text {
-				case "Root sent the finalized assignment to the project owner.":
+				case "Root sent an executable assignment to the project owner.":
 					assignmentIndex = i
 					continue
 				case "Project owner run launched locally; agent acknowledgment is pending.":
@@ -166,7 +166,7 @@ func TestProjectGroupMessages(t *testing.T) {
 				case "The project owner queued work for a worker.", "The project owner queued a work item for a worker.":
 					workerQueueIndex = i
 					continue
-				case "Root sent the project owner a request for scope assessment.", "Worker run launched.", "The project owner completed the task and sent the report to Root.":
+				case "Worker run launched.", "The project owner completed the task and sent the report to Root.":
 					continue
 				default:
 					t.Fatalf("unexpected service group notice: %+v", m)

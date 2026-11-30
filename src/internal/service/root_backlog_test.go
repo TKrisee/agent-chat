@@ -55,16 +55,14 @@ func finishBacklogParent(t *testing.T, s *Service, worker string, beforeReport f
 	}}
 	intake := claimBacklogStep(t, s, "operator_message")
 	completeBacklogStep(t, s, intake, delegate)
-	scope := claimBacklogStep(t, s, "scope_review")
-	completeBacklogStep(t, s, scope, runtimeapi.Result{Text: "The first document is ready for inspection."})
-	decision := claimBacklogStep(t, s, "scope_decision")
-	completeBacklogStep(t, s, decision, delegate)
 	assignment := claimBacklogStep(t, s, "assignment")
 	completeBacklogStep(t, s, assignment, runtimeapi.Result{Actions: []runtimeapi.Action{
-		{Type: "queue_worker", Recipient: worker, Body: "Inspect the document."},
+		{Type: "queue_work_item", Recipient: worker, Title: "Inspect document", Body: "Inspect the document."},
 	}})
 	work := claimBacklogStep(t, s, "work")
 	completeBacklogStep(t, s, work, runtimeapi.Result{Text: "The document was inspected."})
+	planning := claimBacklogStep(t, s, "po_followup")
+	completeBacklogStep(t, s, planning, runtimeapi.Result{Text: "Awaiting the inspection."})
 	review := claimBacklogStep(t, s, "review")
 	if beforeReport != nil {
 		beforeReport()
@@ -72,9 +70,11 @@ func finishBacklogParent(t *testing.T, s *Service, worker string, beforeReport f
 	completeBacklogStep(t, s, review, runtimeapi.Result{Actions: []runtimeapi.Action{
 		{Type: "accept_result", Recipient: worker}, {Type: "report", Body: "Inspection accepted."},
 	}})
+	follow := claimBacklogStep(t, s, "po_followup")
+	completeBacklogStep(t, s, follow, runtimeapi.Result{Actions: []runtimeapi.Action{{Type: "report", Body: "Inspection complete."}}})
 	report := claimBacklogStep(t, s, "project_report")
 	completeBacklogStep(t, s, report, runtimeapi.Result{Text: "The first inspection is complete."})
-	return scope.Task
+	return assignment.Task
 }
 
 func TestExplicitBacklogIntakeAdvancesCompletedParent(t *testing.T) {
@@ -124,7 +124,7 @@ func TestExplicitBacklogIntakeAdvancesCompletedParent(t *testing.T) {
 	}}
 	completeBacklogStep(t, s, wake, delegate)
 	completeBacklogStep(t, s, wake, delegate)
-	next := claimBacklogStep(t, s, "scope_review")
+	next := claimBacklogStep(t, s, "assignment")
 	if next.Task == task || next.Project != "alpha" || next.Agent != po {
 		t.Fatalf("wrong next assignment: %+v", next)
 	}
@@ -210,7 +210,7 @@ func TestBacklogRejectsStaleResultAndCrossProjectIntake(t *testing.T) {
 			t.Fatalf("cross-project intake applied=%d: %v", count, err)
 		}
 	})
-	t.Run("goal changed before final scope decision", func(t *testing.T) {
+	t.Run("goal changed before direct assignment", func(t *testing.T) {
 		s, _, _, _ := continuationFixture(t)
 		defer s.Close()
 		setBacklogGoal(t, s)
@@ -221,14 +221,14 @@ func TestBacklogRejectsStaleResultAndCrossProjectIntake(t *testing.T) {
 			{Type: "delegate", Project: "alpha", Title: "Review a document", Body: "Inspect it."},
 		}}
 		completeBacklogStep(t, s, claimBacklogStep(t, s, "operator_message"), delegate)
-		scope := claimBacklogStep(t, s, "scope_review")
-		completeBacklogStep(t, s, scope, runtimeapi.Result{Text: "Ready for inspection."})
-		decision := claimBacklogStep(t, s, "scope_decision")
 		setBacklogGoal(t, s)
-		completeBacklogStep(t, s, decision, delegate)
+		assignment, err := s.claim(nil)
+		if err != nil || assignment != nil {
+			t.Fatalf("stale assignment claimed: %+v %v", assignment, err)
+		}
 		var count int
-		if err := s.db.QueryRow(`SELECT count(*) FROM jobs WHERE task_id=? AND kind='assignment'`, scope.Task).Scan(&count); err != nil || count != 0 {
-			t.Fatalf("stale final scope applied=%d: %v", count, err)
+		if err := s.db.QueryRow(`SELECT count(*) FROM jobs WHERE kind='assignment' AND status='completed' AND diagnostic LIKE 'Assignment authority changed%'`).Scan(&count); err != nil || count != 1 {
+			t.Fatalf("stale assignment not settled=%d: %v", count, err)
 		}
 	})
 }

@@ -91,29 +91,35 @@ func TestRootFastHandoffExistingAssignment(t *testing.T) {
 				action.Project = "other"
 			}
 			if mode == "ordinary" {
-				action = runtimeapi.Action{Type: "delegate", Project: "alpha", Title: "New scope", Body: "Assess new scope."}
+				action = runtimeapi.Action{Type: "delegate", Project: "alpha", Title: "New scope", Body: "Check the separately authorized fixture."}
 			}
 			if err = s.complete(*rootJob, runtimeapi.Result{Actions: []runtimeapi.Action{action}}, nil, nil, nil); err != nil {
 				t.Fatal(err)
 			}
-			var fast, scope int
-			if err = s.db.QueryRow(`SELECT (SELECT count(*) FROM root_fast_handoffs WHERE operator_source_id=?),(SELECT count(*) FROM jobs WHERE kind='scope_review' AND project_id='alpha')`, message).Scan(&fast, &scope); err != nil {
+			var fast, direct, scope int
+			if err = s.db.QueryRow(`SELECT (SELECT count(*) FROM root_fast_handoffs WHERE operator_source_id=?),
+				(SELECT count(*) FROM direct_root_assignments WHERE origin_id=? AND project_id='alpha' AND po_id=?),
+				(SELECT count(*) FROM jobs WHERE kind IN ('scope_review','scope_decision') AND project_id='alpha')`, message, message, po).Scan(&fast, &direct, &scope); err != nil {
 				t.Fatal(err)
 			}
 			if mode == "ordinary" {
-				if fast != 0 || scope != 1 {
-					t.Fatalf("fast=%d scope=%d", fast, scope)
+				if fast != 0 || direct != 1 || scope != 0 {
+					t.Fatalf("fast=%d direct=%d scope=%d", fast, direct, scope)
+				}
+				next, err := s.claim(nil)
+				if err != nil || next == nil || next.Agent != po || next.Task == task || next.Kind != "assignment" || next.Request.FastHandoff {
+					t.Fatalf("direct PO assignment=%+v %v", next, err)
 				}
 				return
 			}
 			if mode != "eligible" {
-				if fast != 0 || scope != 0 {
-					t.Fatalf("unexpected handoff fast=%d scope=%d", fast, scope)
+				if fast != 0 || direct != 0 || scope != 0 {
+					t.Fatalf("unexpected handoff fast=%d direct=%d scope=%d", fast, direct, scope)
 				}
 				return
 			}
-			if fast != 1 || scope != 0 {
-				t.Fatalf("fast=%d scope=%d", fast, scope)
+			if fast != 1 || direct != 0 || scope != 0 {
+				t.Fatalf("fast=%d direct=%d scope=%d", fast, direct, scope)
 			}
 			next, err := s.claim(nil)
 			if err != nil || next == nil || next.Agent != po || next.Task != task || next.Kind != "po_continue" || !next.Request.FastHandoff {

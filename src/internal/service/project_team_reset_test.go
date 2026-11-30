@@ -166,7 +166,7 @@ func TestProjectTeamReset(t *testing.T) {
 		t.Fatal(err)
 	}
 	poJob, err := s.claim(nil)
-	if err != nil || poJob == nil || poJob.Agent != fresh || poJob.Kind != "scope_review" || poJob.Task == task {
+	if err != nil || poJob == nil || poJob.Agent != fresh || poJob.Kind != "assignment" || poJob.Task == task {
 		t.Fatalf("fresh PO did not take the new assignment: %+v %v", poJob, err)
 	}
 	if err := s.write(func(tx *sql.Tx) error {
