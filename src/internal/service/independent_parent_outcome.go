@@ -57,57 +57,64 @@ func settleStaleIndependentParentOutcome(tx *sql.Tx, j job) error {
 			AND NOT EXISTS(SELECT 1 FROM job_attempt_timing a WHERE a.job_id=wake.id))`, j.Source, j.Task, j.Source, j.ID, j.Project, j.Agent); err != nil {
 		return err
 	}
-	_, err := tx.Exec(`UPDATE jobs SET status='completed',diagnostic='Independent parent outcome authority changed; no new execution started.'
-		WHERE id=? AND status='pending'`, j.ID)
-	return err
+	if _, err := tx.Exec(`UPDATE jobs SET status='completed',diagnostic='Independent parent outcome authority changed; no new execution started.'
+		WHERE id=? AND status='pending'`, j.ID); err != nil {
+		return err
+	}
+	var retained int
+	if err := tx.QueryRow(`SELECT count(*) FROM po_parent_outcome_events e JOIN po_independent_outcome_wakes w ON w.source_id=e.delivered_source_id
+		WHERE w.source_id=? AND w.parent_task_id=? AND e.parent_task_id=w.parent_task_id`, j.Source, j.Task).Scan(&retained); err != nil || retained == 0 {
+		return err
+	}
+	message := fmt.Sprintf("Independent parent planning job %s lost its current authority before a new launch. Its %d delivered child events remain reserved because no-start proof for the earlier attempt is unavailable.", j.ID, retained)
+	return workflowNotice(tx, j.Project, "independent-outcome-stale:"+j.ID, message)
 }
 
-// The caller reached a local storage failure before the current runner call.
-// That proves the first attempt did not invoke a provider, but says nothing
-// about prior attempts with missing telemetry.
-func (s *Service) settleIndependentOutcomePreparationFailure(j job) (bool, error) {
+// The caller reached a local storage failure before Execute or the first launch
+// callback in this attempt. An earlier attempt cannot be ruled out by timing.
+func settleIndependentOutcomeStorageFailure(tx *sql.Tx, j job, atGate bool) (bool, error) {
 	if j.Kind != "po_followup" || !j.Request.IndependentParentOutcome {
 		return false, nil
 	}
-	var handled bool
-	err := s.write(func(tx *sql.Tx) error {
-		var firstLocalAttempt bool
-		err := tx.QueryRow(`SELECT (SELECT count(*)=1 AND count(a.invoked_at)=0 AND count(a.returned_at)=0 FROM job_attempt_timing a WHERE a.job_id=wake.id)
+	var firstLocalAttempt bool
+	err := tx.QueryRow(`SELECT (SELECT count(*)=1 AND (? OR count(a.invoked_at)=0) AND count(a.returned_at)=0 FROM job_attempt_timing a WHERE a.job_id=wake.id)
 			FROM po_independent_outcome_wakes w JOIN jobs wake ON wake.source_id=w.source_id AND wake.task_id=w.parent_task_id
 			WHERE wake.id=? AND wake.source_id=? AND wake.task_id=? AND wake.project_id=? AND wake.agent_id=?
-			AND wake.kind='po_followup' AND wake.status='submitted' AND wake.result IS NULL`, j.ID, j.Source, j.Task, j.Project, j.Agent).Scan(&firstLocalAttempt)
-		if errors.Is(err, sql.ErrNoRows) {
-			return nil
-		}
-		if err != nil {
-			return err
-		}
-		handled = true
-		if _, err = tx.Exec(`UPDATE clean_workspace_jobs SET blocked=1 WHERE job_id=?`, j.ID); err != nil {
-			return err
-		}
-		message := fmt.Sprintf("Independent parent planning job %s did not start because its clean workspace could not be prepared. Prior delivery evidence remains reserved.", j.ID)
-		if firstLocalAttempt {
-			if _, err = tx.Exec(`INSERT INTO po_independent_outcome_storage_failures(event_job_id,wake_source_id)
+			AND wake.kind='po_followup' AND wake.status='submitted' AND wake.result IS NULL`, atGate, j.ID, j.Source, j.Task, j.Project, j.Agent).Scan(&firstLocalAttempt)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	if _, err = tx.Exec(`UPDATE clean_workspace_jobs SET blocked=1 WHERE job_id=?`, j.ID); err != nil {
+		return false, err
+	}
+	stage := "clean workspace preparation"
+	if atGate {
+		stage = "clean workspace verification at the start gate"
+	}
+	message := fmt.Sprintf("Independent parent planning job %s failed %s before native launch. Prior delivery evidence remains reserved.", j.ID, stage)
+	if firstLocalAttempt {
+		if _, err = tx.Exec(`INSERT INTO po_independent_outcome_storage_failures(event_job_id,wake_source_id)
 				SELECT job_id,? FROM po_parent_outcome_events WHERE delivered_source_id=? AND parent_task_id=? ON CONFLICT(event_job_id) DO NOTHING`, j.Source, j.Source, j.Task); err != nil {
-				return err
-			}
-			released, err := tx.Exec(`UPDATE po_parent_outcome_events SET delivered_source_id=NULL WHERE delivered_source_id=? AND parent_task_id=?`, j.Source, j.Task)
-			if err != nil {
-				return err
-			}
-			n, err := released.RowsAffected()
-			if err != nil {
-				return err
-			}
-			message = fmt.Sprintf("Independent parent planning job %s failed clean workspace preparation before invocation. Its %d child events returned to normal reconciliation. The isolated wake will not repeat this failed storage attempt for those events.", j.ID, n)
+			return false, err
 		}
-		if _, err = tx.Exec(`UPDATE jobs SET status='completed',diagnostic='Independent parent planning did not start because clean workspace preparation failed.' WHERE id=?`, j.ID); err != nil {
-			return err
+		released, err := tx.Exec(`UPDATE po_parent_outcome_events SET delivered_source_id=NULL WHERE delivered_source_id=? AND parent_task_id=?`, j.Source, j.Task)
+		if err != nil {
+			return false, err
 		}
-		return workflowNotice(tx, j.Project, "independent-outcome-storage:"+j.ID, message)
-	})
-	return handled, err
+		n, err := released.RowsAffected()
+		if err != nil {
+			return false, err
+		}
+		message = fmt.Sprintf("Independent parent planning job %s failed %s before native launch. Its %d child events returned to normal reconciliation. The isolated wake will not retry those events automatically.", j.ID, stage, n)
+	}
+	diagnostic := "Independent parent planning did not start because " + stage + " failed."
+	if _, err = tx.Exec(`UPDATE jobs SET status='completed',diagnostic=? WHERE id=?`, diagnostic, j.ID); err != nil {
+		return false, err
+	}
+	return true, workflowNotice(tx, j.Project, "independent-outcome-storage:"+j.ID, message)
 }
 
 func (s *Service) validIndependentParentOutcome(tx *sql.Tx, j job) (bound, current bool, err error) {

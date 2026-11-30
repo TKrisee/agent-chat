@@ -14,7 +14,7 @@ func TestIndependentParentOutcomeDeliverySettlement(t *testing.T) {
 		release                          bool
 	}{
 		{name: "unclaimed stale authority", transition: "claim", status: "completed", release: true},
-		{name: "already attempted", transition: "claimed", status: "completed"},
+		{name: "already attempted", transition: "claimed", status: "completed", notice: "independent-outcome-stale:"},
 		{name: "deterministic result rejection", transition: "rejected", status: "completed", notice: "independent-outcome-rejected:"},
 		{name: "uncertain result", transition: "uncertain", status: "uncertain", notice: "independent-outcome-uncertain:"},
 	} {
@@ -60,7 +60,7 @@ func TestIndependentParentOutcomeDeliverySettlement(t *testing.T) {
 				if tc.transition == "claimed" {
 					return timingClaim(tx, wake.ID)
 				}
-				if tc.notice != "" {
+				if tc.transition == "rejected" || tc.transition == "uncertain" {
 					_, err := tx.Exec(`UPDATE jobs SET status='submitted' WHERE id=?`, wake.ID)
 					return err
 				}
@@ -105,6 +105,13 @@ func TestIndependentParentOutcomeDeliverySettlement(t *testing.T) {
 				if err := s.db.QueryRow(`SELECT count(*) FROM workflow_notices n JOIN messages m ON m.id=n.message_id
 					WHERE n.event_key=? AND instr(m.text,?)>0`, tc.notice+wake.ID, wake.ID).Scan(&visible); err != nil || visible != 1 {
 					t.Fatalf("visible notices=%d error=%v", visible, err)
+				}
+			}
+			if tc.transition == "claimed" {
+				var exactCount int
+				if err := s.db.QueryRow(`SELECT count(*) FROM workflow_notices n JOIN messages m ON m.id=n.message_id
+					WHERE n.event_key=? AND instr(m.text,'1 delivered child events remain reserved')>0`, tc.notice+wake.ID).Scan(&exactCount); err != nil || exactCount != 1 {
+					t.Fatalf("exact retained-event count was not reported: count=%d error=%v", exactCount, err)
 				}
 			}
 		})

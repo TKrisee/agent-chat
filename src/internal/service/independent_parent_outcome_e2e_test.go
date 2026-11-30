@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
+	"strings"
 	"testing"
 	"time"
 
@@ -24,6 +25,16 @@ func TestIndependentOutcomeCleanPreparationFailure(t *testing.T) {
 	for _, state := range []string{"first-attempt", "previous-attempt"} {
 		t.Run(state, func(t *testing.T) { runAssessmentOutcome(t, false, state) })
 	}
+}
+
+func TestIndependentOutcomeCleanStartGateFailure(t *testing.T) {
+	for _, state := range []string{"gate-first-attempt", "gate-previous-attempt", "gate-after-callback"} {
+		t.Run(state, func(t *testing.T) { runAssessmentOutcome(t, false, state) })
+	}
+}
+
+func TestIndependentOutcomeStaleGateRetainsAttemptedEvents(t *testing.T) {
+	runAssessmentOutcome(t, false, "stale-at-gate")
 }
 
 func runAssessmentOutcome(t *testing.T, stale bool, storageFailure string) {
@@ -178,8 +189,12 @@ func runAssessmentOutcome(t *testing.T, stale bool, storageFailure string) {
 	if _, _, err = f.s.prepareCleanWorkspace(*candidate); err != nil {
 		t.Fatal(err)
 	}
+	if storageFailure == "stale-at-gate" {
+		testIndependentOutcomeStaleGate(t, f.s, *candidate)
+		return
+	}
 	if storageFailure != "" {
-		testIndependentOutcomeStorageFailure(t, f.s, *candidate, oldJob, storageFailure == "previous-attempt")
+		testIndependentOutcomeStorageFailure(t, f.s, *candidate, oldJob, storageFailure)
 		return
 	}
 	if _, err = f.s.db.Exec(`UPDATE project_goal_revisions SET revision=? WHERE project_id='alpha'`, newID()); err != nil {
@@ -286,8 +301,11 @@ func runAssessmentOutcome(t *testing.T, stale bool, storageFailure string) {
 	}
 }
 
-func testIndependentOutcomeStorageFailure(t *testing.T, s *Service, candidate job, old string, previousAttempt bool) {
+func testIndependentOutcomeStorageFailure(t *testing.T, s *Service, candidate job, old, failure string) {
 	t.Helper()
+	atGate := strings.HasPrefix(failure, "gate-")
+	previousAttempt := strings.HasSuffix(failure, "previous-attempt")
+	afterCallback := failure == "gate-after-callback"
 	if previousAttempt {
 		runner := fastHandoffTestRunner(func(context.Context, runtimeapi.Request) (runtimeapi.Result, error) {
 			return runtimeapi.Result{}, runtimeapi.ErrStartWithheld
@@ -301,20 +319,47 @@ func testIndependentOutcomeStorageFailure(t *testing.T, s *Service, candidate jo
 		}
 		candidate = *again
 	}
-	// Break actual directory custody after claim and before the provider wrapper.
-	if err := os.Remove(candidate.Request.Workspace); err != nil {
-		t.Fatal(err)
+	breakCustody := func() error {
+		if err := os.Remove(candidate.Request.Workspace); err != nil {
+			return err
+		}
+		return os.WriteFile(candidate.Request.Workspace, []byte("Unexpected replacement"), 0600)
 	}
-	if err := os.WriteFile(candidate.Request.Workspace, []byte("Unexpected replacement"), 0600); err != nil {
-		t.Fatal(err)
+	if !atGate {
+		if err := breakCustody(); err != nil {
+			t.Fatal(err)
+		}
 	}
-	invoked := false
-	runner := fastHandoffTestRunner(func(context.Context, runtimeapi.Request) (runtimeapi.Result, error) {
+	invoked, launches := false, 0
+	runner := fastHandoffTestRunner(func(ctx context.Context, _ runtimeapi.Request) (runtimeapi.Result, error) {
 		invoked = true
-		return runtimeapi.Result{}, nil
+		start := func() error { launches++; return nil }
+		if afterCallback {
+			if err := runtimeapi.StartThroughGate(ctx, start); err != nil {
+				return runtimeapi.Result{}, err
+			}
+		}
+		if err := breakCustody(); err != nil {
+			return runtimeapi.Result{}, err
+		}
+		return runtimeapi.Result{}, runtimeapi.StartThroughGate(ctx, start)
 	})
-	if err := s.runJob(context.Background(), runner, candidate); err != nil || invoked {
-		t.Fatalf("storage failure invoked=%v error=%v", invoked, err)
+	if err := s.runJob(context.Background(), runner, candidate); err != nil || invoked != atGate {
+		t.Fatalf("storage failure runner invoked=%v launches=%d error=%v", invoked, launches, err)
+	}
+	if afterCallback {
+		var status string
+		var held, noStart int
+		err := s.db.QueryRow(`SELECT status,
+			(SELECT count(*) FROM po_parent_outcome_events WHERE delivered_source_id=jobs.source_id),
+			(SELECT count(*) FROM workflow_notices WHERE event_key=?) FROM jobs WHERE id=?`, "independent-outcome-storage:"+candidate.ID, candidate.ID).Scan(&status, &held, &noStart)
+		if err != nil || launches != 1 || status != "submitted" || held != 1 || noStart != 0 {
+			t.Fatalf("previously entered callback incorrectly settled: launches=%d status=%s held=%d notices=%d error=%v", launches, status, held, noStart, err)
+		}
+		return
+	}
+	if launches != 0 {
+		t.Fatalf("storage failure entered the launch callback %d times", launches)
 	}
 	var status, diagnostic, oldStatus string
 	var blocked, notice, reserved, released, storageFences, oldDelivery int
@@ -333,7 +378,11 @@ func testIndependentOutcomeStorageFailure(t *testing.T, s *Service, candidate jo
 	if previousAttempt {
 		wantReserved, wantReleased = 1, 0
 	}
-	if status != "completed" || diagnostic == "" || blocked != 1 || notice != 1 || reserved != wantReserved || released != wantReleased || storageFences != wantReleased || oldStatus != "uncertain" || oldDelivery != 1 {
+	stage := "preparation"
+	if atGate {
+		stage = "verification at the start gate"
+	}
+	if status != "completed" || !strings.Contains(diagnostic, stage) || blocked != 1 || notice != 1 || reserved != wantReserved || released != wantReleased || storageFences != wantReleased || oldStatus != "uncertain" || oldDelivery != 1 {
 		t.Fatalf("status=%s diagnostic=%q blocked=%d notice=%d reserved=%d released=%d storage fences=%d old status=%s old delivery=%d", status, diagnostic, blocked, notice, reserved, released, storageFences, oldStatus, oldDelivery)
 	}
 	for range 2 {
@@ -344,5 +393,31 @@ func testIndependentOutcomeStorageFailure(t *testing.T, s *Service, candidate jo
 	var wakes int
 	if err := s.db.QueryRow(`SELECT count(*) FROM po_independent_outcome_wakes WHERE parent_task_id=?`, candidate.Task).Scan(&wakes); err != nil || wakes != 1 {
 		t.Fatalf("reconciliation recreated a failed storage wake: count=%d error=%v", wakes, err)
+	}
+}
+
+func testIndependentOutcomeStaleGate(t *testing.T, s *Service, candidate job) {
+	t.Helper()
+	launched := false
+	runner := fastHandoffTestRunner(func(ctx context.Context, _ runtimeapi.Request) (runtimeapi.Result, error) {
+		if _, err := s.db.Exec(`UPDATE project_goal_revisions SET revision=? WHERE project_id=?`, newID(), candidate.Project); err != nil {
+			return runtimeapi.Result{}, err
+		}
+		return runtimeapi.Result{}, runtimeapi.StartThroughGate(ctx, func() error { launched = true; return nil })
+	})
+	if err := s.runJob(context.Background(), runner, candidate); err != nil || launched {
+		t.Fatalf("stale gate launched=%v error=%v", launched, err)
+	}
+	if claim, err := s.claim(nil); err != nil || claim != nil {
+		t.Fatalf("stale wake became executable after refusal: claim=%+v error=%v", claim, err)
+	}
+	var status string
+	var retained, notice int
+	err := s.db.QueryRow(`SELECT status,
+		(SELECT count(*) FROM po_parent_outcome_events WHERE delivered_source_id=jobs.source_id),
+		(SELECT count(*) FROM workflow_notices n JOIN messages m ON m.id=n.message_id WHERE n.event_key=? AND instr(m.text,'1 delivered child events remain reserved')>0)
+		FROM jobs WHERE id=?`, "independent-outcome-stale:"+candidate.ID, candidate.ID).Scan(&status, &retained, &notice)
+	if err != nil || status != "completed" || retained != 1 || notice != 1 {
+		t.Fatalf("stale wake settlement: status=%s retained=%d notices=%d error=%v", status, retained, notice, err)
 	}
 }

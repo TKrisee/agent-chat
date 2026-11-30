@@ -707,10 +707,17 @@ func (s *Service) runJob(ctx context.Context, runner runtimeapi.Runner, j job) e
 		cleanPath, clean, cleanErr := s.prepareCleanWorkspace(j)
 		var blockErr error
 		if clean && cleanErr != nil {
-			handled, err := s.settleIndependentOutcomePreparationFailure(j)
-			if handled || err != nil {
-				s.startMu.Unlock()
-				return err
+			if j.Kind == "po_followup" && j.Request.IndependentParentOutcome {
+				var handled bool
+				err := s.write(func(tx *sql.Tx) error {
+					var e error
+					handled, e = settleIndependentOutcomeStorageFailure(tx, j, false)
+					return e
+				})
+				if handled || err != nil {
+					s.startMu.Unlock()
+					return err
+				}
 			}
 			_, blockErr = s.db.Exec(`UPDATE clean_workspace_jobs SET blocked=1 WHERE job_id=?`, j.ID)
 		}
@@ -851,7 +858,10 @@ func (s *Service) runJob(ctx context.Context, runner runtimeapi.Runner, j job) e
 			}
 		}
 		monitorCtx, monitorCancel := context.WithCancel(ctx)
-		runCtx := runtimeapi.WithStartGate(monitorCtx, func(start func() error) error { return s.startGate(monitorCtx, j, start) })
+		var callbackEntered bool
+		runCtx := runtimeapi.WithStartGate(monitorCtx, func(start func() error) error {
+			return s.startGateForAttempt(monitorCtx, j, start, &callbackEntered)
+		})
 		if j.Kind == "work" && j.Project != "" {
 			runCtx = runtimeapi.WithStartNotification(runCtx, func() {
 				if err := s.workerStarted(j); err != nil {
