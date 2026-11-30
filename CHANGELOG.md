@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.31.5](https://github.com/TKrisee/agent-chat/compare/v0.31.4...v0.31.5) (2026-11-30)
+
+
+### Bug Fixes
+
+* continue independent PO outcomes past fenced work ([#174](https://github.com/TKrisee/agent-chat/issues/174)) ([da06a52](https://github.com/TKrisee/agent-chat/commit/da06a52f3ef719e867498919721e5ceab9eea6c2))
+
 ## [0.31.4](https://github.com/TKrisee/agent-chat/compare/v0.31.3...v0.31.4) (2026-11-30)
 
 
