@@ -195,6 +195,14 @@ CREATE TABLE IF NOT EXISTS po_independent_outcome_wakes (
  assignment_id TEXT NOT NULL REFERENCES messages(id), fenced_job_id TEXT NOT NULL REFERENCES jobs(id),
  uncertain_job_id TEXT NOT NULL REFERENCES jobs(id), goal_revision TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS po_independent_outcome_preapply_wakes (
+ source_id TEXT PRIMARY KEY REFERENCES po_independent_outcome_wakes(source_id),
+ failed_job_id TEXT NOT NULL REFERENCES jobs(id)
+);
+CREATE TABLE IF NOT EXISTS po_independent_outcome_preapply_events (
+ event_job_id TEXT PRIMARY KEY REFERENCES po_parent_outcome_events(job_id),
+ wake_source_id TEXT NOT NULL REFERENCES po_independent_outcome_preapply_wakes(source_id)
+);
 CREATE TABLE IF NOT EXISTS po_independent_outcome_replans (
  original_source_id TEXT PRIMARY KEY REFERENCES po_independent_outcome_wakes(source_id),
  retry_source_id TEXT NOT NULL UNIQUE REFERENCES po_independent_outcome_wakes(source_id)

@@ -14,6 +14,10 @@ import (
 type parentOutcomeScope struct{ fenced, uncertain, excludedChild, assignment, revision string }
 
 func parentOutcomeScopeFor(tx *sql.Tx, j job) (parentOutcomeScope, bool, error) {
+	return parentOutcomeScopeExcluding(tx, j, "")
+}
+
+func parentOutcomeScopeExcluding(tx *sql.Tx, j job, preapplyFailure string) (parentOutcomeScope, bool, error) {
 	var scope parentOutcomeScope
 	err := tx.QueryRow(`SELECT pending.id,old.id,old.task_id,d.assignment_id,d.goal_revision
 		FROM direct_root_assignments d JOIN projects p ON p.id=d.project_id AND p.po_id=d.po_id
@@ -27,8 +31,8 @@ func parentOutcomeScopeFor(tx *sql.Tx, j job) (parentOutcomeScope, bool, error) 
 			AND custody.agent_id=p.po_id AND custody.path=pending_custody.path
 		WHERE d.project_id=? AND d.task_id=? AND d.po_id=?
 		AND (SELECT count(*) FROM po_parent_outcome_events e WHERE e.delivered_source_id=pending.source_id)=1
-		AND NOT EXISTS(SELECT 1 FROM jobs busy WHERE busy.task_id=d.task_id AND busy.id NOT IN (pending.id,?)
-			AND busy.status IN ('pending','submitted','running','uncertain'))`, j.ID, j.Project, j.Task, j.Agent, j.ID).
+		AND NOT EXISTS(SELECT 1 FROM jobs busy WHERE busy.task_id=d.task_id AND busy.id NOT IN (pending.id,?,?)
+			AND busy.status IN ('pending','submitted','running','uncertain'))`, j.ID, j.Project, j.Task, j.Agent, j.ID, preapplyFailure).
 		Scan(&scope.fenced, &scope.uncertain, &scope.excludedChild, &scope.assignment, &scope.revision)
 	if errors.Is(err, sql.ErrNoRows) {
 		return scope, false, nil
@@ -171,9 +175,29 @@ func (s *Service) validIndependentParentOutcome(tx *sql.Tx, j job) (bound, curre
 	if !bound || !j.Request.IndependentParentOutcome || j.Kind != "po_followup" || j.Project == "" || j.Task == "" || j.Request.Kind != j.Kind || j.Request.ID != j.ID || j.Request.AgentID != j.Agent || j.Request.ProjectID != j.Project || j.Request.TaskID != j.Task || j.Request.Role != "po" {
 		return true, false, nil
 	}
-	scope, ok, err := parentOutcomeScopeFor(tx, j)
+	var failedID string
+	if err = tx.QueryRow(`SELECT failed_job_id FROM po_independent_outcome_preapply_wakes WHERE source_id=?`, j.Source).Scan(&failedID); err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return true, false, err
+	}
+	var prior independentPreapplyFailure
+	if failedID != "" {
+		prior, err = readIndependentPreapplyFailure(tx, j, failedID)
+		if err != nil || prior.id != failedID {
+			return true, false, err
+		}
+	}
+	scope, ok, err := parentOutcomeScopeExcluding(tx, j, prior.id)
 	if err != nil || !ok {
 		return true, false, err
+	}
+	if prior.id != "" {
+		if !prior.matches(scope) {
+			return true, false, nil
+		}
+		current, err := independentPreapplyPinsCurrent(tx, j, prior)
+		if err != nil || !current {
+			return true, false, err
+		}
 	}
 	original, err := originalIndependentOutcomeDelivery(tx, j)
 	if err != nil {
@@ -273,8 +297,11 @@ func independentOutcomeEventsForDelivery(tx *sql.Tx, j job, excluded, delivery s
 func (s *Service) enqueueIndependentParentOutcome(tx *sql.Tx, project, parent, poID string) error {
 	j := job{Project: project, Task: parent, Agent: poID}
 	scope, ok, err := parentOutcomeScopeFor(tx, j)
-	if err != nil || !ok {
+	if err != nil {
 		return err
+	}
+	if !ok {
+		return s.enqueueIndependentParentAfterPreapplyFailure(tx, j)
 	}
 	events, err := independentOutcomeEvents(tx, j, scope.excludedChild)
 	if err != nil || len(events) == 0 {
@@ -547,6 +574,7 @@ func (s *Service) applyIndependentParentOutcome(tx *sql.Tx, j job, po agent, res
 	if err != nil {
 		return err
 	}
+	queued := false
 	for index, action := range result.Actions {
 		if _, err := tx.Exec(`SAVEPOINT independent_outcome_item`); err != nil {
 			return err
@@ -578,10 +606,14 @@ func (s *Service) applyIndependentParentOutcome(tx *sql.Tx, j job, po agent, res
 			if actionErr != nil {
 				status, reason = "rejected", actionErr.Error()
 			}
+			queued = queued || status == "queued"
 			if _, err = tx.Exec(`INSERT INTO po_independent_outcome_proposals VALUES(?,?,?,?)`, j.ID, index, status, reason); err != nil {
 				return err
 			}
 		}
+	}
+	if !queued {
+		return releaseUnusedIndependentPreapplyEvents(tx, j)
 	}
 	return nil
 }
