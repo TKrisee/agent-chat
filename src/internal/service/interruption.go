@@ -85,6 +85,36 @@ func (s *Service) startGate(ctx context.Context, j job, start func() error) erro
 	}
 	s.startMu.Lock()
 	defer s.startMu.Unlock()
+	if j.Request.IndependentReviewIsolation {
+		var ok bool
+		var active int
+		if err := s.write(func(tx *sql.Tx) error {
+			if err := tx.QueryRow(`SELECT count(*) FROM jobs WHERE agent_id=? AND id<>? AND status IN ('submitted','running')`, j.Agent, j.ID).Scan(&active); err != nil {
+				return err
+			}
+			if active != 0 {
+				return nil
+			}
+			var err error
+			ok, err = s.validIndependentReview(tx, j)
+			if err != nil || ok {
+				return err
+			}
+			if _, err = tx.Exec(`UPDATE independent_review_workspaces SET blocked=1 WHERE job_id=?`, j.ID); err != nil {
+				return err
+			}
+			_, err = tx.Exec(`UPDATE clean_workspace_jobs SET blocked=1 WHERE job_id=?`, j.ID)
+			return err
+		}); err != nil {
+			return errors.Join(runtimeapi.ErrStartWithheld, err)
+		}
+		if active != 0 {
+			return runtimeapi.ErrStartWithheld
+		}
+		if !ok {
+			return runtimeapi.ErrStartWithheld
+		}
+	}
 	var clean bool
 	var cleanErr error
 	if err := s.write(func(tx *sql.Tx) error {

@@ -1086,12 +1086,37 @@ func (s *Service) applyResult(tx *sql.Tx, j job, result runtimeapi.Result, files
 	if a.Role != j.Request.Role || (a.Role != "root" && a.Project != j.Project) {
 		return fmt.Errorf("%w: runtime owner scope changed", errWorkflow)
 	}
+	var independentReview int
+	if err := tx.QueryRow(`SELECT count(*) FROM independent_review_workspaces WHERE job_id=?`, j.ID).Scan(&independentReview); err != nil {
+		return err
+	}
+	if independentReview != 0 || j.Request.IndependentReviewIsolation {
+		valid, err := s.validIndependentReview(tx, j)
+		if err != nil {
+			return err
+		}
+		if !valid {
+			return fmt.Errorf("%w: independent review authority changed", errWorkflow)
+		}
+		for _, action := range result.Actions {
+			switch action.Type {
+			case "accept_result", "report", "report_progress", "hold_task", "request_approval":
+			default:
+				return fmt.Errorf("%w: independent review permits receipt decisions only", errWorkflow)
+			}
+		}
+	}
 	if len(result.Text) > 128*1024 {
 		return fmt.Errorf("%w: result exceeds limits", errWorkflow)
 	}
 	if err := validateBacklogIntakeResult(tx, j, result.Actions); err != nil {
 		return err
 	}
+	core, childExtras, err := splitOrdinaryChildReview(tx, j, a, result.Actions)
+	if err != nil {
+		return err
+	}
+	result.Actions = core
 	durablePlanRows := j.Request.InitialProjectPlan && slices.ContainsFunc(result.Actions, isPlanWorkAction)
 	for _, action := range result.Actions {
 		if durablePlanRows && isPlanLocalAction(action) {
@@ -1469,6 +1494,9 @@ func (s *Service) applyResult(tx *sql.Tx, j job, result runtimeapi.Result, files
 	}
 	if a.Role == "po" {
 		if completedChildInResult {
+			if err := s.applyChildReviewExtras(tx, j, a, childParent, childExtras); err != nil {
+				return err
+			}
 			if err := s.reconcileProjectPlans(tx, j.Project); err != nil {
 				return err
 			}

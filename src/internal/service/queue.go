@@ -144,7 +144,7 @@ func (s *Service) claim(active map[string]bool) (*job, error) {
 // pendingClaimPredicate uses job alias j and one paused boolean parameter.
 const pendingClaimPredicate = `j.status='pending' AND ((?=0 AND NOT EXISTS (SELECT 1 FROM agent_model_providers route WHERE route.agent_id=j.agent_id)) OR EXISTS (SELECT 1 FROM agent_model_providers route WHERE route.agent_id=j.agent_id AND route.provider LIKE 'local:%')) AND NOT EXISTS
 			        (SELECT 1 FROM projects p WHERE p.id=j.project_id AND p.stopped=1) AND
-			        COALESCE(j.diagnostic,'') NOT IN ('Persistent workspace requires inspection before launch.','Clean workspace requires inspection before launch.') AND
+			        COALESCE(j.diagnostic,'') NOT IN ('Persistent workspace requires inspection before launch.','Clean workspace requires inspection before launch.','Independent review requires inspection before launch.') AND
 			        NOT EXISTS (SELECT 1 FROM persistent_workspace_jobs pw WHERE pw.job_id=j.id AND (EXISTS(SELECT 1 FROM persistent_workspace_faults f WHERE f.project_id=pw.project_id AND f.agent_id=pw.agent_id) OR EXISTS(SELECT 1 FROM persistent_workspace_jobs other JOIN jobs x ON x.id=other.job_id WHERE other.project_id=pw.project_id AND other.agent_id=pw.agent_id AND x.id!=j.id AND x.status IN ('submitted','running','uncertain')))) AND
 			        NOT EXISTS (SELECT 1 FROM clean_workspace_jobs cw WHERE cw.job_id=j.id AND cw.blocked=1) AND
 			        NOT EXISTS (SELECT 1 FROM agent_model_providers b WHERE b.agent_id=j.agent_id AND NOT EXISTS (SELECT 1 FROM local_model_providers lp WHERE lp.id=b.provider AND lp.enabled=1 AND lp.port=b.port)) AND
@@ -186,7 +186,7 @@ func (s *Service) claimLockedMode(active map[string]bool, controlOnly bool) (*jo
 		paused := enabled && s.usageBlocked(reserve)
 		query := `
 			SELECT ` + jobColumns + ` FROM jobs j
-			WHERE j.next_at<=? AND NOT EXISTS(SELECT 1 FROM po_review_batch_members bm WHERE bm.member_id=j.id) AND NOT EXISTS(SELECT 1 FROM project_team_retired x WHERE x.kind='job' AND x.id=j.id) AND
+			WHERE j.next_at<=? AND NOT EXISTS(SELECT 1 FROM po_review_batch_members bm WHERE bm.member_id=j.id) AND NOT EXISTS(SELECT 1 FROM project_team_retired x WHERE x.kind='job' AND x.id=j.id) AND NOT EXISTS(SELECT 1 FROM independent_review_workspaces iw WHERE iw.job_id=j.id AND (iw.blocked=1 OR EXISTS(SELECT 1 FROM jobs live WHERE live.agent_id=j.agent_id AND live.id<>j.id AND live.status IN ('submitted','running')))) AND
 			  (j.status IN ('submitted','running') OR
 			    (` + pendingClaimPredicate + `))`
 		args := []any{now(), paused}
@@ -216,6 +216,24 @@ func (s *Service) claimLockedMode(active map[string]bool, controlOnly bool) (*jo
 		}
 		if err := json.Unmarshal(candidate.request, &candidate.Request); err != nil {
 			return fmt.Errorf("decode durable job %s: %w", candidate.ID, err)
+		}
+		var independent int
+		if err := tx.QueryRow(`SELECT count(*) FROM independent_review_workspaces WHERE job_id=?`, candidate.ID).Scan(&independent); err != nil {
+			return err
+		}
+		if independent == 0 && candidate.Request.IndependentReviewIsolation && candidate.Status == "pending" {
+			_, err := tx.Exec(`UPDATE jobs SET diagnostic='Independent review requires inspection before launch.' WHERE id=? AND status='pending'`, candidate.ID)
+			return err
+		}
+		if independent != 0 && candidate.Status == "pending" {
+			valid, err := s.validIndependentReview(tx, candidate.job)
+			if err != nil {
+				return err
+			}
+			if !valid {
+				_, err = tx.Exec(`UPDATE independent_review_workspaces SET blocked=1 WHERE job_id=?`, candidate.ID)
+				return err
+			}
 		}
 		if candidate.Status == "pending" && candidate.Kind == "assignment" {
 			bound, ok, err := directRootAssignmentValid(tx, candidate.job)
@@ -846,6 +864,15 @@ func (s *Service) runJob(ctx context.Context, runner runtimeapi.Runner, j job) e
 			return s.finish(j, result)
 		}
 		if errors.Is(err, runtimeapi.ErrStartWithheld) {
+			if j.Request.IndependentReviewIsolation {
+				var marker int
+				if e := s.db.QueryRow(`SELECT count(*) FROM independent_review_workspaces WHERE job_id=?`, j.ID).Scan(&marker); e != nil {
+					return e
+				}
+				if marker == 0 {
+					return s.disposition(j.ID, "pending", "Independent review requires inspection before launch.", 0)
+				}
+			}
 			return s.disposition(j.ID, "pending", "execution withheld before launch", 0)
 		}
 		var rejected interface{ PermanentNoLaunch() bool }

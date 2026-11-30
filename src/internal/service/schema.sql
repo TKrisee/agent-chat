@@ -504,6 +504,11 @@ CREATE TABLE IF NOT EXISTS po_assignment_plan_communications (
  plan_job_id TEXT NOT NULL REFERENCES po_assignment_plans(job_id), source_index INTEGER NOT NULL, action_type TEXT NOT NULL,
  status TEXT NOT NULL CHECK(status IN ('applied','rejected')), reason TEXT NOT NULL DEFAULT '', PRIMARY KEY(plan_job_id,source_index)
 );
+
+CREATE TABLE IF NOT EXISTS po_child_review_extras (
+ review_job_id TEXT NOT NULL REFERENCES jobs(id), source_index INTEGER NOT NULL, action_type TEXT NOT NULL,
+ status TEXT NOT NULL CHECK(status IN ('applied','rejected')), reason TEXT NOT NULL DEFAULT '', PRIMARY KEY(review_job_id,source_index)
+);
 CREATE TABLE IF NOT EXISTS project_tracked_issues (
  project_id TEXT NOT NULL REFERENCES projects(id), source TEXT NOT NULL, issue_id TEXT NOT NULL,
  PRIMARY KEY(project_id,source,issue_id)
@@ -551,4 +556,13 @@ CREATE TABLE IF NOT EXISTS po_assignment_plan_recoveries (
 CREATE TABLE IF NOT EXISTS po_assignment_plan_row_retries (
  job_id TEXT PRIMARY KEY REFERENCES po_assignment_plan_recoveries(job_id),
  first_reason TEXT NOT NULL, outcome TEXT NOT NULL CHECK(outcome IN ('admitted','rejected')), reason TEXT NOT NULL DEFAULT ''
+);
+
+CREATE TABLE IF NOT EXISTS independent_review_workspaces (
+ job_id TEXT PRIMARY KEY REFERENCES jobs(id), uncertain_job_id TEXT NOT NULL REFERENCES jobs(id), uncertain_workspace_path TEXT NOT NULL,
+ project_id TEXT NOT NULL REFERENCES projects(id), po_id TEXT NOT NULL REFERENCES agents(id),
+ parent_task_id TEXT NOT NULL REFERENCES tasks(id), child_task_id TEXT NOT NULL REFERENCES tasks(id),
+ receipt_id TEXT NOT NULL REFERENCES messages(id), source_id TEXT NOT NULL REFERENCES messages(id),
+ work_job_id TEXT NOT NULL REFERENCES jobs(id), work_source_id TEXT NOT NULL REFERENCES messages(id),
+ blocked INTEGER NOT NULL DEFAULT 0 CHECK(blocked IN (0,1))
 );

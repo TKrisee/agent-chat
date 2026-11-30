@@ -356,11 +356,7 @@ func (s *Service) applyPlanAncillaryAction(tx *sql.Tx, j job, po agent, entry in
 	var actionErr error
 	switch action.Type {
 	case "post_group", "report_progress":
-		if hasPlanMetadata(action) || action.Task != "" || action.Model != "" || action.Provider != "" || action.Effort != "" ||
-			action.Category != "" || action.ModelReason != "" || action.CleanWorkspace || len(action.DependsOn) != 0 || len(action.ReferenceIDs) != 0 ||
-			action.BacklogIssueID != "" || action.BacklogIssueRevision != "" || action.BacklogDisposition != "" {
-			actionErr = fmt.Errorf("%w: communication includes fields outside its scope", errWorkflow)
-		} else {
+		if actionErr = validateRoutinePOCommunication(action); actionErr == nil {
 			actionErr = s.applyPlanCommunication(tx, j, po, action)
 		}
 	default:
@@ -381,6 +377,18 @@ func (s *Service) applyPlanAncillaryAction(tx *sql.Tx, j job, po agent, entry in
 	}
 	_, err := tx.Exec(`RELEASE assignment_plan_communication`)
 	return err
+}
+
+func validateRoutinePOCommunication(action runtimeapi.Action) error {
+	if hasPlanMetadata(action) || action.Task != "" || action.Model != "" || action.Provider != "" || action.Effort != "" ||
+		action.Category != "" || action.ModelReason != "" || action.CleanWorkspace || len(action.DependsOn) != 0 || len(action.ReferenceIDs) != 0 ||
+		action.BacklogIssueID != "" || action.BacklogIssueRevision != "" || action.BacklogDisposition != "" || action.ReuseWorkspaceJob != "" {
+		return fmt.Errorf("%w: communication includes fields outside its scope", errWorkflow)
+	}
+	if len(action.Title) > 250 || len(action.Body) > 64*1024 {
+		return fmt.Errorf("%w: action title or body exceeds limits", errWorkflow)
+	}
+	return nil
 }
 
 func recordPlanCommunication(tx *sql.Tx, plan string, entry indexedPlanAction, status, reason string) error {

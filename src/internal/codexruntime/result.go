@@ -68,6 +68,13 @@ func cleanWorkspaceSelectionAllowed(req runtimeapi.Request) bool {
 	return req.CleanWorkspaceSelection && req.Role == "po" && req.ProjectID != "" && req.TaskID != "" && (req.Kind == "assignment" || req.Kind == "po_continue" || req.Kind == "po_followup") && !req.FastHandoff && !req.POIntake && !req.LocalHoldSupervisor && !req.ParentHoldProgressReview && !req.ChildHoldReview && !req.ChildReceiptOnly && !req.ReportOnly && len(req.ReviewBatch) == 0
 }
 
+// Ordinary child review may carry a proposed planning action alongside the
+// receipt decision. Preserve its routing fields for scoped service rejection;
+// they never authorize changing an existing worker's model or provider.
+func reviewPlanningMetadataAllowed(req runtimeapi.Request) bool {
+	return req.Role == "po" && req.Kind == "review" && req.ProjectID != "" && req.TaskID != "" && req.ModelSelection && !req.IndependentReviewIsolation && !req.FastHandoff && !req.POIntake && !req.POCoordination && !req.LocalHoldSupervisor && !req.ParentHoldProgressReview && !req.ChildHoldReview && !req.ChildReceiptOnly && !req.ParentPlanning && !req.ReportOnly && len(req.ReviewBatch) == 0
+}
+
 func newJobSchema(req runtimeapi.Request) string {
 	if req.Kind == runtimeapi.BacklogPlanKind {
 		return backlogPlanSelectorSchema(req)
@@ -130,6 +137,8 @@ func newJobSchema(req runtimeapi.Request) string {
 			ok = artifactRecoveryAllowed(req)
 		case len(req.ReviewBatch) > 0:
 			ok = action == "accept_result" || action == "report" || action == "hold_task" || action == "request_approval"
+		case req.IndependentReviewIsolation && req.Kind == "review":
+			ok = action == "accept_result" || action == "report" || action == "report_progress" || action == "hold_task" || action == "request_approval"
 		case req.POIntake:
 			ok = action == "propose_work"
 		case action == "propose_work":
@@ -428,6 +437,9 @@ func (r *Runner) readResult(ctx context.Context, dir string, req runtimeapi.Requ
 				}
 				return result, errRoleAction
 			}
+			if req.IndependentReviewIsolation && req.Kind == "review" && values[0] != "accept_result" && values[0] != "report" && values[0] != "report_progress" && values[0] != "hold_task" && values[0] != "request_approval" {
+				return result, errRoleAction
+			}
 			if len(req.ReviewBatch) > 0 {
 				matched := false
 				for _, item := range req.ReviewBatch {
@@ -505,16 +517,17 @@ func (r *Runner) readResult(ctx context.Context, dir string, req runtimeapi.Requ
 					dependencies = append(dependencies, string(decoded))
 				}
 			}
-			if values[8] != "" && (!req.ModelSelection || req.Role != "po" || (values[0] != "create_worker" && values[0] != "create_one_shot_worker")) {
+			reviewPlanning := values[0] == "queue_work_item" && reviewPlanningMetadataAllowed(req)
+			if values[8] != "" && (!req.ModelSelection || req.Role != "po" || (values[0] != "create_worker" && values[0] != "create_one_shot_worker" && !reviewPlanning)) {
 				return result, errRoleAction
 			}
 			if (values[9] != "" || values[10] != "") && (req.Role != "po" || values[0] != "queue_work_item") {
 				return result, errRoleAction
 			}
-			if values[11] != "" && (!req.ModelSelection || req.Role != "po" || (values[0] != "create_worker" && values[0] != "create_one_shot_worker")) {
+			if values[11] != "" && (!req.ModelSelection || req.Role != "po" || (values[0] != "create_worker" && values[0] != "create_one_shot_worker" && !reviewPlanning)) {
 				return result, errRoleAction
 			}
-			if values[12] != "" && (!req.ModelSelection || req.Role != "po" || (values[0] != "create_worker" && values[0] != "create_one_shot_worker")) {
+			if values[12] != "" && (!req.ModelSelection || req.Role != "po" || (values[0] != "create_worker" && values[0] != "create_one_shot_worker" && !reviewPlanning)) {
 				return result, errRoleAction
 			}
 			if values[13] != "" && (req.Role != "po" || (values[0] != "queue_work_item" && values[0] != "request_root_decision")) {
