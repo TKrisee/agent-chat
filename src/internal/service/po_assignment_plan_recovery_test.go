@@ -4,6 +4,7 @@ import (
 	"agentchat/src/internal/runtimeapi"
 	"database/sql"
 	"encoding/json"
+	"fmt"
 	"testing"
 )
 
@@ -135,6 +136,81 @@ func TestLegacyPlanCommunicationsRecoveryIsAtomicAndIdempotent(t *testing.T) {
 				if e = f.s.db.QueryRow(`SELECT status FROM po_assignment_plan_communications WHERE plan_job_id=? AND action_type='post_group'`, planJob).Scan(&communicationStatus); e != nil || communicationStatus != "rejected" {
 					t.Fatalf("blank-project communication: %q %v", communicationStatus, e)
 				}
+			}
+		})
+	}
+}
+
+func TestLegacyRowRetryPreservesFirstRejectionAndAuthority(t *testing.T) {
+	for _, stale := range []bool{false, true} {
+		t.Run(fmt.Sprintf("stale=%t", stale), func(t *testing.T) {
+			f := newFastHandoffE2E(t)
+			t.Cleanup(func() { _ = f.s.Close() })
+			rootJob := newID()
+			var planJob string
+			req := runtimeapi.Request{AgentID: f.po, Role: "po", ProjectID: "alpha", TaskID: f.task, Kind: "assignment", InitialProjectPlan: true, ReferenceSelection: true}
+			result := runtimeapi.Result{Actions: []runtimeapi.Action{
+				{Type: "create_worker", Project: "alpha", Title: "Recovery-worker"},
+				{Type: "queue_work_item", Project: "alpha", Title: "Do the work", Body: "Perform the authorized fixture task.", Recipient: "Recovery-worker", PlanKey: "work with spaces"},
+				{Type: "post_group", Body: "Plan is ready."},
+			}}
+			resultBytes, err := json.Marshal(result)
+			if err != nil {
+				t.Fatal(err)
+			}
+			err = f.s.write(func(tx *sql.Tx) error {
+				if err := tx.QueryRow(`SELECT id FROM jobs WHERE task_id=? AND agent_id=? AND kind='assignment'`, f.task, f.po).Scan(&planJob); err != nil {
+					return err
+				}
+				req.ID = planJob
+				reqBytes, err := json.Marshal(req)
+				if err != nil {
+					return err
+				}
+				if _, err = tx.Exec(`INSERT INTO jobs(id,agent_id,source_id,kind,status,request,next_at) VALUES(?,'root',?,'operator_message','completed',?,0)`, rootJob, f.priorOrigin, []byte("{}")); err != nil {
+					return err
+				}
+				if _, err = tx.Exec(`INSERT INTO direct_root_assignments(task_id,project_id,po_id,root_job_id,origin_id,assignment_id,goal_status,goal_revision) VALUES(?,'alpha',?,?,?,?, 'active',?)`, f.task, f.po, rootJob, f.priorOrigin, f.priorAssignment, f.revision); err != nil {
+					return err
+				}
+				if _, err = tx.Exec(`UPDATE jobs SET status='completed',request=?,result=?,diagnostic=? WHERE id=?`, reqBytes, resultBytes, legacyPlanCommunicationsDiagnostic, planJob); err != nil {
+					return err
+				}
+				if _, err = tx.Exec(`UPDATE tasks SET status='blocked' WHERE id=?`, f.task); err != nil {
+					return err
+				}
+				if _, err = tx.Exec(`INSERT INTO po_assignment_plan_recoveries(job_id,original_diagnostic,outcome,reason) VALUES(?,?,'rejected',?)`, planJob, legacyPlanCommunicationsDiagnostic, legacyPlanRowsDiagnostic); err != nil {
+					return err
+				}
+				if stale {
+					_, err = tx.Exec(`UPDATE project_goal_revisions SET revision=? WHERE project_id='alpha'`, newID())
+				}
+				return err
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			for i := 0; i < 2; i++ {
+				if err = f.s.write(func(tx *sql.Tx) error { return f.s.recoverLegacyPlanCommunications(tx, "alpha") }); err != nil {
+					t.Fatal(err)
+				}
+			}
+			var first, reason, outcome, state string
+			var plans, children, retries int
+			var saved []byte
+			err = f.s.db.QueryRow(`SELECT r.outcome,r.reason,COALESCE(x.outcome,''),t.status,(SELECT count(*) FROM po_assignment_plans WHERE job_id=j.id),(SELECT count(*) FROM po_work_items WHERE parent_task_id=t.id),(SELECT count(*) FROM po_assignment_plan_row_retries WHERE job_id=j.id),j.result FROM jobs j JOIN tasks t ON t.id=j.task_id JOIN po_assignment_plan_recoveries r ON r.job_id=j.id LEFT JOIN po_assignment_plan_row_retries x ON x.job_id=j.id WHERE j.id=?`, planJob).Scan(&first, &reason, &outcome, &state, &plans, &children, &retries, &saved)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if first != "rejected" || reason != legacyPlanRowsDiagnostic || string(saved) != string(resultBytes) {
+				t.Fatal("first rejection or original result changed")
+			}
+			if stale {
+				if plans != 0 || children != 0 || retries != 0 || state != "blocked" {
+					t.Fatalf("stale scope changed: %d %d %d %s", plans, children, retries, state)
+				}
+			} else if plans != 1 || children != 1 || retries != 1 || outcome != "admitted" || state != "assigned" {
+				t.Fatalf("retry did not apply once: %d %d %d %s %s", plans, children, retries, outcome, state)
 			}
 		})
 	}
