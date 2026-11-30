@@ -6,7 +6,13 @@ import "database/sql"
 // work, once when the runtime starts. Normal parent gates remain authoritative.
 func (s *Service) reconcileFencedParentOutcomes() error {
 	return s.write(func(tx *sql.Tx) error {
+		if err := s.reconcileIncompleteReceiptCorrections(tx, ""); err != nil {
+			return err
+		}
 		if err := s.rehomeIndependentReviews(tx, ""); err != nil {
+			return err
+		}
+		if err := s.rehomeIndependentPOContinuations(tx, ""); err != nil {
 			return err
 		}
 		if err := s.recoverLegacyPlanCommunications(tx, ""); err != nil {
@@ -53,7 +59,13 @@ func (s *Service) reconcileFencedParentOutcomes() error {
 
 // Revisit durable child outcomes after a project becomes runnable or a job settles.
 func (s *Service) reconcileProjectWakes(tx *sql.Tx, project string) error {
+	if err := s.reconcileIncompleteReceiptCorrections(tx, project); err != nil {
+		return err
+	}
 	if err := s.rehomeIndependentReviews(tx, project); err != nil {
+		return err
+	}
+	if err := s.rehomeIndependentPOContinuations(tx, project); err != nil {
 		return err
 	}
 	if err := s.recoverLegacyPlanCommunications(tx, project); err != nil {

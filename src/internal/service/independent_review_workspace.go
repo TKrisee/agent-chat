@@ -191,6 +191,9 @@ func (s *Service) rehomeIndependentReviews(tx *sql.Tx, project string) error {
 		j.Request.Context = filtered
 		j.Request.Workspace = path
 		j.Request.Instructions = "Review only the supplied authorized worker assignment and its exact receipt. Preserve existing stops, holds, approval and uncertainty boundaries; do not dispatch, create staff or replay previous work."
+		if j.Kind == "po_followup" {
+			j.Request.Instructions += " Return accept_result followed by report for that exact receipt, optionally report_progress; do not substitute a text-only answer."
+		}
 		j.Request.IndependentReviewIsolation = true
 		j.Request.ModelSelection = false
 		j.Request.ReferenceSelection = false

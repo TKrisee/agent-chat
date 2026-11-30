@@ -566,3 +566,12 @@ CREATE TABLE IF NOT EXISTS independent_review_workspaces (
  work_job_id TEXT NOT NULL REFERENCES jobs(id), work_source_id TEXT NOT NULL REFERENCES messages(id),
  blocked INTEGER NOT NULL DEFAULT 0 CHECK(blocked IN (0,1))
 );
+
+CREATE TABLE IF NOT EXISTS independent_po_continuation_workspaces (
+ job_id TEXT PRIMARY KEY REFERENCES jobs(id), uncertain_job_id TEXT NOT NULL REFERENCES jobs(id), uncertain_workspace_path TEXT NOT NULL,
+ project_id TEXT NOT NULL REFERENCES projects(id), po_id TEXT NOT NULL REFERENCES agents(id), parent_task_id TEXT NOT NULL REFERENCES tasks(id),
+ child_task_id TEXT NOT NULL REFERENCES tasks(id), source_id TEXT NOT NULL REFERENCES messages(id), mode TEXT NOT NULL,
+ assignment_id TEXT NOT NULL REFERENCES messages(id), receipt_id TEXT NOT NULL REFERENCES messages(id), work_job_id TEXT NOT NULL REFERENCES jobs(id),
+ work_source_id TEXT NOT NULL REFERENCES messages(id), note_id TEXT NOT NULL DEFAULT '', hold_job_id TEXT NOT NULL DEFAULT '', hold_source_id TEXT NOT NULL DEFAULT '',
+ blocked INTEGER NOT NULL DEFAULT 0 CHECK(blocked IN (0,1))
+);
