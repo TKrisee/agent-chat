@@ -12,14 +12,16 @@ import (
 	"strings"
 )
 
-var planKeyPattern = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}$`)
+var planKeyPattern = regexp.MustCompile(`^[a-zA-Z0-9]([a-zA-Z0-9_. -]{0,126}[a-zA-Z0-9_.-])?$`)
 var issueSourcePattern = regexp.MustCompile(`^[a-z0-9][a-z0-9_.:/-]{0,255}$`)
 var issueIDPattern = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_.:/-]{0,255}$`)
 var issueRolePattern = regexp.MustCompile(`^[a-z0-9][a-z0-9_.-]{0,99}$`)
 
 const admittedPlanDiagnostic = `(COALESCE(j.diagnostic,'')='' OR EXISTS(
 	SELECT 1 FROM po_assignment_plan_recoveries r JOIN po_assignment_plans p ON p.job_id=r.job_id
-	WHERE r.job_id=j.id AND r.outcome='admitted' AND r.original_diagnostic=j.diagnostic AND p.parent_task_id=j.task_id AND p.project_id=j.project_id))`
+	WHERE r.job_id=j.id AND r.original_diagnostic=j.diagnostic AND p.parent_task_id=j.task_id AND p.project_id=j.project_id
+	AND (r.outcome='admitted' OR (r.outcome='rejected' AND r.reason='invalid runtime result: assignment plan requires unique work row keys'
+	AND EXISTS(SELECT 1 FROM po_assignment_plan_row_retries retry WHERE retry.job_id=r.job_id AND retry.first_reason=r.reason AND retry.outcome='admitted')))))`
 
 func hasPlanMetadata(action runtimeapi.Action) bool {
 	return action.PlanKey != "" || action.PlanBlockedReason != "" || action.ExternalIssueSource != "" || action.ExternalIssueID != "" || action.ExternalIssueRole != ""
@@ -27,6 +29,15 @@ func hasPlanMetadata(action runtimeapi.Action) bool {
 
 func isPlanWorkAction(action runtimeapi.Action) bool {
 	return action.Type == "queue_work_item" && hasPlanMetadata(action)
+}
+
+func isPlanLocalAction(action runtimeapi.Action) bool {
+	switch action.Type {
+	case "create_worker", "create_one_shot_worker", "queue_work_item", "request_artifact":
+		return true
+	default:
+		return isPlanAncillaryAction(action)
+	}
 }
 
 // Only the existing communication actions can have ancillary effects. Keep
@@ -83,8 +94,9 @@ func projectPlanCurrent(tx *sql.Tx, j job) (bool, error) {
 type trackedIssueRole struct{ source, issue, role string }
 
 type indexedPlanAction struct {
-	index  int
-	action runtimeapi.Action
+	index       int
+	action      runtimeapi.Action
+	key, reason string
 }
 
 func planActionFingerprint(action runtimeapi.Action) (string, error) {
@@ -99,92 +111,167 @@ func issueRoleFor(action runtimeapi.Action) trackedIssueRole {
 	return trackedIssueRole{action.ExternalIssueSource, action.ExternalIssueID, action.ExternalIssueRole}
 }
 
-// Order the exact row keys by their dependencies. Validate the entire plan
-// before saving it so a corrupt graph cannot partially change the roster.
-func orderedProjectPlan(actions []runtimeapi.Action) (ordered, remaining []indexedPlanAction, err error) {
-	workers := make(map[string]bool)
-	rows := make(map[string]indexedPlanAction)
-	seenIssues := make(map[trackedIssueRole]bool)
+// Validate authority-changing actions before applying anything. Individual
+// work rows and exact prerequisites are recorded with their own dispositions.
+func orderedProjectPlan(tx *sql.Tx, project string, actions []runtimeapi.Action) (ordered, remaining []indexedPlanAction, err error) {
+	workerCounts := make(map[string]int)
+	keyCounts := make(map[string]int)
+	issueCounts := make(map[trackedIssueRole]int)
+	var work []indexedPlanAction
 	for index, action := range actions {
+		entry := indexedPlanAction{index: index, action: action}
 		if isPlanAncillaryAction(action) {
-			remaining = append(remaining, indexedPlanAction{index, action})
+			remaining = append(remaining, entry)
 			continue
 		}
-		if len(action.Title) > 250 || len(action.Body) > 64*1024 || action.PlanBlockedReason != strings.TrimSpace(action.PlanBlockedReason) || len(action.PlanBlockedReason) > 64*1024 {
-			return nil, nil, fmt.Errorf("%w: assignment plan contains an oversized or malformed row", errWorkflow)
-		}
+		entry.reason = planRowShapeReason(project, action)
 		switch action.Type {
 		case "create_worker", "create_one_shot_worker":
-			if hasPlanMetadata(action) || workers[action.Title] {
-				return nil, nil, fmt.Errorf("%w: assignment plan has a duplicate or malformed worker row", errWorkflow)
-			}
-			workers[action.Title] = true
-			ordered = append(ordered, indexedPlanAction{index, action})
+			workerCounts[action.Title]++
+			ordered = append(ordered, entry)
 		case "queue_work_item":
-			if !planKeyPattern.MatchString(action.PlanKey) || rows[action.PlanKey].action.Type != "" {
-				return nil, nil, fmt.Errorf("%w: assignment plan requires unique work row keys", errWorkflow)
-			}
-			issue := issueRoleFor(action)
-			if issue != (trackedIssueRole{}) {
-				if !issueSourcePattern.MatchString(issue.source) || !issueIDPattern.MatchString(issue.issue) || !issueRolePattern.MatchString(issue.role) || seenIssues[issue] {
-					return nil, nil, fmt.Errorf("%w: assignment plan requires a unique stable tracker issue and role", errWorkflow)
-				}
-				seenIssues[issue] = true
-			}
-			rows[action.PlanKey] = indexedPlanAction{index, action}
+			keyCounts[action.PlanKey]++
+			issueCounts[issueRoleFor(action)]++
+			work = append(work, entry)
 		case "request_artifact":
-			remaining = append(remaining, indexedPlanAction{index, action})
+			remaining = append(remaining, entry)
 		default:
 			return nil, nil, fmt.Errorf("%w: assignment plan cannot mix %s with staffing and dispatch", errWorkflow, action.Type)
 		}
 	}
-	artifactRequests := make(map[string]bool)
+	for i := range ordered {
+		if workerCounts[ordered[i].action.Title] > 1 {
+			ordered[i].reason = "Worker name is declared more than once in this plan."
+		}
+	}
+	byKey := make(map[string]int)
+	for i := range work {
+		entry := &work[i]
+		key := entry.action.PlanKey
+		issue := issueRoleFor(entry.action)
+		switch {
+		case !planKeyPattern.MatchString(key):
+			entry.reason = "Work row key is missing or invalid."
+		case keyCounts[key] > 1:
+			entry.reason = "Work row key is ambiguous because it appears more than once."
+		default:
+			entry.key = key
+			byKey[key] = i
+			if issue != (trackedIssueRole{}) && (!issueSourcePattern.MatchString(issue.source) || !issueIDPattern.MatchString(issue.issue) || !issueRolePattern.MatchString(issue.role) || issueCounts[issue] > 1) {
+				entry.reason = "Tracker source, issue, and role must form a valid, unambiguous identity."
+			}
+			if entry.reason == "" && workerCounts[entry.action.Recipient] > 1 {
+				var exactWorker bool
+				err = tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM agents a WHERE a.id=? AND a.project_id=? AND a.role='worker'
+					AND NOT EXISTS(SELECT 1 FROM project_team_retired r WHERE r.kind='agent' AND r.id=a.id))`, entry.action.Recipient, project).Scan(&exactWorker)
+				if err != nil {
+					return nil, nil, err
+				}
+				if !exactWorker {
+					entry.reason = "Worker name is ambiguous because it has conflicting declarations in this plan."
+				}
+			}
+		}
+		if entry.key == "" {
+			// This internal locator preserves the row's source index and reason in
+			// SQLite without making an invalid or shared key addressable.
+			entry.key = fmt.Sprintf("#row-%d", entry.index)
+		}
+	}
+	ordered = orderPlanDependencies(ordered, work, byKey, keyCounts)
+	artifactRequests := make(map[string]int)
 	for _, entry := range remaining {
-		action := entry.action
-		if action.Type == "request_artifact" {
-			if action.PlanKey == "" || rows[action.PlanKey].action.PlanBlockedReason == "" || artifactRequests[action.PlanKey] {
-				return nil, nil, fmt.Errorf("%w: artifact request requires one explicitly blocked work row", errWorkflow)
-			}
-			artifactRequests[action.PlanKey] = true
+		if entry.action.Type == "request_artifact" {
+			artifactRequests[entry.action.PlanKey]++
 		}
 	}
-	visiting := make(map[string]bool)
-	done := make(map[string]bool)
-	var visit func(string) error
-	visit = func(key string) error {
-		if done[key] {
-			return nil
-		}
-		row, exists := rows[key]
-		if !exists || visiting[key] {
-			return fmt.Errorf("%w: unknown or cyclic assignment plan dependency %q", errWorkflow, key)
-		}
-		visiting[key] = true
-		seen := make(map[string]bool)
-		for _, dependency := range row.action.DependsOn {
-			if seen[dependency] {
-				return fmt.Errorf("%w: duplicate assignment plan dependency %q", errWorkflow, dependency)
-			}
-			seen[dependency] = true
-			if err := visit(dependency); err != nil {
-				return err
-			}
-		}
-		ordered = append(ordered, row)
-		done[key] = true
-		return nil
-	}
-	for _, action := range actions {
-		if isPlanAncillaryAction(action) {
-			continue
-		}
-		if action.Type == "queue_work_item" {
-			if err := visit(action.PlanKey); err != nil {
-				return nil, nil, err
+	for i := range remaining {
+		entry := &remaining[i]
+		if entry.action.Type == "request_artifact" {
+			rowIndex, found := byKey[entry.action.PlanKey]
+			if !found || work[rowIndex].reason != "" || work[rowIndex].action.PlanBlockedReason == "" || artifactRequests[entry.action.PlanKey] > 1 {
+				entry.reason = "Artifact request requires one unambiguous work row explicitly waiting for evidence."
 			}
 		}
 	}
 	return ordered, remaining, nil
+}
+
+func planRowShapeReason(project string, a runtimeapi.Action) string {
+	if a.Project != "" && a.Project != project {
+		return "Plan row uses a different project."
+	}
+	if len(a.Title) > 250 || len(a.Body) > 64*1024 || a.PlanBlockedReason != strings.TrimSpace(a.PlanBlockedReason) || len(a.PlanBlockedReason) > 64*1024 {
+		return "Plan row contains oversized or malformed fields."
+	}
+	if a.Task != "" || (a.Type != "request_artifact" && a.ReplyTo != "") || a.BacklogIssueID != "" || a.BacklogIssueRevision != "" || a.BacklogDisposition != "" {
+		return "Plan row includes fields outside its scope."
+	}
+	switch a.Type {
+	case "queue_work_item":
+		if a.Model != "" || a.Provider != "" || a.Effort != "" {
+			return "Only worker declarations can select a model, provider, or reasoning effort."
+		}
+	case "create_worker", "create_one_shot_worker":
+		if hasPlanMetadata(a) || len(a.DependsOn) != 0 || len(a.ReferenceIDs) != 0 || a.Category != "" || a.ModelReason != "" || a.ReuseWorkspaceJob != "" || a.CleanWorkspace {
+			return "Worker declaration includes fields outside its scope."
+		}
+	case "request_artifact":
+		if a.ExternalIssueSource != "" || a.ExternalIssueID != "" || a.ExternalIssueRole != "" || a.PlanBlockedReason != "" ||
+			len(a.DependsOn) != 0 || len(a.ReferenceIDs) != 0 || a.Model != "" || a.Provider != "" || a.Effort != "" || a.Category != "" ||
+			a.ModelReason != "" || a.ReuseWorkspaceJob != "" || a.CleanWorkspace {
+			return "Artifact request includes fields outside its scope."
+		}
+	}
+	return ""
+}
+
+func orderPlanDependencies(ordered, work []indexedPlanAction, byKey, keyCounts map[string]int) []indexedPlanAction {
+	const visiting, done = 1, 2
+	states := make([]int, len(work))
+	var visit func(int)
+	visit = func(i int) {
+		entry := &work[i]
+		if states[i] == done {
+			return
+		}
+		if states[i] == visiting {
+			entry.reason = "Cyclic work prerequisites cannot be scheduled."
+			return
+		}
+		states[i] = visiting
+		if entry.reason == "" {
+			seen := make(map[string]bool)
+			for _, key := range entry.action.DependsOn {
+				target, found := byKey[key]
+				switch {
+				case !planKeyPattern.MatchString(key):
+					entry.reason = "A prerequisite row key is missing or invalid."
+				case keyCounts[key] > 1:
+					entry.reason = fmt.Sprintf("Prerequisite row key %q is ambiguous.", key)
+				case !found:
+					entry.reason = fmt.Sprintf("Prerequisite row key %q does not exist in this plan.", key)
+				case seen[key]:
+					entry.reason = fmt.Sprintf("Prerequisite row key %q appears more than once.", key)
+				default:
+					seen[key] = true
+					visit(target)
+					if entry.reason == "" && work[target].reason != "" {
+						entry.reason = fmt.Sprintf("Prerequisite row %q cannot be scheduled.", key)
+					}
+				}
+				if entry.reason != "" {
+					break
+				}
+			}
+		}
+		ordered = append(ordered, *entry)
+		states[i] = done
+	}
+	for i := range work {
+		visit(i)
+	}
+	return ordered
 }
 
 func (s *Service) saveProjectPlan(tx *sql.Tx, j job, po agent, actions []runtimeapi.Action) (bool, []runtimeapi.Action, error) {
@@ -192,6 +279,9 @@ func (s *Service) saveProjectPlan(tx *sql.Tx, j job, po agent, actions []runtime
 		return false, actions, nil
 	}
 	for _, action := range actions {
+		if isPlanLocalAction(action) {
+			continue
+		}
 		if hasPlanMetadata(action) && action.Type != "queue_work_item" && action.Type != "request_artifact" {
 			return false, nil, fmt.Errorf("%w: plan metadata belongs to a work item", errWorkflow)
 		}
@@ -213,7 +303,7 @@ func (s *Service) saveProjectPlan(tx *sql.Tx, j job, po agent, actions []runtime
 	if !current {
 		return false, nil, fmt.Errorf("%w: assignment plan authority changed", errWorkflow)
 	}
-	ordered, remaining, err := orderedProjectPlan(actions)
+	ordered, remaining, err := orderedProjectPlan(tx, j.Project, actions)
 	if err != nil {
 		return false, nil, err
 	}
@@ -222,7 +312,7 @@ func (s *Service) saveProjectPlan(tx *sql.Tx, j job, po agent, actions []runtime
 	}
 	for i, row := range ordered {
 		action := row.action
-		if action.ExternalIssueSource != "" {
+		if row.reason == "" && action.ExternalIssueSource != "" {
 			if _, err = tx.Exec(`INSERT INTO project_tracked_issues(project_id,source,issue_id) VALUES(?,?,?) ON CONFLICT DO NOTHING`, j.Project, action.ExternalIssueSource, action.ExternalIssueID); err != nil {
 				return false, nil, err
 			}
@@ -231,7 +321,11 @@ func (s *Service) saveProjectPlan(tx *sql.Tx, j job, po agent, actions []runtime
 		if e != nil {
 			return false, nil, e
 		}
-		if _, err = tx.Exec(`INSERT INTO po_assignment_plan_rows(plan_job_id,ordinal,item_key,source_index,action_sha256,status) VALUES(?,?,?,?,?,'pending')`, j.ID, i, action.PlanKey, row.index, fingerprint); err != nil {
+		status := "pending"
+		if row.reason != "" {
+			status = "blocked"
+		}
+		if _, err = tx.Exec(`INSERT INTO po_assignment_plan_rows(plan_job_id,ordinal,item_key,source_index,action_sha256,status,reason) VALUES(?,?,?,?,?,?,?)`, j.ID, i, row.key, row.index, fingerprint, status, row.reason); err != nil {
 			return false, nil, err
 		}
 	}
@@ -239,9 +333,12 @@ func (s *Service) saveProjectPlan(tx *sql.Tx, j job, po agent, actions []runtime
 		return false, nil, err
 	}
 	for _, entry := range remaining {
-		if entry.action.Type == "request_artifact" {
+		switch {
+		case entry.reason != "":
+			err = recordPlanCommunication(tx, j.ID, entry, "rejected", entry.reason)
+		case entry.action.Type == "request_artifact":
 			err = s.applyPlanArtifactRequest(tx, j, po, entry.action)
-		} else {
+		default:
 			err = s.applyPlanAncillaryAction(tx, j, po, entry)
 		}
 		if err != nil {
@@ -279,10 +376,15 @@ func (s *Service) applyPlanAncillaryAction(tx *sql.Tx, j job, po agent, entry in
 		}
 		status, reason = "rejected", actionErr.Error()
 	}
-	if _, err := tx.Exec(`INSERT INTO po_assignment_plan_communications(plan_job_id,source_index,action_type,status,reason) VALUES(?,?,?,?,?)`, j.ID, entry.index, action.Type, status, reason); err != nil {
+	if err := recordPlanCommunication(tx, j.ID, entry, status, reason); err != nil {
 		return err
 	}
 	_, err := tx.Exec(`RELEASE assignment_plan_communication`)
+	return err
+}
+
+func recordPlanCommunication(tx *sql.Tx, plan string, entry indexedPlanAction, status, reason string) error {
+	_, err := tx.Exec(`INSERT INTO po_assignment_plan_communications(plan_job_id,source_index,action_type,status,reason) VALUES(?,?,?,?,?)`, plan, entry.index, entry.action.Type, status, reason)
 	return err
 }
 
