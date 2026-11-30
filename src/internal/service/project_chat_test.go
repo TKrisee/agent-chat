@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http/httptest"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -219,7 +220,7 @@ func TestProjectAgentDirectChat(t *testing.T) {
 	}
 	if message(read, workerResponse).OperatorReadAt == nil || message(read, poResponse).OperatorReadAt == nil ||
 		message(read, taskResult).OperatorReadAt != nil || message(read, workerInput).OperatorReadAt != nil ||
-		!slices.Equal(read.Jobs, replied.Jobs) {
+		!reflect.DeepEqual(read.Jobs, replied.Jobs) {
 		t.Fatal("direct read receipts changed unrelated messages or execution")
 	}
 

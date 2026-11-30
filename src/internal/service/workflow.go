@@ -189,6 +189,15 @@ func (s *Service) enqueue(tx *sql.Tx, a agent, project, task, source, kind, inst
 		return err
 	}
 	id := newID()
+	resolvedWorkspace, persistent, err := s.bindPersistentWorkspace(tx, a, project, id)
+	if err != nil {
+		return err
+	}
+	if persistent {
+		workspace = resolvedWorkspace
+		shared := filepath.Join(filepath.Dir(filepath.Dir(workspace)), "shared")
+		guide += "\nYour persistent project workspace is " + workspace + ". The project's separate shared directory is " + shared + ". Use your own workspace for mutable work and only assigned shared inputs."
+	}
 	if kind == "work" {
 		digests, err := s.bindWorkerReferencePaths(tx, source, id, history)
 		if err != nil {
@@ -198,7 +207,7 @@ func (s *Service) enqueue(tx *sql.Tx, a agent, project, task, source, kind, inst
 			guide += "\nSelected task references are staged in this job's private scratch; use the exact paths and preserve the source evidence. These are inputs, not authorization to modify their originals. Immutable source digests:\n" + digests
 		}
 	}
-	if kind == "work" && project != "" {
+	if kind == "work" && project != "" && !persistent {
 		var root string
 		err := tx.QueryRow("SELECT path FROM project_workspace_roots WHERE project_id=?", project).Scan(&root)
 		if err != nil && !errors.Is(err, sql.ErrNoRows) {
@@ -306,6 +315,12 @@ func (s *Service) enqueue(tx *sql.Tx, a agent, project, task, source, kind, inst
 		}
 	}
 	req.POCoordination = coordinationRevision != ""
+	req.InitialProjectPlan, err = projectPlanOffered(tx, req)
+	if err != nil {
+		return err
+	}
+	req.ArtifactRecovery = req.InitialProjectPlan
+	req.CleanWorkspaceSelection = req.ReferenceSelection && persistent
 	body, err := json.Marshal(req)
 	if err != nil {
 		return err
@@ -1071,7 +1086,7 @@ func (s *Service) applyResult(tx *sql.Tx, j job, result runtimeapi.Result, files
 	if a.Role != j.Request.Role || (a.Role != "root" && a.Project != j.Project) {
 		return fmt.Errorf("%w: runtime owner scope changed", errWorkflow)
 	}
-	if len(result.Text) > 128*1024 || len(result.Actions) > 12 {
+	if len(result.Text) > 128*1024 {
 		return fmt.Errorf("%w: result exceeds limits", errWorkflow)
 	}
 	if err := validateBacklogIntakeResult(tx, j, result.Actions); err != nil {
@@ -1203,7 +1218,7 @@ func (s *Service) applyResult(tx *sql.Tx, j job, result runtimeapi.Result, files
 		if action.Task != "" && action.Type != "resolve_hold" && !(a.ID == root && j.Request.LocalHoldSupervisor && action.Type == "investigate_hold") && !(a.ID == root && action.Type == "fast_delegate" && j.Kind == "operator_message") && !(a.ID == root && j.Kind == "root_coordination" && action.Type == "answer_po_decision" && action.Task == j.Task) {
 			return fmt.Errorf("%w: task field is reserved for resolve_hold", errWorkflow)
 		}
-		if action.ReplyTo != "" && action.Type != "post_group" && !(a.Role == "root" && action.Type == "delegate") {
+		if action.ReplyTo != "" && action.Type != "post_group" && !(a.Role == "root" && action.Type == "delegate") && !(a.Role == "po" && j.Request.ArtifactRecovery && action.Type == "request_artifact") {
 			return fmt.Errorf("%w: reply_to is reserved for project group posts", errWorkflow)
 		}
 		if action.Type == "resolve_hold" && len(result.Actions) != 1 {
@@ -1269,6 +1284,11 @@ func (s *Service) applyResult(tx *sql.Tx, j job, result runtimeapi.Result, files
 	if j.Kind == "po_coordination" {
 		return s.applyPOCoordination(tx, j, a, result, files)
 	}
+	durablePlan, remaining, err := s.saveProjectPlan(tx, j, a, result.Actions)
+	if err != nil {
+		return err
+	}
+	result.Actions = remaining
 
 	// Only an explicit PO report authorizes moving its declared files from
 	// commentary to the accepted deliverable.
@@ -1441,10 +1461,15 @@ func (s *Service) applyResult(tx *sql.Tx, j job, result runtimeapi.Result, files
 		}
 	}
 	if a.Role == "po" {
+		if completedChildInResult {
+			if err := s.reconcileProjectPlans(tx, j.Project); err != nil {
+				return err
+			}
+		}
 		if err := s.maybeFollowParent(tx, j); err != nil {
 			return err
 		}
-		if j.Request.FastHandoff {
+		if j.Request.FastHandoff || durablePlan {
 			return nil
 		}
 		if childParent == "" {
@@ -1618,6 +1643,9 @@ func (s *Service) workerResult(tx *sql.Tx, j job, a agent, result runtimeapi.Res
 	}
 	id, err := outputMessage(tx, a, po.ID, j, result.Text, files)
 	if err != nil {
+		return err
+	}
+	if _, err = s.recordWorkerArtifactReplacement(tx, j, id); err != nil {
 		return err
 	}
 	if preview {
@@ -1816,11 +1844,20 @@ func (s *Service) applyActionWithApproval(tx *sql.Tx, a agent, j job, action run
 		if pendingPlan != 0 {
 			return fmt.Errorf("%w: pinned backlog has unfinished or blocked items", errWorkflow)
 		}
+		var planned, openPlan int
+		if err := tx.QueryRow(`SELECT count(*),COALESCE(sum(CASE WHEN row.status<>'applied' OR COALESCE(child.status,'')<>'completed' THEN 1 ELSE 0 END),0)
+			FROM po_assignment_plans plan JOIN po_assignment_plan_rows row ON row.plan_job_id=plan.job_id AND row.item_key<>''
+			LEFT JOIN tasks child ON child.id=row.child_task_id WHERE plan.parent_task_id=?`, j.Task).Scan(&planned, &openPlan); err != nil {
+			return err
+		}
+		if openPlan != 0 {
+			return fmt.Errorf("%w: assignment plan has unfinished or blocked items", errWorkflow)
+		}
 		var total, incomplete int
 		if err := tx.QueryRow(`SELECT count(*),COALESCE(sum(CASE WHEN c.status!='completed' THEN 1 ELSE 0 END),0) FROM po_work_items i JOIN tasks c ON c.id=i.child_task_id WHERE i.parent_task_id=?`, j.Task).Scan(&total, &incomplete); err != nil {
 			return err
 		}
-		if total > 0 {
+		if total > 0 || planned > 0 {
 			if incomplete != 0 {
 				return fmt.Errorf("%w: required work items are incomplete", errWorkflow)
 			}

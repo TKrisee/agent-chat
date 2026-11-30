@@ -350,7 +350,7 @@ func (s *Service) admitBacklogReady(tx *sql.Tx, snapshot string) error {
 		return err
 	}
 	for _, v := range items {
-		overlaps, err := backlogIssueOverlaps(tx, project, parent, v.id, "")
+		overlaps, err := backlogIssueOverlaps(tx, snapshot, project, parent, v.id, "")
 		if err != nil {
 			return err
 		}

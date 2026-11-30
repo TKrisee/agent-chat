@@ -51,6 +51,9 @@ type DiagnosticReader interface {
 }
 
 type Request struct {
+	CleanWorkspaceSelection  bool              `json:"clean_workspace_selection,omitempty"`
+	ArtifactRecovery         bool              `json:"artifact_recovery,omitempty"`
+	InitialProjectPlan       bool              `json:"initial_project_plan,omitempty"`
 	ReviewBatch              []ReviewBatchItem `json:"review_batch,omitempty"`
 	BacklogPlan              *BacklogPlanInput `json:"backlog_plan,omitempty"`
 	POIntake                 bool              `json:"po_intake,omitempty"`
@@ -160,6 +163,12 @@ type Result struct {
 }
 
 type Action struct {
+	CleanWorkspace       bool     `json:"clean_workspace,omitempty"`
+	ExternalIssueSource  string   `json:"external_issue_source,omitempty"`
+	ExternalIssueID      string   `json:"external_issue_id,omitempty"`
+	ExternalIssueRole    string   `json:"external_issue_role,omitempty"`
+	PlanKey              string   `json:"plan_key,omitempty"`
+	PlanBlockedReason    string   `json:"plan_blocked_reason,omitempty"`
 	BacklogIssueID       string   `json:"backlog_issue_id,omitempty"`
 	BacklogIssueRevision string   `json:"backlog_issue_revision,omitempty"`
 	BacklogDisposition   string   `json:"backlog_disposition,omitempty"`

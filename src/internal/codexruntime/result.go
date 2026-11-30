@@ -35,7 +35,7 @@ var errValidationUnavailable = errors.New("native output validator was unavailab
 // actionTypes is the single role allowlist used for new schemas and decoding.
 var actionTypes = map[string][]string{
 	"root":   {"create_project", "delegate", "fast_delegate", "stop_project", "resume_project", "set_project_goal", "set_project_goal_status", "request_approval", "resolve_hold", "handoff_evidence", "investigate_hold", "answer_po_decision"},
-	"po":     {"queue_worker", "create_worker", "create_one_shot_worker", "queue_work_item", "accept_result", "report", "report_progress", "request_approval", "post_group", "hold_task", "propose_work", "request_root_decision"},
+	"po":     {"queue_worker", "create_worker", "create_one_shot_worker", "queue_work_item", "accept_result", "report", "report_progress", "request_approval", "post_group", "hold_task", "propose_work", "request_root_decision", "request_artifact"},
 	"worker": {"post_group", "send_operator_previews", "share_with_po"},
 }
 
@@ -54,6 +54,18 @@ func coordinationRequestAllowed(req runtimeapi.Request) bool {
 
 func referenceSelectionAllowed(req runtimeapi.Request) bool {
 	return req.ReferenceSelection && req.Role == "po" && req.ProjectID != "" && req.TaskID != "" && (req.Kind == "assignment" || req.Kind == "po_continue" || req.Kind == "po_followup") && !req.FastHandoff && !req.POIntake && !req.LocalHoldSupervisor && !req.ParentHoldProgressReview && !req.ChildHoldReview && !req.ChildReceiptOnly && !req.ReportOnly && len(req.ReviewBatch) == 0
+}
+
+func initialProjectPlanAllowed(req runtimeapi.Request) bool {
+	return req.InitialProjectPlan && req.Role == "po" && (req.Kind == "assignment" || req.Kind == "po_continue" || req.Kind == "po_followup") && req.ProjectID != "" && req.TaskID != "" && !req.FastHandoff && !req.POIntake && !req.LocalHoldSupervisor && !req.ParentHoldProgressReview && !req.ChildHoldReview && !req.ChildReceiptOnly && !req.ReportOnly && len(req.ReviewBatch) == 0
+}
+
+func artifactRecoveryAllowed(req runtimeapi.Request) bool {
+	return req.ArtifactRecovery && initialProjectPlanAllowed(req)
+}
+
+func cleanWorkspaceSelectionAllowed(req runtimeapi.Request) bool {
+	return req.CleanWorkspaceSelection && req.Role == "po" && req.ProjectID != "" && req.TaskID != "" && (req.Kind == "assignment" || req.Kind == "po_continue" || req.Kind == "po_followup") && !req.FastHandoff && !req.POIntake && !req.LocalHoldSupervisor && !req.ParentHoldProgressReview && !req.ChildHoldReview && !req.ChildReceiptOnly && !req.ReportOnly && len(req.ReviewBatch) == 0
 }
 
 func newJobSchema(req runtimeapi.Request) string {
@@ -80,6 +92,24 @@ func newJobSchema(req runtimeapi.Request) string {
 		schema = strings.Replace(schema, required, strings.TrimSuffix(required, `]`)+`,"model","category","model_reason","provider","effort"]`, 1)
 		schema = strings.Replace(schema, `"depends_on":{"type":"array"`, `"effort":{"type":"string"},"provider":{"type":"string"},"model":{"type":"string"},"category":{"type":"string","enum":["","reasoning","implementation","precise_edits","research","routine_checks"]},"model_reason":{"type":"string"},"depends_on":{"type":"array"`, 1)
 	}
+	if initialProjectPlanAllowed(req) {
+		const start = `"required":["type","project","title","body","recipient","task","reply_to","depends_on"`
+		i := strings.Index(schema, start)
+		if i >= 0 {
+			j := strings.Index(schema[i:], "]") + i
+			schema = schema[:j] + `,"external_issue_source","external_issue_id","external_issue_role","plan_key","plan_blocked_reason"` + schema[j:]
+		}
+		schema = strings.Replace(schema, `"depends_on":{"type":"array"`, `"external_issue_source":{"type":"string"},"external_issue_id":{"type":"string"},"external_issue_role":{"type":"string"},"plan_key":{"type":"string"},"plan_blocked_reason":{"type":"string"},"depends_on":{"type":"array"`, 1)
+	}
+	if cleanWorkspaceSelectionAllowed(req) {
+		const start = `"required":["type","project","title","body","recipient","task","reply_to","depends_on"`
+		i := strings.Index(schema, start)
+		if i >= 0 {
+			j := strings.Index(schema[i:], "]") + i
+			schema = schema[:j] + `,"clean_workspace"` + schema[j:]
+		}
+		schema = strings.Replace(schema, `"depends_on":{"type":"array"`, `"clean_workspace":{"type":"boolean"},"depends_on":{"type":"array"`, 1)
+	}
 	allowed := make([]string, 0)
 	for _, action := range actionTypes[req.Role] {
 		ok := true
@@ -96,6 +126,8 @@ func newJobSchema(req runtimeapi.Request) string {
 			ok = false
 		case action == "request_root_decision":
 			ok = coordinationRequestAllowed(req)
+		case action == "request_artifact":
+			ok = artifactRecoveryAllowed(req)
 		case len(req.ReviewBatch) > 0:
 			ok = action == "accept_result" || action == "report" || action == "hold_task" || action == "request_approval"
 		case req.POIntake:
@@ -163,10 +195,10 @@ const extractFilter = `
  def exact($keys): type == "object" and (keys | sort) == ($keys | sort);
  def strings_for($keys): . as $v | all($keys[]; ($v[.] | type) == "string");
  if ((exact(["text","actions","attachments"]) or ($worker=="yes" and exact(["text","attachments"]))) and (.text|type)=="string" and ((has("actions") and (.actions|type)=="array") or ($worker=="yes" and (has("actions")|not))) and (.attachments|type)=="array" and
-     all((.actions // [])[]; ((keys - ["type","project","title","body","recipient","task","reply_to","depends_on","model","category","model_reason","provider","effort","reuse_workspace_job","reference_ids"]) == []) and strings_for(["type","project","title","body","recipient"]) and ((has("task")|not) or (.task|type)=="string") and ((has("reply_to")|not) or (.reply_to|type)=="string") and ((has("reuse_workspace_job")|not) or (.reuse_workspace_job|type)=="string") and ((has("effort")|not) or (.effort|type)=="string") and ((has("provider")|not) or (.provider|type)=="string") and ((has("model")|not) or (.model|type)=="string") and ((has("category")|not) or (.category|type)=="string") and ((has("model_reason")|not) or (.model_reason|type)=="string") and ((has("depends_on")|not) or ((.depends_on|type)=="array" and all(.depends_on[]; type=="string" and length>0))) and ((has("reference_ids")|not) or ((.reference_ids|type)=="array" and all(.reference_ids[]; type=="string")))) and
+     all((.actions // [])[]; ((keys - ["type","project","title","body","recipient","task","reply_to","depends_on","model","category","model_reason","provider","effort","reuse_workspace_job","reference_ids","external_issue_source","external_issue_id","external_issue_role","plan_key","plan_blocked_reason","clean_workspace"]) == []) and (. as $v | all(["external_issue_source","external_issue_id","external_issue_role","plan_key","plan_blocked_reason"][]; . as $k | ($v|has($k)|not) or ($v[$k]|type)=="string")) and ((has("clean_workspace")|not) or (.clean_workspace|type)=="boolean") and strings_for(["type","project","title","body","recipient"]) and ((has("task")|not) or (.task|type)=="string") and ((has("reply_to")|not) or (.reply_to|type)=="string") and ((has("reuse_workspace_job")|not) or (.reuse_workspace_job|type)=="string") and ((has("effort")|not) or (.effort|type)=="string") and ((has("provider")|not) or (.provider|type)=="string") and ((has("model")|not) or (.model|type)=="string") and ((has("category")|not) or (.category|type)=="string") and ((has("model_reason")|not) or (.model_reason|type)=="string") and ((has("depends_on")|not) or ((.depends_on|type)=="array" and all(.depends_on[]; type=="string" and length>0))) and ((has("reference_ids")|not) or ((.reference_ids|type)=="array" and all(.reference_ids[]; type=="string")))) and
      all(.attachments[]; exact(["path","name","media_type"]) and strings_for(["path","name","media_type"])))
  then (["text",(.text|@base64)]|@tsv),
-      ((.actions // [])[] | ["action",(.type|@base64),(.project|@base64),(.title|@base64),(.body|@base64),(.recipient|@base64),((.task // "")|@base64),((.reply_to // "")|@base64),(((.depends_on // [])|map(@base64)|join(","))|@base64),((.model // "")|@base64),((.category // "")|@base64),((.model_reason // "")|@base64),((.provider // "")|@base64),((.effort // "")|@base64),((.reuse_workspace_job // "")|@base64),(((.reference_ids // [])|map(@base64)|join(","))|@base64)]|@tsv),
+      ((.actions // [])[] | ["action",(.type|@base64),(.project|@base64),(.title|@base64),(.body|@base64),(.recipient|@base64),((.task // "")|@base64),((.reply_to // "")|@base64),(((.depends_on // [])|map(@base64)|join(","))|@base64),((.model // "")|@base64),((.category // "")|@base64),((.model_reason // "")|@base64),((.provider // "")|@base64),((.effort // "")|@base64),((.reuse_workspace_job // "")|@base64),(((.reference_ids // [])|map(@base64)|join(","))|@base64),((.external_issue_source // "")|@base64),((.external_issue_id // "")|@base64),((.external_issue_role // "")|@base64),((.plan_key // "")|@base64),((.plan_blocked_reason // "")|@base64),((if has("clean_workspace") then (.clean_workspace|tostring) else "" end)|@base64)]|@tsv),
       (.attachments[] | ["attachment",(.path|@base64),(.name|@base64),(.media_type|@base64)]|@tsv)
  else error("invalid structured result") end`
 
@@ -381,7 +413,7 @@ func (r *Runner) readResult(ctx context.Context, dir string, req runtimeapi.Requ
 			if req.Kind == "project_report_recovery" || req.Kind == "po_hold_investigation" || req.Kind == "po_uncertain_evidence" {
 				return result, errRoleAction
 			}
-			if len(values) != 15 {
+			if len(values) != 21 {
 				return result, errors.New("malformed action")
 			}
 			if req.Kind == "po_coordination" && (values[7] != "" || values[13] != "") {
@@ -422,7 +454,7 @@ func (r *Runner) readResult(ctx context.Context, dir string, req runtimeapi.Requ
 			if values[0] == "answer_po_decision" && (req.Role != "root" || req.Kind != "root_coordination" || req.ProjectID == "" || req.TaskID == "" || values[1] != req.ProjectID || values[5] != req.TaskID || values[2] != "" || (values[3] != "fresh_allocation" && values[3] != "defer") || values[4] != "" || values[6] != "") {
 				return result, errRoleAction
 			}
-			if values[6] != "" && values[0] != "post_group" {
+			if values[6] != "" && values[0] != "post_group" && values[0] != "request_artifact" {
 				if req.Role != "root" || values[0] != "delegate" {
 					return result, errRoleAction
 				}
@@ -504,7 +536,19 @@ func (r *Runner) readResult(ctx context.Context, dir string, req runtimeapi.Requ
 					referenceIDs = append(referenceIDs, id)
 				}
 			}
-			result.Actions = append(result.Actions, runtimeapi.Action{Type: values[0], Project: values[1], Title: values[2], Body: values[3], Recipient: values[4], Task: values[5], ReplyTo: values[6], DependsOn: dependencies, Model: values[8], Category: values[9], ModelReason: values[10], Provider: values[11], Effort: values[12], ReuseWorkspaceJob: values[13], ReferenceIDs: referenceIDs})
+			if (values[15] != "" || values[16] != "" || values[17] != "" || values[18] != "" || values[19] != "") && (!initialProjectPlanAllowed(req) || (values[0] != "queue_work_item" && values[0] != "request_artifact")) {
+				return result, errRoleAction
+			}
+			if values[0] == "request_artifact" && (!artifactRecoveryAllowed(req) || values[1] != req.ProjectID || values[2] != "" || strings.TrimSpace(values[3]) == "" || values[4] != "" || values[5] != "" || values[6] == "" || values[7] != "" || values[13] != "" || values[14] != "" || values[15] != "" || values[16] != "" || values[17] != "" || values[18] == "" || values[19] != "") {
+				return result, errRoleAction
+			}
+			if (values[15] != "" || values[16] != "" || values[17] != "") && (values[15] == "" || values[16] == "" || values[17] == "") {
+				return result, errResultShape
+			}
+			if values[20] != "" && (!cleanWorkspaceSelectionAllowed(req) || (values[0] != "queue_work_item" && values[20] != "false") || (values[20] == "true" && values[13] != "")) {
+				return result, errRoleAction
+			}
+			result.Actions = append(result.Actions, runtimeapi.Action{Type: values[0], Project: values[1], Title: values[2], Body: values[3], Recipient: values[4], Task: values[5], ReplyTo: values[6], DependsOn: dependencies, Model: values[8], Category: values[9], ModelReason: values[10], Provider: values[11], Effort: values[12], ReuseWorkspaceJob: values[13], ReferenceIDs: referenceIDs, ExternalIssueSource: values[15], ExternalIssueID: values[16], ExternalIssueRole: values[17], PlanKey: values[18], PlanBlockedReason: values[19], CleanWorkspace: values[20] == "true"})
 		case "attachment":
 			if req.Kind == "root_coordination" || req.Kind == "po_coordination" {
 				return result, errRoleAction

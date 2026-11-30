@@ -85,6 +85,32 @@ func (s *Service) startGate(ctx context.Context, j job, start func() error) erro
 	}
 	s.startMu.Lock()
 	defer s.startMu.Unlock()
+	var clean bool
+	var cleanErr error
+	if err := s.write(func(tx *sql.Tx) error {
+		clean, cleanErr = s.verifyCleanWorkspace(tx, j)
+		if clean && cleanErr != nil {
+			_, e := tx.Exec(`UPDATE clean_workspace_jobs SET blocked=1 WHERE job_id=?`, j.ID)
+			return e
+		}
+		return nil
+	}); err != nil {
+		return errors.Join(runtimeapi.ErrStartWithheld, err)
+	}
+	if clean && cleanErr != nil {
+		return runtimeapi.ErrStartWithheld
+	}
+	var persistent bool
+	var persistentErr error
+	if err := s.write(func(tx *sql.Tx) error { persistent, persistentErr = s.verifyPersistentWorkspace(tx, j); return nil }); err != nil {
+		return errors.Join(runtimeapi.ErrStartWithheld, err)
+	}
+	if persistent && persistentErr != nil {
+		if err := s.markPersistentWorkspaceFault(j, persistentErr); err != nil {
+			return errors.Join(runtimeapi.ErrStartWithheld, err)
+		}
+		return runtimeapi.ErrStartWithheld
+	}
 	if j.Kind == "assignment" || j.Kind == "work" {
 		var bound, ok bool
 		err := s.write(func(tx *sql.Tx) error {

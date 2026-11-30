@@ -239,6 +239,15 @@ func fingerprint(req runtimeapi.Request) string {
 	if req.ReferenceSelection {
 		add("reference-selection")
 	}
+	if req.InitialProjectPlan {
+		add("initial-project-plan")
+	}
+	if req.ArtifactRecovery {
+		add("artifact-recovery")
+	}
+	if req.CleanWorkspaceSelection {
+		add("clean-workspace-selection")
+	}
 	if req.BacklogPlan != nil {
 		fingerprintBacklogPlan(add, req.BacklogPlan)
 	}
@@ -328,6 +337,15 @@ func validate(req runtimeapi.Request) error {
 	}
 	if req.ReferenceSelection && !referenceSelectionAllowed(req) {
 		return errors.New("invalid reference selection capability")
+	}
+	if req.InitialProjectPlan && !initialProjectPlanAllowed(req) {
+		return errors.New("invalid initial project plan capability")
+	}
+	if req.ArtifactRecovery && !artifactRecoveryAllowed(req) {
+		return errors.New("invalid artifact recovery capability")
+	}
+	if req.CleanWorkspaceSelection && !cleanWorkspaceSelectionAllowed(req) {
+		return errors.New("invalid clean workspace selection capability")
 	}
 	if req.POCoordination && (req.Role != "po" || req.TaskID == "" || req.ProjectID == "" || (req.Kind != "assignment" && req.Kind != "po_continue" && req.Kind != "po_followup")) {
 		return errors.New("invalid PO coordination capability")
@@ -529,6 +547,18 @@ func prompt(req runtimeapi.Request) string {
 		return backlogPlanPrompt(req)
 	}
 	var b strings.Builder
+	if (req.Role == "po" || req.Role == "worker") && req.TaskID != "" {
+		b.WriteString("Keep the structured result concise. If an attachment is too large, use existing tools to inspect its size and create a smaller useful deliverable within the app limits, or report the exact blocker; do not bypass limits. For long work, write a concise checkpoint in your assigned workspace before the deadline, recording completed work, remaining work and any uncertain effects. A checkpoint is not proof of completion or permission to replay an uncertain action. Remove only your own known disposable scratch when authorized; preserve project files and evidence.\n\n")
+	}
+	if cleanWorkspaceSelectionAllowed(req) {
+		b.WriteString("For a queued work item, set clean_workspace true only when a disposable clean app-owned workspace is appropriate; it cannot be combined with reuse_workspace_job. Ordinary persistent workspaces remain the default. Never request deletion of evidence or a workspace outside that item.\n\n")
+	}
+	if artifactRecoveryAllowed(req) {
+		b.WriteString("If a particular planned item needs evidence missing from a visible same-project direct conversation, you may request_artifact for that exact plan_key and source message reply_to, with a concise specific description in body. The app will verify the original sender and conversation. Do not guess private history, paths, attachment IDs or permissions. Continue independent work; do not send duplicate requests or replay effects.\n\n")
+	}
+	if initialProjectPlanAllowed(req) {
+		b.WriteString("Prepare the complete independently runnable plan within the authorized assignment in this single result. You may use helpers to read evidence, map dependencies and draft briefs; you retain staffing, assignment and review decisions. For each external issue work item supply its stable external_issue_source, external_issue_id and external_issue_role together. Use a unique plan_key for each queued item and refer to those keys in depends_on; put a concrete prerequisite in plan_blocked_reason when blocked. Use empty strings for fields that do not apply. Do not invent permissions, replay uncertain work or bypass holds, approvals or quotas.\n\n")
+	}
 	if req.FastRouting {
 		b.WriteString("The app supplies exact eligible existing assignment candidates for this operator message. If the operator clearly asks to continue exactly one candidate without new scope, use fast_delegate with that exact project and task, a concise faithful brief in body, and empty title and recipient. If ambiguous, new scope, or no matching candidate, use the ordinary response or delegation path. Preserve stops, holds, approvals and uncertain effects. Prefer a concise response without exploratory tools.\n\n")
 	}

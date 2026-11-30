@@ -5,7 +5,6 @@ import (
 	"crypto/sha256"
 	"database/sql"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -29,7 +28,7 @@ func referenceAuthorizingJob(tx *sql.Tx, id string) (job, error) {
 	if err != nil {
 		return job{}, err
 	}
-	if err = json.Unmarshal(j.request, &j.Request); err != nil {
+	if err = j.decodeRequest(); err != nil {
 		return job{}, invalidWorkerReference("authorizing request invalid")
 	}
 	return j.job, nil
@@ -179,6 +178,19 @@ func (s *Service) shareWorkerReferences(tx *sql.Tx, j job, po agent, childSource
 				return err
 			}
 			allowed = n == 1
+		}
+		if !allowed {
+			if j.Request.ArtifactRecovery {
+				var child string
+				if err := tx.QueryRow(`SELECT task_id FROM messages WHERE id=? AND project_id=? AND sender=? AND role='po'`, childSource, j.Project, po.ID).Scan(&child); err != nil {
+					return err
+				}
+				replacement, err := verifiedPlanArtifact(tx, j, "", child)
+				if err != nil {
+					return err
+				}
+				allowed = replacement != "" && replacement == id
+			}
 		}
 		if !allowed {
 			return workItemPlanning("reference is not authorized for this task")

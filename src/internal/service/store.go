@@ -6,6 +6,7 @@ import (
 	"crypto/rand"
 	"database/sql"
 	_ "embed"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/url"
@@ -232,6 +233,16 @@ type rawJob struct {
 	request []byte
 }
 
+func (raw *rawJob) decodeRequest() error {
+	return json.Unmarshal(raw.request, &raw.Request)
+}
+
+func decodePersistedResult(payload []byte) (runtimeapi.Result, error) {
+	var result runtimeapi.Result
+	err := json.Unmarshal(payload, &result)
+	return result, err
+}
+
 func scanJob(row interface{ Scan(...any) error }) (rawJob, error) {
 	var raw rawJob
 	err := row.Scan(&raw.ID, &raw.Agent, &raw.Project, &raw.Task, &raw.Source, &raw.Kind, &raw.Status, &raw.request)
@@ -361,6 +372,23 @@ func (s *Service) userMessageWithFiles(ctx context.Context, id, to, project, tex
 		if parent != "" {
 			if _, err := tx.Exec("INSERT INTO message_replies(message_id,parent_id) VALUES(?,?)", id, parent); err != nil {
 				return err
+			}
+		}
+		if parent != "" && len(files) != 0 {
+			replacement, err := s.recordArtifactReplacement(tx, id)
+			if err != nil {
+				return err
+			}
+			if replacement {
+				var artifactProject string
+				if err := tx.QueryRow(`SELECT project_id FROM po_artifact_requests WHERE replacement_message_id=?`, id).Scan(&artifactProject); err != nil {
+					return err
+				}
+				if err := s.reconcileProjectPlans(tx, artifactProject); err != nil {
+					return err
+				}
+				created, hasJobs = true, true
+				return nil
 			}
 		}
 		if to == root && text == "/recover-report" {
