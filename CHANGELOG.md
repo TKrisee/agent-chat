@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.31.0](https://github.com/TKrisee/agent-chat/compare/v0.30.13...v0.31.0) (2026-11-30)
+
+
+### Features
+
+* persist project plans and agent workspaces ([#164](https://github.com/TKrisee/agent-chat/issues/164)) ([18a2afe](https://github.com/TKrisee/agent-chat/commit/18a2afeff77c524b8e39567b2bb3b4b21f80d1fa))
+
 ## [0.30.13](https://github.com/TKrisee/agent-chat/compare/v0.30.12...v0.30.13) (2026-11-30)
 
 
