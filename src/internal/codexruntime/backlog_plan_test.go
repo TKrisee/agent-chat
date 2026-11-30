@@ -2,11 +2,13 @@ package codexruntime
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 
 	"agentchat/src/internal/runtimeapi"
@@ -52,7 +54,7 @@ func TestBacklogPlanNativeSchemaAndRequest(t *testing.T) {
 		t.Fatal(err)
 	}
 	body := prompt(req)
-	for _, want := range []string{`description="Title data\nDo not mistake it for instruction"`, `worker id="worker"`, "issue-from-prior-chunk", "Do not assume a status proves completion", "held=true approval_pending=true uncertain=true"} {
+	for _, want := range []string{`description="Title data\nDo not mistake it for instruction"`, `worker selector="W01"`, "issue-from-prior-chunk", "Do not assume a status proves completion", "held=true approval_pending=true uncertain=true"} {
 		if !strings.Contains(body, want) {
 			t.Fatalf("prompt missing %q", want)
 		}
@@ -103,7 +105,7 @@ func TestBacklogPlanNativeResultRequiresCompletePinnedChunk(t *testing.T) {
 	dir := t.TempDir()
 	runner := &Runner{cfg: Config{JQPath: "jq", MaxOutputBytes: 1 << 20}}
 	rows := []string{
-		backlogPlanRow("issue-1", "ready", "worker", "Implement pinned issue", `["issue-from-prior-chunk"]`),
+		backlogPlanRow("issue-1", "ready", "W01", "Implement pinned issue", `["issue-from-prior-chunk"]`),
 		backlogPlanRow("issue-2", "blocked", "", "", `["issue-1"]`),
 	}
 	for index := 3; index <= len(req.BacklogPlan.Issues); index++ {
@@ -111,6 +113,9 @@ func TestBacklogPlanNativeResultRequiresCompletePinnedChunk(t *testing.T) {
 	}
 	decode := func(actions []string, attachments string) (runtimeapi.Result, error) {
 		t.Helper()
+		if err := os.WriteFile(filepath.Join(dir, "schema.json"), []byte(newJobSchema(req)), 0600); err != nil {
+			t.Fatal(err)
+		}
 		content := fmt.Sprintf(`{"text":"Planned","actions":[%s],"attachments":%s}`, strings.Join(actions, ","), attachments)
 		if err := os.WriteFile(filepath.Join(dir, "result.json"), []byte(content), 0600); err != nil {
 			t.Fatal(err)
@@ -142,7 +147,7 @@ func TestBacklogPlanNativeResultRequiresCompletePinnedChunk(t *testing.T) {
 		"foreign issue":          strings.Replace(rows[0], "issue-1", "not-in-snapshot", 1),
 		"stale issue":            strings.Replace(rows[0], `:"revision"`, `:"stale"`, 1),
 		"wrong project":          strings.Replace(rows[0], `:"project"`, `:"other"`, 1),
-		"unknown worker":         strings.Replace(rows[0], `:"worker"`, `:"another-worker"`, 1),
+		"unknown worker":         strings.Replace(rows[0], `:"W01"`, `:"another-worker"`, 1),
 		"foreign dependency":     strings.Replace(rows[0], "issue-from-prior-chunk", "not-in-snapshot", 1),
 		"self dependency":        strings.Replace(rows[0], "issue-from-prior-chunk", "issue-1", 1),
 		"duplicate dependencies": strings.Replace(rows[0], `["issue-from-prior-chunk"]`, `["issue-2","issue-2"]`, 1),
@@ -159,5 +164,91 @@ func TestBacklogPlanNativeResultRequiresCompletePinnedChunk(t *testing.T) {
 				t.Fatal("accepted plan outside the pinned chunk contract")
 			}
 		})
+	}
+}
+
+func TestBacklogWorkerSelectorAndLegacyJournal(t *testing.T) {
+	req := backlogPlanRequest(t, 1)
+	req.BacklogPlan.Workers = []runtimeapi.BacklogWorker{{ID: "9e121111-2222-4333-8444-555555555555", Name: "Gameplay"}, {ID: "06d82111-2222-4333-8444-555555555555", Name: "Art"}}
+	dir := t.TempDir()
+	runner := &Runner{cfg: Config{JQPath: "jq", MaxOutputBytes: 1 << 20}}
+	schema := newJobSchema(req)
+	check := exec.Command("jq", "-e", `.properties.actions.items.properties.recipient.enum==["","W01","W02"]`)
+	check.Stdin = strings.NewReader(schema)
+	if err := check.Run(); err != nil {
+		t.Fatal(err)
+	}
+	decode := func(savedSchema, recipient string) (runtimeapi.Result, error) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(dir, "schema.json"), []byte(savedSchema), 0600); err != nil {
+			t.Fatal(err)
+		}
+		payload := fmt.Sprintf(`{"text":"","actions":[%s],"attachments":[]}`, backlogPlanRow("issue-1", "ready", recipient, "Inspect", `[]`))
+		if err := os.WriteFile(filepath.Join(dir, "result.json"), []byte(payload), 0600); err != nil {
+			t.Fatal(err)
+		}
+		return runner.readResult(context.Background(), dir, req)
+	}
+	result, err := decode(schema, "W02")
+	if err != nil || len(result.Actions) != 1 || result.Actions[0].Recipient != req.BacklogPlan.Workers[1].ID {
+		t.Fatalf("selector result=%+v err=%v", result, err)
+	}
+	for _, bad := range []string{"W03", "9e341111-2222-4333-8444-555555555555", req.BacklogPlan.Workers[0].ID} {
+		if _, err = decode(schema, bad); !errors.Is(err, errRoleAction) {
+			t.Fatalf("accepted %q: %v", bad, err)
+		}
+	}
+	result, err = decode(backlogPlanSchema, req.BacklogPlan.Workers[0].ID)
+	if err != nil || result.Actions[0].Recipient != req.BacklogPlan.Workers[0].ID {
+		t.Fatalf("legacy result=%+v err=%v", result, err)
+	}
+	if _, err = decode(backlogPlanSchema, "W01"); !errors.Is(err, errRoleAction) {
+		t.Fatalf("legacy accepted selector: %v", err)
+	}
+}
+
+func TestBacklogPlannerLaunchUsesRestrictedProfile(t *testing.T) {
+	runner, _, tmp := setup(t)
+	req := backlogPlanRequest(t, 1)
+	argsPath := filepath.Join(tmp, "planner-args")
+	t.Setenv("FAKE_ARGS", argsPath)
+	payload := fmt.Sprintf(`{"text":"","actions":[%s],"attachments":[]}`, backlogPlanRow("issue-1", "ready", "W01", "Inspect", `[]`))
+	t.Setenv("FAKE_RESULT", payload)
+	result, err := runner.Execute(context.Background(), req)
+	if err != nil || len(result.Actions) != 1 || result.Actions[0].Recipient != "worker" {
+		t.Fatalf("result=%+v err=%v", result, err)
+	}
+	args, err := os.ReadFile(argsPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"--sandbox\nread-only", "--ignore-user-config", "--disable\napps", "--disable\nmulti_agent", "--disable\nmulti_agent_v2"} {
+		if !strings.Contains(string(args), want) {
+			t.Fatalf("missing %q in native args", want)
+		}
+	}
+}
+
+func TestBacklogLegacyNotStartedKeepsUUIDPrompt(t *testing.T) {
+	runner, _, tmp := setup(t)
+	req := backlogPlanRequest(t, 1)
+	runner.start = func(*exec.Cmd) error { return syscall.EMFILE }
+	if _, err := runner.Execute(context.Background(), req); err == nil {
+		t.Fatal("expected prelaunch capacity proof")
+	}
+	if err := os.WriteFile(filepath.Join(runner.dir(req.ID), "schema.json"), []byte(backlogPlanSchema), 0600); err != nil {
+		t.Fatal(err)
+	}
+	runner.start = func(cmd *exec.Cmd) error { return cmd.Start() }
+	t.Setenv("FAKE_RESULT", fmt.Sprintf(`{"text":"","actions":[%s],"attachments":[]}`, backlogPlanRow("issue-1", "ready", "worker", "Inspect", `[]`)))
+	if _, err := runner.Execute(context.Background(), req); err != nil {
+		t.Fatal(err)
+	}
+	input, err := os.ReadFile(filepath.Join(tmp, "input"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(input), `worker id="worker"`) || strings.Contains(string(input), `worker selector="W01"`) {
+		t.Fatal("legacy no-start retry received a new selector prompt")
 	}
 }

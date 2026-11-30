@@ -186,6 +186,7 @@ func (s *Service) Handler(static http.Handler) http.Handler {
 	mux.HandleFunc("POST /api/tasks/{id}/resolve-hold", s.operatorResolveHold)
 	mux.HandleFunc("POST /api/projects/{id}/workspace", s.setProjectWorkspace)
 	mux.HandleFunc("POST /api/projects/{id}/backlog-snapshot", s.createBacklogSnapshot)
+	mux.HandleFunc("POST /api/projects/{id}/backlog-snapshot/reconcile", s.reconcileBacklogPlan)
 	mux.HandleFunc("GET /api/projects/{id}/backlog-snapshot", s.getBacklogSnapshot)
 	mux.HandleFunc("POST /api/projects/{id}/workspace-budget", s.setWorkspaceBudget)
 	mux.HandleFunc("POST /api/projects/{id}/team-reset", s.resetProjectTeam)
