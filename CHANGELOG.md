@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.31.1](https://github.com/TKrisee/agent-chat/compare/v0.31.0...v0.31.1) (2026-11-30)
+
+
+### Bug Fixes
+
+* isolate optional plan communication failures ([#166](https://github.com/TKrisee/agent-chat/issues/166)) ([5f251af](https://github.com/TKrisee/agent-chat/commit/5f251af242122dbc9d36919d81cafbc24640dea4))
+
 ## [0.31.0](https://github.com/TKrisee/agent-chat/compare/v0.30.13...v0.31.0) (2026-11-30)
 
 
