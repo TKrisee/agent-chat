@@ -627,7 +627,7 @@ function render() {
  const mentionOpen=group && mentionPickerTarget===recipient && !pendingId(recipient);
  const mentionOptions=mentionOpen && p && selectedMentions.length<32?projectAgents(p.id).filter(a=>(a.role==='po'||a.role==='worker') && !!a.name && !/[\r\n]/.test(a.name) && !selectedMentions.some(m=>m.id===a.id) && a.name.toLocaleLowerCase().includes(mentionQuery.toLocaleLowerCase())):[];
  let mentionIndex=Math.max(0,mentionOptions.findIndex(agent=>agent.id===mentionActiveId));
- const slashCommands=recipient==='root'?[{name:'/stop',usage:'/stop <project ID>',description:'Stop project work'},{name:'/backlog',usage:'/backlog <project ID>',description:'Authorize continuing work under an active goal. Write the scope on the next line.'}]:group && p?[{name:'/workspace',usage:'/workspace <absolute-directory>',description:'Set the project workspace'},...(state.tasks.some(t=>t.project_id===p.id && t.resolve_hold_eligible)?[{name:'/resolve-hold',usage:'/resolve-hold <task UUID> <decision>',description:'Send a held-task decision privately to the project owner'}]:[]),...(state.tasks.some(t=>t.project_id===p.id && t.continue_po_eligible)?[{name:'/continue',usage:'/continue [task UUID] instruction',description:'Continue with the project owner'}]:[]),...(state.tasks.some(t=>t.project_id===p.id && t.retry_handoff_eligible)?[{name:'/retry-handoff',usage:'/retry-handoff [task UUID]',description:'Retry a blocked handoff'}]:[])]:state.agents.some(a=>a.id===recipient && a.role==='worker')?[{name:'/previews',usage:'/previews on|off',description:'Control direct image previews'}]:[];
+ const slashCommands=recipient==='root'?[{name:'/stop',usage:'/stop <project ID>',description:'Stop project work'},{name:'/backlog',usage:'/backlog <project ID>',description:'Authorize continuing work under an active goal. Write the scope on the next line.'}]:group && p?[{name:'/workspace',usage:'/workspace <absolute-directory>',description:'Set the project workspace'},...(state.tasks.some(t=>t.project_id===p.id && t.resolve_hold_eligible)?[{name:'/resolve-hold',usage:'/resolve-hold <task UUID> <decision>',description:'Send a held-task decision privately to the project owner'}]:[]),...(state.tasks.some(t=>t.project_id===p.id && t.continue_po_eligible)?[{name:'/continue',usage:'/continue [task UUID] instruction',description:'Continue with the project owner'}]:[])]:state.agents.some(a=>a.id===recipient && a.role==='worker')?[{name:'/previews',usage:'/previews on|off',description:'Control direct image previews'}]:[];
  const slashText=channelDraft(recipient);const slashPrefix=/^\/[a-z-]*$/.test(slashText)?slashText:'';
  const slashOptions=slashPrefix && slashDismissed!==recipient+':'+slashPrefix && !pendingId(recipient)?slashCommands.filter(c=>c.name.startsWith(slashPrefix)):[];
  slashIndex=Math.max(0,Math.min(slashIndex,slashOptions.length-1));
@@ -1026,21 +1026,21 @@ async function resolveHoldCommand(target:string, projectId:string, text:string):
 async function projectCommand(target:string, projectId:string, text:string):Promise<void>{
  const report=(message:string,success=false)=>setCommandReceipt(target,message,success);
  if(commandSending || sending || stopSending)return;
- const continuation=/^\/continue(?:\s|$)/.test(text);
- const rest=text.slice(continuation?9:14).trim();
+ if(/^\/retry-handoff(?:\s|$)/.test(text)){report('This legacy handoff command is retired. Continue through the current project owner.');return;}
+ const rest=text.slice(9).trim();
  const uuid=/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
  const first=rest.split(/\s+/,1)[0]||'';const explicit=uuid.test(first)?first:'';
  const note=(explicit?rest.slice(first.length):rest).trim();
- if(draftFiles(target).length || draftReply(target) || (!continuation && rest && (!explicit || note)) || (continuation && (!note || new TextEncoder().encode(note).length>4096))){report(continuation?'Use /continue [task UUID] instruction, without attachments or a reply (maximum 4 KiB).':'Use /retry-handoff [task UUID], without attachments or a reply.');return;}
+ if(draftFiles(target).length || draftReply(target) || !note || new TextEncoder().encode(note).length>4096){report('Use /continue [task UUID] instruction, without attachments or a reply (maximum 4 KiB).');return;}
  if(stateStale){report('Task status is unavailable. Refresh before trying this command.');return;}
- const eligible=state.tasks.filter(t=>t.project_id===projectId && (continuation?t.continue_po_eligible:t.retry_handoff_eligible));
+ const eligible=state.tasks.filter(t=>t.project_id===projectId && t.continue_po_eligible);
  const task=explicit?eligible.find(t=>t.id===explicit):eligible.length===1?eligible[0]:undefined;
  if(!task){report(eligible.length>1 && !explicit?`Multiple eligible tasks. Add the full task UUID: ${eligible.map(t=>`${t.title} (${t.id})`).join('; ')}`:'No matching eligible task. The command remains in your draft.');return;}
  const key='po-command:'+target;let requestId='';
- if(continuation){const oldId=sessionStorage.getItem(key+':id');const oldTask=sessionStorage.getItem(key+':task');const oldNote=sessionStorage.getItem(key+':note');if(oldId && (oldTask!==task.id || oldNote!==note)){report('A previous continuation may already be queued. Check its status before changing the instruction.');return;}requestId=oldId||crypto.randomUUID();sessionStorage.setItem(key+':id',requestId);sessionStorage.setItem(key+':task',task.id);sessionStorage.setItem(key+':note',note);}
+ {const oldId=sessionStorage.getItem(key+':id');const oldTask=sessionStorage.getItem(key+':task');const oldNote=sessionStorage.getItem(key+':note');if(oldId && (oldTask!==task.id || oldNote!==note)){report('A previous continuation may already be queued. Check its status before changing the instruction.');return;}requestId=oldId||crypto.randomUUID();sessionStorage.setItem(key+':id',requestId);sessionStorage.setItem(key+':task',task.id);sessionStorage.setItem(key+':note',note);}
  commandSending=true;clearCommandReceipt(target);if(recipient===target)render();
- try{const response=await fetch(`/api/tasks/${encodeURIComponent(task.id)}/${continuation?'continue-po':'retry-handoff'}`,{method:'POST',...(continuation?{body:new URLSearchParams({id:requestId,note})}:{})});
-  if(response.status===202){if(channelDraft(target).trim()===text)clearDraft(target);if(continuation){sessionStorage.removeItem(key+':id');sessionStorage.removeItem(key+':task');sessionStorage.removeItem(key+':note');}report(continuation?'PO continuation queued.':'Handoff correction queued for Root. Delivery is not yet confirmed.',true);await refresh();}
+ try{const response=await fetch(`/api/tasks/${encodeURIComponent(task.id)}/continue-po`,{method:'POST',body:new URLSearchParams({id:requestId,note})});
+  if(response.status===202){if(channelDraft(target).trim()===text)clearDraft(target);sessionStorage.removeItem(key+':id');sessionStorage.removeItem(key+':task');sessionStorage.removeItem(key+':note');report('PO continuation queued.',true);await refresh();}
   else if(response.status===409){report('This task is no longer eligible. The command remains in your draft.');await refresh();}
   else report(`Could not confirm the request (HTTP ${response.status}). The command remains in your draft.`);
  }catch{report('Could not confirm the request. The command remains in your draft; press Enter to retry.');}

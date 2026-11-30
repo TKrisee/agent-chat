@@ -175,8 +175,6 @@ func (s *Service) Handler(static http.Handler) http.Handler {
 		}
 		respond(w, http.StatusOK, view)
 	})
-	mux.HandleFunc("POST /api/tasks/{id}/retry-handoff", s.retryHandoff)
-	mux.HandleFunc("POST /api/tasks/{id}/confirm-scope-draft", s.confirmScopeDraft)
 	mux.HandleFunc("POST /api/tasks/{id}/continue-po", s.continuePO)
 	mux.HandleFunc("POST /api/tasks/{id}/share-operator-reference", s.shareOperatorTaskReference)
 	mux.HandleFunc("POST /api/tasks/{id}/review-uncertain-evidence", s.reviewUncertainEvidence)

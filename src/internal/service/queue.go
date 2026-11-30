@@ -145,6 +145,8 @@ func (s *Service) claim(active map[string]bool) (*job, error) {
 const pendingClaimPredicate = `j.status='pending' AND ((?=0 AND NOT EXISTS (SELECT 1 FROM agent_model_providers route WHERE route.agent_id=j.agent_id)) OR EXISTS (SELECT 1 FROM agent_model_providers route WHERE route.agent_id=j.agent_id AND route.provider LIKE 'local:%')) AND NOT EXISTS
 			        (SELECT 1 FROM projects p WHERE p.id=j.project_id AND p.stopped=1) AND
 			        NOT EXISTS (SELECT 1 FROM agent_model_providers b WHERE b.agent_id=j.agent_id AND NOT EXISTS (SELECT 1 FROM local_model_providers lp WHERE lp.id=b.provider AND lp.enabled=1 AND lp.port=b.port)) AND
+			        (j.kind!='assignment' OR NOT EXISTS(SELECT 1 FROM direct_root_assignments d WHERE d.task_id=j.task_id AND (EXISTS(SELECT 1 FROM task_holds h WHERE h.task_id=d.task_id AND h.status='active') OR EXISTS(SELECT 1 FROM approvals a WHERE a.task_id=d.task_id AND a.status='pending')))) AND
+			        (j.kind!='work' OR NOT EXISTS(SELECT 1 FROM direct_root_children c WHERE c.job_id=j.id AND (EXISTS(SELECT 1 FROM task_holds h WHERE h.task_id=c.parent_task_id AND h.status='active') OR EXISTS(SELECT 1 FROM approvals a WHERE a.task_id=c.parent_task_id AND a.status='pending')))) AND
 			        (j.kind!='po_evidence' OR EXISTS (SELECT 1 FROM projects p WHERE p.id=j.project_id AND p.po_id=j.agent_id)) AND
 			        (j.kind!='po_uncertain_evidence' OR EXISTS (SELECT 1 FROM uncertain_evidence_reviews e JOIN projects p ON p.id=j.project_id AND p.po_id=e.po_id AND p.po_id=j.agent_id AND p.stopped=0 JOIN root_evidence_handoffs eh ON eh.message_id=e.evidence_id AND eh.project_id=p.id JOIN messages em ON em.id=eh.message_id AND em.project_id=p.id AND em.sender='root' AND em.role='root' AND em.recipient=p.po_id AND em.room_id=('dm:'||CASE WHEN 'root'<p.po_id THEN 'root:'||p.po_id ELSE p.po_id||':root' END) JOIN messages origin ON origin.id=eh.source_id AND origin.sender='operator' AND origin.recipient='root' AND origin.role='operator' AND origin.room_id='dm:operator:root' JOIN tasks t ON t.id=e.parent_task_id AND t.id=j.task_id AND t.status='blocked' AND t.owner_id=e.po_id JOIN task_holds h ON h.job_id=e.hold_job_id AND h.task_id=t.id AND h.status='active' JOIN po_work_items i ON i.parent_task_id=t.id AND i.child_task_id=e.child_task_id JOIN tasks c ON c.id=i.child_task_id AND c.status='blocked' JOIN jobs w ON w.id=e.work_job_id AND w.task_id=c.id AND w.agent_id=c.owner_id AND w.kind='work' AND w.status='uncertain' WHERE e.source_id=j.source_id AND e.assessment_id IS NULL AND (SELECT count(*) FROM task_holds WHERE task_id=t.id AND status='active')=1 AND NOT EXISTS(SELECT 1 FROM task_holds WHERE task_id=c.id AND status='active') AND NOT EXISTS(SELECT 1 FROM approvals WHERE task_id IN (t.id,c.id) AND status='pending') AND NOT EXISTS(SELECT 1 FROM jobs x WHERE x.task_id=t.id AND x.id<>j.id AND x.status IN ('pending','submitted','running','uncertain')) AND NOT EXISTS(SELECT 1 FROM jobs x WHERE x.task_id=c.id AND x.id<>w.id AND x.status IN ('pending','submitted','running','uncertain')))) AND
 			        (j.kind!='po_hold_investigation' OR EXISTS (SELECT 1 FROM local_hold_investigations i JOIN task_holds h ON h.job_id=i.hold_job_id AND h.status='active' JOIN tasks t ON t.id=h.task_id AND t.status='blocked' AND t.owner_id=h.po_id JOIN projects p ON p.id=h.project_id AND p.po_id=h.po_id WHERE i.source_id=j.source_id AND h.task_id=j.task_id AND h.project_id=j.project_id AND h.po_id=j.agent_id AND i.assessment_id IS NULL AND NOT EXISTS (SELECT 1 FROM approvals ap WHERE ap.task_id=h.task_id AND ap.status='pending') AND NOT EXISTS (SELECT 1 FROM jobs other WHERE other.task_id=h.task_id AND other.id<>j.id AND other.status IN ('pending','submitted','running','uncertain')))) AND
@@ -155,7 +157,7 @@ const pendingClaimPredicate = `j.status='pending' AND ((?=0 AND NOT EXISTS (SELE
 			        (j.kind!='work' OR NOT EXISTS (SELECT 1 FROM po_coordination_children cc JOIN po_coordination_requests cr ON cr.response_id=cc.response_id WHERE cc.job_id=j.id AND (EXISTS(SELECT 1 FROM task_holds h WHERE h.task_id=cr.task_id AND h.status='active') OR EXISTS(SELECT 1 FROM approvals ap WHERE ap.task_id=cr.task_id AND ap.status='pending') OR EXISTS(SELECT 1 FROM project_goals g WHERE g.project_id=cr.project_id AND g.status='paused')))) AND
 			        (j.kind!='work' OR NOT EXISTS (SELECT 1 FROM po_work_dependencies d JOIN tasks prerequisite ON prerequisite.id=d.prerequisite_task_id WHERE d.child_task_id=j.task_id AND prerequisite.status!='completed')) AND
 			        (j.kind!='work' OR NOT EXISTS(SELECT 1 FROM backlog_snapshot_issues bi JOIN backlog_snapshots b ON b.id=bi.snapshot_id WHERE bi.child_id=j.task_id AND (EXISTS(SELECT 1 FROM task_holds h WHERE h.task_id=b.parent_id AND h.status='active') OR EXISTS(SELECT 1 FROM approvals ap WHERE ap.task_id=b.parent_id AND ap.status='pending') OR EXISTS(SELECT 1 FROM project_goals g WHERE g.project_id=b.project_id AND g.status='paused')))) AND
-				        (j.kind!='work' OR NOT EXISTS (SELECT 1 FROM jobs lane WHERE lane.agent_id=j.agent_id AND lane.kind='work' AND lane.id!=j.id AND (lane.status IN ('submitted','running','uncertain') OR (lane.status='pending' AND lane.rowid<j.rowid AND NOT EXISTS (SELECT 1 FROM po_work_dependencies d JOIN tasks prerequisite ON prerequisite.id=d.prerequisite_task_id WHERE d.child_task_id=lane.task_id AND prerequisite.status!='completed') AND NOT EXISTS (SELECT 1 FROM backlog_snapshot_issues bi JOIN backlog_snapshots b ON b.id=bi.snapshot_id WHERE bi.child_id=lane.task_id AND (EXISTS(SELECT 1 FROM task_holds h WHERE h.task_id=b.parent_id AND h.status='active') OR EXISTS(SELECT 1 FROM approvals ap WHERE ap.task_id=b.parent_id AND ap.status='pending') OR EXISTS(SELECT 1 FROM project_goals g WHERE g.project_id=b.project_id AND g.status='paused'))) AND NOT EXISTS (SELECT 1 FROM po_coordination_children cc JOIN po_coordination_requests cr ON cr.response_id=cc.response_id WHERE cc.job_id=lane.id AND (EXISTS(SELECT 1 FROM task_holds h WHERE h.task_id=cr.task_id AND h.status='active') OR EXISTS(SELECT 1 FROM approvals ap WHERE ap.task_id=cr.task_id AND ap.status='pending') OR EXISTS(SELECT 1 FROM project_goals g WHERE g.project_id=cr.project_id AND g.status='paused'))))))) AND
+				        (j.kind!='work' OR NOT EXISTS (SELECT 1 FROM jobs lane WHERE lane.agent_id=j.agent_id AND lane.kind='work' AND lane.id!=j.id AND (lane.status IN ('submitted','running','uncertain') OR (lane.status='pending' AND lane.rowid<j.rowid AND NOT EXISTS (SELECT 1 FROM po_work_dependencies d JOIN tasks prerequisite ON prerequisite.id=d.prerequisite_task_id WHERE d.child_task_id=lane.task_id AND prerequisite.status!='completed') AND NOT EXISTS (SELECT 1 FROM backlog_snapshot_issues bi JOIN backlog_snapshots b ON b.id=bi.snapshot_id WHERE bi.child_id=lane.task_id AND (EXISTS(SELECT 1 FROM task_holds h WHERE h.task_id=b.parent_id AND h.status='active') OR EXISTS(SELECT 1 FROM approvals ap WHERE ap.task_id=b.parent_id AND ap.status='pending') OR EXISTS(SELECT 1 FROM project_goals g WHERE g.project_id=b.project_id AND g.status='paused'))) AND NOT EXISTS (SELECT 1 FROM direct_root_children dc WHERE dc.job_id=lane.id AND (EXISTS(SELECT 1 FROM task_holds dh WHERE dh.task_id=dc.parent_task_id AND dh.status='active') OR EXISTS(SELECT 1 FROM approvals da WHERE da.task_id=dc.parent_task_id AND da.status='pending'))) AND NOT EXISTS (SELECT 1 FROM po_coordination_children cc JOIN po_coordination_requests cr ON cr.response_id=cc.response_id WHERE cc.job_id=lane.id AND (EXISTS(SELECT 1 FROM task_holds h WHERE h.task_id=cr.task_id AND h.status='active') OR EXISTS(SELECT 1 FROM approvals ap WHERE ap.task_id=cr.task_id AND ap.status='pending') OR EXISTS(SELECT 1 FROM project_goals g WHERE g.project_id=cr.project_id AND g.status='paused'))))))) AND
 			        (j.kind!='work' OR EXISTS(SELECT 1 FROM project_workspace_roots r WHERE r.project_id=j.project_id) OR NOT EXISTS
 				         (SELECT 1 FROM jobs w WHERE w.id!=j.id AND w.project_id=j.project_id AND w.kind='work' AND w.status IN ('submitted','running','uncertain')
 				          AND NOT EXISTS(SELECT 1 FROM project_team_retired x WHERE x.kind='job' AND x.id=w.id)))`
@@ -201,8 +203,29 @@ func (s *Service) claimLockedMode(active map[string]bool, controlOnly bool) (*jo
 		if err != nil {
 			return err
 		}
+		if candidate.Kind == "scope_review" || candidate.Kind == "scope_decision" {
+			if candidate.Status == "pending" {
+				_, err = tx.Exec(`UPDATE jobs SET status='completed',diagnostic='Legacy scope handoff is retired; no action was taken.' WHERE id=? AND status='pending'`, candidate.ID)
+			} else {
+				_, err = tx.Exec(`UPDATE jobs SET status='uncertain',diagnostic='Legacy scope handoff retired after an unsettled start; inspect before any new action.' WHERE id=? AND status IN ('submitted','running')`, candidate.ID)
+			}
+			return err
+		}
 		if err := json.Unmarshal(candidate.request, &candidate.Request); err != nil {
 			return fmt.Errorf("decode durable job %s: %w", candidate.ID, err)
+		}
+		if candidate.Status == "pending" && candidate.Kind == "assignment" {
+			bound, ok, err := directRootAssignmentValid(tx, candidate.job)
+			if err != nil {
+				return err
+			}
+			if bound && !ok {
+				if _, err = tx.Exec(`UPDATE jobs SET status='completed',diagnostic='Assignment authority changed before launch; no action was taken.' WHERE id=? AND status='pending'`, candidate.ID); err != nil {
+					return err
+				}
+				_, err = tx.Exec(`UPDATE tasks SET status='blocked' WHERE id=? AND status='assigned'`, candidate.Task)
+				return err
+			}
 		}
 		if candidate.Status == "pending" && candidate.Kind == "work" {
 			bound, ok, err := backlogChildCurrent(tx, candidate.Task)
@@ -333,7 +356,20 @@ func (s *Service) claimLockedMode(active map[string]bool, controlOnly bool) (*jo
 			}
 		}
 		if candidate.Status == "pending" && candidate.Kind == "work" {
-			bound, valid, err := coordinationChildValid(tx, candidate.ID, false)
+			bound, valid, err := directRootChildValid(tx, candidate.job)
+			if err != nil {
+				return err
+			}
+			if bound && !valid {
+				if _, err = tx.Exec(`UPDATE jobs SET status='completed',diagnostic='Direct assignment authority changed before launch; no execution started.' WHERE id=? AND status='pending'`, candidate.ID); err != nil {
+					return err
+				}
+				if _, err = tx.Exec(`UPDATE tasks SET status='blocked' WHERE id=? AND owner_id=? AND status='queued'`, candidate.Task, candidate.Agent); err != nil {
+					return err
+				}
+				return workflowNotice(tx, candidate.Project, "direct-stale:"+candidate.ID, "A worker assignment was not started because its direct authority changed; request a current assignment before continuing.")
+			}
+			bound, valid, err = coordinationChildValid(tx, candidate.ID, false)
 			if err != nil {
 				return err
 			}

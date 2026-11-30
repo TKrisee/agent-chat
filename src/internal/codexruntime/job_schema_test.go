@@ -16,7 +16,6 @@ func TestNewJobActionSchema(t *testing.T) {
 	for _, tc := range []struct{ role, kind, filter string }{
 		{"po", "assignment", `(.properties.actions.items.properties.type.enum | index("resolve_hold")) == null and (.properties.actions.items.properties.type.enum | index("queue_work_item")) != null and (.properties.actions.items.properties.type.enum | index("create_one_shot_worker")) != null`},
 		{"po", "po_continue", `(.properties.actions.items.properties.type.enum | index("resolve_hold")) == null and (.properties.actions.items.properties.type.enum | index("report_progress")) != null`},
-		{"po", "scope_review", `.properties.actions.items.properties.type.enum == ["post_group"]`},
 		{"po", "operator_message", `.properties.actions.items.properties.type.enum == ["request_approval"]`},
 		{"po", "project_message", `.properties.actions.maxItems == 0`},
 		{"po", "approval_denied", `.properties.actions.maxItems == 0`},
@@ -48,7 +47,7 @@ func TestAuthorizedOperatorHoldSchema(t *testing.T) {
 
 func TestDelegateOnlyReplyField(t *testing.T) {
 	for _, req := range []runtimeapi.Request{
-		{Role: "root", Kind: "scope_decision", ProjectID: "alpha", TaskID: "task"},
+		{Role: "root", Kind: "operator_message"},
 		{Role: "root", Kind: "task_blocked", ProjectID: "alpha", TaskID: "task", LocalHoldSupervisor: true},
 	} {
 		cmd := exec.Command("jq", "-e", `.properties.actions.items.properties.reply_to.type == "string" and (.properties.actions.items.properties.reply_to | has("enum") | not)`)

@@ -318,6 +318,7 @@ CREATE TABLE IF NOT EXISTS po_work_items (
  child_task_id TEXT PRIMARY KEY REFERENCES tasks(id)
 );
 CREATE INDEX IF NOT EXISTS po_work_items_parent ON po_work_items(parent_task_id);
+CREATE TABLE IF NOT EXISTS direct_root_children (job_id TEXT PRIMARY KEY REFERENCES jobs(id), child_task_id TEXT NOT NULL REFERENCES po_work_items(child_task_id), parent_task_id TEXT NOT NULL REFERENCES direct_root_assignments(task_id));
 CREATE TABLE IF NOT EXISTS po_work_dependencies (
  child_task_id TEXT NOT NULL REFERENCES po_work_items(child_task_id),
  prerequisite_task_id TEXT NOT NULL REFERENCES po_work_items(child_task_id),
@@ -480,4 +481,10 @@ CREATE TABLE IF NOT EXISTS backlog_distinct_scope_tasks (
  request_id TEXT NOT NULL REFERENCES backlog_distinct_scopes(request_id), task_id TEXT NOT NULL REFERENCES tasks(id),
  work_job_id TEXT NOT NULL REFERENCES jobs(id), receipt_id TEXT NOT NULL REFERENCES messages(id),
  review_job_id TEXT NOT NULL REFERENCES jobs(id), report_id TEXT NOT NULL REFERENCES messages(id), PRIMARY KEY(request_id,task_id)
+);
+
+CREATE TABLE IF NOT EXISTS direct_root_assignments (
+ task_id TEXT PRIMARY KEY REFERENCES tasks(id), project_id TEXT NOT NULL REFERENCES projects(id), po_id TEXT NOT NULL REFERENCES agents(id),
+ root_job_id TEXT NOT NULL REFERENCES jobs(id), origin_id TEXT NOT NULL REFERENCES messages(id), assignment_id TEXT NOT NULL UNIQUE REFERENCES messages(id),
+ goal_status TEXT NOT NULL, goal_revision TEXT NOT NULL
 );

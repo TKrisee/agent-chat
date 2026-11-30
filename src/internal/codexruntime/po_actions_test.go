@@ -43,13 +43,6 @@ func TestPOMultiWorkerActionContract(t *testing.T) {
 	if !strings.Contains(prompt(req), "Plan the whole authorized scope") {
 		t.Fatal("PO task lacks backlog guidance")
 	}
-	req.Kind = "scope_review"
-	if strings.Contains(prompt(req), "For create_worker") {
-		t.Fatal("scope assessment was given dispatch guidance")
-	}
-	if !strings.Contains(prompt(req), "app delivers it to Root") || strings.Contains(prompt(req), "using report_progress") {
-		t.Fatal("scope assessment must use the text assessment route")
-	}
 	req.Kind, req.TaskID = "operator_message", ""
 	if strings.Contains(prompt(req), "For create_worker") {
 		t.Fatal("private chat was given task dispatch guidance")
@@ -104,7 +97,6 @@ func TestPOProgressContract(t *testing.T) {
 		want                        bool
 	}{
 		{"task progress", "po", "assignment", "root", true},
-		{"scope assessment", "po", "scope_review", "root", false},
 		{"direct chat", "po", "operator_message", "root", false},
 		{"group chat", "po", "project_message", "root", false},
 		{"worker", "worker", "work", "root", false},

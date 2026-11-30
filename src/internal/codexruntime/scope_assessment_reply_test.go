@@ -11,14 +11,17 @@ func TestDelegateReplyPreserved(t *testing.T) {
 		name, role, kind, action, reply string
 		ok                              bool
 	}{
-		{"empty", "root", "scope_decision", "delegate", "", true},
-		{"explicit", "root", "scope_decision", "delegate", "assessment", true},
-		{"not delegate", "root", "scope_decision", "request_approval", "assessment", false},
-		{"not root", "po", "assignment", "report", "assessment", false},
+		{"empty", "root", "operator_message", "delegate", "", true},
+		{"explicit", "root", "operator_message", "delegate", "prior-message", true},
+		{"not delegate", "root", "operator_message", "request_approval", "prior-message", false},
+		{"not root", "po", "assignment", "report", "prior-message", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r, req, _ := setup(t)
 			req.Role, req.Kind, req.ProjectID, req.TaskID = tc.role, tc.kind, "alpha", "task"
+			if tc.kind == "operator_message" {
+				req.ProjectID, req.TaskID = "", ""
+			}
 			t.Setenv("FAKE_RESULT", fmt.Sprintf(`{"text":"","actions":[{"type":%q,"project":"alpha","title":"scope","body":"brief","recipient":"po","reply_to":%q}],"attachments":[]}`, tc.action, tc.reply))
 			got, err := r.Execute(context.Background(), req)
 			if (err == nil) != tc.ok {

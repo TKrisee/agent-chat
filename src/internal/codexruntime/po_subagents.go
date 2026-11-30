@@ -11,7 +11,7 @@ func poNativeSubagentTurn(req runtimeapi.Request) bool {
 		return false
 	}
 	switch req.Kind {
-	case "scope_review", "assignment", "po_continue", "po_followup", "review":
+	case "assignment", "po_continue", "po_followup", "review":
 		return true
 	default:
 		return false

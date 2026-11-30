@@ -224,6 +224,11 @@ func (s *Service) queuePOWorkItem(tx *sql.Tx, j job, po agent, action runtimeapi
 	if err = s.enqueue(tx, worker, j.Project, child, source, "work", action.Body); err != nil {
 		return err
 	}
+	if j.Kind == "assignment" {
+		if _, err = tx.Exec(`INSERT INTO direct_root_children(job_id,child_task_id,parent_task_id) SELECT w.id,?,d.task_id FROM direct_root_assignments d JOIN jobs w ON w.source_id=? AND w.kind='work' AND w.task_id=? WHERE d.task_id=? AND d.assignment_id=?`, child, source, child, j.Task, j.Source); err != nil {
+			return err
+		}
+	}
 	if j.Kind == "po_coordination" {
 		res, e := tx.Exec(`INSERT INTO po_coordination_children(job_id,response_id) SELECT id,? FROM jobs WHERE agent_id=? AND source_id=? AND kind='work' AND status='pending'`, j.Source, worker.ID, source)
 		if e != nil {

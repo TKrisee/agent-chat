@@ -155,10 +155,6 @@ func (s *Service) projectState(tx *sql.Tx, selected stateSelection, view *State)
 					return holdErr
 				}
 			}
-			view.Tasks[i].RetryHandoffEligible, err = handoffEligible(tx, view.Tasks[i].ID, "blocked", "", true)
-			if err != nil {
-				return err
-			}
 		}
 		view.Tasks[i].ContinuePOEligible, err = s.continuationEligible(tx, view.Tasks[i].ID, view.Tasks[i].Status)
 		if err != nil {

@@ -32,6 +32,9 @@ func TestPermanentNativeFailureDisposition(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			s, task, _ := scopeFixture(t)
 			defer s.Close()
+			if _, err := s.db.Exec(`UPDATE jobs SET kind='po_followup' WHERE task_id=? AND kind='scope_decision'`, task); err != nil {
+				t.Fatal(err)
+			}
 			j := claimScope(t, s)
 			runner := runnerFuncs{execute: func(context.Context, runtimeapi.Request) (runtimeapi.Result, error) {
 				return runtimeapi.Result{}, noLaunchFixture{}

@@ -116,7 +116,7 @@ func TestManagedPOSubagentOptIn(t *testing.T) {
 		source, role, kind string
 		enabled            bool
 	}{
-		{"managed", "po", "assignment", true}, {"managed", "po", "scope_review", true},
+		{"managed", "po", "assignment", true},
 		{"managed", "po", "review", true}, {"managed", "po", "operator_message", false},
 		{"managed", "worker", "work", false}, {"override", "po", "assignment", false},
 	} {

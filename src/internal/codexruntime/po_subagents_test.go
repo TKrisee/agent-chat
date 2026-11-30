@@ -8,7 +8,7 @@ import (
 )
 
 func TestPONativeSubagentPromptGuidance(t *testing.T) {
-	for _, kind := range []string{"scope_review", "assignment", "po_continue", "po_followup", "review"} {
+	for _, kind := range []string{"assignment", "po_continue", "po_followup", "review"} {
 		t.Run(kind, func(t *testing.T) {
 			guide := prompt(runtimeapi.Request{Role: "po", Kind: kind})
 			for _, want := range []string{
@@ -32,7 +32,7 @@ func TestPONativeSubagentPromptGuidance(t *testing.T) {
 		{Role: "po", Kind: "operator_message"},
 		{Role: "po", Kind: "po_hold_investigation"},
 		{Role: "worker", Kind: "work"},
-		{Role: "root", Kind: "scope_decision"},
+		{Role: "root", Kind: "operator_message"},
 	} {
 		t.Run(req.Role+"/"+req.Kind, func(t *testing.T) {
 			if strings.Contains(prompt(req), "Native subagents return evidence only") {
