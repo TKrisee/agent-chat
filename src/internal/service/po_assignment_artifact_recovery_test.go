@@ -9,6 +9,11 @@ import (
 
 func TestArtifactRequestReplacementIsExactAndOnce(t *testing.T) {
 	f := newFastHandoffE2E(t)
+	t.Cleanup(func() {
+		if err := f.s.Close(); err != nil {
+			t.Errorf("close service: %v", err)
+		}
+	})
 	source, jobID, assignment := newID(), newID(), newID()
 	err := f.s.write(func(tx *sql.Tx) error {
 		if err := addMessage(tx, source, operator, f.po, "operator", "Evidence needed", "", ""); err != nil {
@@ -95,6 +100,11 @@ func TestArtifactRequestReplacementIsExactAndOnce(t *testing.T) {
 
 func TestArtifactRequestQueuesOnlyOriginalWorker(t *testing.T) {
 	f := newFastHandoffE2E(t)
+	t.Cleanup(func() {
+		if err := f.s.Close(); err != nil {
+			t.Errorf("close service: %v", err)
+		}
+	})
 	source, oldChild, oldInput, oldJob, planJob, assignment := newID(), newID(), newID(), newID(), newID(), newID()
 	err := f.s.write(func(tx *sql.Tx) error {
 		if _, e := tx.Exec(`INSERT INTO tasks VALUES(?,'alpha','Prior','completed',?)`, oldChild, f.po); e != nil {
