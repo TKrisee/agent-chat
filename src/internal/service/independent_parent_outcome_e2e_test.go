@@ -37,9 +37,16 @@ func TestIndependentOutcomeStaleGateRetainsAttemptedEvents(t *testing.T) {
 	runAssessmentOutcome(t, false, "stale-at-gate")
 }
 
+func TestIndependentOutcomeSavedWorkerAlias(t *testing.T) {
+	for _, scenario := range []string{"saved-alias", "saved-alias-ambiguous-at-dispatch", "saved-alias-stale-start"} {
+		t.Run(scenario, func(t *testing.T) { runAssessmentOutcome(t, false, scenario) })
+	}
+}
+
 func runAssessmentOutcome(t *testing.T, stale bool, storageFailure string) {
 	f := newFastHandoffE2E(t)
 	t.Cleanup(func() { _ = f.s.Close() })
+	savedAlias := strings.HasPrefix(storageFailure, "saved-alias")
 	worker, oldChild, heldChild, oldJob, parentWake, holdJob := newID(), newID(), newID(), newID(), newID(), newID()
 	wrongWorker := newID()
 	var oldPath string
@@ -151,6 +158,10 @@ func runAssessmentOutcome(t *testing.T, stale bool, storageFailure string) {
 		for i := range actions {
 			actions[i].Recipient = worker
 		}
+		if savedAlias {
+			actions[1].Recipient = "Outcome worker"
+			actions[1].DependsOn = []string{"old"}
+		}
 		payload, e := json.Marshal(runtimeapi.Result{Actions: actions})
 		if e != nil {
 			return e
@@ -166,7 +177,14 @@ func runAssessmentOutcome(t *testing.T, stale bool, storageFailure string) {
 			if e != nil {
 				return e
 			}
-			if _, e = tx.Exec(`INSERT INTO po_assignment_plan_rows(plan_job_id,ordinal,item_key,source_index,action_sha256,status) VALUES(?,?,?,?,?,'applied')`, assignment, idx, a.PlanKey, idx, hash); e != nil {
+			status, child := "applied", ""
+			if savedAlias && idx == 0 {
+				child = oldChild
+			}
+			if savedAlias && idx == 1 {
+				status = "pending"
+			}
+			if _, e = tx.Exec(`INSERT INTO po_assignment_plan_rows(plan_job_id,ordinal,item_key,source_index,action_sha256,status,child_task_id) VALUES(?,?,?,?,?,?,?)`, assignment, idx, a.PlanKey, idx, hash, status, nullIfEmpty(child)); e != nil {
 				return e
 			}
 			if _, e = tx.Exec(`INSERT INTO project_tracked_issues VALUES('alpha',?,?)`, a.ExternalIssueSource, a.ExternalIssueID); e != nil {
@@ -189,11 +207,27 @@ func runAssessmentOutcome(t *testing.T, stale bool, storageFailure string) {
 	if _, _, err = f.s.prepareCleanWorkspace(*candidate); err != nil {
 		t.Fatal(err)
 	}
+	if savedAlias {
+		var pinned, waiting int
+		if err = f.s.db.QueryRow(`SELECT
+			(SELECT count(*) FROM po_independent_outcome_issues WHERE source_id=? AND tracker='tracker:fixture' AND issue_id='new' AND worker_id=?),
+			(SELECT count(*) FROM po_assignment_plan_rows WHERE item_key='new' AND status='pending' AND reason='Required work is blocked: old')`, candidate.Source, worker).Scan(&pinned, &waiting); err != nil || pinned != 1 || waiting != 1 {
+			t.Fatalf("saved alias didn't pin only the exact worker while retaining its dependency: pinned=%d waiting=%d error=%v", pinned, waiting, err)
+		}
+		if storageFailure == "saved-alias-stale-start" {
+			testSavedAliasSuccessorWithheld(t, f.s, *candidate, worker, wrongWorker)
+			return
+		}
+		if storageFailure == "saved-alias-ambiguous-at-dispatch" {
+			testSavedAliasAmbiguousAtDispatch(t, f.s, *candidate, worker, wrongWorker)
+			return
+		}
+	}
 	if storageFailure == "stale-at-gate" {
 		testIndependentOutcomeStaleGate(t, f.s, *candidate)
 		return
 	}
-	if storageFailure != "" {
+	if storageFailure != "" && !savedAlias {
 		testIndependentOutcomeStorageFailure(t, f.s, *candidate, oldJob, storageFailure)
 		return
 	}
@@ -298,6 +332,53 @@ func runAssessmentOutcome(t *testing.T, stale bool, storageFailure string) {
 	}
 	if oldState != "uncertain" || path != oldPath || holdState != "active" || wakeState != "pending" {
 		t.Fatalf("fence changed: %s %s %s", oldState, holdState, wakeState)
+	}
+}
+
+func testSavedAliasAmbiguousAtDispatch(t *testing.T, s *Service, outcome job, worker, other string) {
+	t.Helper()
+	if _, err := s.db.Exec(`UPDATE agents SET name='Outcome worker' WHERE id=?`, other); err != nil {
+		t.Fatal(err)
+	}
+	action := runtimeapi.Action{Type: "queue_work_item", Project: outcome.Project, Title: "Scoped prerequisite", Body: "Produce scoped evidence.", Recipient: worker,
+		ExternalIssueSource: "tracker:fixture", ExternalIssueID: "new", ExternalIssueRole: "evidence"}
+	if err := s.complete(outcome, runtimeapi.Result{Actions: []runtimeapi.Action{action}}, nil, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	var rejected, jobs int
+	err := s.db.QueryRow(`SELECT (SELECT count(*) FROM po_independent_outcome_proposals WHERE job_id=? AND status='rejected'),
+		(SELECT count(*) FROM po_independent_outcome_children WHERE source_id=?)`, outcome.ID, outcome.Source).Scan(&rejected, &jobs)
+	if err != nil || rejected != 1 || jobs != 0 {
+		t.Fatalf("ambiguous worker name inherited work: rejected=%d child jobs=%d error=%v", rejected, jobs, err)
+	}
+}
+
+func testSavedAliasSuccessorWithheld(t *testing.T, s *Service, outcome job, worker, successor string) {
+	t.Helper()
+	action := runtimeapi.Action{Type: "queue_work_item", Project: outcome.Project, Title: "Scoped prerequisite", Body: "Produce scoped evidence.", Recipient: worker,
+		ExternalIssueSource: "tracker:fixture", ExternalIssueID: "new", ExternalIssueRole: "evidence"}
+	if err := s.complete(outcome, runtimeapi.Result{Actions: []runtimeapi.Action{action}}, nil, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	leaf, err := s.claim(nil)
+	if err != nil || leaf == nil || leaf.Kind != "work" || leaf.Agent != worker {
+		t.Fatalf("expected scoped child bound to original worker: %v", err)
+	}
+	var event string
+	if err := s.write(func(tx *sql.Tx) error {
+		// A fabricated successor must not inherit the already pinned ID, even
+		// if it is the sole current name match when the worker would start.
+		if _, err := tx.Exec(`UPDATE agents SET name=CASE WHEN id=? THEN 'Old worker' ELSE 'Outcome worker' END WHERE id IN (?,?)`, worker, worker, successor); err != nil {
+			return err
+		}
+		return tx.QueryRow(`SELECT source_id FROM po_independent_outcome_children WHERE job_id=?`, leaf.ID).Scan(&event)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	launched := false
+	err = s.startGate(context.Background(), *leaf, func() error { launched = true; return nil })
+	if !errors.Is(err, runtimeapi.ErrStartWithheld) || launched || event != outcome.Source {
+		t.Fatalf("replacement worker inherited pinned authority: launched=%v error=%v", launched, err)
 	}
 }
 
