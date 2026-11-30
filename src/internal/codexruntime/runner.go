@@ -696,6 +696,19 @@ func (r *Runner) Execute(ctx context.Context, req runtimeapi.Request) (runtimeap
 		return zero, fmt.Errorf("%w: %v", ErrUnknown, err)
 	}
 	defer unlock(lock)
+	if !created && req.Kind == runtimeapi.BacklogPlanKind {
+		schema, e := os.ReadFile(filepath.Join(dir, "schema.json"))
+		if e != nil {
+			return zero, ErrUnknown
+		}
+		switch string(schema) {
+		case backlogPlanSchema:
+			body = backlogPlanPromptMode(req, false)
+		case backlogPlanSelectorSchema(req):
+		default:
+			return zero, ErrUnknown
+		}
+	}
 	if created {
 		if err = syncFile(filepath.Join(dir, "intent"), []byte(fingerprint(req))); err != nil {
 			return zero, fmt.Errorf("%w: %v", ErrUnknown, err)
@@ -742,6 +755,9 @@ func (r *Runner) Execute(ctx context.Context, req runtimeapi.Request) (runtimeap
 		}
 	}
 	args := []string{"exec", "--ephemeral", "--color", "never", "--skip-git-repo-check", "--cd", req.Workspace, "--output-schema", filepath.Join(dir, "schema.json"), "--output-last-message", filepath.Join(dir, "result.json")}
+	if req.Kind == runtimeapi.BacklogPlanKind {
+		args = append(args, "--sandbox", "read-only", "--ignore-user-config", "--disable", "apps", "--disable", "multi_agent", "--disable", "multi_agent_v2")
+	}
 	if source == "managed" && req.Role == "po" && !req.FastHandoff && (req.Kind == "scope_review" || req.Kind == "assignment" || req.Kind == "po_continue" || req.Kind == "po_followup" || req.Kind == "review") {
 		args = append(args, "--enable", "multi_agent_v2")
 	}

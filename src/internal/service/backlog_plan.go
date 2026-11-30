@@ -120,6 +120,11 @@ func backlogSnapshotCurrent(tx *sql.Tx, id string) (bool, error) {
 }
 
 func (s *Service) scheduleBacklogPlan(tx *sql.Tx, snapshot string) error {
+	return s.scheduleBacklogPlanTurn(tx, snapshot, "")
+}
+
+// Only the operator reconciliation transaction supplies a replaced source.
+func (s *Service) scheduleBacklogPlanTurn(tx *sql.Tx, snapshot, replacedSource string) error {
 	ok, err := backlogSnapshotCurrent(tx, snapshot)
 	if err != nil {
 		return err
@@ -132,7 +137,7 @@ func (s *Service) scheduleBacklogPlan(tx *sql.Tx, snapshot string) error {
 		return err
 	}
 	var busy int
-	if err = tx.QueryRow(`SELECT count(*) FROM backlog_plan_turns t JOIN jobs j ON j.source_id=t.source_id WHERE t.snapshot_id=? AND j.status IN ('pending','submitted','running','uncertain')`, snapshot).Scan(&busy); err != nil {
+	if err = tx.QueryRow(`SELECT count(*) FROM backlog_plan_turns t JOIN jobs j ON j.source_id=t.source_id WHERE t.snapshot_id=? AND t.source_id<>? AND j.status IN ('pending','submitted','running','uncertain')`, snapshot, replacedSource).Scan(&busy); err != nil {
 		return err
 	}
 	if busy != 0 {
@@ -157,7 +162,7 @@ func (s *Service) scheduleBacklogPlan(tx *sql.Tx, snapshot string) error {
 	if err = tx.QueryRow(`SELECT count(*) FROM backlog_plan_turns WHERE snapshot_id=? AND first_ordinal=?`, snapshot, cursor).Scan(&exists); err != nil {
 		return err
 	}
-	if exists != 0 {
+	if exists != 0 && replacedSource == "" {
 		return nil
 	} // failed or uncertain turns require explicit reconciliation
 	workers, err := querySlice(tx, `SELECT id,name FROM agents a WHERE project_id=? AND role='worker' AND NOT EXISTS(SELECT 1 FROM project_team_retired r WHERE r.kind='agent' AND r.id=a.id) ORDER BY id LIMIT 65`, func(r *sql.Rows) (runtimeapi.BacklogWorker, error) {
@@ -197,8 +202,22 @@ func (s *Service) scheduleBacklogPlan(tx *sql.Tx, snapshot string) error {
 	if err = addMessage(tx, source, "service", po, "system", "Plan this pinned issue chunk within the existing authorized scope.", project, ""); err != nil {
 		return err
 	}
-	if _, err = tx.Exec(`INSERT INTO backlog_plan_turns(source_id,snapshot_id,first_ordinal) VALUES(?,?,?)`, source, snapshot, cursor); err != nil {
-		return err
+	if replacedSource == "" {
+		if _, err = tx.Exec(`INSERT INTO backlog_plan_turns(source_id,snapshot_id,first_ordinal) VALUES(?,?,?)`, source, snapshot, cursor); err != nil {
+			return err
+		}
+	} else {
+		change, err := tx.Exec(`UPDATE backlog_plan_turns SET source_id=? WHERE source_id=? AND snapshot_id=? AND first_ordinal=?`, source, replacedSource, snapshot, cursor)
+		if err != nil {
+			return err
+		}
+		n, err := change.RowsAffected()
+		if err != nil {
+			return err
+		}
+		if n != 1 {
+			return errConflict
+		}
 	}
 	req := runtimeapi.Request{ID: jobID, AgentID: po, Role: "po", ProjectID: project, Kind: "po_backlog_plan", Workspace: s.workspace(project), Model: actor.Model, Effort: actor.Effort, Instructions: "Plan only the pinned issue snapshot within this existing operator grant: " + scope, BacklogPlan: &runtimeapi.BacklogPlanInput{SnapshotID: snapshot, ParentTaskID: parent, Cursor: cursor, Issues: issues, Workers: workers, ExistingTasks: existing, DependencyIssueIDs: ids}}
 	body, err := json.Marshal(req)

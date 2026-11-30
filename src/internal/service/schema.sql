@@ -464,3 +464,9 @@ CREATE TABLE IF NOT EXISTS backlog_plan_turns (
  source_id TEXT PRIMARY KEY REFERENCES messages(id), snapshot_id TEXT NOT NULL REFERENCES backlog_snapshots(id), first_ordinal INTEGER NOT NULL,
  UNIQUE(snapshot_id,first_ordinal)
 );
+CREATE TABLE IF NOT EXISTS backlog_plan_reconciliations (
+ request_id TEXT PRIMARY KEY REFERENCES messages(id),
+ snapshot_id TEXT NOT NULL UNIQUE REFERENCES backlog_snapshots(id),
+ prior_job_id TEXT NOT NULL UNIQUE REFERENCES jobs(id),
+ replacement_job_id TEXT NOT NULL UNIQUE REFERENCES jobs(id)
+);

@@ -58,7 +58,7 @@ func referenceSelectionAllowed(req runtimeapi.Request) bool {
 
 func newJobSchema(req runtimeapi.Request) string {
 	if req.Kind == runtimeapi.BacklogPlanKind {
-		return backlogPlanSchema
+		return backlogPlanSelectorSchema(req)
 	}
 	schema, oldEnum := outputSchema, `"enum":["create_project","delegate","stop_project","resume_project","set_project_goal","set_project_goal_status","queue_worker","accept_result","report","report_progress","request_approval","post_group","hold_task","resolve_hold","create_worker","queue_work_item"]`
 	if req.Role == "po" {
@@ -309,11 +309,23 @@ func (r *Runner) readResult(ctx context.Context, dir string, req runtimeapi.Requ
 		worker = "yes"
 	}
 	filter := extractFilter
+	selectorMode := false
 	if req.Kind == runtimeapi.BacklogPlanKind {
 		if err := validateBacklogPlanInput(req); err != nil {
 			return result, err
 		}
 		filter = extractBacklogPlan
+		schema, e := os.ReadFile(filepath.Join(dir, "schema.json"))
+		if e != nil {
+			return result, errResultShape
+		}
+		switch string(schema) {
+		case backlogPlanSchema:
+		case backlogPlanSelectorSchema(req):
+			selectorMode = true
+		default:
+			return result, errResultShape
+		}
 	}
 	cmd := exec.CommandContext(ctx, r.cfg.JQPath, "-r", "-e", "--arg", "worker", worker, filter, file)
 	output := &limitedBuffer{max: r.cfg.MaxOutputBytes*4 + 1024}
@@ -352,6 +364,13 @@ func (r *Runner) readResult(ctx context.Context, dir string, req runtimeapi.Requ
 			action, err := decodeBacklogPlanAction(values)
 			if err != nil {
 				return result, err
+			}
+			if selectorMode && action.Recipient != "" {
+				id, ok := backlogWorkerID(req, action.Recipient)
+				if !ok {
+					return result, errRoleAction
+				}
+				action.Recipient = id
 			}
 			result.Actions = append(result.Actions, action)
 		case "action":
