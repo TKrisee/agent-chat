@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.31.3](https://github.com/TKrisee/agent-chat/compare/v0.31.2...v0.31.3) (2026-11-30)
+
+
+### Bug Fixes
+
+* keep independent PO receipt reviews moving ([#170](https://github.com/TKrisee/agent-chat/issues/170)) ([6cd9d6a](https://github.com/TKrisee/agent-chat/commit/6cd9d6ace41db86f2cb6c676eece4b22e284e1e7))
+
 ## [0.31.2](https://github.com/TKrisee/agent-chat/compare/v0.31.1...v0.31.2) (2026-11-30)
 
 
