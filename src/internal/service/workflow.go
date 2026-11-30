@@ -319,6 +319,11 @@ func (s *Service) enqueue(tx *sql.Tx, a agent, project, task, source, kind, inst
 	if err != nil {
 		return err
 	}
+	if req.InitialProjectPlan {
+		if err := offerReconsiderationRows(tx, &req); err != nil {
+			return err
+		}
+	}
 	req.ArtifactRecovery = req.InitialProjectPlan
 	req.CleanWorkspaceSelection = req.ReferenceSelection && persistent
 	body, err := json.Marshal(req)
@@ -1023,6 +1028,23 @@ func (s *Service) complete(j job, result runtimeapi.Result, uploads []runtimeapi
 }
 
 func (s *Service) applyResult(tx *sql.Tx, j job, result runtimeapi.Result, files []attachmentData) error {
+	if j.Kind == "po_followup" {
+		current, err := replanParentWakeCurrent(tx, j)
+		if err != nil {
+			return err
+		}
+		if !current {
+			return fmt.Errorf("%w: reconsidered parent authority changed", errWorkflow)
+		}
+	}
+	for _, a := range result.Actions {
+		if a.ReplanFromTask != "" && (j.Agent != root || j.Kind != "operator_message" || a.Type != "delegate") {
+			return fmt.Errorf("%w: a prior assignment may be selected only by an ordinary Root delegation", errWorkflow)
+		}
+		if a.PlanPredecessor != "" && (a.Type != "queue_work_item" || !j.Request.InitialProjectPlan || j.Request.IsolatedDirectAssignment) {
+			return fmt.Errorf("%w: a plan predecessor requires an ordinary project plan work item", errWorkflow)
+		}
+	}
 	if j.Kind == "scope_review" || j.Kind == "scope_decision" {
 		return fmt.Errorf("%w: legacy scope handoff is retired", errWorkflow)
 	}
@@ -1962,9 +1984,9 @@ func (s *Service) applyActionWithApproval(tx *sql.Tx, a agent, j job, action run
 			return fmt.Errorf("%w: pinned backlog has unfinished or blocked items", errWorkflow)
 		}
 		var planned, openPlan int
-		if err := tx.QueryRow(`SELECT count(*),COALESCE(sum(CASE WHEN row.status<>'applied' OR COALESCE(child.status,'')<>'completed' THEN 1 ELSE 0 END),0)
-			FROM po_assignment_plans plan JOIN po_assignment_plan_rows row ON row.plan_job_id=plan.job_id AND row.item_key<>''
-			LEFT JOIN tasks child ON child.id=row.child_task_id WHERE plan.parent_task_id=?`, j.Task).Scan(&planned, &openPlan); err != nil {
+		if err := tx.QueryRow(`SELECT count(*),COALESCE(sum(CASE WHEN `+incompletePlanRow+` THEN 1 ELSE 0 END),0)
+			FROM po_assignment_plans plan JOIN po_assignment_plan_rows r ON r.plan_job_id=plan.job_id AND r.item_key<>''
+			LEFT JOIN tasks child ON child.id=r.child_task_id WHERE plan.parent_task_id=?`, j.Task).Scan(&planned, &openPlan); err != nil {
 			return err
 		}
 		if openPlan != 0 {
@@ -1994,7 +2016,11 @@ func (s *Service) applyActionWithApproval(tx *sql.Tx, a agent, j job, action run
 		if err != nil {
 			return err
 		}
-		if total > 0 {
+		var reconsidered bool
+		if err := tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM (`+acceptedPlanSupersessions+`) WHERE prior_parent_id=?)`, j.Task).Scan(&reconsidered); err != nil {
+			return err
+		}
+		if total > 0 || reconsidered {
 			// Forward only the latest worker receipt behind each completed child report.
 			_, err = tx.Exec(`INSERT INTO attachment_shares(message_id,attachment_id)
 			 SELECT ?,links.attachment_id FROM po_work_items i JOIN tasks c ON c.id=i.child_task_id AND c.status='completed'
@@ -2136,6 +2162,9 @@ func (s *Service) rootAssignment(tx *sql.Tx, a agent, j job, action runtimeapi.A
 		return err
 	}
 	if err := recordDirectRootAssignment(tx, j, action.Project, task, po.ID, id); err != nil {
+		return err
+	}
+	if err := bindRootReplan(tx, j, task, action.Project, po.ID, action.ReplanFromTask); err != nil {
 		return err
 	}
 	if err := workflowNotice(tx, action.Project, "assignment:"+task, "Root sent an executable assignment to the project owner."); err != nil {

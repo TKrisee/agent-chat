@@ -86,10 +86,23 @@ type Request struct {
 	LocalHoldSupervisor                bool              `json:"local_hold_supervisor,omitempty"`
 	OperatorPreviews                   bool              `json:"operator_previews,omitempty"`
 	AllowOperatorResolveHold           bool              `json:"allow_operator_resolve_hold,omitempty"`
+	ReplanPlanRows                     []ReplanPlanRow   `json:"replan_plan_rows,omitempty"`
 	Model                              string            `json:"model"`
 	Effort                             string            `json:"effort"`
 	Instructions                       string            `json:"instructions"`
 	Context                            []Message         `json:"context,omitempty"`
+}
+
+// ReplanPlanRow is one app-verified row of a prior blocked plan that an ordinary
+// PO planning turn may cite as a predecessor. Reference is the exact
+// app-issued "plan_job_id/item_key"; the row confers no authority by itself.
+type ReplanPlanRow struct {
+	Reference              string   `json:"reference"`
+	Title                  string   `json:"title"`
+	ExternalIssueSource    string   `json:"external_issue_source"`
+	ExternalIssueID        string   `json:"external_issue_id"`
+	ExternalIssueRole      string   `json:"external_issue_role"`
+	UnresolvedPredecessors []string `json:"unresolved_predecessors,omitempty"`
 }
 
 const BacklogPlanKind = "po_backlog_plan"
@@ -167,6 +180,11 @@ type Result struct {
 	Attachments []Attachment `json:"attachments"`
 }
 
+// Action is a proposal the service validates. ReplanFromTask appears only on an
+// ordinary Root delegate and names the exact prior parent task whose blocked
+// plan the operator explicitly asked to reconsider. PlanPredecessor appears
+// only on an ordinary PO planned queue_work_item and cites one offered
+// ReplanPlanRow.Reference. Neither field grants authority.
 type Action struct {
 	CleanWorkspace       bool     `json:"clean_workspace,omitempty"`
 	ExternalIssueSource  string   `json:"external_issue_source,omitempty"`
@@ -174,6 +192,8 @@ type Action struct {
 	ExternalIssueRole    string   `json:"external_issue_role,omitempty"`
 	PlanKey              string   `json:"plan_key,omitempty"`
 	PlanBlockedReason    string   `json:"plan_blocked_reason,omitempty"`
+	ReplanFromTask       string   `json:"replan_from_task,omitempty"`
+	PlanPredecessor      string   `json:"plan_predecessor,omitempty"`
 	BacklogIssueID       string   `json:"backlog_issue_id,omitempty"`
 	BacklogIssueRevision string   `json:"backlog_issue_revision,omitempty"`
 	BacklogDisposition   string   `json:"backlog_disposition,omitempty"`

@@ -70,6 +70,7 @@ func (s *Service) rehomeIsolatedDirectAssignments(tx *sql.Tx, project string) er
 		j.Request.IsolatedDirectAssignment = true
 		j.Request.ModelSelection = false
 		j.Request.ReferenceSelection = false
+		j.Request.ReplanPlanRows = nil
 		j.Request.ArtifactRecovery = false
 		j.Request.POCoordination = false
 		j.Request.CleanWorkspaceSelection = false

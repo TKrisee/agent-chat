@@ -4,6 +4,7 @@ package service
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"os"
 	"os/exec"
@@ -17,11 +18,26 @@ import (
 func TestIndependentOutcomeNativeResultKeepsIndependentRows(t *testing.T) {
 	for _, recipient := range []string{"root", "foreign-recipient"} {
 		t.Run(recipient, func(t *testing.T) {
-			c := newOutcomeCycle(t)
+			c := newOutcomeCycleWithReplan(t, true)
 			defer c.f.s.Close()
+			if err := c.f.s.write(func(tx *sql.Tx) error {
+				rows, err := reconsiderationRows(tx, runtimeapi.Request{AgentID: c.f.po, ProjectID: "alpha", TaskID: c.f.task, InitialProjectPlan: true}, "")
+				if err != nil {
+					return err
+				}
+				if len(rows) != 1 || rows[0].ExternalIssueID != "waiting" {
+					t.Errorf("the ordinary planning turn should offer one predecessor, got %d", len(rows))
+				}
+				return nil
+			}); err != nil {
+				t.Fatal(err)
+			}
 			wake, err := c.f.s.claim(nil)
 			if err != nil || wake == nil || wake.ID != c.firstWake {
 				t.Fatalf("claim independent parent wake: %v", err)
+			}
+			if !wake.Request.IndependentParentOutcome || wake.Request.InitialProjectPlan || len(wake.Request.ReplanPlanRows) != 0 {
+				t.Fatal("isolated outcome retained ordinary replan fields")
 			}
 			const progress = "The independent evidence prerequisite is scoped."
 			work := runtimeapi.Action{Type: "queue_work_item", Project: "alpha", Title: "Independent evidence", Body: "Collect the scoped evidence.", Recipient: c.worker,

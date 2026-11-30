@@ -235,6 +235,7 @@ func (s *Service) rehomeIndependentPOContinuations(tx *sql.Tx, project string) e
 		j.Request.ReferenceSelection = false
 		j.Request.CleanWorkspaceSelection = false
 		j.Request.InitialProjectPlan = false
+		j.Request.ReplanPlanRows = nil
 		j.Request.ArtifactRecovery = false
 		j.Request.POCoordination = false
 		payload, e := json.Marshal(j.Request)

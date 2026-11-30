@@ -24,6 +24,9 @@ func (s *Service) reconcileFencedParentOutcomes() error {
 		if err := s.reconcileProjectPlans(tx, ""); err != nil {
 			return err
 		}
+		if err := s.reconcileSupersededParentReports(tx, ""); err != nil {
+			return err
+		}
 		if err := s.registerHoldAssessmentOutcomes(tx, ""); err != nil {
 			return err
 		}
@@ -90,6 +93,9 @@ func (s *Service) reconcileProjectWakes(tx *sql.Tx, project string) error {
 		return nil
 	}
 	if err := s.reconcileProjectPlans(tx, project); err != nil {
+		return err
+	}
+	if err := s.reconcileSupersededParentReports(tx, project); err != nil {
 		return err
 	}
 	if err := s.registerHoldAssessmentOutcomes(tx, project); err != nil {

@@ -42,10 +42,10 @@ func recordAcceptedTaskReport(tx *sql.Tx, po agent, j job, recipient, text strin
 }
 
 func shareAcceptedChildReportAttachments(tx *sql.Tx, j job, po, report string) error {
-	_, err := tx.Exec(acceptedChildReports+`
+	_, err := tx.Exec(acceptedChildReportEvidence+`
 	 INSERT INTO attachment_shares(message_id,attachment_id)
-	 SELECT ?,links.attachment_id FROM accepted_child_reports r
-	 JOIN message_attachments links ON links.message_id=r.report_id
+	 SELECT ?,links.attachment_id FROM child_report_evidence evidence
+	 JOIN message_attachments links ON links.message_id=evidence.message_id
 	 ON CONFLICT(message_id,attachment_id) DO NOTHING`, po, directRoom(po, po), j.Task, j.Project, "", report)
 	return err
 }

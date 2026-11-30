@@ -64,6 +64,19 @@ func initialProjectPlanAllowed(req runtimeapi.Request) bool {
 	return req.InitialProjectPlan && req.Role == "po" && (req.Kind == "assignment" || req.Kind == "po_continue" || req.Kind == "po_followup") && req.ProjectID != "" && req.TaskID != "" && !req.FastHandoff && !req.POIntake && !req.LocalHoldSupervisor && !req.ParentHoldProgressReview && !req.ChildHoldReview && !req.ChildReceiptOnly && !req.ReportOnly && len(req.ReviewBatch) == 0
 }
 
+// An ordinary PO planning turn may cite offered prior blocked-plan rows. The
+// isolated and independent planning modes never receive this capability.
+func planPredecessorAllowed(req runtimeapi.Request) bool {
+	return len(req.ReplanPlanRows) != 0 && initialProjectPlanAllowed(req) && !req.IsolatedDirectAssignment && !req.IndependentParentOutcome && !req.IndependentReviewIsolation && !req.IndependentPOContinuationIsolation
+}
+
+// Only the ordinary authenticated Root operator route may bind a delegate to
+// the exact prior parent whose blocked plan is reconsidered; the service
+// verifies that parent.
+func replanFromTaskAllowed(req runtimeapi.Request) bool {
+	return req.Role == "root" && req.Kind == "operator_message" && !req.LocalHoldSupervisor && req.BacklogPlan == nil
+}
+
 func artifactRecoveryAllowed(req runtimeapi.Request) bool {
 	return req.ArtifactRecovery && initialProjectPlanAllowed(req)
 }
@@ -77,6 +90,18 @@ func cleanWorkspaceSelectionAllowed(req runtimeapi.Request) bool {
 // they never authorize changing an existing worker's model or provider.
 func reviewPlanningMetadataAllowed(req runtimeapi.Request) bool {
 	return req.Role == "po" && req.Kind == "review" && req.ProjectID != "" && req.TaskID != "" && req.ModelSelection && !req.IndependentReviewIsolation && !req.FastHandoff && !req.POIntake && !req.POCoordination && !req.LocalHoldSupervisor && !req.ParentHoldProgressReview && !req.ChildHoldReview && !req.ChildReceiptOnly && !req.ParentPlanning && !req.ReportOnly && len(req.ReviewBatch) == 0
+}
+
+// addRequiredStringProperty adds one strict string field to the action item.
+func addRequiredStringProperty(schema, name string) string {
+	const start = `"required":["type","project","title","body","recipient","task","reply_to","depends_on"`
+	i := strings.Index(schema, start)
+	if i < 0 {
+		return schema
+	}
+	j := strings.Index(schema[i:], "]") + i
+	schema = schema[:j] + `,"` + name + `"` + schema[j:]
+	return strings.Replace(schema, `"depends_on":{"type":"array"`, `"`+name+`":{"type":"string"},"depends_on":{"type":"array"`, 1)
 }
 
 func newJobSchema(req runtimeapi.Request) string {
@@ -111,6 +136,12 @@ func newJobSchema(req runtimeapi.Request) string {
 			schema = schema[:j] + `,"external_issue_source","external_issue_id","external_issue_role","plan_key","plan_blocked_reason"` + schema[j:]
 		}
 		schema = strings.Replace(schema, `"depends_on":{"type":"array"`, `"external_issue_source":{"type":"string"},"external_issue_id":{"type":"string"},"external_issue_role":{"type":"string"},"plan_key":{"type":"string"},"plan_blocked_reason":{"type":"string"},"depends_on":{"type":"array"`, 1)
+	}
+	if planPredecessorAllowed(req) {
+		schema = addRequiredStringProperty(schema, "plan_predecessor")
+	}
+	if replanFromTaskAllowed(req) {
+		schema = addRequiredStringProperty(schema, "replan_from_task")
 	}
 	if req.IndependentParentOutcome {
 		const start = `"required":["type","project","title","body","recipient","task","reply_to","depends_on"`
@@ -219,10 +250,10 @@ const extractFilter = `
  def exact($keys): type == "object" and (keys | sort) == ($keys | sort);
  def strings_for($keys): . as $v | all($keys[]; ($v[.] | type) == "string");
  if ((exact(["text","actions","attachments"]) or ($worker=="yes" and exact(["text","attachments"]))) and (.text|type)=="string" and ((has("actions") and (.actions|type)=="array") or ($worker=="yes" and (has("actions")|not))) and (.attachments|type)=="array" and
-     all((.actions // [])[]; ((keys - ["type","project","title","body","recipient","task","reply_to","depends_on","model","category","model_reason","provider","effort","reuse_workspace_job","reference_ids","external_issue_source","external_issue_id","external_issue_role","plan_key","plan_blocked_reason","clean_workspace"]) == []) and (. as $v | all(["external_issue_source","external_issue_id","external_issue_role","plan_key","plan_blocked_reason"][]; . as $k | ($v|has($k)|not) or ($v[$k]|type)=="string")) and ((has("clean_workspace")|not) or (.clean_workspace|type)=="boolean") and strings_for(["type","project","title","body","recipient"]) and ((has("task")|not) or (.task|type)=="string") and ((has("reply_to")|not) or (.reply_to|type)=="string") and ((has("reuse_workspace_job")|not) or (.reuse_workspace_job|type)=="string") and ((has("effort")|not) or (.effort|type)=="string") and ((has("provider")|not) or (.provider|type)=="string") and ((has("model")|not) or (.model|type)=="string") and ((has("category")|not) or (.category|type)=="string") and ((has("model_reason")|not) or (.model_reason|type)=="string") and ((has("depends_on")|not) or ((.depends_on|type)=="array" and all(.depends_on[]; type=="string" and length>0))) and ((has("reference_ids")|not) or ((.reference_ids|type)=="array" and all(.reference_ids[]; type=="string")))) and
+     all((.actions // [])[]; ((keys - ["type","project","title","body","recipient","task","reply_to","depends_on","model","category","model_reason","provider","effort","reuse_workspace_job","reference_ids","external_issue_source","external_issue_id","external_issue_role","plan_key","plan_blocked_reason","clean_workspace","replan_from_task","plan_predecessor"]) == []) and (. as $v | all(["external_issue_source","external_issue_id","external_issue_role","plan_key","plan_blocked_reason","replan_from_task","plan_predecessor"][]; . as $k | ($v|has($k)|not) or ($v[$k]|type)=="string")) and ((has("clean_workspace")|not) or (.clean_workspace|type)=="boolean") and strings_for(["type","project","title","body","recipient"]) and ((has("task")|not) or (.task|type)=="string") and ((has("reply_to")|not) or (.reply_to|type)=="string") and ((has("reuse_workspace_job")|not) or (.reuse_workspace_job|type)=="string") and ((has("effort")|not) or (.effort|type)=="string") and ((has("provider")|not) or (.provider|type)=="string") and ((has("model")|not) or (.model|type)=="string") and ((has("category")|not) or (.category|type)=="string") and ((has("model_reason")|not) or (.model_reason|type)=="string") and ((has("depends_on")|not) or ((.depends_on|type)=="array" and all(.depends_on[]; type=="string" and length>0))) and ((has("reference_ids")|not) or ((.reference_ids|type)=="array" and all(.reference_ids[]; type=="string")))) and
      all(.attachments[]; exact(["path","name","media_type"]) and strings_for(["path","name","media_type"])))
  then (["text",(.text|@base64)]|@tsv),
-      ((.actions // [])[] | ["action",(.type|@base64),(.project|@base64),(.title|@base64),(.body|@base64),(.recipient|@base64),((.task // "")|@base64),((.reply_to // "")|@base64),(((.depends_on // [])|map(@base64)|join(","))|@base64),((.model // "")|@base64),((.category // "")|@base64),((.model_reason // "")|@base64),((.provider // "")|@base64),((.effort // "")|@base64),((.reuse_workspace_job // "")|@base64),(((.reference_ids // [])|map(@base64)|join(","))|@base64),((.external_issue_source // "")|@base64),((.external_issue_id // "")|@base64),((.external_issue_role // "")|@base64),((.plan_key // "")|@base64),((.plan_blocked_reason // "")|@base64),((if has("clean_workspace") then (.clean_workspace|tostring) else "" end)|@base64)]|@tsv),
+      ((.actions // [])[] | ["action",(.type|@base64),(.project|@base64),(.title|@base64),(.body|@base64),(.recipient|@base64),((.task // "")|@base64),((.reply_to // "")|@base64),(((.depends_on // [])|map(@base64)|join(","))|@base64),((.model // "")|@base64),((.category // "")|@base64),((.model_reason // "")|@base64),((.provider // "")|@base64),((.effort // "")|@base64),((.reuse_workspace_job // "")|@base64),(((.reference_ids // [])|map(@base64)|join(","))|@base64),((.external_issue_source // "")|@base64),((.external_issue_id // "")|@base64),((.external_issue_role // "")|@base64),((.plan_key // "")|@base64),((.plan_blocked_reason // "")|@base64),((if has("clean_workspace") then (.clean_workspace|tostring) else "" end)|@base64),((.replan_from_task // "")|@base64),((.plan_predecessor // "")|@base64)]|@tsv),
       (.attachments[] | ["attachment",(.path|@base64),(.name|@base64),(.media_type|@base64)]|@tsv)
  else error("invalid structured result") end`
 
@@ -371,6 +402,7 @@ func extractedAction(values []string, dependencies, references []string) runtime
 		Model: values[8], Category: values[9], ModelReason: values[10], Provider: values[11], Effort: values[12],
 		ReuseWorkspaceJob: values[13], ReferenceIDs: references, ExternalIssueSource: values[15], ExternalIssueID: values[16], ExternalIssueRole: values[17],
 		PlanKey: values[18], PlanBlockedReason: values[19], CleanWorkspace: values[20] == "true",
+		ReplanFromTask: values[21], PlanPredecessor: values[22],
 	}
 }
 
@@ -466,8 +498,17 @@ func (r *Runner) readResult(ctx context.Context, dir string, req runtimeapi.Requ
 			if req.Kind == "project_report_recovery" || req.Kind == "po_hold_investigation" || req.Kind == "po_uncertain_evidence" {
 				return result, errRoleAction
 			}
-			if len(values) != 21 {
+			if len(values) != 23 {
 				return result, errors.New("malformed action")
+			}
+			// Replan bindings exist only on the ordinary Root delegate and the
+			// ordinary PO planned queue_work_item; every other mode, including the
+			// isolated per-row modes whose schemas omit them, rejects them.
+			if values[21] != "" && (!replanFromTaskAllowed(req) || values[0] != "delegate") {
+				return result, errRoleAction
+			}
+			if values[22] != "" && (!planPredecessorAllowed(req) || values[0] != "queue_work_item") {
+				return result, errRoleAction
 			}
 			if req.IsolatedDirectAssignment && (req.Role != "po" || req.Kind != "assignment" || req.ProjectID == "" || req.TaskID == "" || !isolatedPlanningAction(values[0])) {
 				return result, errRoleAction

@@ -94,6 +94,13 @@ func (s *Service) startGateForAttempt(ctx context.Context, j job, start func() e
 	}
 	if j.Kind == "po_followup" {
 		if err := s.write(func(tx *sql.Tx) error {
+			current, err := replanParentWakeCurrent(tx, j)
+			if err != nil {
+				return err
+			}
+			if !current {
+				return runtimeapi.ErrStartWithheld
+			}
 			bound, valid, err := s.validIndependentParentOutcome(tx, j)
 			if err != nil {
 				return err
@@ -213,6 +220,10 @@ func (s *Service) startGateForAttempt(ctx context.Context, j job, start func() e
 				}
 			} else {
 				bound, ok, e = directRootChildValid(tx, j)
+				if e == nil && (!bound || ok) {
+					e = tx.QueryRow(`SELECT `+replanChildReady+` FROM jobs replan_worker WHERE replan_worker.id=?`, j.ID).Scan(&ok)
+					bound = true
+				}
 				if e == nil && (!bound || ok) {
 					bound, ok, e = isolatedChildAllowed(tx, j)
 				}
