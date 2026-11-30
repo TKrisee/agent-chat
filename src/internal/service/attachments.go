@@ -44,6 +44,10 @@ func (s *Service) uploadAttachments(db attachmentQuerier, j job, result runtimea
 	if len(refs) == 0 {
 		return refs, nil
 	}
+	inherited, err := s.parentReportStoredAttachments(db, j, result)
+	if err != nil {
+		return nil, err
+	}
 	if j.Request.Role == "po" && len(result.Actions) == 1 && result.Actions[0].Type == "request_approval" {
 		ids, err := s.approvalAttachmentIDs(db, j, result)
 		if err != nil {
@@ -116,7 +120,10 @@ func (s *Service) uploadAttachments(db attachmentQuerier, j job, result runtimea
 		return nil, err
 	}
 	defer rows.Close()
-	allowed := make(map[runtimeapi.Attachment]struct{})
+	allowed := inherited
+	if allowed == nil {
+		allowed = make(map[runtimeapi.Attachment]struct{})
+	}
 	for rows.Next() {
 		var id, name, media string
 		if err := rows.Scan(&id, &name, &media); err != nil {

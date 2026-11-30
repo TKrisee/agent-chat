@@ -33,6 +33,12 @@ func (s *Service) poAssignmentSource(tx *sql.Tx, j job, po string) (string, erro
 		return "", err
 	}
 	if count == 0 {
+		err = tx.QueryRow(`SELECT count(DISTINCT b.assignment_id),COALESCE(min(b.assignment_id),'') FROM backlog_snapshots b JOIN backlog_plan_turns turn ON turn.snapshot_id=b.id JOIN jobs plan ON plan.source_id=turn.source_id AND plan.kind='po_backlog_plan' AND plan.agent_id=b.po_id AND plan.project_id=b.project_id AND plan.status='completed' AND COALESCE(plan.diagnostic,'')='' JOIN messages m ON m.id=b.assignment_id AND m.sender='service' AND m.role='system' AND m.recipient=b.po_id AND m.task_id=b.parent_id JOIN messages origin ON origin.id=b.id AND origin.sender='operator' AND origin.role='operator' AND origin.project_id=b.project_id WHERE b.parent_id=? AND b.project_id=? AND b.po_id=?`, assignmentTask, j.Project, po).Scan(&count, &id)
+		if err != nil {
+			return "", err
+		}
+	}
+	if count == 0 {
 		err = tx.QueryRow(`SELECT count(DISTINCT m.id),COALESCE(min(m.id),'') FROM jobs a JOIN messages m ON m.id=a.source_id JOIN po_followups f ON f.assignment_id=m.id AND f.trigger_id=a.id JOIN po_assignment_corrections c ON c.source_id=f.source_id JOIN jobs correction ON correction.source_id=f.source_id AND correction.task_id=a.task_id AND correction.project_id=a.project_id AND correction.agent_id=a.agent_id AND correction.kind='po_followup' WHERE a.task_id=? AND a.project_id=? AND a.agent_id=? AND a.kind='assignment' AND a.status='completed' AND (correction.id=? OR (correction.status='completed' AND COALESCE(correction.diagnostic,'')='') OR EXISTS (SELECT 1 FROM po_followups next JOIN jobs current ON current.source_id=next.source_id WHERE next.trigger_id=a.id AND next.assignment_id=m.id AND next.ordinal>f.ordinal AND (current.id=? OR (current.status='completed' AND COALESCE(current.diagnostic,'')='')) AND current.task_id=a.task_id AND current.project_id=a.project_id AND current.agent_id=a.agent_id AND current.kind='po_followup')) AND m.task_id=a.task_id AND m.project_id=a.project_id AND m.sender=? AND m.recipient=? AND m.role='root' AND m.room_id=? AND length(trim(m.text))>0`, assignmentTask, j.Project, po, j.ID, j.ID, root, po, directRoom(root, po)).Scan(&count, &id)
 		if err != nil {
 			return "", err

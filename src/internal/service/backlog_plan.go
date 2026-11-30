@@ -1,0 +1,434 @@
+package service
+
+import (
+	"agentchat/src/internal/runtimeapi"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"regexp"
+	"strings"
+)
+
+var backlogIssueID = regexp.MustCompile(`^[A-Z][A-Z0-9]{0,15}-[1-9][0-9]{0,9}$`)
+
+// createBacklogSnapshot records the authenticated operator's explicit snapshot;
+// pagination completeness is an operator attestation, not a live Linear claim.
+func (s *Service) createBacklogSnapshot(w http.ResponseWriter, r *http.Request) {
+	r.Body = http.MaxBytesReader(w, r.Body, 2<<20)
+	if err := r.ParseForm(); err != nil {
+		http.Error(w, "Invalid snapshot", 400)
+		return
+	}
+	id, project, source := r.PostForm.Get("id"), r.PathValue("id"), strings.TrimSpace(r.PostForm.Get("source_project"))
+	ids, revs, titles, statuses, states, descriptions := r.PostForm["issue_id"], r.PostForm["revision"], r.PostForm["title"], r.PostForm["status"], r.PostForm["state_type"], r.PostForm["description"]
+	if len(r.PostForm) != 9 || len(r.PostForm["id"]) != 1 || len(r.PostForm["source_project"]) != 1 || len(r.PostForm["pagination_complete"]) != 1 || r.PostForm.Get("pagination_complete") != "true" || !continuationID.MatchString(id) || source == "" || len(source) > 256 || len(ids) == 0 || len(ids) > 512 || len(revs) != len(ids) || len(titles) != len(ids) || len(statuses) != len(ids) || len(states) != len(ids) || len(descriptions) != len(ids) {
+		http.Error(w, "Invalid snapshot", 400)
+		return
+	}
+	seen := map[string]bool{}
+	for i, v := range ids {
+		if !backlogIssueID.MatchString(v) || seen[v] || strings.TrimSpace(revs[i]) == "" || len(revs[i]) > 128 || strings.TrimSpace(titles[i]) == "" || len(titles[i]) > 300 || len(statuses[i]) > 128 || (states[i] != "backlog" && states[i] != "unstarted" && states[i] != "started" && states[i] != "completed" && states[i] != "canceled") || len(descriptions[i]) > 8192 {
+			http.Error(w, "Invalid snapshot issue", 400)
+			return
+		}
+		seen[v] = true
+	}
+	err := s.write(func(tx *sql.Tx) error {
+		var oldProject, oldParent, oldSource string
+		e := tx.QueryRow(`SELECT project_id,parent_id,source_project FROM backlog_snapshots WHERE id=?`, id).Scan(&oldProject, &oldParent, &oldSource)
+		if e == nil {
+			if oldProject != project || oldSource != source {
+				return errConflict
+			}
+			var n int
+			if e = tx.QueryRow(`SELECT count(*) FROM backlog_snapshot_issues WHERE snapshot_id=?`, id).Scan(&n); e != nil {
+				return e
+			}
+			if n != len(ids) {
+				return errConflict
+			}
+			for i, v := range ids {
+				var issue, rev, title, status, state, description string
+				if e = tx.QueryRow(`SELECT issue_id,revision,title,source_status,state_type,description FROM backlog_snapshot_issues WHERE snapshot_id=? AND ordinal=?`, id, i).Scan(&issue, &rev, &title, &status, &state, &description); e != nil {
+					return e
+				}
+				if issue != v || rev != revs[i] || title != titles[i] || status != statuses[i] || state != states[i] || description != descriptions[i] {
+					return errConflict
+				}
+			}
+			return nil
+		}
+		if !errors.Is(e, sql.ErrNoRows) {
+			return e
+		}
+		var po, grant, revision string
+		e = tx.QueryRow(`SELECT p.po_id,a.origin_id,g.goal_revision FROM projects p JOIN authorized_root_backlog_intakes a ON a.project_id=p.id AND a.po_id=p.po_id JOIN root_backlog_grants g ON g.origin_id=a.origin_id WHERE p.id=? AND p.stopped=0`, project).Scan(&po, &grant, &revision)
+		if errors.Is(e, sql.ErrNoRows) {
+			return errConflict
+		}
+		if e != nil {
+			return e
+		}
+		parent, assignment := newID(), newID()
+		var n int
+		if e = tx.QueryRow(`SELECT count(*) FROM backlog_snapshots WHERE project_id=? AND status='planning'`, project).Scan(&n); e != nil {
+			return e
+		}
+		if n != 0 {
+			return errConflict
+		}
+		if e = addMessage(tx, id, operator, po, "operator", "Plan the authenticated complete paginated issue snapshot under the current authorized backlog grant; coverage refers only to this pinned snapshot.", project, ""); e != nil {
+			return e
+		}
+		if _, e = tx.Exec(`INSERT INTO tasks(id,project_id,title,status,owner_id) VALUES(?,?,?,'assigned',?)`, parent, project, "Plan pinned backlog snapshot "+id, po); e != nil {
+			return e
+		}
+		if _, e = tx.Exec(`INSERT INTO task_origins(task_id,message_id) VALUES(?,?)`, parent, id); e != nil {
+			return e
+		}
+		if e = addMessage(tx, assignment, "service", po, "system", "Plan the pinned snapshot only within the authenticated current backlog scope.", project, parent); e != nil {
+			return e
+		}
+		if _, e = tx.Exec(`INSERT INTO backlog_snapshots(id,project_id,parent_id,po_id,grant_origin,goal_revision,assignment_id,source_project) VALUES(?,?,?,?,?,?,?,?)`, id, project, parent, po, grant, revision, assignment, source); e != nil {
+			return e
+		}
+		for i, v := range ids {
+			if _, e = tx.Exec(`INSERT INTO backlog_snapshot_issues(snapshot_id,issue_id,revision,title,source_status,state_type,description,ordinal) VALUES(?,?,?,?,?,?,?,?)`, id, v, revs[i], titles[i], statuses[i], states[i], descriptions[i], i); e != nil {
+				return e
+			}
+		}
+		return s.scheduleBacklogPlan(tx, id)
+	})
+	if err != nil {
+		if errors.Is(err, errConflict) || errors.Is(err, errAbsent) || errors.Is(err, errWorkflow) {
+			http.Error(w, "Snapshot unavailable", 409)
+		} else {
+			http.Error(w, "Snapshot failed", 500)
+		}
+		return
+	}
+	w.WriteHeader(http.StatusAccepted)
+	s.signal()
+}
+
+func backlogSnapshotCurrent(tx *sql.Tx, id string) (bool, error) {
+	var n int
+	err := tx.QueryRow(`SELECT count(*) FROM backlog_snapshots b JOIN authorized_root_backlog_intakes a ON a.origin_id=b.grant_origin AND a.project_id=b.project_id AND a.po_id=b.po_id JOIN root_backlog_grants g ON g.origin_id=a.origin_id AND g.goal_revision=b.goal_revision JOIN projects p ON p.id=b.project_id AND p.po_id=b.po_id AND p.stopped=0 JOIN tasks t ON t.id=b.parent_id AND t.project_id=p.id AND t.owner_id=p.po_id AND t.status='assigned' WHERE b.id=? AND b.status='planning' AND NOT EXISTS(SELECT 1 FROM project_team_retired x WHERE (x.kind='task' AND x.id=t.id) OR (x.kind='agent' AND x.id=b.po_id)) AND NOT EXISTS(SELECT 1 FROM task_holds h WHERE h.task_id=t.id AND h.status='active') AND NOT EXISTS(SELECT 1 FROM approvals a WHERE a.task_id=t.id AND a.status='pending')`, id).Scan(&n)
+	return n == 1, err
+}
+
+func (s *Service) scheduleBacklogPlan(tx *sql.Tx, snapshot string) error {
+	ok, err := backlogSnapshotCurrent(tx, snapshot)
+	if err != nil {
+		return err
+	}
+	if !ok {
+		return nil
+	}
+	var project, parent, po, assignment, scope string
+	if err = tx.QueryRow(`SELECT b.project_id,b.parent_id,b.po_id,b.assignment_id,g.scope FROM backlog_snapshots b JOIN root_backlog_grants g ON g.origin_id=b.grant_origin WHERE b.id=?`, snapshot).Scan(&project, &parent, &po, &assignment, &scope); err != nil {
+		return err
+	}
+	var busy int
+	if err = tx.QueryRow(`SELECT count(*) FROM backlog_plan_turns t JOIN jobs j ON j.source_id=t.source_id WHERE t.snapshot_id=? AND j.status IN ('pending','submitted','running','uncertain')`, snapshot).Scan(&busy); err != nil {
+		return err
+	}
+	if busy != 0 {
+		return nil
+	}
+	issues, err := querySlice(tx, `SELECT issue_id,revision,title,source_status,state_type,description FROM backlog_snapshot_issues WHERE snapshot_id=? AND disposition='' ORDER BY ordinal LIMIT 24`, func(r *sql.Rows) (runtimeapi.BacklogIssue, error) {
+		var i runtimeapi.BacklogIssue
+		e := r.Scan(&i.ID, &i.Revision, &i.Title, &i.Status, &i.StateType, &i.Description)
+		return i, e
+	}, snapshot)
+	if err != nil {
+		return err
+	}
+	if len(issues) == 0 {
+		return s.admitBacklogReady(tx, snapshot)
+	}
+	var cursor int
+	if err = tx.QueryRow(`SELECT min(ordinal) FROM backlog_snapshot_issues WHERE snapshot_id=? AND disposition=''`, snapshot).Scan(&cursor); err != nil {
+		return err
+	}
+	var exists int
+	if err = tx.QueryRow(`SELECT count(*) FROM backlog_plan_turns WHERE snapshot_id=? AND first_ordinal=?`, snapshot, cursor).Scan(&exists); err != nil {
+		return err
+	}
+	if exists != 0 {
+		return nil
+	} // failed or uncertain turns require explicit reconciliation
+	workers, err := querySlice(tx, `SELECT id,name FROM agents a WHERE project_id=? AND role='worker' AND NOT EXISTS(SELECT 1 FROM project_team_retired r WHERE r.kind='agent' AND r.id=a.id) ORDER BY id LIMIT 65`, func(r *sql.Rows) (runtimeapi.BacklogWorker, error) {
+		var v runtimeapi.BacklogWorker
+		e := r.Scan(&v.ID, &v.Name)
+		return v, e
+	}, project)
+	if err != nil {
+		return err
+	}
+	if len(workers) > 64 {
+		return fmt.Errorf("%w: worker inventory exceeds planning limit", errWorkflow)
+	}
+	existing, err := querySlice(tx, `SELECT t.id,t.title,t.status,EXISTS(SELECT 1 FROM jobs j WHERE j.task_id=t.id AND j.status='uncertain'),EXISTS(SELECT 1 FROM task_holds h WHERE h.task_id=t.id AND h.status='active'),EXISTS(SELECT 1 FROM approvals ap WHERE ap.task_id=t.id AND ap.status='pending') FROM tasks t WHERE t.project_id=? AND t.id<>? AND NOT EXISTS(SELECT 1 FROM project_team_retired x WHERE x.kind='task' AND x.id=t.id) ORDER BY t.rowid LIMIT 2049`, func(r *sql.Rows) (runtimeapi.BacklogExistingTask, error) {
+		var v runtimeapi.BacklogExistingTask
+		e := r.Scan(&v.ID, &v.Title, &v.Status, &v.Uncertain, &v.Held, &v.ApprovalPending)
+		return v, e
+	}, project, parent)
+	if err != nil {
+		return err
+	}
+	if len(existing) > 2048 {
+		return fmt.Errorf("%w: task inventory exceeds planning limit", errWorkflow)
+	}
+	ids, err := querySlice(tx, `SELECT issue_id FROM backlog_snapshot_issues WHERE snapshot_id=? ORDER BY ordinal`, func(r *sql.Rows) (string, error) { var v string; e := r.Scan(&v); return v, e }, snapshot)
+	if err != nil {
+		return err
+	}
+	actor, err := getAgent(tx, po)
+	if err != nil {
+		return err
+	}
+	if actor.Provider != "" {
+		return fmt.Errorf("%w: planning provider unavailable", errWorkflow)
+	}
+	source, jobID := newID(), newID()
+	if err = addMessage(tx, source, "service", po, "system", "Plan this pinned issue chunk within the existing authorized scope.", project, ""); err != nil {
+		return err
+	}
+	if _, err = tx.Exec(`INSERT INTO backlog_plan_turns(source_id,snapshot_id,first_ordinal) VALUES(?,?,?)`, source, snapshot, cursor); err != nil {
+		return err
+	}
+	req := runtimeapi.Request{ID: jobID, AgentID: po, Role: "po", ProjectID: project, Kind: "po_backlog_plan", Workspace: s.workspace(project), Model: actor.Model, Effort: actor.Effort, Instructions: "Plan only the pinned issue snapshot within this existing operator grant: " + scope, BacklogPlan: &runtimeapi.BacklogPlanInput{SnapshotID: snapshot, ParentTaskID: parent, Cursor: cursor, Issues: issues, Workers: workers, ExistingTasks: existing, DependencyIssueIDs: ids}}
+	body, err := json.Marshal(req)
+	if err != nil {
+		return err
+	}
+	_, err = tx.Exec(`INSERT INTO jobs(id,agent_id,project_id,source_id,kind,status,request,next_at) VALUES(?,?,?,?,?,'pending',?,?)`, jobID, po, project, source, "po_backlog_plan", body, now())
+	return err
+}
+
+func (s *Service) applyBacklogPlan(tx *sql.Tx, j job, result runtimeapi.Result, files []attachmentData) error {
+	p := j.Request.BacklogPlan
+	if j.Kind != "po_backlog_plan" || j.Request.Role != "po" || p == nil || len(result.Attachments) != 0 || len(files) != 0 || len(result.Actions) != len(p.Issues) || len(p.Issues) == 0 || len(p.Issues) > 24 {
+		return fmt.Errorf("%w: invalid backlog plan chunk", errWorkflow)
+	}
+	var snapshot, parent, project, po string
+	var cursor int
+	if err := tx.QueryRow(`SELECT b.id,t.first_ordinal,b.parent_id,b.project_id,b.po_id FROM backlog_plan_turns t JOIN backlog_snapshots b ON b.id=t.snapshot_id WHERE t.source_id=?`, j.Source).Scan(&snapshot, &cursor, &parent, &project, &po); err != nil || snapshot != p.SnapshotID || cursor != p.Cursor || parent != p.ParentTaskID || project != j.Project || po != j.Agent || j.Request.ID != j.ID || j.Request.AgentID != j.Agent || j.Request.ProjectID != j.Project || j.Request.TaskID != "" {
+		return fmt.Errorf("%w: plan binding changed", errWorkflow)
+	}
+	ok, err := backlogSnapshotCurrent(tx, snapshot)
+	if err != nil {
+		return err
+	}
+	if !ok {
+		return fmt.Errorf("%w: plan authority changed", errWorkflow)
+	}
+	allowed := map[string]string{}
+	for i, issue := range p.Issues {
+		var id, rev string
+		if err = tx.QueryRow(`SELECT issue_id,revision FROM backlog_snapshot_issues WHERE snapshot_id=? AND ordinal=?`, snapshot, cursor+i).Scan(&id, &rev); err != nil || id != issue.ID || rev != issue.Revision {
+			return fmt.Errorf("%w: pinned issue chunk changed", errWorkflow)
+		}
+		allowed[issue.ID] = issue.Revision
+	}
+	if len(allowed) != len(p.Issues) {
+		return fmt.Errorf("%w: duplicate plan input", errWorkflow)
+	}
+	seen := map[string]bool{}
+	for _, a := range result.Actions {
+		if a.Type != "plan_backlog_issue" || seen[a.BacklogIssueID] || allowed[a.BacklogIssueID] == "" || allowed[a.BacklogIssueID] != a.BacklogIssueRevision || (a.BacklogDisposition != "ready" && a.BacklogDisposition != "blocked" && a.BacklogDisposition != "no_action") || strings.TrimSpace(a.Body) == "" || len(a.Body) > 8192 || a.Project != "" && a.Project != j.Project || a.Task != "" || a.ReplyTo != "" || a.ReuseWorkspaceJob != "" || a.Model != "" || a.Provider != "" || a.Effort != "" || a.Category != "" || a.ModelReason != "" || len(a.ReferenceIDs) != 0 || len(a.DependsOn) > 512 {
+			return fmt.Errorf("%w: invalid plan row", errWorkflow)
+		}
+		if a.BacklogDisposition == "ready" && (a.Recipient == "" || strings.TrimSpace(a.Title) == "" || len(a.Title) > 200) {
+			return fmt.Errorf("%w: ready issue needs worker and work title", errWorkflow)
+		}
+		var state string
+		if err = tx.QueryRow(`SELECT state_type FROM backlog_snapshot_issues WHERE snapshot_id=? AND issue_id=?`, snapshot, a.BacklogIssueID).Scan(&state); err != nil {
+			return err
+		}
+		if a.BacklogDisposition == "ready" && (state == "completed" || state == "canceled") {
+			return fmt.Errorf("%w: terminal issue cannot be queued", errWorkflow)
+		}
+		if a.BacklogDisposition == "no_action" && (a.Recipient != "" || len(a.DependsOn) != 0) {
+			return fmt.Errorf("%w: invalid no-action issue", errWorkflow)
+		}
+		seen[a.BacklogIssueID] = true
+		var worker string
+		if a.Recipient != "" {
+			var n int
+			if err = tx.QueryRow(`SELECT count(*),COALESCE(min(id),'') FROM agents WHERE id=? AND project_id=? AND role='worker' AND NOT EXISTS(SELECT 1 FROM project_team_retired x WHERE x.kind='agent' AND x.id=agents.id)`, a.Recipient, j.Project).Scan(&n, &worker); err != nil {
+				return err
+			}
+			if n != 1 {
+				return fmt.Errorf("%w: worker unavailable", errWorkflow)
+			}
+		}
+		title, brief, reason := "", "", a.Body
+		if a.BacklogDisposition == "ready" {
+			title = a.BacklogIssueID + " " + a.Title
+			brief = a.Body
+			reason = ""
+		}
+		res, e := tx.Exec(`UPDATE backlog_snapshot_issues SET disposition=?,worker_id=?,work_title=?,brief=?,reason=? WHERE snapshot_id=? AND issue_id=? AND revision=? AND disposition=''`, a.BacklogDisposition, worker, title, brief, reason, snapshot, a.BacklogIssueID, a.BacklogIssueRevision)
+		if e != nil {
+			return e
+		}
+		n, e := res.RowsAffected()
+		if e != nil {
+			return e
+		}
+		if n != 1 {
+			return fmt.Errorf("%w: plan row changed", errWorkflow)
+		}
+		deps := map[string]bool{}
+		for _, dep := range a.DependsOn {
+			if dep == a.BacklogIssueID || deps[dep] {
+				return fmt.Errorf("%w: invalid dependency", errWorkflow)
+			}
+			deps[dep] = true
+			if _, e = tx.Exec(`INSERT INTO backlog_issue_dependencies(snapshot_id,issue_id,prerequisite_id) VALUES(?,?,?)`, snapshot, a.BacklogIssueID, dep); e != nil {
+				return fmt.Errorf("%w: unknown dependency", errWorkflow)
+			}
+		}
+	}
+	var cycles int
+	if err = tx.QueryRow(`WITH RECURSIVE paths(start,node) AS (SELECT issue_id,prerequisite_id FROM backlog_issue_dependencies WHERE snapshot_id=? UNION SELECT p.start,d.prerequisite_id FROM paths p JOIN backlog_issue_dependencies d ON d.issue_id=p.node AND d.snapshot_id=?) SELECT count(*) FROM paths WHERE start=node`, snapshot, snapshot).Scan(&cycles); err != nil {
+		return err
+	}
+	if cycles != 0 {
+		return fmt.Errorf("%w: cyclic backlog dependencies", errWorkflow)
+	}
+	return nil
+}
+
+func (s *Service) admitBacklogReady(tx *sql.Tx, snapshot string) error {
+	ok, err := backlogSnapshotCurrent(tx, snapshot)
+	if err != nil || !ok {
+		return err
+	}
+	var remaining int
+	if err = tx.QueryRow(`SELECT count(*) FROM backlog_snapshot_issues WHERE snapshot_id=? AND disposition=''`, snapshot).Scan(&remaining); err != nil || remaining != 0 {
+		return err
+	}
+	var project, parent, po string
+	if err = tx.QueryRow(`SELECT project_id,parent_id,po_id FROM backlog_snapshots WHERE id=?`, snapshot).Scan(&project, &parent, &po); err != nil {
+		return err
+	}
+	actor, err := getAgent(tx, po)
+	if err != nil {
+		return err
+	}
+	type item struct{ id, worker, title, brief string }
+	items, err := querySlice(tx, `SELECT i.issue_id,i.worker_id,i.work_title,i.brief FROM backlog_snapshot_issues i WHERE i.snapshot_id=? AND i.disposition='ready' AND i.child_id IS NULL AND NOT EXISTS(SELECT 1 FROM backlog_issue_dependencies d JOIN backlog_snapshot_issues p ON p.snapshot_id=d.snapshot_id AND p.issue_id=d.prerequisite_id LEFT JOIN tasks t ON t.id=p.child_id WHERE d.snapshot_id=i.snapshot_id AND d.issue_id=i.issue_id AND (NOT (p.disposition='no_action' AND p.state_type='completed') AND (p.disposition!='ready' OR t.status IS NULL OR t.status!='completed'))) ORDER BY i.ordinal LIMIT 512`, func(r *sql.Rows) (item, error) {
+		var v item
+		e := r.Scan(&v.id, &v.worker, &v.title, &v.brief)
+		return v, e
+	}, snapshot)
+	if err != nil {
+		return err
+	}
+	for _, v := range items {
+		var overlap int
+		if err = tx.QueryRow(`SELECT count(*) FROM tasks t WHERE t.project_id=? AND t.id<>? AND instr(upper(t.title),?)>0 AND NOT EXISTS(SELECT 1 FROM project_team_retired x WHERE x.kind='task' AND x.id=t.id)`, project, parent, v.id).Scan(&overlap); err != nil {
+			return err
+		}
+		if overlap != 0 {
+			if _, err = tx.Exec(`UPDATE backlog_snapshot_issues SET reason='Existing task references this issue; reconcile it before admission.' WHERE snapshot_id=? AND issue_id=?`, snapshot, v.id); err != nil {
+				return err
+			}
+			continue
+		}
+		if _, err = tx.Exec(`SAVEPOINT backlog_admit`); err != nil {
+			return err
+		}
+		e := s.queuePOWorkItem(tx, job{Project: project, Task: parent, Agent: po, Kind: "po_backlog_plan"}, actor, runtimeapi.Action{Type: "queue_work_item", Project: project, Recipient: v.worker, Title: v.title, Body: v.brief})
+		if e != nil {
+			if _, err = tx.Exec(`ROLLBACK TO backlog_admit`); err != nil {
+				return err
+			}
+			if _, err = tx.Exec(`RELEASE backlog_admit`); err != nil {
+				return err
+			}
+			if _, err = tx.Exec(`UPDATE backlog_snapshot_issues SET reason=? WHERE snapshot_id=? AND issue_id=?`, "Admission awaits current worker, workspace, or authorization checks.", snapshot, v.id); err != nil {
+				return err
+			}
+			continue
+		}
+		if _, err = tx.Exec(`UPDATE backlog_snapshot_issues SET child_id=(SELECT c.id FROM po_work_items i JOIN tasks c ON c.id=i.child_task_id WHERE i.parent_task_id=? AND c.title=? ORDER BY c.rowid DESC LIMIT 1),reason='' WHERE snapshot_id=? AND issue_id=?`, parent, v.title, snapshot, v.id); err != nil {
+			return err
+		}
+		if _, err = tx.Exec(`RELEASE backlog_admit`); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func backlogPlanActive(tx *sql.Tx, project string) (bool, error) {
+	var n int
+	err := tx.QueryRow(`SELECT count(*) FROM backlog_snapshots b JOIN authorized_root_backlog_intakes a ON a.origin_id=b.grant_origin AND a.project_id=b.project_id AND a.po_id=b.po_id JOIN root_backlog_grants g ON g.origin_id=a.origin_id AND g.goal_revision=b.goal_revision WHERE b.project_id=? AND b.status='planning' AND NOT EXISTS(SELECT 1 FROM project_team_retired x WHERE (x.kind='task' AND x.id=b.parent_id) OR (x.kind='agent' AND x.id=b.po_id))`, project).Scan(&n)
+	return n > 0, err
+}
+
+func backlogChildCurrent(tx *sql.Tx, task string) (bool, bool, error) {
+	var snapshot string
+	err := tx.QueryRow(`SELECT snapshot_id FROM backlog_snapshot_issues WHERE child_id=?`, task).Scan(&snapshot)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, true, nil
+	}
+	if err != nil {
+		return false, false, err
+	}
+	ok, err := backlogSnapshotCurrent(tx, snapshot)
+	return true, ok, err
+}
+
+type backlogPlanViewItem struct {
+	IssueID      string   `json:"issue_id"`
+	Revision     string   `json:"revision"`
+	Title        string   `json:"title"`
+	StateType    string   `json:"state_type"`
+	Disposition  string   `json:"disposition"`
+	Reason       string   `json:"reason,omitempty"`
+	WorkerID     string   `json:"worker_id,omitempty"`
+	ChildID      string   `json:"child_id,omitempty"`
+	ChildStatus  string   `json:"child_status,omitempty"`
+	Dependencies []string `json:"dependencies"`
+}
+
+func (s *Service) getBacklogSnapshot(w http.ResponseWriter, r *http.Request) {
+	project := r.PathValue("id")
+	var id, parent, status string
+	err := s.db.QueryRow(`SELECT id,parent_id,status FROM backlog_snapshots WHERE project_id=? ORDER BY rowid DESC LIMIT 1`, project).Scan(&id, &parent, &status)
+	if errors.Is(err, sql.ErrNoRows) {
+		http.Error(w, "Snapshot unavailable", 404)
+		return
+	}
+	if err != nil {
+		http.Error(w, "Snapshot unavailable", 500)
+		return
+	}
+	items, err := querySlice(s.db, `SELECT i.issue_id,i.revision,i.title,i.state_type,i.disposition,i.reason,i.worker_id,COALESCE(i.child_id,''),COALESCE(t.status,'') FROM backlog_snapshot_issues i LEFT JOIN tasks t ON t.id=i.child_id WHERE i.snapshot_id=? ORDER BY i.ordinal`, func(rows *sql.Rows) (backlogPlanViewItem, error) {
+		var v backlogPlanViewItem
+		e := rows.Scan(&v.IssueID, &v.Revision, &v.Title, &v.StateType, &v.Disposition, &v.Reason, &v.WorkerID, &v.ChildID, &v.ChildStatus)
+		return v, e
+	}, id)
+	if err != nil {
+		http.Error(w, "Snapshot unavailable", 500)
+		return
+	}
+	for i := range items {
+		items[i].Dependencies, err = querySlice(s.db, `SELECT prerequisite_id FROM backlog_issue_dependencies WHERE snapshot_id=? AND issue_id=? ORDER BY prerequisite_id`, func(rows *sql.Rows) (string, error) { var v string; e := rows.Scan(&v); return v, e }, id, items[i].IssueID)
+		if err != nil {
+			http.Error(w, "Snapshot unavailable", 500)
+			return
+		}
+		if items[i].Dependencies == nil {
+			items[i].Dependencies = []string{}
+		}
+	}
+	respond(w, http.StatusOK, map[string]any{"id": id, "parent_task_id": parent, "status": status, "items": items, "coverage": "operator-attested snapshot; no live Linear synchronization"})
+}

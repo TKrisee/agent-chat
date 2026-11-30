@@ -239,6 +239,9 @@ func fingerprint(req runtimeapi.Request) string {
 	if req.ReferenceSelection {
 		add("reference-selection")
 	}
+	if req.BacklogPlan != nil {
+		fingerprintBacklogPlan(add, req.BacklogPlan)
+	}
 	if len(req.ReviewBatch) != 0 {
 		add("review-batch-v1")
 		add(strconv.Itoa(len(req.ReviewBatch)))
@@ -287,6 +290,11 @@ func validEffort(e string) bool {
 	return false
 }
 func validate(req runtimeapi.Request) error {
+	if req.BacklogPlan != nil || req.Kind == runtimeapi.BacklogPlanKind {
+		if err := validateBacklogPlanInput(req); err != nil {
+			return err
+		}
+	}
 	if req.FastRouting && (req.Role != "root" || req.Kind != "operator_message") {
 		return errors.New("invalid fast routing context")
 	}
@@ -509,6 +517,9 @@ func (w *capWriter) Write(p []byte) (int, error) {
 }
 
 func prompt(req runtimeapi.Request) string {
+	if req.Kind == runtimeapi.BacklogPlanKind && req.BacklogPlan != nil {
+		return backlogPlanPrompt(req)
+	}
 	var b strings.Builder
 	if req.FastRouting {
 		b.WriteString("The app supplies exact eligible existing assignment candidates for this operator message. If the operator clearly asks to continue exactly one candidate without new scope, use fast_delegate with that exact project and task, a concise faithful brief in body, and empty title and recipient. If ambiguous, new scope, or no matching candidate, use the ordinary response or delegation path. Preserve stops, holds, approvals and uncertain effects. Prefer a concise response without exploratory tools.\n\n")
@@ -551,6 +562,7 @@ func prompt(req runtimeapi.Request) string {
 	}
 	if req.ParentPlanning {
 		b.WriteString("\nThis is parent planning, not a child review. Completed child receipts are already recorded; do not accept them again. Continue authorized planning or report the parent outcome when ready.\n")
+		b.WriteString("For the final parent report to Root, write the summary in report.body. Leave attachments empty when the evidence is already on accepted child reports or their receipts. The app forwards that evidence with the report. Do not re-upload, copy or recreate managed artifacts or rerun workers to obtain them.\n")
 	}
 	if (req.Role == "po" || req.Role == "worker") && req.ProjectID != "" && req.TaskID != "" && req.Kind != "operator_message" && req.Kind != "project_message" {
 		b.WriteString("\nWorkspace policy: An empty app-provided job directory is scratch, not an instruction to copy the project. For Git work, when authorized and permitted by the sandbox, reuse an existing isolated worktree or branch for the same owner, repository and work lane; keep concurrent work isolated. For small changes prefer an appropriately scoped checkout or sparse scope when practical. Do not recursively copy a full repository, generated dependencies or caches. For non-Git work, prefer the existing authorized workspace or a small local patch instead of a blanket copy. Preserve unmerged, dirty, uncertain and evidence-bearing work; do not reuse another owner's lane or overwrite unresolved work. Put deliverable artifacts and evidence in durable authorized project or app storage. Clean only scratch explicitly designated disposable; never delete source, workspaces, caches or evidence merely because a job ended.\n")

@@ -52,6 +52,7 @@ type DiagnosticReader interface {
 
 type Request struct {
 	ReviewBatch              []ReviewBatchItem `json:"review_batch,omitempty"`
+	BacklogPlan              *BacklogPlanInput `json:"backlog_plan,omitempty"`
 	POIntake                 bool              `json:"po_intake,omitempty"`
 	POCoordination           bool              `json:"po_coordination,omitempty"`
 	ReferenceSelection       bool              `json:"reference_selection,omitempty"`
@@ -81,6 +82,45 @@ type Request struct {
 	Effort                   string            `json:"effort"`
 	Instructions             string            `json:"instructions"`
 	Context                  []Message         `json:"context,omitempty"`
+}
+
+const BacklogPlanKind = "po_backlog_plan"
+const BacklogPlanIssueAction = "plan_backlog_issue"
+const MaxBacklogPlanChunk = 24
+
+// BacklogPlanInput contains one chunk of an authenticated app-owned snapshot.
+// DependencyIssueIDs can include issues outside this chunk in the same snapshot.
+type BacklogPlanInput struct {
+	SnapshotID         string                `json:"snapshot_id"`
+	ParentTaskID       string                `json:"parent_task_id"`
+	Cursor             int                   `json:"cursor"`
+	Issues             []BacklogIssue        `json:"issues"`
+	Workers            []BacklogWorker       `json:"workers"`
+	DependencyIssueIDs []string              `json:"dependency_issue_ids,omitempty"`
+	ExistingTasks      []BacklogExistingTask `json:"existing_tasks,omitempty"`
+}
+
+type BacklogIssue struct {
+	ID          string `json:"id"`
+	Revision    string `json:"revision"`
+	Title       string `json:"title"`
+	Status      string `json:"status"`
+	StateType   string `json:"state_type"`
+	Description string `json:"description"`
+}
+
+type BacklogWorker struct {
+	ID   string `json:"id"`
+	Name string `json:"name"`
+}
+
+type BacklogExistingTask struct {
+	ID              string `json:"id"`
+	Title           string `json:"title"`
+	Status          string `json:"status"`
+	Held            bool   `json:"held,omitempty"`
+	ApprovalPending bool   `json:"approval_pending,omitempty"`
+	Uncertain       bool   `json:"uncertain,omitempty"`
 }
 
 // ReviewBatchItem pins a single original review and its task-scoped context.
@@ -120,21 +160,24 @@ type Result struct {
 }
 
 type Action struct {
-	Effort            string   `json:"effort,omitempty"`
-	Provider          string   `json:"provider,omitempty"`
-	Type              string   `json:"type"`
-	Model             string   `json:"model,omitempty"`
-	Category          string   `json:"category,omitempty"`
-	ModelReason       string   `json:"model_reason,omitempty"`
-	ReuseWorkspaceJob string   `json:"reuse_workspace_job,omitempty"`
-	ReferenceIDs      []string `json:"reference_ids,omitempty"`
-	DependsOn         []string `json:"depends_on,omitempty"`
-	ReplyTo           string   `json:"reply_to,omitempty"`
-	Task              string   `json:"task,omitempty"`
-	Project           string   `json:"project"`
-	Title             string   `json:"title"`
-	Body              string   `json:"body"`
-	Recipient         string   `json:"recipient"`
+	BacklogIssueID       string   `json:"backlog_issue_id,omitempty"`
+	BacklogIssueRevision string   `json:"backlog_issue_revision,omitempty"`
+	BacklogDisposition   string   `json:"backlog_disposition,omitempty"`
+	Effort               string   `json:"effort,omitempty"`
+	Provider             string   `json:"provider,omitempty"`
+	Type                 string   `json:"type"`
+	Model                string   `json:"model,omitempty"`
+	Category             string   `json:"category,omitempty"`
+	ModelReason          string   `json:"model_reason,omitempty"`
+	ReuseWorkspaceJob    string   `json:"reuse_workspace_job,omitempty"`
+	ReferenceIDs         []string `json:"reference_ids,omitempty"`
+	DependsOn            []string `json:"depends_on,omitempty"`
+	ReplyTo              string   `json:"reply_to,omitempty"`
+	Task                 string   `json:"task,omitempty"`
+	Project              string   `json:"project"`
+	Title                string   `json:"title"`
+	Body                 string   `json:"body"`
+	Recipient            string   `json:"recipient"`
 }
 
 type Attachment struct {

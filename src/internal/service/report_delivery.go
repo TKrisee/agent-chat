@@ -42,14 +42,11 @@ func recordAcceptedTaskReport(tx *sql.Tx, po agent, j job, recipient, text strin
 }
 
 func shareAcceptedChildReportAttachments(tx *sql.Tx, j job, po, report string) error {
-	_, err := tx.Exec(`INSERT INTO attachment_shares(message_id,attachment_id)
-	 SELECT ?,links.attachment_id FROM po_work_items i JOIN tasks c ON c.id=i.child_task_id AND c.status='completed'
-	 JOIN accepted_task_reports r ON r.task_id=c.id
-	 JOIN jobs review ON review.id=r.job_id AND review.task_id=c.id AND review.project_id=c.project_id AND review.agent_id=? AND review.status='completed' AND COALESCE(review.diagnostic,'')=''
-	 JOIN messages m ON m.id=r.message_id AND m.task_id=c.id AND m.project_id=c.project_id AND m.sender=review.agent_id AND m.recipient=review.agent_id AND m.role='po' AND m.room_id=?
-	 JOIN message_attachments links ON links.message_id=m.id
-	 WHERE i.parent_task_id=? AND c.project_id=? AND c.owner_id=review.agent_id
-	 ON CONFLICT(message_id,attachment_id) DO NOTHING`, report, po, directRoom(po, po), j.Task, j.Project)
+	_, err := tx.Exec(acceptedChildReports+`
+	 INSERT INTO attachment_shares(message_id,attachment_id)
+	 SELECT ?,links.attachment_id FROM accepted_child_reports r
+	 JOIN message_attachments links ON links.message_id=r.report_id
+	 ON CONFLICT(message_id,attachment_id) DO NOTHING`, po, directRoom(po, po), j.Task, j.Project, "", report)
 	return err
 }
 

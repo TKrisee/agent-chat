@@ -109,6 +109,14 @@ func (s *Service) dispatchIndependentParent(tx *sql.Tx, jobID string) error {
 		}
 		return s.enqueue(tx, owner, project, selected.task, source, "po_followup", "Consider only this existing assignment. Dispatch independently ready work through normal gates; do not repeat prior work or change other task holds.")
 	}
+	activePlan, err := backlogPlanActive(tx, project)
+	if err != nil {
+		return err
+	}
+	if activePlan {
+		_, err = tx.Exec(`UPDATE independent_parent_wakes SET outcome='unavailable',root_disposition='current backlog plan owns ready admission' WHERE source_job_id=? AND outcome='pending'`, jobID)
+		return err
+	}
 	var origin, scope string
 	var rootAttempted bool
 	if err = tx.QueryRow(`SELECT root_attempted FROM independent_parent_wakes WHERE source_job_id=?`, jobID).Scan(&rootAttempted); err != nil {
@@ -196,6 +204,14 @@ func (s *Service) applyIndependentBacklog(tx *sql.Tx, a agent, j job, result run
 			return err
 		}
 		return s.tryDispatchIndependentParent(tx, sourceJob)
+	}
+	activePlan, err := backlogPlanActive(tx, j.Project)
+	if err != nil {
+		return err
+	}
+	if activePlan {
+		_, err = tx.Exec(`UPDATE independent_parent_wakes SET root_disposition='current backlog plan owns ready admission' WHERE wake_source_id=? AND outcome='root'`, j.Source)
+		return err
 	}
 	inherited, err := independentQueuedInheritedGrant(tx, j.Source)
 	if err != nil {

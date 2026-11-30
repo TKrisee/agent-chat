@@ -24,6 +24,96 @@ func (e invalidWorkerReferenceError) Error() string {
 func (invalidWorkerReferenceError) PermanentNoLaunch() bool { return true }
 func invalidWorkerReference(reason string) error            { return invalidWorkerReferenceError{reason: reason} }
 
+func referenceAuthorizingJob(tx *sql.Tx, id string) (job, error) {
+	j, err := scanJob(tx.QueryRow(`SELECT `+jobColumns+` FROM jobs j WHERE j.id=?`, id))
+	if err != nil {
+		return job{}, err
+	}
+	if err = json.Unmarshal(j.request, &j.Request); err != nil {
+		return job{}, invalidWorkerReference("authorizing request invalid")
+	}
+	return j.job, nil
+}
+
+// Carry only grants from the exact prior same-parent work item. The later
+// workspace reservation proves the retained allocation in the same transaction.
+func (s *Service) carryWorkerReferences(tx *sql.Tx, current job, po agent, worker, target, predecessor string) error {
+	rows, err := tx.Query(`SELECT i.attachment_id,i.po_job_id,i.sha256,i.size,a.content FROM jobs old JOIN tasks child ON child.id=old.task_id JOIN po_work_items w ON w.child_task_id=child.id JOIN worker_reference_inputs i ON i.source_id=old.source_id JOIN attachments a ON a.id=i.attachment_id WHERE old.id=? AND old.kind='work' AND old.status='completed' AND old.agent_id=? AND old.project_id=? AND w.parent_task_id=? ORDER BY i.attachment_id`, predecessor, worker, current.Project, current.Task)
+	if err != nil {
+		return err
+	}
+	type item struct {
+		id, owner, digest string
+		size              int
+		content           []byte
+	}
+	var items []item
+	for rows.Next() {
+		var x item
+		if err = rows.Scan(&x.id, &x.owner, &x.digest, &x.size, &x.content); err != nil {
+			rows.Close()
+			return err
+		}
+		items = append(items, x)
+	}
+	if err = rows.Err(); err != nil {
+		rows.Close()
+		return err
+	}
+	if err = rows.Close(); err != nil {
+		return err
+	}
+	if len(items) == 0 {
+		return nil
+	}
+	if !current.Request.ReferenceSelection || len(items) > 32 {
+		return workItemPlanning("reference carry-forward unavailable for this turn")
+	}
+	groups := map[string][]string{}
+	for _, x := range items {
+		sum := sha256.Sum256(x.content)
+		if len(x.content) != x.size || hex.EncodeToString(sum[:]) != x.digest {
+			return workItemPlanning("previously shared reference changed")
+		}
+		groups[x.owner] = append(groups[x.owner], x.id)
+	}
+	for owner, ids := range groups {
+		original, err := referenceAuthorizingJob(tx, owner)
+		if err != nil {
+			return err
+		}
+		if original.Status != "completed" || original.Agent != po.ID || original.Task != current.Task || original.Project != current.Project {
+			return workItemPlanning("reference authority changed")
+		}
+		var diagnostic string
+		if err = tx.QueryRow(`SELECT COALESCE(diagnostic,'') FROM jobs WHERE id=?`, original.ID).Scan(&diagnostic); err != nil {
+			return err
+		}
+		if diagnostic != "" {
+			return workItemPlanning("reference authority was rejected")
+		}
+		if err = s.shareWorkerReferences(tx, original, po, target, ids, false); err != nil {
+			return err
+		}
+	}
+	for _, x := range items {
+		if _, err = tx.Exec(`INSERT INTO attachment_shares(message_id,attachment_id) VALUES(?,?) ON CONFLICT DO NOTHING`, target, x.id); err != nil {
+			return err
+		}
+		if _, err = tx.Exec(`INSERT INTO worker_reference_inputs(source_id,attachment_id,po_job_id,sha256,size) VALUES(?,?,?,?,?) ON CONFLICT DO NOTHING`, target, x.id, x.owner, x.digest, x.size); err != nil {
+			return err
+		}
+	}
+	var count, total int
+	if err = tx.QueryRow(`SELECT count(*),COALESCE(sum(size),0) FROM worker_reference_inputs WHERE source_id=?`, target).Scan(&count, &total); err != nil {
+		return err
+	}
+	if count > 32 || total > maxAttachmentBytes {
+		return workItemPlanning("worker references exceed attachment size limits")
+	}
+	return nil
+}
+
 // shareWorkerReferences authorizes only explicit immutable attachment IDs. The
 // child source is the durable sharing boundary; no source message text is copied.
 func (s *Service) shareWorkerReferences(tx *sql.Tx, j job, po agent, childSource string, ids []string, store bool) error {
@@ -161,7 +251,9 @@ func validWorkerReferencePath(path, root, jobID, id string) bool {
 type referenceQueryRower interface{ QueryRow(string, ...any) *sql.Row }
 
 func (s *Service) stageWorkerReference(db referenceQueryRower, req runtimeapi.Request, msg runtimeapi.Message, ref runtimeapi.AttachmentRef, existingOnly bool) (bool, error) {
-	if req.Kind != "work" { return false, nil }
+	if req.Kind != "work" {
+		return false, nil
+	}
 	var digest, name, media string
 	var size int
 	var content []byte
@@ -290,18 +382,14 @@ func (s *Service) verifyWorkerReferencesAtStart(tx *sql.Tx, worker job) error {
 		return err
 	}
 	var ids []string
-	var poJob string
+	groups := map[string][]string{}
 	for rows.Next() {
 		var id, owner string
 		if err = rows.Scan(&id, &owner); err != nil {
 			rows.Close()
 			return err
 		}
-		if poJob != "" && poJob != owner {
-			rows.Close()
-			return invalidWorkerReference("inconsistent authorizing turn")
-		}
-		poJob = owner
+		groups[owner] = append(groups[owner], id)
 		ids = append(ids, id)
 	}
 	if err = rows.Err(); err != nil {
@@ -314,51 +402,50 @@ func (s *Service) verifyWorkerReferencesAtStart(tx *sql.Tx, worker job) error {
 	if len(ids) == 0 {
 		return nil
 	}
-	original, err := scanJob(tx.QueryRow(`SELECT `+jobColumns+` FROM jobs j WHERE j.id=?`, poJob))
-	if errors.Is(err, sql.ErrNoRows) {
-		return invalidWorkerReference("authorizing turn unavailable")
-	}
-	if err != nil {
-		return err
-	}
-	if err = json.Unmarshal(original.request, &original.Request); err != nil {
-		return invalidWorkerReference("authorizing request invalid")
-	}
-	if original.Status != "completed" || original.Project != worker.Project {
-		return invalidWorkerReference("authorizing turn is not settled")
-	}
-	var diagnostic string
-	if err = tx.QueryRow(`SELECT COALESCE(diagnostic,'') FROM jobs WHERE id=?`, original.ID).Scan(&diagnostic); err != nil {
-		return err
-	}
-	if diagnostic != "" {
-		return invalidWorkerReference("authorizing turn was rejected")
-	}
-	po, err := getAgent(tx, original.Agent)
-	if err != nil {
-		if errors.Is(err, errAbsent) {
-			return invalidWorkerReference("project owner unavailable")
+	for poJob, groupIDs := range groups {
+		original, err := referenceAuthorizingJob(tx, poJob)
+		if errors.Is(err, sql.ErrNoRows) {
+			return invalidWorkerReference("authorizing turn unavailable")
 		}
-		return err
-	}
-	if err = parentTaskOwned(tx, original.job, po); err != nil {
-		if errors.Is(err, errWorkflow) {
-			return invalidWorkerReference("project ownership or task authority changed")
+		if err != nil {
+			return err
 		}
-		return err
-	}
-	var bound int
-	if err = tx.QueryRow(`SELECT count(*) FROM po_work_items i JOIN tasks child ON child.id=i.child_task_id JOIN messages m ON m.id=? AND m.task_id=child.id AND m.sender=? AND m.recipient=? AND m.role='po' AND m.project_id=child.project_id WHERE i.parent_task_id=? AND child.id=? AND child.project_id=? AND child.owner_id=? AND child.status='queued' AND NOT EXISTS(SELECT 1 FROM project_team_retired r WHERE (r.kind='agent' AND r.id IN (?,?)) OR (r.kind='job' AND r.id IN (?,?)) OR (r.kind='task' AND r.id IN (?,?)))`, worker.Source, po.ID, worker.Agent, original.Task, worker.Task, worker.Project, worker.Agent, po.ID, worker.Agent, original.ID, worker.ID, original.Task, worker.Task).Scan(&bound); err != nil {
-		return err
-	}
-	if bound != 1 {
-		return invalidWorkerReference("worker assignment binding changed")
-	}
-	if err = s.shareWorkerReferences(tx, original.job, po, worker.Source, ids, false); err != nil {
-		if errors.Is(err, errWorkflow) {
-			return invalidWorkerReference("source authorization changed")
+		if original.Status != "completed" || original.Project != worker.Project {
+			return invalidWorkerReference("authorizing turn is not settled")
 		}
-		return err
+		var diagnostic string
+		if err = tx.QueryRow(`SELECT COALESCE(diagnostic,'') FROM jobs WHERE id=?`, original.ID).Scan(&diagnostic); err != nil {
+			return err
+		}
+		if diagnostic != "" {
+			return invalidWorkerReference("authorizing turn was rejected")
+		}
+		po, err := getAgent(tx, original.Agent)
+		if err != nil {
+			if errors.Is(err, errAbsent) {
+				return invalidWorkerReference("project owner unavailable")
+			}
+			return err
+		}
+		if err = parentTaskOwned(tx, original, po); err != nil {
+			if errors.Is(err, errWorkflow) {
+				return invalidWorkerReference("project ownership or task authority changed")
+			}
+			return err
+		}
+		var bound int
+		if err = tx.QueryRow(`SELECT count(*) FROM po_work_items i JOIN tasks child ON child.id=i.child_task_id JOIN messages m ON m.id=? AND m.task_id=child.id AND m.sender=? AND m.recipient=? AND m.role='po' AND m.project_id=child.project_id WHERE i.parent_task_id=? AND child.id=? AND child.project_id=? AND child.owner_id=? AND child.status='queued' AND NOT EXISTS(SELECT 1 FROM project_team_retired r WHERE (r.kind='agent' AND r.id IN (?,?)) OR (r.kind='job' AND r.id IN (?,?)) OR (r.kind='task' AND r.id IN (?,?)))`, worker.Source, po.ID, worker.Agent, original.Task, worker.Task, worker.Project, worker.Agent, po.ID, worker.Agent, original.ID, worker.ID, original.Task, worker.Task).Scan(&bound); err != nil {
+			return err
+		}
+		if bound != 1 {
+			return invalidWorkerReference("worker assignment binding changed")
+		}
+		if err = s.shareWorkerReferences(tx, original, po, worker.Source, groupIDs, false); err != nil {
+			if errors.Is(err, errWorkflow) {
+				return invalidWorkerReference("source authorization changed")
+			}
+			return err
+		}
 	}
 	found := map[string]bool{}
 	for _, msg := range worker.Request.Context {

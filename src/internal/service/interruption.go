@@ -56,6 +56,33 @@ func (s *Service) cancelStoppedRuns() {
 	}
 }
 func (s *Service) startGate(ctx context.Context, j job, start func() error) error {
+	if j.Kind == "root_backlog" {
+		var active bool
+		err := s.write(func(tx *sql.Tx) error { var e error; active, e = backlogPlanActive(tx, j.Project); return e })
+		if err != nil {
+			return errors.Join(runtimeapi.ErrStartWithheld, err)
+		}
+		if active {
+			return runtimeapi.ErrStartWithheld
+		}
+	}
+	if j.Kind == "po_backlog_plan" {
+		if j.Request.BacklogPlan == nil {
+			return runtimeapi.ErrStartWithheld
+		}
+		var ok bool
+		err := s.write(func(tx *sql.Tx) error {
+			var e error
+			ok, e = backlogSnapshotCurrent(tx, j.Request.BacklogPlan.SnapshotID)
+			return e
+		})
+		if err != nil {
+			return errors.Join(runtimeapi.ErrStartWithheld, err)
+		}
+		if !ok {
+			return runtimeapi.ErrStartWithheld
+		}
+	}
 	s.startMu.Lock()
 	defer s.startMu.Unlock()
 	if ctx.Err() != nil {
@@ -91,6 +118,14 @@ func (s *Service) startGate(ctx context.Context, j job, start func() error) erro
 				ok = false
 			}
 			if e == nil && !ready {
+				var activePlan bool
+				activePlan, e = backlogPlanActive(tx, j.Project)
+				if activePlan {
+					ok = false
+				}
+				if e != nil || activePlan {
+					return e
+				}
 				var inherited bool
 				inherited, e = independentQueuedInheritedGrant(tx, j.Source)
 				if inherited {
@@ -145,7 +180,15 @@ func (s *Service) startGate(ctx context.Context, j job, start func() error) erro
 		}
 	}
 	if j.Kind == "work" {
-		err := s.write(func(tx *sql.Tx) error { return s.verifyWorkerReferencesAtStart(tx, j) })
+		var planBound, planOK bool
+		err := s.write(func(tx *sql.Tx) error { var e error; planBound, planOK, e = backlogChildCurrent(tx, j.Task); return e })
+		if err != nil {
+			return errors.Join(runtimeapi.ErrStartWithheld, err)
+		}
+		if planBound && !planOK {
+			return runtimeapi.ErrStartWithheld
+		}
+		err = s.write(func(tx *sql.Tx) error { return s.verifyWorkerReferencesAtStart(tx, j) })
 		if err != nil {
 			var invalid invalidWorkerReferenceError
 			if errors.As(err, &invalid) {

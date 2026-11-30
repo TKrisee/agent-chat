@@ -442,3 +442,25 @@ CREATE TABLE IF NOT EXISTS po_parent_attachment_second_corrections (
  first_job_id TEXT NOT NULL UNIQUE REFERENCES jobs(id), failed_job_id TEXT NOT NULL UNIQUE REFERENCES jobs(id),
  evidence_id TEXT NOT NULL REFERENCES messages(id), assignment_id TEXT NOT NULL REFERENCES messages(id), goal_revision TEXT NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS backlog_snapshots (
+ id TEXT PRIMARY KEY REFERENCES messages(id), project_id TEXT NOT NULL REFERENCES projects(id), parent_id TEXT NOT NULL REFERENCES tasks(id),
+ po_id TEXT NOT NULL REFERENCES agents(id), grant_origin TEXT NOT NULL REFERENCES root_backlog_grants(origin_id), goal_revision TEXT NOT NULL,
+ assignment_id TEXT NOT NULL REFERENCES messages(id), source_project TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'planning'
+);
+CREATE TABLE IF NOT EXISTS backlog_snapshot_issues (
+ snapshot_id TEXT NOT NULL REFERENCES backlog_snapshots(id), issue_id TEXT NOT NULL, revision TEXT NOT NULL, title TEXT NOT NULL,
+ source_status TEXT NOT NULL, state_type TEXT NOT NULL, description TEXT NOT NULL, ordinal INTEGER NOT NULL, disposition TEXT NOT NULL DEFAULT '',
+ worker_id TEXT NOT NULL DEFAULT '', work_title TEXT NOT NULL DEFAULT '', brief TEXT NOT NULL DEFAULT '', reason TEXT NOT NULL DEFAULT '',
+ child_id TEXT REFERENCES tasks(id), PRIMARY KEY(snapshot_id,issue_id), UNIQUE(snapshot_id,ordinal)
+);
+CREATE TABLE IF NOT EXISTS backlog_issue_dependencies (
+ snapshot_id TEXT NOT NULL, issue_id TEXT NOT NULL, prerequisite_id TEXT NOT NULL,
+ PRIMARY KEY(snapshot_id,issue_id,prerequisite_id),
+ FOREIGN KEY(snapshot_id,issue_id) REFERENCES backlog_snapshot_issues(snapshot_id,issue_id),
+ FOREIGN KEY(snapshot_id,prerequisite_id) REFERENCES backlog_snapshot_issues(snapshot_id,issue_id)
+);
+CREATE TABLE IF NOT EXISTS backlog_plan_turns (
+ source_id TEXT PRIMARY KEY REFERENCES messages(id), snapshot_id TEXT NOT NULL REFERENCES backlog_snapshots(id), first_ordinal INTEGER NOT NULL,
+ UNIQUE(snapshot_id,first_ordinal)
+);

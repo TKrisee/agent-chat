@@ -202,6 +202,11 @@ func (s *Service) queuePOWorkItem(tx *sql.Tx, j job, po agent, action runtimeapi
 	if err = s.shareWorkerReferences(tx, j, po, source, action.ReferenceIDs, true); err != nil {
 		return err
 	}
+	if action.ReuseWorkspaceJob != "" {
+		if err = s.carryWorkerReferences(tx, j, po, worker.ID, source, action.ReuseWorkspaceJob); err != nil {
+			return err
+		}
+	}
 	if err = workflowNotice(tx, j.Project, "work-item:"+child, "The project owner queued a work item for a worker."); err != nil {
 		return err
 	}
@@ -314,7 +319,7 @@ func (s *Service) maybeFollowParent(tx *sql.Tx, j job) error {
 		return err
 	}
 	// Each completed parent turn starts a distinct child-work round.
-	if err = tx.QueryRow(`SELECT id FROM jobs WHERE task_id=? AND agent_id=? AND kind IN ('assignment','po_continue','po_followup') AND status='completed' ORDER BY rowid DESC LIMIT 1`, parent, poID).Scan(&trigger); err != nil {
+	if err = tx.QueryRow(`SELECT id FROM jobs WHERE agent_id=? AND status='completed' AND (task_id=? AND kind IN ('assignment','po_continue','po_followup') OR kind='po_backlog_plan' AND source_id IN (SELECT turn.source_id FROM backlog_plan_turns turn JOIN backlog_snapshots b ON b.id=turn.snapshot_id WHERE b.parent_id=?)) ORDER BY rowid DESC LIMIT 1`, poID, parent, parent).Scan(&trigger); err != nil {
 		return err
 	}
 	type outcome struct{ id, line string }
@@ -376,7 +381,7 @@ func (s *Service) maybeFollowParent(tx *sql.Tx, j job) error {
 	if err != nil {
 		return err
 	}
-	if err := s.enqueue(tx, po, j.Project, parent, source, "po_followup", "Review the recorded child work item outcomes. Continue independent authorized work via new work items, or report the completed full scope only after all required child work is complete. Preserve stops and uncertain effects; do not repeat prior work."); err != nil {
+	if err := s.enqueue(tx, po, j.Project, parent, source, "po_followup", "Review the recorded child work item outcomes. Continue independent authorized work via new work items, or report the completed full scope only after all required child work is complete. Preserve stops and uncertain effects; do not repeat prior work.", j.ID); err != nil {
 		return err
 	}
 	_, err = tx.Exec(`UPDATE po_parent_outcome_events SET delivered_source_id=? WHERE parent_task_id=? AND delivered_source_id IS NULL`, source, parent)
