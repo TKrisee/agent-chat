@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.31.7](https://github.com/TKrisee/agent-chat/compare/v0.31.6...v0.31.7) (2026-11-30)
+
+
+### Bug Fixes
+
+* isolate invalid parent planning action fields ([#178](https://github.com/TKrisee/agent-chat/issues/178)) ([62bfa1b](https://github.com/TKrisee/agent-chat/commit/62bfa1bd1b74d6516b0b76a8c67487fd7c884574))
+
 ## [0.31.6](https://github.com/TKrisee/agent-chat/compare/v0.31.5...v0.31.6) (2026-11-30)
 
 
