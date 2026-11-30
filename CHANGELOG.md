@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.31.9](https://github.com/TKrisee/agent-chat/compare/v0.31.8...v0.31.9) (2026-11-30)
+
+
+### Bug Fixes
+
+* start fresh PO assignments outside uncertain workspaces ([#182](https://github.com/TKrisee/agent-chat/issues/182)) ([88df33a](https://github.com/TKrisee/agent-chat/commit/88df33a1774af7de1080540a38347f739162ed75))
+
 ## [0.31.8](https://github.com/TKrisee/agent-chat/compare/v0.31.7...v0.31.8) (2026-11-30)
 
 
