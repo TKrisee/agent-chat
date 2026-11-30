@@ -77,6 +77,7 @@ type Request struct {
 	ChildReceiptOnly                   bool              `json:"child_receipt_only,omitempty"`
 	IndependentReviewIsolation         bool              `json:"independent_review_isolation,omitempty"`
 	IndependentPOContinuationIsolation bool              `json:"independent_po_continuation_isolation,omitempty"`
+	IndependentParentOutcome           bool              `json:"independent_parent_outcome,omitempty"`
 	ChildHoldReview                    bool              `json:"child_hold_review,omitempty"`
 	ParentHoldProgressReview           bool              `json:"parent_hold_progress_review,omitempty"`
 	ParentPlanning                     bool              `json:"parent_planning,omitempty"`

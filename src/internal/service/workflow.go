@@ -404,6 +404,13 @@ func (s *Service) runtimeContextForApplying(tx *sql.Tx, a agent, project, task, 
 		return []runtimeapi.Message{m}, nil
 	}
 	if kind == "po_followup" && len(source) == 1 {
+		bound, err := independentOutcomeBound(tx, source[0])
+		if err != nil {
+			return nil, err
+		}
+		if bound {
+			return parentOutcomeContext(tx, a.ID, project, task, source[0])
+		}
 		var n int
 		if err := tx.QueryRow(`SELECT (SELECT count(*) FROM po_parent_attachment_corrections WHERE source_id=? AND task_id=?)+(SELECT count(*) FROM po_parent_attachment_second_corrections WHERE source_id=? AND task_id=?)`, source[0], task, source[0], task).Scan(&n); err != nil {
 			return nil, err
@@ -888,6 +895,10 @@ func (s *Service) complete(j job, result runtimeapi.Result, uploads []runtimeapi
 		}
 		var incompleteReceipt *incompleteReceiptCorrection
 		var staleReceipt *staleReceiptCorrection
+		outcomeBound, err := independentOutcomeBound(tx, j.Source)
+		if err != nil {
+			return err
+		}
 		retriedIncompleteReceipt := false
 		if errors.As(invalid, &incompleteReceipt) && len(files) == 0 && len(uploads) == 0 {
 			var err error
@@ -896,7 +907,7 @@ func (s *Service) complete(j job, result runtimeapi.Result, uploads []runtimeapi
 				return err
 			}
 		}
-		if invalid != nil && !retriedIncompleteReceipt && !errors.As(invalid, &staleReceipt) && j.Kind != "project_report" && j.Kind != projectReportRecovery {
+		if invalid != nil && !outcomeBound && !j.Request.IndependentParentOutcome && !retriedIncompleteReceipt && !errors.As(invalid, &staleReceipt) && j.Kind != "project_report" && j.Kind != projectReportRecovery {
 			var reviewErr *reviewConflictError
 			var childPlanningErr *childPlanningConflictError
 			if (errors.As(invalid, &reviewErr) || errors.As(invalid, &childPlanningErr)) && len(files) == 0 && len(uploads) == 0 {
@@ -974,7 +985,7 @@ func (s *Service) complete(j job, result runtimeapi.Result, uploads []runtimeapi
 				}
 			}
 		}
-		_, err := tx.Exec("UPDATE jobs SET status='completed',result=?,diagnostic=? WHERE id=?", payload, nullIfEmpty(diagnostic), j.ID)
+		_, err = tx.Exec("UPDATE jobs SET status='completed',result=?,diagnostic=? WHERE id=?", payload, nullIfEmpty(diagnostic), j.ID)
 		if err != nil || j.Project == "" {
 			return err
 		}
@@ -1095,6 +1106,18 @@ func (s *Service) applyResult(tx *sql.Tx, j job, result runtimeapi.Result, files
 	}
 	if a.Role != j.Request.Role || (a.Role != "root" && a.Project != j.Project) {
 		return fmt.Errorf("%w: runtime owner scope changed", errWorkflow)
+	}
+	if j.Kind == "po_followup" || j.Request.IndependentParentOutcome {
+		bound, current, err := s.validIndependentParentOutcome(tx, j)
+		if err != nil {
+			return err
+		}
+		if bound {
+			if !current {
+				return fmt.Errorf("%w: independent parent outcome authority changed", errWorkflow)
+			}
+			return s.applyIndependentParentOutcome(tx, j, a, result, files)
+		}
 	}
 	if bound, current, err := s.currentReceiptRetry(tx, j); err != nil {
 		return err

@@ -190,6 +190,25 @@ CREATE TABLE IF NOT EXISTS po_parent_outcome_events (
  delivered_source_id TEXT REFERENCES messages(id)
 );
 
+CREATE TABLE IF NOT EXISTS po_independent_outcome_wakes (
+ source_id TEXT PRIMARY KEY REFERENCES messages(id), parent_task_id TEXT NOT NULL REFERENCES tasks(id),
+ assignment_id TEXT NOT NULL REFERENCES messages(id), fenced_job_id TEXT NOT NULL REFERENCES jobs(id),
+ uncertain_job_id TEXT NOT NULL REFERENCES jobs(id), goal_revision TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS po_independent_outcome_proposals (
+ job_id TEXT NOT NULL REFERENCES jobs(id), source_index INTEGER NOT NULL,
+ status TEXT NOT NULL CHECK(status IN ('queued','rejected')), reason TEXT NOT NULL,
+ PRIMARY KEY(job_id,source_index)
+);
+CREATE TABLE IF NOT EXISTS po_independent_outcome_issues (
+ source_id TEXT NOT NULL REFERENCES po_independent_outcome_wakes(source_id), tracker TEXT NOT NULL, issue_id TEXT NOT NULL,
+ worker_id TEXT NOT NULL REFERENCES agents(id), PRIMARY KEY(source_id,tracker,issue_id,worker_id)
+);
+CREATE TABLE IF NOT EXISTS po_independent_outcome_children (
+ job_id TEXT PRIMARY KEY REFERENCES jobs(id), source_id TEXT NOT NULL REFERENCES po_independent_outcome_wakes(source_id),
+ tracker TEXT NOT NULL, issue_id TEXT NOT NULL, work_role TEXT NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS task_holds (
  job_id TEXT PRIMARY KEY REFERENCES jobs(id), task_id TEXT NOT NULL REFERENCES tasks(id),
  project_id TEXT NOT NULL REFERENCES projects(id), po_id TEXT NOT NULL REFERENCES agents(id),

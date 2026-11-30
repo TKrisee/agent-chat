@@ -87,7 +87,14 @@ func (s *Service) startGate(ctx context.Context, j job, start func() error) erro
 	defer s.startMu.Unlock()
 	if j.Kind == "po_followup" {
 		if err := s.write(func(tx *sql.Tx) error {
-			bound, valid, err := s.currentReceiptRetry(tx, j)
+			bound, valid, err := s.validIndependentParentOutcome(tx, j)
+			if err != nil {
+				return err
+			}
+			if bound && !valid {
+				return runtimeapi.ErrStartWithheld
+			}
+			bound, valid, err = s.currentReceiptRetry(tx, j)
 			if err != nil {
 				return err
 			}
@@ -190,6 +197,9 @@ func (s *Service) startGate(ctx context.Context, j job, start func() error) erro
 				bound, ok, e = directRootAssignmentValid(tx, j)
 			} else {
 				bound, ok, e = directRootChildValid(tx, j)
+				if e == nil && (!bound || ok) {
+					bound, ok, e = independentOutcomeChildCurrent(tx, j)
+				}
 			}
 			return e
 		})
