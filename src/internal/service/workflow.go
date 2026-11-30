@@ -886,7 +886,17 @@ func (s *Service) complete(j job, result runtimeapi.Result, uploads []runtimeapi
 				}
 			}
 		}
-		if invalid != nil && j.Kind != "project_report" && j.Kind != projectReportRecovery {
+		var incompleteReceipt *incompleteReceiptCorrection
+		var staleReceipt *staleReceiptCorrection
+		retriedIncompleteReceipt := false
+		if errors.As(invalid, &incompleteReceipt) && len(files) == 0 && len(uploads) == 0 {
+			var err error
+			retriedIncompleteReceipt, err = s.retryIncompleteReceipt(tx, j, result, false)
+			if err != nil {
+				return err
+			}
+		}
+		if invalid != nil && !retriedIncompleteReceipt && !errors.As(invalid, &staleReceipt) && j.Kind != "project_report" && j.Kind != projectReportRecovery {
 			var reviewErr *reviewConflictError
 			var childPlanningErr *childPlanningConflictError
 			if (errors.As(invalid, &reviewErr) || errors.As(invalid, &childPlanningErr)) && len(files) == 0 && len(uploads) == 0 {
@@ -1086,6 +1096,11 @@ func (s *Service) applyResult(tx *sql.Tx, j job, result runtimeapi.Result, files
 	if a.Role != j.Request.Role || (a.Role != "root" && a.Project != j.Project) {
 		return fmt.Errorf("%w: runtime owner scope changed", errWorkflow)
 	}
+	if bound, current, err := s.currentReceiptRetry(tx, j); err != nil {
+		return err
+	} else if bound && !current {
+		return &staleReceiptCorrection{}
+	}
 	var independentReview int
 	if err := tx.QueryRow(`SELECT count(*) FROM independent_review_workspaces WHERE job_id=?`, j.ID).Scan(&independentReview); err != nil {
 		return err
@@ -1103,6 +1118,29 @@ func (s *Service) applyResult(tx *sql.Tx, j job, result runtimeapi.Result, files
 			case "accept_result", "report", "report_progress", "hold_task", "request_approval":
 			default:
 				return fmt.Errorf("%w: independent review permits receipt decisions only", errWorkflow)
+			}
+		}
+	}
+	var independentContinuation int
+	if err := tx.QueryRow(`SELECT count(*) FROM independent_po_continuation_workspaces WHERE job_id=?`, j.ID).Scan(&independentContinuation); err != nil {
+		return err
+	}
+	if independentContinuation != 0 || j.Request.IndependentPOContinuationIsolation {
+		valid, err := s.validIndependentPOContinuation(tx, j)
+		if err != nil {
+			return err
+		}
+		if !valid {
+			return fmt.Errorf("%w: independent continuation authority changed", errWorkflow)
+		}
+		for _, action := range result.Actions {
+			if j.Kind == "po_hold_investigation" {
+				return fmt.Errorf("%w: hold investigation requires text only", errWorkflow)
+			}
+			switch action.Type {
+			case "accept_result", "report", "report_progress", "hold_task", "request_approval":
+			default:
+				return fmt.Errorf("%w: independent continuation permits receipt decisions only", errWorkflow)
 			}
 		}
 	}
@@ -1224,7 +1262,7 @@ func (s *Service) applyResult(tx *sql.Tx, j job, result runtimeapi.Result, files
 				return err
 			}
 			if a.Role != "po" || len(result.Actions) < 2 || len(result.Actions) > 3 || result.Actions[0].Type != "accept_result" || result.Actions[1].Type != "report" || (len(result.Actions) == 3 && result.Actions[2].Type != "report_progress") || len(files) != 0 || len(result.Attachments) != 0 {
-				return fmt.Errorf("%w: recovery permits only the child receipt review", errWorkflow)
+				return &incompleteReceiptCorrection{}
 			}
 			if strictReuse != 0 && len(result.Actions) != 2 {
 				return fmt.Errorf("%w: recovered receipt permits only accept_result and report", errWorkflow)

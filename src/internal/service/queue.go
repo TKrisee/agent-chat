@@ -156,6 +156,7 @@ const pendingClaimPredicate = `j.status='pending' AND ((?=0 AND NOT EXISTS (SELE
 			        (j.kind!='root_backlog' OR (EXISTS (SELECT 1 FROM eligible_root_backlog_wakes w WHERE w.source_id=j.source_id AND w.project_id=j.project_id AND w.parent_task_id=j.task_id) AND NOT EXISTS(SELECT 1 FROM backlog_snapshots b JOIN authorized_root_backlog_intakes a ON a.origin_id=b.grant_origin AND a.project_id=b.project_id AND a.po_id=b.po_id JOIN root_backlog_grants g ON g.origin_id=a.origin_id AND g.goal_revision=b.goal_revision WHERE b.project_id=j.project_id AND b.status='planning'))) AND
 			        NOT EXISTS (SELECT 1 FROM independent_parent_wakes w WHERE w.wake_source_id=j.source_id AND (EXISTS(SELECT 1 FROM project_goals g WHERE g.project_id=w.project_id AND g.status='paused') OR (w.outcome='po' AND (EXISTS(SELECT 1 FROM task_holds h WHERE h.task_id=w.target_task_id AND h.status='active') OR EXISTS(SELECT 1 FROM approvals ap WHERE ap.task_id=w.target_task_id AND ap.status='pending'))))) AND
 			        (j.kind NOT IN ('root_coordination','po_coordination') OR NOT EXISTS (SELECT 1 FROM po_coordination_requests cr WHERE (cr.source_id=j.source_id OR cr.response_id=j.source_id) AND (EXISTS(SELECT 1 FROM task_holds h WHERE h.task_id=cr.task_id AND h.status='active') OR EXISTS(SELECT 1 FROM approvals ap WHERE ap.task_id=cr.task_id AND ap.status='pending') OR EXISTS(SELECT 1 FROM project_goals g WHERE g.project_id=cr.project_id AND g.status='paused')))) AND
+			        (j.kind!='po_followup' OR NOT EXISTS (SELECT 1 FROM po_child_receipt_corrections c JOIN jobs first ON first.id=c.review_job_id AND first.kind='po_followup' WHERE c.source_id=j.source_id AND (EXISTS(SELECT 1 FROM task_holds h WHERE h.task_id IN (c.task_id,c.parent_task_id) AND h.status='active') OR EXISTS(SELECT 1 FROM approvals ap WHERE ap.task_id IN (c.task_id,c.parent_task_id) AND ap.status='pending') OR EXISTS(SELECT 1 FROM project_goals g WHERE g.project_id=j.project_id AND g.status='paused')))) AND
 			        (j.kind!='po_followup' OR NOT EXISTS (SELECT 1 FROM (SELECT source_id,task_id FROM po_parent_attachment_corrections UNION ALL SELECT source_id,task_id FROM po_parent_attachment_second_corrections) pc WHERE pc.source_id=j.source_id AND (EXISTS(SELECT 1 FROM task_holds h WHERE h.task_id=pc.task_id AND h.status='active') OR EXISTS(SELECT 1 FROM approvals ap WHERE ap.task_id=pc.task_id AND ap.status='pending') OR EXISTS(SELECT 1 FROM project_goals g WHERE g.project_id=j.project_id AND g.status='paused') OR EXISTS(SELECT 1 FROM jobs other WHERE other.task_id=pc.task_id AND other.id<>j.id AND other.status IN ('pending','submitted','running','uncertain'))))) AND
 			        (j.kind!='work' OR NOT EXISTS (SELECT 1 FROM po_coordination_children cc JOIN po_coordination_requests cr ON cr.response_id=cc.response_id WHERE cc.job_id=j.id AND (EXISTS(SELECT 1 FROM task_holds h WHERE h.task_id=cr.task_id AND h.status='active') OR EXISTS(SELECT 1 FROM approvals ap WHERE ap.task_id=cr.task_id AND ap.status='pending') OR EXISTS(SELECT 1 FROM project_goals g WHERE g.project_id=cr.project_id AND g.status='paused')))) AND
 			        (j.kind!='work' OR NOT EXISTS (SELECT 1 FROM po_work_dependencies d JOIN tasks prerequisite ON prerequisite.id=d.prerequisite_task_id WHERE d.child_task_id=j.task_id AND prerequisite.status!='completed')) AND
@@ -186,7 +187,7 @@ func (s *Service) claimLockedMode(active map[string]bool, controlOnly bool) (*jo
 		paused := enabled && s.usageBlocked(reserve)
 		query := `
 			SELECT ` + jobColumns + ` FROM jobs j
-			WHERE j.next_at<=? AND NOT EXISTS(SELECT 1 FROM po_review_batch_members bm WHERE bm.member_id=j.id) AND NOT EXISTS(SELECT 1 FROM project_team_retired x WHERE x.kind='job' AND x.id=j.id) AND NOT EXISTS(SELECT 1 FROM independent_review_workspaces iw WHERE iw.job_id=j.id AND (iw.blocked=1 OR EXISTS(SELECT 1 FROM jobs live WHERE live.agent_id=j.agent_id AND live.id<>j.id AND live.status IN ('submitted','running')))) AND
+			WHERE j.next_at<=? AND NOT EXISTS(SELECT 1 FROM po_review_batch_members bm WHERE bm.member_id=j.id) AND NOT EXISTS(SELECT 1 FROM project_team_retired x WHERE x.kind='job' AND x.id=j.id) AND NOT EXISTS(SELECT 1 FROM independent_review_workspaces iw WHERE iw.job_id=j.id AND (iw.blocked=1 OR EXISTS(SELECT 1 FROM jobs live WHERE live.agent_id=j.agent_id AND live.id<>j.id AND live.status IN ('submitted','running')))) AND NOT EXISTS(SELECT 1 FROM independent_po_continuation_workspaces iw WHERE iw.job_id=j.id AND (iw.blocked=1 OR EXISTS(SELECT 1 FROM jobs live WHERE live.agent_id=j.agent_id AND live.id<>j.id AND live.status IN ('submitted','running')))) AND
 			  (j.status IN ('submitted','running') OR
 			    (` + pendingClaimPredicate + `))`
 		args := []any{now(), paused}
@@ -216,6 +217,32 @@ func (s *Service) claimLockedMode(active map[string]bool, controlOnly bool) (*jo
 		}
 		if err := json.Unmarshal(candidate.request, &candidate.Request); err != nil {
 			return fmt.Errorf("decode durable job %s: %w", candidate.ID, err)
+		}
+		if candidate.Status == "pending" {
+			if bound, valid, err := s.currentReceiptRetry(tx, candidate.job); err != nil {
+				return err
+			} else if bound && !valid {
+				_, err = tx.Exec(`UPDATE jobs SET diagnostic='Independent review requires inspection before launch.' WHERE id=? AND status='pending'`, candidate.ID)
+				return err
+			}
+		}
+		var continuation int
+		if err := tx.QueryRow(`SELECT count(*) FROM independent_po_continuation_workspaces WHERE job_id=?`, candidate.ID).Scan(&continuation); err != nil {
+			return err
+		}
+		if continuation == 0 && candidate.Request.IndependentPOContinuationIsolation && candidate.Status == "pending" {
+			_, err := tx.Exec(`UPDATE jobs SET diagnostic='Independent review requires inspection before launch.' WHERE id=? AND status='pending'`, candidate.ID)
+			return err
+		}
+		if continuation != 0 && candidate.Status == "pending" {
+			valid, err := s.validIndependentPOContinuation(tx, candidate.job)
+			if err != nil {
+				return err
+			}
+			if !valid {
+				_, err = tx.Exec(`UPDATE independent_po_continuation_workspaces SET blocked=1 WHERE job_id=?`, candidate.ID)
+				return err
+			}
 		}
 		var independent int
 		if err := tx.QueryRow(`SELECT count(*) FROM independent_review_workspaces WHERE job_id=?`, candidate.ID).Scan(&independent); err != nil {
@@ -864,6 +891,15 @@ func (s *Service) runJob(ctx context.Context, runner runtimeapi.Runner, j job) e
 			return s.finish(j, result)
 		}
 		if errors.Is(err, runtimeapi.ErrStartWithheld) {
+			if j.Request.IndependentPOContinuationIsolation {
+				var marker int
+				if e := s.db.QueryRow(`SELECT count(*) FROM independent_po_continuation_workspaces WHERE job_id=?`, j.ID).Scan(&marker); e != nil {
+					return e
+				}
+				if marker == 0 {
+					return s.disposition(j.ID, "pending", "Independent review requires inspection before launch.", 0)
+				}
+			}
 			if j.Request.IndependentReviewIsolation {
 				var marker int
 				if e := s.db.QueryRow(`SELECT count(*) FROM independent_review_workspaces WHERE job_id=?`, j.ID).Scan(&marker); e != nil {
