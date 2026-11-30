@@ -57,6 +57,9 @@ func referenceSelectionAllowed(req runtimeapi.Request) bool {
 }
 
 func newJobSchema(req runtimeapi.Request) string {
+	if req.Kind == runtimeapi.BacklogPlanKind {
+		return backlogPlanSchema
+	}
 	schema, oldEnum := outputSchema, `"enum":["create_project","delegate","stop_project","resume_project","set_project_goal","set_project_goal_status","queue_worker","accept_result","report","report_progress","request_approval","post_group","hold_task","resolve_hold","create_worker","queue_work_item"]`
 	if req.Role == "po" {
 		schema = strings.Replace(schema, `"depends_on":{"type":"array"`, `"reuse_workspace_job":{"type":"string"},"depends_on":{"type":"array"`, 1)
@@ -305,7 +308,14 @@ func (r *Runner) readResult(ctx context.Context, dir string, req runtimeapi.Requ
 	if req.Role == "worker" {
 		worker = "yes"
 	}
-	cmd := exec.CommandContext(ctx, r.cfg.JQPath, "-r", "-e", "--arg", "worker", worker, extractFilter, file)
+	filter := extractFilter
+	if req.Kind == runtimeapi.BacklogPlanKind {
+		if err := validateBacklogPlanInput(req); err != nil {
+			return result, err
+		}
+		filter = extractBacklogPlan
+	}
+	cmd := exec.CommandContext(ctx, r.cfg.JQPath, "-r", "-e", "--arg", "worker", worker, filter, file)
 	output := &limitedBuffer{max: r.cfg.MaxOutputBytes*4 + 1024}
 	cmd.Stdout = output
 	if err = cmd.Run(); err != nil {
@@ -338,6 +348,12 @@ func (r *Runner) readResult(ctx context.Context, dir string, req runtimeapi.Requ
 				return result, errors.New("malformed text")
 			}
 			result.Text = values[0]
+		case "backlog-plan":
+			action, err := decodeBacklogPlanAction(values)
+			if err != nil {
+				return result, err
+			}
+			result.Actions = append(result.Actions, action)
 		case "action":
 			if req.Kind == "root_coordination" && (req.Role != "root" || len(values) == 0 || values[0] != "answer_po_decision") {
 				return result, errRoleAction
@@ -512,6 +528,9 @@ func (r *Runner) readResult(ctx context.Context, dir string, req runtimeapi.Requ
 	}
 	if ((req.Kind == "root_backlog" || req.Kind == "root_independent_backlog") || req.FastHandoff || (req.POIntake && len(result.Actions) != 0)) && len(result.Attachments) != 0 {
 		return result, errRoleAction
+	}
+	if req.Kind == runtimeapi.BacklogPlanKind {
+		return result, validateBacklogPlanResult(req, result)
 	}
 	return result, nil
 }

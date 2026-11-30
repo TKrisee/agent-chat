@@ -6,6 +6,15 @@ import "database/sql"
 // work, once when the runtime starts. Normal parent gates remain authoritative.
 func (s *Service) reconcileFencedParentOutcomes() error {
 	return s.write(func(tx *sql.Tx) error {
+		snapshots, err := querySlice(tx, `SELECT id FROM backlog_snapshots WHERE status='planning' ORDER BY rowid`, func(rows *sql.Rows) (string, error) { var id string; e := rows.Scan(&id); return id, e })
+		if err != nil {
+			return err
+		}
+		for _, id := range snapshots {
+			if err = s.scheduleBacklogPlan(tx, id); err != nil {
+				return err
+			}
+		}
 		type outcome struct{ job, child, project string }
 		items, err := querySlice(tx, `SELECT e.job_id,e.child_task_id,t.project_id FROM po_parent_outcome_events e JOIN tasks t ON t.id=e.parent_task_id JOIN projects p ON p.id=t.project_id AND p.stopped=0 WHERE e.delivered_source_id IS NULL AND NOT EXISTS(SELECT 1 FROM project_team_retired r WHERE r.kind='task' AND r.id=t.id) AND EXISTS(SELECT 1 FROM po_work_items i JOIN tasks c ON c.id=i.child_task_id AND c.status='queued' JOIN jobs q ON q.task_id=c.id AND q.kind='work' AND q.status='pending' JOIN jobs u ON u.agent_id=q.agent_id AND u.kind='work' AND u.status='uncertain' AND u.id<>q.id WHERE i.parent_task_id=t.id) ORDER BY e.rowid`, func(rows *sql.Rows) (outcome, error) {
 			var o outcome
@@ -37,6 +46,15 @@ func (s *Service) reconcileFencedParentOutcomes() error {
 func (s *Service) reconcileProjectWakes(tx *sql.Tx, project string) error {
 	if project == "" {
 		return nil
+	}
+	snapshots, err := querySlice(tx, `SELECT id FROM backlog_snapshots WHERE project_id=? AND status='planning' ORDER BY rowid`, func(rows *sql.Rows) (string, error) { var id string; e := rows.Scan(&id); return id, e }, project)
+	if err != nil {
+		return err
+	}
+	for _, id := range snapshots {
+		if err = s.scheduleBacklogPlan(tx, id); err != nil {
+			return err
+		}
 	}
 	pendingWakes, err := querySlice(tx, `SELECT source_job_id FROM independent_parent_wakes WHERE project_id=? AND outcome='pending' ORDER BY rowid`, func(rows *sql.Rows) (string, error) { var id string; e := rows.Scan(&id); return id, e }, project)
 	if err != nil {

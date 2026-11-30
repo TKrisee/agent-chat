@@ -116,6 +116,13 @@ func (s *Service) queueRootBacklog(tx *sql.Tx, project string) error {
 	if project == "" || !s.runtimeReady() {
 		return nil
 	}
+	active, err := backlogPlanActive(tx, project)
+	if err != nil {
+		return err
+	}
+	if active {
+		return nil
+	}
 	type candidate struct{ task, po, origin, objective, scope, report string }
 	items, err := querySlice(tx, `SELECT t.id,a.po_id,a.origin_id,a.objective,a.scope,m.text
 		FROM tasks t JOIN task_origins o ON o.task_id=t.id
@@ -161,8 +168,15 @@ func (s *Service) applyRootBacklog(tx *sql.Tx, a agent, j job, result runtimeapi
 	if a.ID != root || j.Task == "" || len(result.Actions) > 1 || len(files) != 0 || len(result.Attachments) != 0 {
 		return fmt.Errorf("%w: invalid backlog assessment", errWorkflow)
 	}
+	active, err := backlogPlanActive(tx, j.Project)
+	if err != nil {
+		return err
+	}
+	if active {
+		return nil
+	}
 	var origin, po string
-	err := tx.QueryRow(`SELECT origin_id,po_id FROM eligible_root_backlog_wakes
+	err = tx.QueryRow(`SELECT origin_id,po_id FROM eligible_root_backlog_wakes
 		WHERE source_id=? AND parent_task_id=? AND project_id=?`, j.Source, j.Task, j.Project).Scan(&origin, &po)
 	if errors.Is(err, sql.ErrNoRows) {
 		return fmt.Errorf("%w: backlog authorization unavailable", errWorkflow)

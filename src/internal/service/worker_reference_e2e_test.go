@@ -6,6 +6,9 @@ import (
 	"crypto/sha256"
 	"database/sql"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -15,7 +18,7 @@ import (
 )
 
 func TestSelectedWorkerReferencesThroughStartGate(t *testing.T) {
-	for _, mode := range []string{"authorized", "parent_followup", "tampered", "changed_po", "private_root_dm", "foreign", "unlinked"} {
+	for _, mode := range []string{"authorized", "operator_share", "parent_followup", "tampered", "changed_po", "private_root_dm", "foreign", "unlinked"} {
 		t.Run(mode, func(t *testing.T) {
 			f := newFastHandoffE2E(t)
 			ref := newID()
@@ -44,7 +47,7 @@ func TestSelectedWorkerReferencesThroughStartGate(t *testing.T) {
 				msg := newID()
 				to := groupPrefix + "alpha"
 				project := "alpha"
-				if mode == "private_root_dm" {
+				if mode == "private_root_dm" || mode == "operator_share" {
 					to = root
 					project = ""
 				}
@@ -68,6 +71,9 @@ func TestSelectedWorkerReferencesThroughStartGate(t *testing.T) {
 				if mode == "unlinked" {
 					ref = newID()
 				}
+				if mode == "operator_share" {
+					return nil
+				}
 				po, e := getAgent(tx, f.po)
 				if e != nil {
 					return e
@@ -76,6 +82,27 @@ func TestSelectedWorkerReferencesThroughStartGate(t *testing.T) {
 			})
 			if err != nil {
 				t.Fatal(err)
+			}
+			if mode == "operator_share" {
+				form := url.Values{"id": {newID()}, "attachment": {ref}}
+				r := httptest.NewRequest(http.MethodPost, "/", strings.NewReader(form.Encode()))
+				r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+				r.SetPathValue("id", f.task)
+				w := httptest.NewRecorder()
+				f.s.shareOperatorTaskReference(w, r)
+				if w.Code != http.StatusAccepted {
+					t.Fatalf("share: %d %s", w.Code, w.Body.String())
+				}
+				err = f.s.write(func(tx *sql.Tx) error {
+					po, e := getAgent(tx, f.po)
+					if e != nil {
+						return e
+					}
+					return f.s.enqueue(tx, po, "alpha", f.task, f.priorAssignment, "assignment", "Inspect fixture.")
+				})
+				if err != nil {
+					t.Fatal(err)
+				}
 			}
 			runner := fastHandoffTestRunner(func(ctx context.Context, req runtimeapi.Request) (runtimeapi.Result, error) {
 				switch req.Kind {
@@ -88,7 +115,7 @@ func TestSelectedWorkerReferencesThroughStartGate(t *testing.T) {
 					}
 					return runtimeapi.Result{Actions: []runtimeapi.Action{{Type: "queue_work_item", Project: "alpha", Recipient: f.worker, Title: "Inspect selected reference", Body: "Read selected reference.", ReferenceIDs: []string{ref}}}}, nil
 				case "work":
-					if mode != "authorized" && mode != "parent_followup" && mode != "tampered" && mode != "changed_po" {
+					if mode != "authorized" && mode != "operator_share" && mode != "parent_followup" && mode != "tampered" && mode != "changed_po" {
 						t.Errorf("unauthorized worker launched: %s", mode)
 					}
 					if req.Workspace != filepath.Join(rootPath, req.ID) {
@@ -179,7 +206,7 @@ func TestSelectedWorkerReferencesThroughStartGate(t *testing.T) {
 						continue
 					}
 				}
-				if mode == "authorized" || mode == "parent_followup" {
+				if mode == "authorized" || mode == "operator_share" || mode == "parent_followup" {
 					var reviewed int
 					if err := f.s.db.QueryRow(`SELECT count(*) FROM tasks c JOIN po_work_items i ON i.child_task_id=c.id WHERE i.parent_task_id=? AND c.title='Inspect selected reference' AND c.status='completed'`, f.task).Scan(&reviewed); err != nil {
 						t.Fatal(err)
@@ -201,7 +228,7 @@ func TestSelectedWorkerReferencesThroughStartGate(t *testing.T) {
 						continue
 					}
 				}
-				if assignmentStatus == "completed" && ((mode == "authorized" && children == 1 && starts == 1) || (mode == "parent_followup" && children == 2 && starts == 2) || ((mode == "tampered" || mode == "changed_po") && children == 1 && starts == 0) || (mode != "authorized" && mode != "parent_followup" && mode != "tampered" && mode != "changed_po" && children == 0 && starts == 0)) {
+				if assignmentStatus == "completed" && (((mode == "authorized" || mode == "operator_share") && children == 1 && starts == 1) || (mode == "parent_followup" && children == 2 && starts == 2) || ((mode == "tampered" || mode == "changed_po") && children == 1 && starts == 0) || (mode != "authorized" && mode != "operator_share" && mode != "parent_followup" && mode != "tampered" && mode != "changed_po" && children == 0 && starts == 0)) {
 					break
 				}
 				if time.Now().After(until) {

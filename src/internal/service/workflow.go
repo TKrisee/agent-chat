@@ -676,6 +676,10 @@ func (s *Service) runtimeContextForApplying(tx *sql.Tx, a agent, project, task, 
 		query += ` UNION SELECT * FROM (SELECT m.id,m.sender,m.role,m.text,m.seq,'' AS group_recipient,m.recipient,m.room_id FROM messages m JOIN po_work_items i ON i.child_task_id=m.task_id JOIN tasks child ON child.id=i.child_task_id AND child.project_id=m.project_id AND child.status='completed' JOIN tasks parent ON parent.id=i.parent_task_id AND parent.project_id=m.project_id JOIN projects p ON p.id=parent.project_id AND p.po_id=parent.owner_id JOIN agents w ON w.id=m.sender AND w.role='worker' AND w.project_id=m.project_id WHERE i.parent_task_id=? AND m.project_id=? AND m.recipient=? AND p.po_id=? AND child.owner_id=p.po_id AND m.role='worker' AND EXISTS(SELECT 1 FROM jobs review JOIN jobs work ON work.id=(SELECT latest.id FROM jobs latest WHERE latest.task_id=child.id AND latest.project_id=m.project_id AND latest.kind='work' ORDER BY latest.rowid DESC LIMIT 1) WHERE review.source_id=m.id AND review.task_id=child.id AND review.project_id=m.project_id AND review.agent_id=p.po_id AND review.kind='review' AND review.status='completed' AND COALESCE(review.diagnostic,'')='' AND review.rowid>work.rowid AND work.agent_id=w.id AND work.status='completed' AND COALESCE(work.diagnostic,'')='' AND EXISTS(SELECT 1 FROM messages input WHERE input.id=work.source_id AND input.task_id=child.id AND input.project_id=m.project_id AND m.seq>input.seq)) AND (SELECT count(*) FROM jobs x WHERE x.task_id=child.id AND x.kind='work')=1 AND (SELECT count(*) FROM messages x WHERE x.task_id=child.id AND x.project_id=m.project_id AND x.sender=w.id AND x.recipient=p.po_id AND x.role='worker')=1 AND NOT EXISTS(SELECT 1 FROM project_team_retired r WHERE (r.kind='task' AND r.id IN (parent.id,child.id)) OR (r.kind='agent' AND r.id IN (w.id,p.po_id))) ORDER BY m.seq DESC LIMIT 24)`
 		args = append(args, task, project, a.ID, a.ID)
 	}
+	if a.Role == "po" && task != "" && project == a.Project && kind == "po_followup" {
+		query += acceptedChildReportContextQuery
+		args = append(args, a.ID, directRoom(a.ID, a.ID), task, project, applyingID)
+	}
 	if kind == "operator_message" && len(source) == 1 && parent != "" {
 		// Root's operator DM can contain project-linked escalations alongside
 		// general messages. Worker and PO threads retain exact project scope.
@@ -962,6 +966,9 @@ func (s *Service) complete(j job, result runtimeapi.Result, uploads []runtimeapi
 }
 
 func (s *Service) applyResult(tx *sql.Tx, j job, result runtimeapi.Result, files []attachmentData) error {
+	if j.Kind == "po_backlog_plan" {
+		return s.applyBacklogPlan(tx, j, result, files)
+	}
 	if j.Kind == "po_followup" || j.Kind == "root_independent_backlog" {
 		bound, ok, err := independentWakeValid(tx, j)
 		if err != nil {
@@ -1786,6 +1793,13 @@ func (s *Service) applyActionWithApproval(tx *sql.Tx, a agent, j job, action run
 		if action.Recipient != "" && action.Recipient != root {
 			return fmt.Errorf("%w: report requires Root and a body", errWorkflow)
 		}
+		var pendingPlan int
+		if err := tx.QueryRow(`SELECT count(*) FROM backlog_snapshots b JOIN backlog_snapshot_issues i ON i.snapshot_id=b.id LEFT JOIN tasks c ON c.id=i.child_id WHERE b.parent_id=? AND b.status='planning' AND (i.disposition='' OR i.disposition='blocked' OR (i.disposition='ready' AND (c.id IS NULL OR c.status!='completed')))`, j.Task).Scan(&pendingPlan); err != nil {
+			return err
+		}
+		if pendingPlan != 0 {
+			return fmt.Errorf("%w: pinned backlog has unfinished or blocked items", errWorkflow)
+		}
 		var total, incomplete int
 		if err := tx.QueryRow(`SELECT count(*),COALESCE(sum(CASE WHEN c.status!='completed' THEN 1 ELSE 0 END),0) FROM po_work_items i JOIN tasks c ON c.id=i.child_task_id WHERE i.parent_task_id=?`, j.Task).Scan(&total, &incomplete); err != nil {
 			return err
@@ -1798,6 +1812,9 @@ func (s *Service) applyActionWithApproval(tx *sql.Tx, a agent, j job, action run
 				return err
 			}
 		} else if err := moveTask(tx, j, "accepted", "completed", a.ID, a.ID); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(`UPDATE backlog_snapshots SET status='completed' WHERE parent_id=? AND status='planning'`, j.Task); err != nil {
 			return err
 		}
 		if err := workflowNotice(tx, j.Project, "complete:"+j.ID, "The project owner completed the task and sent the report to Root."); err != nil {
