@@ -3,6 +3,10 @@ package service
 import (
 	"context"
 	"database/sql"
+	"fmt"
+	"os"
+	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -174,5 +178,104 @@ func TestExpandedOutcomeReplanDoesNotReturnToOlderWake(t *testing.T) {
 		(SELECT count(*) FROM po_parent_outcome_events WHERE delivered_source_id IN (?,?))`, older.Source, latest.Source).Scan(&replans, &reserved)
 	if err != nil || replans != 1 || reserved != 2 {
 		t.Fatalf("older wake resurfaced or reservations changed: replans=%d reserved=%d error=%v", replans, reserved, err)
+	}
+}
+
+func TestExpandedOutcomeReplanFailureReportsOriginalReservations(t *testing.T) {
+	for _, failure := range []string{"storage-preparation", "storage-start-gate", "stale-authority"} {
+		t.Run(failure, func(t *testing.T) {
+			c := newOutcomeCycle(t)
+			defer c.f.s.Close()
+			if _, err := c.f.s.db.Exec(`DELETE FROM po_independent_outcome_issues WHERE source_id=?`, c.firstWakeSource); err != nil {
+				t.Fatal(err)
+			}
+			original, err := c.f.s.claim(nil)
+			if err != nil || original == nil || original.ID != c.firstWake {
+				t.Fatalf("original wake claim: %v", err)
+			}
+			if err = c.f.s.complete(*original, runtimeapi.Result{Actions: []runtimeapi.Action{{Type: "report_progress", Project: "alpha", Body: "Prior progress."}}}, nil, nil, nil); err != nil {
+				t.Fatal(err)
+			}
+			reservations := func() [][4]string {
+				rows, err := querySlice(c.f.s.db, `SELECT job_id,parent_task_id,child_task_id,delivered_source_id FROM po_parent_outcome_events WHERE delivered_source_id=? ORDER BY job_id`, func(row *sql.Rows) ([4]string, error) {
+					var event [4]string
+					err := row.Scan(&event[0], &event[1], &event[2], &event[3])
+					return event, err
+				}, original.Source)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return rows
+			}
+			before := reservations()
+			if len(before) == 0 {
+				t.Fatal("original wake lacks reserved child events")
+			}
+			if err = c.f.s.reconcileFencedParentOutcomes(); err != nil {
+				t.Fatal(err)
+			}
+			var retryID, retrySource string
+			if err = c.f.s.db.QueryRow(`SELECT j.id,r.retry_source_id FROM po_independent_outcome_replans r JOIN jobs j ON j.source_id=r.retry_source_id WHERE r.original_source_id=?`, original.Source).Scan(&retryID, &retrySource); err != nil {
+				t.Fatal(err)
+			}
+			noticeKey := "independent-outcome-storage:" + retryID
+			if failure == "stale-authority" {
+				noticeKey = "independent-outcome-stale:" + retryID
+				if _, err = c.f.s.db.Exec(`UPDATE project_goal_revisions SET revision=? WHERE project_id='alpha'`, newID()); err != nil {
+					t.Fatal(err)
+				}
+				if retry, err := c.f.s.claim(nil); err != nil || retry != nil {
+					t.Fatalf("stale re-offer claim: %+v error=%v", retry, err)
+				}
+			} else {
+				retry, err := c.f.s.claim(nil)
+				if err != nil || retry == nil || retry.ID != retryID {
+					t.Fatalf("re-offer claim: %v", err)
+				}
+				if _, _, err = c.f.s.prepareCleanWorkspace(*retry); err != nil {
+					t.Fatal(err)
+				}
+				breakCustody := func() error {
+					if err := os.Remove(retry.Request.Workspace); err != nil {
+						return err
+					}
+					return os.WriteFile(retry.Request.Workspace, []byte("Unexpected replacement"), 0600)
+				}
+				if failure == "storage-preparation" {
+					if err := breakCustody(); err != nil {
+						t.Fatal(err)
+					}
+				}
+				invoked, launched := false, false
+				runner := fastHandoffTestRunner(func(ctx context.Context, _ runtimeapi.Request) (runtimeapi.Result, error) {
+					invoked = true
+					if err := breakCustody(); err != nil {
+						return runtimeapi.Result{}, err
+					}
+					return runtimeapi.Result{}, runtimeapi.StartThroughGate(ctx, func() error { launched = true; return nil })
+				})
+				if err := c.f.s.runJob(context.Background(), runner, *retry); err != nil || launched || invoked != (failure == "storage-start-gate") {
+					t.Fatalf("storage failure runner invoked=%v callback launched=%v error=%v", invoked, launched, err)
+				}
+			}
+			if err = c.f.s.reconcileFencedParentOutcomes(); err != nil {
+				t.Fatal(err)
+			}
+			var note, status string
+			var links, retryEvents, storageFences int
+			err = c.f.s.db.QueryRow(`SELECT m.text,j.status,(SELECT count(*) FROM po_independent_outcome_replans),
+				(SELECT count(*) FROM po_parent_outcome_events WHERE delivered_source_id=j.source_id),
+				(SELECT count(*) FROM po_independent_outcome_storage_failures WHERE wake_source_id=j.source_id)
+				FROM workflow_notices n JOIN messages m ON m.id=n.message_id JOIN jobs j ON j.id=? AND j.source_id=? WHERE n.event_key=?`, retryID, retrySource, noticeKey).
+				Scan(&note, &status, &links, &retryEvents, &storageFences)
+			if err != nil || status != "completed" || links != 1 || retryEvents != 0 || storageFences != 0 || !slices.Equal(before, reservations()) {
+				t.Fatalf("linked failure altered reserved state: status=%s links=%d retry events=%d storage fences=%d error=%v", status, links, retryEvents, storageFences, err)
+			}
+			if !strings.Contains(note, retryID) || !strings.Contains(note, original.ID) || !strings.Contains(note, fmt.Sprintf("delivered child events (%d)", len(before))) ||
+				!strings.Contains(note, "This one-time re-offer is settled") || !strings.Contains(note, "A new eligible child outcome can drive normal planning") || strings.Contains(note, "returned to normal reconciliation") {
+				t.Fatalf("notice omits exact original reservations: %q", note)
+			}
+			c.fenceIntact(t)
+		})
 	}
 }

@@ -46,20 +46,60 @@ func independentOutcomeBound(tx *sql.Tx, source string) (bool, error) {
 	return bound, err
 }
 
+type independentOutcomeDelivery struct {
+	source, job string
+	retained    int
+}
+
+func originalIndependentOutcomeDelivery(tx *sql.Tx, j job) (independentOutcomeDelivery, error) {
+	var delivery independentOutcomeDelivery
+	err := tx.QueryRow(`SELECT original.source_id,prior.id,
+		(SELECT count(*) FROM po_parent_outcome_events e WHERE e.delivered_source_id=original.source_id AND e.parent_task_id=original.parent_task_id)
+		FROM po_independent_outcome_replans r
+		JOIN po_independent_outcome_wakes retry ON retry.source_id=r.retry_source_id AND retry.parent_task_id=?
+		JOIN jobs current ON current.source_id=retry.source_id AND current.task_id=retry.parent_task_id AND current.id=?
+			AND current.project_id=? AND current.agent_id=? AND current.kind='po_followup'
+		JOIN po_independent_outcome_wakes original ON original.source_id=r.original_source_id AND original.parent_task_id=retry.parent_task_id
+			AND original.assignment_id=retry.assignment_id AND original.fenced_job_id=retry.fenced_job_id
+			AND original.uncertain_job_id=retry.uncertain_job_id AND original.goal_revision=retry.goal_revision
+		JOIN jobs prior ON prior.source_id=original.source_id AND prior.task_id=original.parent_task_id
+			AND prior.project_id=current.project_id AND prior.agent_id=current.agent_id AND prior.kind='po_followup'
+			AND prior.status='completed' AND COALESCE(prior.diagnostic,'')=''
+		WHERE retry.source_id=?`, j.Task, j.ID, j.Project, j.Agent, j.Source).Scan(&delivery.source, &delivery.job, &delivery.retained)
+	if errors.Is(err, sql.ErrNoRows) {
+		return delivery, nil
+	}
+	return delivery, err
+}
+
+func linkedIndependentOutcomeNotice(j job, original independentOutcomeDelivery, reason string) string {
+	return fmt.Sprintf("Independent parent planning re-offer job %s %s. This one-time re-offer is settled. The original wake job %s keeps its delivered child events (%d). A new eligible child outcome can drive normal planning.", j.ID, reason, original.job, original.retained)
+}
+
 // A claim records an attempt before the provider can be called. Absence of an
 // invocation timestamp on an existing attempt does not prove no execution.
 func settleStaleIndependentParentOutcome(tx *sql.Tx, j job) error {
-	if _, err := tx.Exec(`UPDATE po_parent_outcome_events SET delivered_source_id=NULL
+	original, err := originalIndependentOutcomeDelivery(tx, j)
+	if err != nil {
+		return err
+	}
+	if original.job == "" {
+		if _, err := tx.Exec(`UPDATE po_parent_outcome_events SET delivered_source_id=NULL
 		WHERE delivered_source_id=? AND parent_task_id=? AND EXISTS(
 			SELECT 1 FROM po_independent_outcome_wakes w JOIN jobs wake ON wake.source_id=w.source_id AND wake.task_id=w.parent_task_id
 			WHERE w.source_id=? AND wake.id=? AND wake.project_id=? AND wake.agent_id=? AND wake.kind='po_followup'
 			AND wake.status='pending' AND wake.result IS NULL
 			AND NOT EXISTS(SELECT 1 FROM job_attempt_timing a WHERE a.job_id=wake.id))`, j.Source, j.Task, j.Source, j.ID, j.Project, j.Agent); err != nil {
-		return err
+			return err
+		}
 	}
 	if _, err := tx.Exec(`UPDATE jobs SET status='completed',diagnostic='Independent parent outcome authority changed; no new execution started.'
 		WHERE id=? AND status='pending'`, j.ID); err != nil {
 		return err
+	}
+	if original.job != "" {
+		message := linkedIndependentOutcomeNotice(j, original, "lost its current authority before launch")
+		return workflowNotice(tx, j.Project, "independent-outcome-stale:"+j.ID, message)
 	}
 	var retained int
 	if err := tx.QueryRow(`SELECT count(*) FROM po_parent_outcome_events e JOIN po_independent_outcome_wakes w ON w.source_id=e.delivered_source_id
@@ -87,6 +127,10 @@ func settleIndependentOutcomeStorageFailure(tx *sql.Tx, j job, atGate bool) (boo
 	if err != nil {
 		return false, err
 	}
+	original, err := originalIndependentOutcomeDelivery(tx, j)
+	if err != nil {
+		return false, err
+	}
 	if _, err = tx.Exec(`UPDATE clean_workspace_jobs SET blocked=1 WHERE job_id=?`, j.ID); err != nil {
 		return false, err
 	}
@@ -95,7 +139,9 @@ func settleIndependentOutcomeStorageFailure(tx *sql.Tx, j job, atGate bool) (boo
 		stage = "clean workspace verification at the start gate"
 	}
 	message := fmt.Sprintf("Independent parent planning job %s failed %s before native launch. Prior delivery evidence remains reserved.", j.ID, stage)
-	if firstLocalAttempt {
+	if original.job != "" {
+		message = linkedIndependentOutcomeNotice(j, original, "failed "+stage+" before native launch")
+	} else if firstLocalAttempt {
 		if _, err = tx.Exec(`INSERT INTO po_independent_outcome_storage_failures(event_job_id,wake_source_id)
 				SELECT job_id,? FROM po_parent_outcome_events WHERE delivered_source_id=? AND parent_task_id=? ON CONFLICT(event_job_id) DO NOTHING`, j.Source, j.Source, j.Task); err != nil {
 			return false, err
@@ -129,25 +175,15 @@ func (s *Service) validIndependentParentOutcome(tx *sql.Tx, j job) (bound, curre
 	if err != nil || !ok {
 		return true, false, err
 	}
-	eventSource := j.Source
-	err = tx.QueryRow(`SELECT original.source_id FROM po_independent_outcome_replans r
-		JOIN po_independent_outcome_wakes retry ON retry.source_id=r.retry_source_id
-		JOIN po_independent_outcome_wakes original ON original.source_id=r.original_source_id AND original.parent_task_id=retry.parent_task_id
-			AND original.assignment_id=retry.assignment_id AND original.fenced_job_id=retry.fenced_job_id
-			AND original.uncertain_job_id=retry.uncertain_job_id AND original.goal_revision=retry.goal_revision
-		JOIN jobs prior ON prior.source_id=original.source_id AND prior.task_id=original.parent_task_id
-			AND prior.project_id=? AND prior.agent_id=? AND prior.kind='po_followup' AND prior.status='completed' AND COALESCE(prior.diagnostic,'')=''
-		WHERE r.retry_source_id=?`, j.Project, j.Agent, j.Source).Scan(&eventSource)
-	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+	original, err := originalIndependentOutcomeDelivery(tx, j)
+	if err != nil {
 		return true, false, err
 	}
-	if eventSource != j.Source {
+	eventSource := j.Source
+	if original.job != "" {
+		eventSource = original.source
 		events, err := independentOutcomeEventsForDelivery(tx, j, scope.excludedChild, eventSource)
-		if err != nil {
-			return true, false, err
-		}
-		var delivered int
-		if err := tx.QueryRow(`SELECT count(*) FROM po_parent_outcome_events WHERE delivered_source_id=? AND parent_task_id=?`, eventSource, j.Task).Scan(&delivered); err != nil || delivered == 0 || len(events) != delivered {
+		if err != nil || original.retained == 0 || len(events) != original.retained {
 			return true, false, err
 		}
 	}
