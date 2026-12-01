@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"strings"
 	"testing"
@@ -269,6 +270,9 @@ func runAssessmentOutcome(t *testing.T, stale bool, storageFailure string) {
 	started := make(chan runtimeapi.Request, 1)
 	runner := fastHandoffTestRunner(func(ctx context.Context, req runtimeapi.Request) (runtimeapi.Result, error) {
 		if req.IndependentParentOutcome {
+			if req.DeltaPlanning || len(req.CurrentPlanRows) != 0 || req.CurrentPlanTruncated {
+				return runtimeapi.Result{}, fmt.Errorf("independent wake retained delta planning")
+			}
 			if err := runtimeapi.StartThroughGate(ctx, func() error { return nil }); err != nil {
 				return runtimeapi.Result{}, err
 			}

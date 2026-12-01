@@ -636,6 +636,9 @@ func (s *Service) claimLockedMode(active map[string]bool, controlOnly bool) (*jo
 			candidate.Request.ReferenceSelection = false
 			candidate.Request.CleanWorkspaceSelection = false
 			candidate.Request.ReplanPlanRows = nil
+			candidate.Request.DeltaPlanning = false
+			candidate.Request.CurrentPlanRows = nil
+			candidate.Request.CurrentPlanTruncated = false
 			candidate.request, err = json.Marshal(candidate.Request)
 			if err != nil {
 				return err

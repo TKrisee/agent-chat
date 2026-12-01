@@ -325,6 +325,9 @@ func (s *Service) enqueue(tx *sql.Tx, a agent, project, task, source, kind, inst
 		if err := offerReconsiderationRows(tx, &req); err != nil {
 			return err
 		}
+		if err := offerDeltaPlanStatus(tx, &req, source); err != nil {
+			return err
+		}
 	}
 	req.ArtifactRecovery = req.InitialProjectPlan
 	req.CleanWorkspaceSelection = req.ReferenceSelection && persistent

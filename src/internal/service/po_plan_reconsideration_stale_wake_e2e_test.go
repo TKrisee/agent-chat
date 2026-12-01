@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"database/sql"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -89,6 +90,9 @@ func TestReconsideredParentWakeSettlesWhenAuthorityChangesBeforeStart(t *testing
 					parent, _, err := prior()
 					if err != nil {
 						return runtimeapi.Result{}, err
+					}
+					if req.TaskID == parent && req.DeltaPlanning {
+						return runtimeapi.Result{}, fmt.Errorf("reconsidered parent wake retained delta planning")
 					}
 					if req.TaskID == parent && mode != "current" && mutated.Add(1) == 1 {
 						var e error
