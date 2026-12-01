@@ -1149,8 +1149,18 @@ func (s *Service) disposition(id, status, diagnostic string, delay time.Duration
 			if _, err := tx.Exec("UPDATE tasks SET status='blocked' WHERE id=? AND status!='completed'", task.String); err != nil {
 				return err
 			}
-			if err := workflowNotice(tx, project.String, "blocked:"+id, "A task could not continue and needs attention."); err != nil {
-				return err
+			if kind == "po_hold_investigation" {
+				if err := recordHoldInvestigationStopped(tx, project.String, id, source); err != nil {
+					return err
+				}
+			} else {
+				text, err := blockedNoticeText(tx, task.String)
+				if err != nil {
+					return err
+				}
+				if err := workflowNotice(tx, project.String, "blocked:"+id, text); err != nil {
+					return err
+				}
 			}
 			if err := s.maybeFollowParent(tx, job{ID: id, Task: task.String, Project: project.String}); err != nil {
 				return err

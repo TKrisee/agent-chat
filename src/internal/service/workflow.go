@@ -987,7 +987,16 @@ func (s *Service) complete(j job, result runtimeapi.Result, uploads []runtimeapi
 				}
 			}
 			if j.Task != "" && j.Kind != "po_hold_investigation" {
-				if err := workflowNotice(tx, j.Project, "blocked:"+j.ID, "A task could not continue and needs attention."); err != nil {
+				text, err := blockedNoticeText(tx, j.Task)
+				if err != nil {
+					return err
+				}
+				if err := workflowNotice(tx, j.Project, "blocked:"+j.ID, text); err != nil {
+					return err
+				}
+			}
+			if j.Kind == "po_hold_investigation" {
+				if err := recordHoldInvestigationStopped(tx, j.Project, j.ID, j.Source); err != nil {
 					return err
 				}
 			}
@@ -1017,6 +1026,11 @@ func (s *Service) complete(j job, result runtimeapi.Result, uploads []runtimeapi
 				if err := addMessage(tx, newID(), "service", operator, "system", diagnostic, j.Project, j.Task); err != nil {
 					return err
 				}
+			}
+		}
+		if invalid == nil {
+			if err := recordHoldSupervisionNoAction(tx, j, result); err != nil {
+				return err
 			}
 		}
 		_, err = tx.Exec("UPDATE jobs SET status='completed',result=?,diagnostic=? WHERE id=?", payload, nullIfEmpty(diagnostic), j.ID)
