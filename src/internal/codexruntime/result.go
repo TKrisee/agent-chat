@@ -12,6 +12,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 
 	"agentchat/src/internal/runtimeapi"
@@ -119,6 +120,47 @@ func workerRoutingAccepted(req runtimeapi.Request, action string) bool {
 	}
 	return false
 }
+
+// flatMetadataReaders lists, for each optional metadata flat field, the action
+// types whose handlers read it. These fields only label a work row: none
+// selects a worker, model, provider, workspace, reference, prerequisite,
+// predecessor or replan, and none chooses between the plan and direct paths.
+// The strict schema requires every offered field on every row, so a row of
+// another type can carry a stray copy. request_artifact keeps its own strict
+// shape checks.
+var flatMetadataReaders = map[string][]string{
+	"category":              {"queue_work_item", "request_artifact"},
+	"model_reason":          {"queue_work_item", "request_artifact"},
+	"external_issue_source": {"queue_work_item", "request_artifact"},
+	"external_issue_id":     {"queue_work_item", "request_artifact"},
+	"external_issue_role":   {"queue_work_item", "request_artifact"},
+}
+
+// flatMetadataOffered reports whether newJobSchema offers, and so requires,
+// field on every action row of an ordinary request. It derives from the same
+// predicates the schema builder uses: workerRoutingOffered adds category and
+// model_reason, and initialProjectPlanAllowed adds the tracker fields.
+func flatMetadataOffered(req runtimeapi.Request, field string) bool {
+	switch field {
+	case "category", "model_reason":
+		return workerRoutingOffered(req)
+	case "external_issue_source", "external_issue_id", "external_issue_role":
+		return initialProjectPlanAllowed(req)
+	}
+	return false
+}
+
+// strayMetadataIgnored reports whether a non-empty optional metadata field on
+// a row is a strict-mode artifact that the decoder clears: the schema offered
+// it and the row's handler never reads it, so the cleared row is the one the
+// model would have produced by leaving the field empty.
+func strayMetadataIgnored(req runtimeapi.Request, action, field string) bool {
+	readers, ok := flatMetadataReaders[field]
+	return ok && flatMetadataOffered(req, field) && !slices.Contains(readers, action)
+}
+
+// flatMetadataColumns maps extracted action columns to their fields.
+var flatMetadataColumns = map[int]string{9: "category", 10: "model_reason", 15: "external_issue_source", 16: "external_issue_id", 17: "external_issue_role"}
 
 // addRequiredStringProperty adds one strict string field to the action item.
 func addRequiredStringProperty(schema, name string) string {
@@ -487,6 +529,7 @@ func (r *Runner) readResult(ctx context.Context, dir string, req runtimeapi.Requ
 		return result, errValidationUnavailable
 	}
 	rows := strings.Split(strings.TrimSuffix(output.b.String(), "\n"), "\n")
+	strayTracker := false
 	for _, row := range rows {
 		fields := strings.Split(row, "\t")
 		if len(fields) == 0 {
@@ -641,6 +684,12 @@ func (r *Runner) readResult(ctx context.Context, dir string, req runtimeapi.Requ
 			if values[0] == "resolve_hold" && req.Kind == "task_blocked" && (req.TaskID == "" || values[5] != req.TaskID || values[1] != req.ProjectID || values[2] != "" || strings.TrimSpace(values[3]) == "" || values[4] != "") {
 				return result, errRoleAction
 			}
+			for column, field := range flatMetadataColumns {
+				if values[column] != "" && strayMetadataIgnored(req, values[0], field) {
+					strayTracker = strayTracker || column >= 15
+					values[column] = ""
+				}
+			}
 			var dependencies []string
 			if values[7] != "" {
 				if values[0] != "queue_work_item" {
@@ -726,6 +775,14 @@ func (r *Runner) readResult(ctx context.Context, dir string, req runtimeapi.Requ
 		default:
 			return result, errors.New("unknown structured result row")
 		}
+	}
+	// Tracker fields also select the durable plan path for the whole result.
+	// Clear a stray copy only when a work row already makes the result a plan,
+	// so the cleared result takes the same path; a sole stray copy still fails.
+	if strayTracker && !slices.ContainsFunc(result.Actions, func(a runtimeapi.Action) bool {
+		return a.Type == "queue_work_item" && (a.PlanKey != "" || a.PlanBlockedReason != "" || a.ExternalIssueSource != "" || a.ExternalIssueID != "" || a.ExternalIssueRole != "" || a.PlanPredecessor != "")
+	}) {
+		return result, errRoleAction
 	}
 	if (req.POIntake || req.FastHandoff || req.LocalHoldSupervisor || (req.Kind == "root_backlog" || req.Kind == "root_independent_backlog") || req.Kind == "root_coordination" || req.Kind == "po_coordination" || (req.Role == "worker" && req.Kind == "operator_message")) && len(result.Actions) > 1 {
 		return result, errRoleAction
