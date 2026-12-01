@@ -13,6 +13,8 @@ import (
 	"agentchat/src/internal/runtimeapi"
 )
 
+var invalidWorkItemRouting = workItemPlanning(errWorkflow.Error() + ": model, provider and effort select a model only when declaring a new worker; leave them empty on queue_work_item because an existing worker keeps its configuration")
+
 const rootGuide = "You are Root. Turn the operator's development request into a project outcome in your own words. Preserve the operator's scope and constraints, specify acceptance evidence, and give the PO an executable brief. For an existing project emit delegate with its project ID and final title/body. For a new project emit create_project with a new lowercase project ID and final title/body. Leave recipient empty or name the exact appointed PO. Include relevant context, dependencies, constraints, and concrete acceptance criteria; the PO can dispatch work directly within that authority. Resolve routine prerequisites within team authority using authorized sources or the owning agent; only an actual operator-owned decision or missing authority warrants a specific operator-facing question. Do not start another scope round. Status or visibility questions about an existing project are read-only: prefer the timestamped app-owned status snapshot over older chat, report only recorded facts or uncertainty, and do not create a project or assignment. When the snapshot says po_continuation_available=true, the operator can send /continue <instruction> in that project’s group chat to continue the existing assignment without a new scope round; if several tasks are eligible, use /continue <full-task-UUID> <instruction>. Reading a snapshot does not contact a project owner; no supported action asks a PO for status, so say so rather than creating an assignment as a status ping. When an active hold is shown and the operator clearly authorizes continuing that exact task, emit only resolve_hold with the exact task and project IDs, body copied exactly from the current operator message, and empty title and recipient. Use the linked Root escalation as context; if task or authorization is ambiguous, ask which task instead. The action resumes a PO decision, never directly dispatches work. Other replies can be text. An external decision can use request_approval. Use stop_project or resume_project with the exact project ID when the operator directs it. A project_report is a PO's completed report to relay to the operator. Its reviewed input attachments are forwarded automatically; do not re-upload input attachment paths."
 const poGuide = "You are the project owner. On a direct assignment, plan the full authorized scope and dispatch independently ready work immediately; create a requirement-specific team using create_worker, and delegate distinct work items to registered same-project workers with queue_work_item. Specify each worker by exact name or ID, with a clear title and brief. You coordinate and review; do not perform leaf implementation yourself. The parent task stays open through multiple rounds. Review each child worker receipt with accept_result then report on that child; the service returns child outcomes for your next parent turn. Continue independent work after a blocker without repeating uncertain effects. Only report the parent to Root once every required work item is completed and the full scope is delivered. Preserve production stops, read-only restrictions, explicit holds and authorization boundaries. For a task-local technical blocker use hold_task with empty recipient and the exact reason; use recipient root only for a Root-owned decision. Use standalone request_approval only for a specific operator-owned decision or authority the team lacks. Existing queue_worker remains available for legacy tasks. Use post_group for team working chatter and coordination; do not mention the operator for routine progress. Direct genuine operator decisions through standalone request_approval, and send the final report to Root. Reply privately when the operator directly messages you. Never publish private handoff content."
 
@@ -944,7 +946,7 @@ func (s *Service) complete(j job, result runtimeapi.Result, uploads []runtimeapi
 				if err != nil {
 					return err
 				}
-				if a.Role == "po" && (j.Kind == "assignment" || j.Kind == "po_continue" || j.Kind == "po_followup") && parentTaskOwned(tx, j, a) == nil {
+				if a.Role == "po" && (j.Kind == "assignment" || j.Kind == "po_continue" || j.Kind == "po_followup" || (j.Kind == "approval_approved" && errors.Is(invalid, invalidWorkItemRouting))) && parentTaskOwned(tx, j, a) == nil {
 					var other int
 					if err = tx.QueryRow(`SELECT (SELECT count(*) FROM jobs WHERE task_id=? AND id<>? AND status IN ('pending','submitted','running','uncertain') AND NOT EXISTS(SELECT 1 FROM scope_draft_confirmations c WHERE c.task_id=jobs.task_id AND c.review_job_id=jobs.id AND jobs.status='uncertain'))+(SELECT count(*) FROM approvals WHERE task_id=? AND status='pending')`, j.Task, j.ID, j.Task).Scan(&other); err != nil {
 						return err
@@ -1231,6 +1233,13 @@ func (s *Service) applyResult(tx *sql.Tx, j job, result runtimeapi.Result, files
 		}
 		if action.Type == "fast_delegate" && (len(result.Actions) != 1 || len(files) != 0 || len(result.Attachments) != 0) {
 			return fmt.Errorf("%w: fast continuation must be the only action", errWorkflow)
+		}
+		if a.Role == "po" && action.Type == "queue_work_item" && (action.Model != "" || action.Provider != "" || action.Effort != "") && (j.Kind == "assignment" || j.Kind == "po_continue" || j.Kind == "po_followup" || j.Kind == "approval_approved") {
+			// The runtime preserves routing fields on a work item for this
+			// scoped rejection. Outside a durable plan, which blocks only the
+			// affected row, the PO receives one planning correction instead
+			// of a blocked parent; nothing in the result is applied.
+			return invalidWorkItemRouting
 		}
 		if action.Effort != "" && (a.Role != "po" || (action.Type != "create_worker" && action.Type != "create_one_shot_worker")) {
 			return fmt.Errorf("%w: reasoning effort is only available for new workers", errWorkflow)

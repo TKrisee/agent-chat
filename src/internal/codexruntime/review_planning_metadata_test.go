@@ -34,7 +34,7 @@ func TestOrdinaryReviewPreservesInvalidPlanningMetadataForScopedServiceRejection
 		{"child hold", func(r *runtimeapi.Request) { r.ChildHoldReview = true }},
 		{"report only", func(r *runtimeapi.Request) { r.ReportOnly = true }},
 		{"wrong role", func(r *runtimeapi.Request) { r.Role = "worker" }},
-		{"other turn", func(r *runtimeapi.Request) { r.Kind = "assignment" }},
+		{"model selection unavailable", func(r *runtimeapi.Request) { r.ModelSelection = false }},
 		{"batch", func(r *runtimeapi.Request) { r.ReviewBatch = []runtimeapi.ReviewBatchItem{{TaskID: "child"}} }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

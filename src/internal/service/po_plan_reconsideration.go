@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"unicode"
@@ -56,6 +57,60 @@ const currentReplanParentWake = `NOT EXISTS(SELECT 1 FROM po_replan_parent_wakes
 	AND d.goal_revision=COALESCE((SELECT revision FROM project_goal_revisions WHERE project_id=p.id),'')
 	AND NOT EXISTS(SELECT 1 FROM jobs old WHERE old.task_id=prior.id AND old.id<>j.id AND old.status='uncertain')
 	AND NOT EXISTS(SELECT 1 FROM project_team_retired r WHERE (r.kind='agent' AND r.id=p.po_id) OR (r.kind='job' AND r.id=d.root_job_id))))`
+
+// The durable authority of a reconsidered parent wake. Unlike the current-wake
+// predicate it ignores conditions the scheduler waits out (a stop, a hold, a
+// pending approval, an unsettled sibling job or a held parent), so it fails
+// only when the wake can never become current again: its parent, PO or Root
+// assignment changed or retired, the project goal changed, the parent closed,
+// or an operator denied its approval.
+const staleReplanParentWake = `EXISTS(SELECT 1 FROM po_replan_parent_wakes wake WHERE wake.source_id=j.source_id AND NOT EXISTS(
+	SELECT 1 FROM tasks prior JOIN direct_root_assignments d ON d.task_id=prior.id AND d.project_id=prior.project_id AND d.po_id=prior.owner_id
+	JOIN projects p ON p.id=prior.project_id AND p.po_id=prior.owner_id
+	WHERE prior.id=wake.prior_task_id AND prior.id=j.task_id AND p.id=j.project_id AND p.po_id=j.agent_id AND prior.status IN ('assigned','blocked')
+	AND NOT EXISTS(SELECT 1 FROM approvals a WHERE a.task_id=prior.id AND a.status='denied')
+	AND d.goal_status=COALESCE((SELECT status FROM project_goals WHERE project_id=p.id),'')
+	AND d.goal_revision=COALESCE((SELECT revision FROM project_goal_revisions WHERE project_id=p.id),'')
+	AND NOT EXISTS(SELECT 1 FROM project_team_retired r WHERE (r.kind='task' AND r.id=prior.id) OR (r.kind='agent' AND r.id=p.po_id) OR (r.kind='job' AND r.id=d.root_job_id))))`
+
+const staleReplanParentWakeDiagnostic = "Reconsidered parent authority changed before launch; no action was taken."
+
+// A wake withheld at its start gate returns to pending, where the claim
+// predicate no longer selects it. Settle each pending wake whose authority is
+// gone so it cannot hold its parent or a team reset open. Nothing is applied
+// or replayed: its reserved outcomes, archived plan rows and supersessions stay
+// recorded, and the wake marker keeps reconciliation from queueing another.
+func settleStaleReplanParentWakes(tx *sql.Tx) error {
+	type staleWake struct{ id, project, task string }
+	wakes, err := querySlice(tx, `SELECT j.id,j.project_id,j.task_id FROM jobs j WHERE j.kind='po_followup' AND j.status='pending'
+		AND NOT EXISTS(SELECT 1 FROM project_team_retired x WHERE x.kind='job' AND x.id=j.id) AND `+staleReplanParentWake+` ORDER BY j.rowid`,
+		func(rows *sql.Rows) (staleWake, error) {
+			var w staleWake
+			err := rows.Scan(&w.id, &w.project, &w.task)
+			return w, err
+		})
+	if err != nil {
+		return err
+	}
+	for _, w := range wakes {
+		res, err := tx.Exec(`UPDATE jobs SET status='completed',diagnostic=? WHERE id=? AND status='pending'`, staleReplanParentWakeDiagnostic, w.id)
+		if err != nil {
+			return err
+		}
+		n, err := res.RowsAffected()
+		if err != nil {
+			return err
+		}
+		if n != 1 {
+			continue
+		}
+		message := fmt.Sprintf("The report turn %s for reconsidered assignment %s was not started because the assignment's authority changed. Its recorded outcomes are unchanged and it will not be retried automatically; continue the assignment under current authority if it still needs a report.", w.id, w.task)
+		if err = workflowNotice(tx, w.project, "replan-wake-stale:"+w.id, message); err != nil {
+			return err
+		}
+	}
+	return nil
+}
 
 func replanParentWakeCurrent(tx *sql.Tx, j job) (bool, error) {
 	var current bool

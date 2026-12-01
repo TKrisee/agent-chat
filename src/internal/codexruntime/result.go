@@ -86,10 +86,38 @@ func cleanWorkspaceSelectionAllowed(req runtimeapi.Request) bool {
 }
 
 // Ordinary child review may carry a proposed planning action alongside the
-// receipt decision. Preserve its routing fields for scoped service rejection;
-// they never authorize changing an existing worker's model or provider.
+// receipt decision. Its prompt asks for empty routing fields on work items; any
+// that arrive are decoded under workerRoutingAccepted for scoped service
+// rejection and never change an existing worker's model or provider.
 func reviewPlanningMetadataAllowed(req runtimeapi.Request) bool {
 	return req.Role == "po" && req.Kind == "review" && req.ProjectID != "" && req.TaskID != "" && req.ModelSelection && !req.IndependentReviewIsolation && !req.FastHandoff && !req.POIntake && !req.POCoordination && !req.LocalHoldSupervisor && !req.ParentHoldProgressReview && !req.ChildHoldReview && !req.ChildReceiptOnly && !req.ParentPlanning && !req.ReportOnly && len(req.ReviewBatch) == 0
+}
+
+// workerRoutingOffered reports whether the strict action schema offers, and
+// therefore requires, model, provider and effort. The action item schema is
+// shared by every action type, so the fields appear on each row the schema
+// allows; workerRoutingAccepted derives the decoder rule from this predicate.
+func workerRoutingOffered(req runtimeapi.Request) bool {
+	return req.Role == "po" && req.ModelSelection
+}
+
+// workerRoutingAccepted reports whether a decoded action may carry a non-empty
+// model, provider or effort. New workers use them. A queue_work_item the schema
+// offers keeps them so the service can reject that row with its own reason (a
+// blocked plan row, a rejected review extra, or a PO planning correction)
+// instead of the decoder discarding every row in the result. They never change
+// an existing worker's configuration.
+func workerRoutingAccepted(req runtimeapi.Request, action string) bool {
+	if !workerRoutingOffered(req) {
+		return false
+	}
+	switch action {
+	case "create_worker", "create_one_shot_worker":
+		return true
+	case "queue_work_item":
+		return schemaActionOffered(req, action)
+	}
+	return false
 }
 
 // addRequiredStringProperty adds one strict string field to the action item.
@@ -120,7 +148,7 @@ func newJobSchema(req runtimeapi.Request) string {
 	if req.Role == "worker" {
 		schema, oldEnum = workerOutputSchema, `"enum":["post_group"]`
 	}
-	if req.Role == "po" && req.ModelSelection {
+	if workerRoutingOffered(req) {
 		required := `"required":["type","project","title","body","recipient","task","reply_to","depends_on","reuse_workspace_job"]`
 		if referenceSelectionAllowed(req) {
 			required = `"required":["type","project","title","body","recipient","task","reply_to","depends_on","reuse_workspace_job","reference_ids"]`
@@ -163,70 +191,7 @@ func newJobSchema(req runtimeapi.Request) string {
 	}
 	allowed := make([]string, 0)
 	for _, action := range actionTypes[req.Role] {
-		ok := true
-		switch {
-		case req.IndependentParentOutcome || req.IsolatedDirectAssignment:
-			ok = isolatedPlanningAction(action)
-		case retiredScopeTurn(req.Kind):
-			ok = false
-		case req.FastHandoff:
-			ok = action == "queue_work_item"
-		case req.Kind == "root_coordination":
-			ok = req.Role == "root" && action == "answer_po_decision"
-		case req.Kind == "po_coordination":
-			ok = req.Role == "po" && action == "queue_work_item"
-		case action == "answer_po_decision":
-			ok = false
-		case action == "request_root_decision":
-			ok = coordinationRequestAllowed(req)
-		case action == "request_artifact":
-			ok = artifactRecoveryAllowed(req)
-		case len(req.ReviewBatch) > 0:
-			ok = action == "accept_result" || action == "report" || action == "hold_task" || action == "request_approval"
-		case req.IndependentReviewIsolation && req.Kind == "review":
-			ok = action == "accept_result" || action == "report" || action == "report_progress" || action == "hold_task" || action == "request_approval"
-		case req.POIntake:
-			ok = action == "propose_work"
-		case action == "propose_work":
-			ok = false
-		case req.LocalHoldSupervisor:
-			ok = action == "delegate" || action == "investigate_hold"
-		case action == "investigate_hold":
-			ok = false
-		case req.ParentHoldProgressReview:
-			ok = action == "hold_task" || action == "report_progress"
-		case req.ChildHoldReview:
-			ok = action == "accept_result" || action == "report" || action == "report_progress" || action == "hold_task"
-		case req.ChildReceiptOnly:
-			ok = action == "accept_result" || action == "report" || action == "report_progress"
-		case req.ReportOnly:
-			ok = action == "report"
-		case req.ParentPlanning:
-			ok = action != "accept_result"
-		case req.Kind == "project_message" || req.Kind == "approval_denied" || req.Kind == "po_evidence" || req.Kind == "po_hold_investigation" || req.Kind == "po_uncertain_evidence" || req.Kind == "project_report_recovery":
-			ok = false
-		case req.Role == "worker" && req.Kind == "operator_message":
-			ok = action == "share_with_po"
-		case req.Role == "worker" && req.Kind != "work":
-			ok = false
-		case action == "share_with_po":
-			ok = false
-		case req.Role == "worker" && action == "send_operator_previews":
-			ok = req.OperatorPreviews
-		case req.Role == "po" && req.Kind == "operator_message":
-			ok = action == "request_approval"
-		case req.Role == "root" && (req.Kind == "root_backlog" || req.Kind == "root_independent_backlog"):
-			ok = action == "delegate"
-		case req.Role == "root" && req.Kind == "task_blocked":
-			ok = action == "resolve_hold" || action == "request_approval"
-		case req.Role == "root" && req.Kind == "operator_message":
-			ok = (action != "resolve_hold" || req.AllowOperatorResolveHold) && (action != "fast_delegate" || req.FastRouting)
-		case req.Role == "root" && req.Kind != "operator_message" && req.Kind != "approval_approved":
-			ok = action == "request_approval"
-		case action == "handoff_evidence":
-			ok = false
-		}
-		if ok {
+		if schemaActionOffered(req, action) {
 			allowed = append(allowed, `"`+action+`"`)
 		}
 	}
@@ -244,6 +209,75 @@ func newJobSchema(req runtimeapi.Request) string {
 		schema = strings.Replace(schema, `"actions":{"type":"array","items":`, `"actions":{"type":"array","maxItems":1,"items":`, 1)
 	}
 	return strings.Replace(schema, oldEnum, `"enum":[`+strings.Join(allowed, ",")+`]`, 1)
+}
+
+// schemaActionOffered reports whether the action type enum of the job schema
+// includes action for this request.
+func schemaActionOffered(req runtimeapi.Request, action string) bool {
+	ok := true
+	switch {
+	case req.IndependentParentOutcome || req.IsolatedDirectAssignment:
+		ok = isolatedPlanningAction(action)
+	case retiredScopeTurn(req.Kind):
+		ok = false
+	case req.FastHandoff:
+		ok = action == "queue_work_item"
+	case req.Kind == "root_coordination":
+		ok = req.Role == "root" && action == "answer_po_decision"
+	case req.Kind == "po_coordination":
+		ok = req.Role == "po" && action == "queue_work_item"
+	case action == "answer_po_decision":
+		ok = false
+	case action == "request_root_decision":
+		ok = coordinationRequestAllowed(req)
+	case action == "request_artifact":
+		ok = artifactRecoveryAllowed(req)
+	case len(req.ReviewBatch) > 0:
+		ok = action == "accept_result" || action == "report" || action == "hold_task" || action == "request_approval"
+	case req.IndependentReviewIsolation && req.Kind == "review":
+		ok = action == "accept_result" || action == "report" || action == "report_progress" || action == "hold_task" || action == "request_approval"
+	case req.POIntake:
+		ok = action == "propose_work"
+	case action == "propose_work":
+		ok = false
+	case req.LocalHoldSupervisor:
+		ok = action == "delegate" || action == "investigate_hold"
+	case action == "investigate_hold":
+		ok = false
+	case req.ParentHoldProgressReview:
+		ok = action == "hold_task" || action == "report_progress"
+	case req.ChildHoldReview:
+		ok = action == "accept_result" || action == "report" || action == "report_progress" || action == "hold_task"
+	case req.ChildReceiptOnly:
+		ok = action == "accept_result" || action == "report" || action == "report_progress"
+	case req.ReportOnly:
+		ok = action == "report"
+	case req.ParentPlanning:
+		ok = action != "accept_result"
+	case req.Kind == "project_message" || req.Kind == "approval_denied" || req.Kind == "po_evidence" || req.Kind == "po_hold_investigation" || req.Kind == "po_uncertain_evidence" || req.Kind == "project_report_recovery":
+		ok = false
+	case req.Role == "worker" && req.Kind == "operator_message":
+		ok = action == "share_with_po"
+	case req.Role == "worker" && req.Kind != "work":
+		ok = false
+	case action == "share_with_po":
+		ok = false
+	case req.Role == "worker" && action == "send_operator_previews":
+		ok = req.OperatorPreviews
+	case req.Role == "po" && req.Kind == "operator_message":
+		ok = action == "request_approval"
+	case req.Role == "root" && (req.Kind == "root_backlog" || req.Kind == "root_independent_backlog"):
+		ok = action == "delegate"
+	case req.Role == "root" && req.Kind == "task_blocked":
+		ok = action == "resolve_hold" || action == "request_approval"
+	case req.Role == "root" && req.Kind == "operator_message":
+		ok = (action != "resolve_hold" || req.AllowOperatorResolveHold) && (action != "fast_delegate" || req.FastRouting)
+	case req.Role == "root" && req.Kind != "operator_message" && req.Kind != "approval_approved":
+		ok = action == "request_approval"
+	case action == "handoff_evidence":
+		ok = false
+	}
+	return ok
 }
 
 const extractFilter = `
@@ -620,17 +654,10 @@ func (r *Runner) readResult(ctx context.Context, dir string, req runtimeapi.Requ
 					dependencies = append(dependencies, string(decoded))
 				}
 			}
-			reviewPlanning := values[0] == "queue_work_item" && reviewPlanningMetadataAllowed(req)
-			if values[8] != "" && (!req.ModelSelection || req.Role != "po" || (values[0] != "create_worker" && values[0] != "create_one_shot_worker" && !reviewPlanning)) {
+			if (values[8] != "" || values[11] != "" || values[12] != "") && !workerRoutingAccepted(req, values[0]) {
 				return result, errRoleAction
 			}
 			if (values[9] != "" || values[10] != "") && (req.Role != "po" || values[0] != "queue_work_item") {
-				return result, errRoleAction
-			}
-			if values[11] != "" && (!req.ModelSelection || req.Role != "po" || (values[0] != "create_worker" && values[0] != "create_one_shot_worker" && !reviewPlanning)) {
-				return result, errRoleAction
-			}
-			if values[12] != "" && (!req.ModelSelection || req.Role != "po" || (values[0] != "create_worker" && values[0] != "create_one_shot_worker" && !reviewPlanning)) {
 				return result, errRoleAction
 			}
 			if values[13] != "" && (req.Role != "po" || (values[0] != "queue_work_item" && values[0] != "request_root_decision")) {
