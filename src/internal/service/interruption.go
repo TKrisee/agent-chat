@@ -89,6 +89,23 @@ func (s *Service) startGateForAttempt(ctx context.Context, j job, start func() e
 	}
 	s.startMu.Lock()
 	defer s.startMu.Unlock()
+	if j.Request.AllowTechnicalHoldResolution {
+		if j.Kind != "po_hold_investigation" || j.Request.Role != "po" {
+			return runtimeapi.ErrStartWithheld
+		}
+		var current bool
+		err := s.write(func(tx *sql.Tx) error {
+			var err error
+			current, err = s.technicalHoldReviewCurrent(tx, j.Source, j.Task, j.Project, j.Agent, j.ID)
+			return err
+		})
+		if err != nil {
+			return errors.Join(runtimeapi.ErrStartWithheld, err)
+		}
+		if !current {
+			return runtimeapi.ErrStartWithheld
+		}
+	}
 	if j.Request.IndependentParentOutcome && callbackEntered != nil && *callbackEntered {
 		return errors.New("independent parent launch callback was already entered")
 	}

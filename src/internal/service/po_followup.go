@@ -378,5 +378,24 @@ func (s *Service) poHoldAction(tx *sql.Tx, j job, a agent, action runtimeapi.Act
 	if owner != a.ID || stopped != 0 || (phase != "assigned" && phase != "review" && phase != "accepted") {
 		return fmt.Errorf("%w: task hold scope changed", errWorkflow)
 	}
-	return s.escalatePOHold(tx, j, a, phase, action.Body, true, action.Recipient == root)
+	if action.TechnicalHold {
+		if !j.Request.TechnicalHoldSelection || action.Recipient != "" {
+			return fmt.Errorf("%w: technical hold classification unavailable", errWorkflow)
+		}
+		protected, err := poHasPrivateOperatorInput(tx, j, a)
+		if err != nil {
+			return err
+		}
+		if protected {
+			return fmt.Errorf("%w: protected input cannot be classified as a technical hold", errWorkflow)
+		}
+	}
+	if err := s.escalatePOHold(tx, j, a, phase, action.Body, true, action.Recipient == root); err != nil {
+		return err
+	}
+	if action.TechnicalHold {
+		_, err := tx.Exec(`INSERT INTO po_technical_holds(job_id) VALUES(?)`, j.ID)
+		return err
+	}
+	return nil
 }

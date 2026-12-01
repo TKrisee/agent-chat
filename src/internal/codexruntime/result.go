@@ -129,6 +129,7 @@ func workerRoutingAccepted(req runtimeapi.Request, action string) bool {
 // another type can carry a stray copy. request_artifact keeps its own strict
 // shape checks.
 var flatMetadataReaders = map[string][]string{
+	"technical_hold":        {"hold_task"},
 	"category":              {"queue_work_item", "request_artifact"},
 	"model_reason":          {"queue_work_item", "request_artifact"},
 	"external_issue_source": {"queue_work_item", "request_artifact"},
@@ -142,6 +143,8 @@ var flatMetadataReaders = map[string][]string{
 // model_reason, and initialProjectPlanAllowed adds the tracker fields.
 func flatMetadataOffered(req runtimeapi.Request, field string) bool {
 	switch field {
+	case "technical_hold":
+		return technicalHoldSelectionAllowed(req)
 	case "category", "model_reason":
 		return workerRoutingOffered(req)
 	case "external_issue_source", "external_issue_id", "external_issue_role":
@@ -172,6 +175,13 @@ func addRequiredStringProperty(schema, name string) string {
 	j := strings.Index(schema[i:], "]") + i
 	schema = schema[:j] + `,"` + name + `"` + schema[j:]
 	return strings.Replace(schema, `"depends_on":{"type":"array"`, `"`+name+`":{"type":"string"},"depends_on":{"type":"array"`, 1)
+}
+
+func technicalHoldSelectionAllowed(req runtimeapi.Request) bool {
+	return req.TechnicalHoldSelection && req.Role == "po" && req.ProjectID != "" && req.TaskID != "" && (req.Kind == "assignment" || req.Kind == "po_continue" || req.Kind == "po_followup" || req.Kind == "review") && !req.FastHandoff && !req.POIntake && !req.ChildReceiptOnly && !req.ChildHoldReview && !req.ParentHoldProgressReview && !req.ReportOnly && !req.IndependentReviewIsolation && !req.IndependentPOContinuationIsolation && !req.IndependentParentOutcome && !req.IsolatedDirectAssignment && len(req.ReviewBatch) == 0
+}
+func technicalHoldResolutionAllowed(req runtimeapi.Request) bool {
+	return req.AllowTechnicalHoldResolution && req.Role == "po" && req.Kind == "po_hold_investigation" && req.ProjectID != "" && req.TaskID != "" && !req.IndependentReviewIsolation && !req.IndependentPOContinuationIsolation && !req.IndependentParentOutcome && !req.IsolatedDirectAssignment && !req.FastHandoff && !req.ChildReceiptOnly && !req.ReportOnly && len(req.ReviewBatch) == 0
 }
 
 func newJobSchema(req runtimeapi.Request) string {
@@ -231,11 +241,23 @@ func newJobSchema(req runtimeapi.Request) string {
 		}
 		schema = strings.Replace(schema, `"depends_on":{"type":"array"`, `"clean_workspace":{"type":"boolean"},"depends_on":{"type":"array"`, 1)
 	}
+	if technicalHoldSelectionAllowed(req) {
+		const start = `"required":["type","project","title","body","recipient","task","reply_to","depends_on"`
+		i := strings.Index(schema, start)
+		if i >= 0 {
+			j := strings.Index(schema[i:], "]") + i
+			schema = schema[:j] + `,"technical_hold"` + schema[j:]
+		}
+		schema = strings.Replace(schema, `"depends_on":{"type":"array"`, `"technical_hold":{"type":"boolean"},"depends_on":{"type":"array"`, 1)
+	}
 	allowed := make([]string, 0)
 	for _, action := range actionTypes[req.Role] {
 		if schemaActionOffered(req, action) {
 			allowed = append(allowed, `"`+action+`"`)
 		}
+	}
+	if technicalHoldResolutionAllowed(req) {
+		allowed = append(allowed, `"resolve_hold"`)
 	}
 	if len(req.ReviewBatch) > 0 || req.FastHandoff || req.IndependentParentOutcome || req.IsolatedDirectAssignment {
 		schema = strings.Replace(schema, `"attachments":{"type":"array","items":`, `"attachments":{"type":"array","maxItems":0,"items":`, 1)
@@ -247,7 +269,7 @@ func newJobSchema(req runtimeapi.Request) string {
 		schema = strings.Replace(schema, `"actions":{"type":"array","items":`, `"actions":{"type":"array","maxItems":0,"items":`, 1)
 		return schema
 	}
-	if req.POIntake || req.FastHandoff || req.Kind == "root_coordination" || req.Kind == "po_coordination" || (req.Role == "root" && (req.Kind == "task_blocked" || (req.Kind == "root_backlog" || req.Kind == "root_independent_backlog"))) || (req.Role == "worker" && req.Kind == "operator_message") {
+	if technicalHoldResolutionAllowed(req) || req.POIntake || req.FastHandoff || req.Kind == "root_coordination" || req.Kind == "po_coordination" || (req.Role == "root" && (req.Kind == "task_blocked" || (req.Kind == "root_backlog" || req.Kind == "root_independent_backlog"))) || (req.Role == "worker" && req.Kind == "operator_message") {
 		schema = strings.Replace(schema, `"actions":{"type":"array","items":`, `"actions":{"type":"array","maxItems":1,"items":`, 1)
 	}
 	return strings.Replace(schema, oldEnum, `"enum":[`+strings.Join(allowed, ",")+`]`, 1)
@@ -326,10 +348,10 @@ const extractFilter = `
  def exact($keys): type == "object" and (keys | sort) == ($keys | sort);
  def strings_for($keys): . as $v | all($keys[]; ($v[.] | type) == "string");
  if ((exact(["text","actions","attachments"]) or ($worker=="yes" and exact(["text","attachments"]))) and (.text|type)=="string" and ((has("actions") and (.actions|type)=="array") or ($worker=="yes" and (has("actions")|not))) and (.attachments|type)=="array" and
-     all((.actions // [])[]; ((keys - ["type","project","title","body","recipient","task","reply_to","depends_on","model","category","model_reason","provider","effort","reuse_workspace_job","reference_ids","external_issue_source","external_issue_id","external_issue_role","plan_key","plan_blocked_reason","clean_workspace","replan_from_task","plan_predecessor"]) == []) and (. as $v | all(["external_issue_source","external_issue_id","external_issue_role","plan_key","plan_blocked_reason","replan_from_task","plan_predecessor"][]; . as $k | ($v|has($k)|not) or ($v[$k]|type)=="string")) and ((has("clean_workspace")|not) or (.clean_workspace|type)=="boolean") and strings_for(["type","project","title","body","recipient"]) and ((has("task")|not) or (.task|type)=="string") and ((has("reply_to")|not) or (.reply_to|type)=="string") and ((has("reuse_workspace_job")|not) or (.reuse_workspace_job|type)=="string") and ((has("effort")|not) or (.effort|type)=="string") and ((has("provider")|not) or (.provider|type)=="string") and ((has("model")|not) or (.model|type)=="string") and ((has("category")|not) or (.category|type)=="string") and ((has("model_reason")|not) or (.model_reason|type)=="string") and ((has("depends_on")|not) or ((.depends_on|type)=="array" and all(.depends_on[]; type=="string" and length>0))) and ((has("reference_ids")|not) or ((.reference_ids|type)=="array" and all(.reference_ids[]; type=="string")))) and
+     all((.actions // [])[]; ((keys - ["type","project","title","body","recipient","task","reply_to","depends_on","model","category","model_reason","provider","effort","reuse_workspace_job","reference_ids","external_issue_source","external_issue_id","external_issue_role","plan_key","plan_blocked_reason","clean_workspace","technical_hold","replan_from_task","plan_predecessor"]) == []) and (. as $v | all(["external_issue_source","external_issue_id","external_issue_role","plan_key","plan_blocked_reason","replan_from_task","plan_predecessor"][]; . as $k | ($v|has($k)|not) or ($v[$k]|type)=="string")) and ((has("clean_workspace")|not) or (.clean_workspace|type)=="boolean") and ((has("technical_hold")|not) or (.technical_hold|type)=="boolean") and strings_for(["type","project","title","body","recipient"]) and ((has("task")|not) or (.task|type)=="string") and ((has("reply_to")|not) or (.reply_to|type)=="string") and ((has("reuse_workspace_job")|not) or (.reuse_workspace_job|type)=="string") and ((has("effort")|not) or (.effort|type)=="string") and ((has("provider")|not) or (.provider|type)=="string") and ((has("model")|not) or (.model|type)=="string") and ((has("category")|not) or (.category|type)=="string") and ((has("model_reason")|not) or (.model_reason|type)=="string") and ((has("depends_on")|not) or ((.depends_on|type)=="array" and all(.depends_on[]; type=="string" and length>0))) and ((has("reference_ids")|not) or ((.reference_ids|type)=="array" and all(.reference_ids[]; type=="string")))) and
      all(.attachments[]; exact(["path","name","media_type"]) and strings_for(["path","name","media_type"])))
  then (["text",(.text|@base64)]|@tsv),
-      ((.actions // [])[] | ["action",(.type|@base64),(.project|@base64),(.title|@base64),(.body|@base64),(.recipient|@base64),((.task // "")|@base64),((.reply_to // "")|@base64),(((.depends_on // [])|map(@base64)|join(","))|@base64),((.model // "")|@base64),((.category // "")|@base64),((.model_reason // "")|@base64),((.provider // "")|@base64),((.effort // "")|@base64),((.reuse_workspace_job // "")|@base64),(((.reference_ids // [])|map(@base64)|join(","))|@base64),((.external_issue_source // "")|@base64),((.external_issue_id // "")|@base64),((.external_issue_role // "")|@base64),((.plan_key // "")|@base64),((.plan_blocked_reason // "")|@base64),((if has("clean_workspace") then (.clean_workspace|tostring) else "" end)|@base64),((.replan_from_task // "")|@base64),((.plan_predecessor // "")|@base64)]|@tsv),
+      ((.actions // [])[] | ["action",(.type|@base64),(.project|@base64),(.title|@base64),(.body|@base64),(.recipient|@base64),((.task // "")|@base64),((.reply_to // "")|@base64),(((.depends_on // [])|map(@base64)|join(","))|@base64),((.model // "")|@base64),((.category // "")|@base64),((.model_reason // "")|@base64),((.provider // "")|@base64),((.effort // "")|@base64),((.reuse_workspace_job // "")|@base64),(((.reference_ids // [])|map(@base64)|join(","))|@base64),((.external_issue_source // "")|@base64),((.external_issue_id // "")|@base64),((.external_issue_role // "")|@base64),((.plan_key // "")|@base64),((.plan_blocked_reason // "")|@base64),((if has("clean_workspace") then (.clean_workspace|tostring) else "" end)|@base64),((.replan_from_task // "")|@base64),((.plan_predecessor // "")|@base64),((if has("technical_hold") then (.technical_hold|tostring) else "" end)|@base64)]|@tsv),
       (.attachments[] | ["attachment",(.path|@base64),(.name|@base64),(.media_type|@base64)]|@tsv)
  else error("invalid structured result") end`
 
@@ -478,7 +500,7 @@ func extractedAction(values []string, dependencies, references []string) runtime
 		Model: values[8], Category: values[9], ModelReason: values[10], Provider: values[11], Effort: values[12],
 		ReuseWorkspaceJob: values[13], ReferenceIDs: references, ExternalIssueSource: values[15], ExternalIssueID: values[16], ExternalIssueRole: values[17],
 		PlanKey: values[18], PlanBlockedReason: values[19], CleanWorkspace: values[20] == "true",
-		ReplanFromTask: values[21], PlanPredecessor: values[22],
+		ReplanFromTask: values[21], PlanPredecessor: values[22], TechnicalHold: values[23] == "true",
 	}
 }
 
@@ -572,11 +594,20 @@ func (r *Runner) readResult(ctx context.Context, dir string, req runtimeapi.Requ
 			if req.Kind == "po_coordination" && (req.Role != "po" || len(values) == 0 || values[0] != "queue_work_item") {
 				return result, errRoleAction
 			}
-			if req.Kind == "project_report_recovery" || req.Kind == "po_hold_investigation" || req.Kind == "po_uncertain_evidence" {
+			if req.Kind == "project_report_recovery" || (req.Kind == "po_hold_investigation" && !technicalHoldResolutionAllowed(req)) || req.Kind == "po_uncertain_evidence" {
 				return result, errRoleAction
 			}
-			if len(values) != 23 {
+			if len(values) != 24 {
 				return result, errors.New("malformed action")
+			}
+			if values[23] != "" && !technicalHoldSelectionAllowed(req) {
+				return result, errRoleAction
+			}
+			if values[23] != "" && strayMetadataIgnored(req, values[0], "technical_hold") {
+				values[23] = "false"
+			}
+			if technicalHoldResolutionAllowed(req) && (values[0] != "resolve_hold" || values[1] != req.ProjectID || values[5] != req.TaskID || strings.TrimSpace(values[3]) == "" || values[2] != "" || values[4] != "" || values[6] != "" || values[7] != "") {
+				return result, errRoleAction
 			}
 			// Replan bindings exist only on the ordinary Root delegate and the
 			// ordinary PO planned queue_work_item; every other mode, including the
@@ -611,7 +642,7 @@ func (r *Runner) readResult(ctx context.Context, dir string, req runtimeapi.Requ
 			if req.FastHandoff && values[0] != "queue_work_item" {
 				return result, errRoleAction
 			}
-			if !actionAllowed(req.Role, values[0]) {
+			if !actionAllowed(req.Role, values[0]) && !(technicalHoldResolutionAllowed(req) && values[0] == "resolve_hold") {
 				if req.Role == "worker" {
 					return result, errWorkerAction
 				}
@@ -784,7 +815,7 @@ func (r *Runner) readResult(ctx context.Context, dir string, req runtimeapi.Requ
 	}) {
 		return result, errRoleAction
 	}
-	if (req.POIntake || req.FastHandoff || req.LocalHoldSupervisor || (req.Kind == "root_backlog" || req.Kind == "root_independent_backlog") || req.Kind == "root_coordination" || req.Kind == "po_coordination" || (req.Role == "worker" && req.Kind == "operator_message")) && len(result.Actions) > 1 {
+	if (technicalHoldResolutionAllowed(req) || req.POIntake || req.FastHandoff || req.LocalHoldSupervisor || (req.Kind == "root_backlog" || req.Kind == "root_independent_backlog") || req.Kind == "root_coordination" || req.Kind == "po_coordination" || (req.Role == "worker" && req.Kind == "operator_message")) && len(result.Actions) > 1 {
 		return result, errRoleAction
 	}
 	if ((req.Kind == "root_backlog" || req.Kind == "root_independent_backlog") || req.FastHandoff || (req.POIntake && len(result.Actions) != 0)) && len(result.Attachments) != 0 {
