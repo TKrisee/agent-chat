@@ -16,7 +16,7 @@ func TestDeltaPlanningPromptAndLegacyIdentity(t *testing.T) {
 	req.CurrentPlanRows = []runtimeapi.CurrentPlanRow{{Key: "blocked", Status: "blocked"}}
 	req.CurrentPlanTruncated = true
 	p := prompt(req)
-	if strings.Contains(p, "Prepare the complete independently runnable plan") || !strings.Contains(p, "only genuinely new") || !strings.Contains(p, "absence from this list does not mean work is new") || !strings.Contains(p, `current_row key="blocked"`) {
+	if strings.Contains(p, "Prepare the complete independently runnable plan") || strings.Contains(p, "Plan the whole authorized scope") || !strings.Contains(p, "only genuinely new") || !strings.Contains(p, "absence from this list does not mean work is new") || !strings.Contains(p, `current_row key="blocked"`) {
 		t.Fatalf("bad delta prompt: %s", p)
 	}
 	for _, field := range []string{"external_issue_source", "external_issue_id", "external_issue_role", "unique plan_key", "plan_blocked_reason"} {
