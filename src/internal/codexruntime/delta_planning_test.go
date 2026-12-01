@@ -19,6 +19,11 @@ func TestDeltaPlanningPromptAndLegacyIdentity(t *testing.T) {
 	if strings.Contains(p, "Prepare the complete independently runnable plan") || !strings.Contains(p, "only genuinely new") || !strings.Contains(p, "absence from this list does not mean work is new") || !strings.Contains(p, `current_row key="blocked"`) {
 		t.Fatalf("bad delta prompt: %s", p)
 	}
+	for _, field := range []string{"external_issue_source", "external_issue_id", "external_issue_role", "unique plan_key", "plan_blocked_reason"} {
+		if !strings.Contains(p, field) {
+			t.Fatalf("delta prompt missing %s", field)
+		}
+	}
 	if fingerprint(req) == old {
 		t.Fatal("delta absent from fingerprint")
 	}
