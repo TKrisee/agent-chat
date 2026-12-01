@@ -240,6 +240,18 @@ func (s *Service) enqueue(tx *sql.Tx, a agent, project, task, source, kind, inst
 		}
 		req.ReferenceSelection = scopeErr == nil
 	}
+	// This marker is committed before the recovery job is enqueued. Set its
+	// restricted mode before offering any planning capabilities or snapshot.
+	if a.Role == "po" && kind == "po_followup" {
+		var reportOnly bool
+		if err := tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM po_report_recoveries WHERE source_id=? AND task_id=?)`, source, task).Scan(&reportOnly); err != nil {
+			return err
+		}
+		if reportOnly {
+			req.ReportOnly = true
+			req.ReferenceSelection = false
+		}
+	}
 	if a.Role == "po" && task == "" && (kind == "operator_message" || kind == groupMessageKind) {
 		req.POIntake, err = poIntakeSource(tx, a, project, source, kind)
 		if err != nil {
