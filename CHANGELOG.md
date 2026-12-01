@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.31.14](https://github.com/TKrisee/agent-chat/compare/v0.31.13...v0.31.14) (2026-12-01)
+
+
+### Bug Fixes
+
+* recognize verified recovery custody history ([#194](https://github.com/TKrisee/agent-chat/issues/194)) ([c991477](https://github.com/TKrisee/agent-chat/commit/c991477f713b18e023cda6a8dad9798adf874ad4))
+
 ## [0.31.13](https://github.com/TKrisee/agent-chat/compare/v0.31.12...v0.31.13) (2026-12-01)
 
 
