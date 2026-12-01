@@ -1,9 +1,11 @@
 package service
 
 import (
+	"context"
 	"database/sql"
 	"fmt"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"agentchat/src/internal/runtimeapi"
@@ -161,5 +163,48 @@ func TestUnlinkedFailureKeepsGenericNotice(t *testing.T) {
 	}
 	if notices := holdNotices(t, s, "blocked:"+j.ID); len(notices) != 1 || notices[0] != genericBlockedNotice {
 		t.Fatalf("generic notices %q", notices)
+	}
+}
+
+func TestTechnicalHoldReviewOutcomeIsVisible(t *testing.T) {
+	for _, mode := range []string{"kept", "stopped"} {
+		t.Run(mode, func(t *testing.T) {
+			s := openTest(t, t.TempDir())
+			var reviews atomic.Int32
+			runner := fastHandoffTestRunner(func(ctx context.Context, req runtimeapi.Request) (runtimeapi.Result, error) {
+				switch req.Kind {
+				case "operator_message":
+					return runtimeapi.Result{Actions: []runtimeapi.Action{{Type: "create_project", Project: "technical", Title: "Original", Body: "Execute the authorized scope."}}}, nil
+				case "assignment":
+					return runtimeapi.Result{Actions: []runtimeapi.Action{{Type: "hold_task", Body: visibilityHoldReason, TechnicalHold: true}}}, nil
+				case "task_blocked":
+					return runtimeapi.Result{Actions: []runtimeapi.Action{{Type: "investigate_hold", Project: req.ProjectID, Task: req.TaskID, Body: "Assess the blocker."}}}, nil
+				case "po_hold_investigation":
+					if !req.AllowTechnicalHoldResolution {
+						return runtimeapi.Result{Text: "The evidence is partial."}, nil
+					}
+					reviews.Add(1)
+					if mode == "kept" {
+						return runtimeapi.Result{Text: "The blocker is not yet resolved."}, nil
+					}
+					return runtimeapi.Result{Actions: []runtimeapi.Action{{Type: "resolve_hold", Project: req.ProjectID, Task: "another-task", Body: "Wrong task."}}}, nil
+				}
+				return runtimeapi.Result{Text: "No additional action."}, nil
+			})
+			stop := runTest(t, s, runner)
+			defer stop()
+			sendProjectPlanRequest(t, s, "Create the technical project and execute the authorized scope.")
+			key := map[string]string{"kept": "technical-hold-kept:", "stopped": "hold-investigation-stopped:"}[mode]
+			waitProjectPlanCount(t, s, 1, `SELECT count(*) FROM workflow_notices WHERE event_key LIKE '`+key+`%'`)
+			notices := holdNotices(t, s, key)
+			want := map[string]string{"kept": "reviewed new evidence for the technical hold", "stopped": "review of new evidence for the technical hold"}[mode]
+			if len(notices) != 1 || !strings.Contains(notices[0], want) || reviews.Load() != 1 {
+				t.Fatalf("notices %q reviews=%d", notices, reviews.Load())
+			}
+			var active int
+			if err := s.db.QueryRow(`SELECT count(*) FROM task_holds h JOIN po_technical_holds x ON x.job_id=h.job_id WHERE h.status='active'`).Scan(&active); err != nil || active != 1 {
+				t.Fatalf("technical hold active=%d: %v", active, err)
+			}
+		})
 	}
 }

@@ -1055,6 +1055,9 @@ func (s *Service) complete(j job, result runtimeapi.Result, uploads []runtimeapi
 			if err := recordHoldSupervisionNoAction(tx, j, result); err != nil {
 				return err
 			}
+			if err := recordTechnicalHoldKept(tx, j, result); err != nil {
+				return err
+			}
 		}
 		_, err = tx.Exec("UPDATE jobs SET status='completed',result=?,diagnostic=? WHERE id=?", payload, nullIfEmpty(diagnostic), j.ID)
 		if err != nil || j.Project == "" {
