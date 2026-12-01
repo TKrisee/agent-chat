@@ -612,10 +612,28 @@ func (s *Service) claimLockedMode(active map[string]bool, controlOnly bool) (*jo
 				return err
 			}
 			if reportOnly != 0 {
-				candidate.Request.ReportOnly = true
-				candidate.request, err = json.Marshal(candidate.Request)
-				if err != nil {
+				var attempted bool
+				if err := tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM job_attempt_timing WHERE job_id=?)`, candidate.ID).Scan(&attempted); err != nil {
 					return err
+				}
+				// Legacy never-claimed rows have no native request identity yet.
+				// Once an attempt exists, preserve its request byte-for-byte.
+				if !attempted {
+					candidate.Request.ReportOnly = true
+					candidate.Request.ReferenceSelection = false
+					candidate.Request.CleanWorkspaceSelection = false
+					candidate.Request.POCoordination = false
+					candidate.Request.ParentPlanning = false
+					candidate.Request.InitialProjectPlan = false
+					candidate.Request.ArtifactRecovery = false
+					candidate.Request.ReplanPlanRows = nil
+					candidate.Request.DeltaPlanning = false
+					candidate.Request.CurrentPlanRows = nil
+					candidate.Request.CurrentPlanTruncated = false
+					candidate.request, err = json.Marshal(candidate.Request)
+					if err != nil {
+						return err
+					}
 				}
 			}
 			if candidate.Request.Role == "po" && childReceiptOnly == 0 && reportOnly == 0 {
@@ -632,10 +650,19 @@ func (s *Service) claimLockedMode(active map[string]bool, controlOnly bool) (*jo
 				}
 			}
 		}
-		if candidate.Status == "pending" && candidate.Request.ReferenceSelection && (candidate.Request.FastHandoff || candidate.Request.POIntake || candidate.Request.LocalHoldSupervisor || candidate.Request.ParentHoldProgressReview || candidate.Request.ChildHoldReview || candidate.Request.ChildReceiptOnly || candidate.Request.ReportOnly || len(candidate.Request.ReviewBatch) != 0) {
+		var preserveAttemptedReport bool
+		if candidate.Status == "pending" && candidate.Kind == "po_followup" {
+			if err := tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM po_report_recoveries WHERE source_id=? AND task_id=?) AND EXISTS(SELECT 1 FROM job_attempt_timing WHERE job_id=?)`, candidate.Source, candidate.Task, candidate.ID).Scan(&preserveAttemptedReport); err != nil {
+				return err
+			}
+		}
+		if candidate.Status == "pending" && !preserveAttemptedReport && candidate.Request.ReferenceSelection && (candidate.Request.FastHandoff || candidate.Request.POIntake || candidate.Request.LocalHoldSupervisor || candidate.Request.ParentHoldProgressReview || candidate.Request.ChildHoldReview || candidate.Request.ChildReceiptOnly || candidate.Request.ReportOnly || len(candidate.Request.ReviewBatch) != 0) {
 			candidate.Request.ReferenceSelection = false
 			candidate.Request.CleanWorkspaceSelection = false
 			candidate.Request.ReplanPlanRows = nil
+			candidate.Request.DeltaPlanning = false
+			candidate.Request.CurrentPlanRows = nil
+			candidate.Request.CurrentPlanTruncated = false
 			candidate.request, err = json.Marshal(candidate.Request)
 			if err != nil {
 				return err
@@ -908,10 +935,16 @@ func (s *Service) runJob(ctx context.Context, runner runtimeapi.Runner, j job) e
 					log.Printf("record worker start: %v", err)
 				}
 			})
-		} else if (j.Kind == "assignment" || j.Kind == "po_continue") && j.Project != "" && j.Request.Role == "po" {
+		} else if j.Kind == "assignment" && j.Project != "" && j.Request.Role == "po" {
 			runCtx = runtimeapi.WithStartNotification(runCtx, func() {
 				if err := s.ownerAssignmentStarted(j); err != nil {
 					log.Printf("record project owner start: %v", err)
+				}
+			})
+		} else if (j.Kind == "po_continue" || j.Kind == "po_followup" || j.Kind == "review") && j.Project != "" && j.Request.Role == "po" {
+			runCtx = runtimeapi.WithStartNotification(runCtx, func() {
+				if err := s.ownerTurnStarted(j); err != nil {
+					log.Printf("record project owner turn start: %v", err)
 				}
 			})
 		}

@@ -470,13 +470,13 @@ func (s *Service) enqueueParentOutcomeFollowup(tx *sql.Tx, j job, parent, poID s
 	if reconsidered {
 		instructions = "The reconsidered work for this assignment has been accepted. Report the verified outcomes for this original scope to Root. Preserve stops and uncertain effects and do not repeat the successor work."
 	}
-	if err := s.enqueue(tx, po, j.Project, parent, source, "po_followup", instructions, j.ID); err != nil {
-		return err
-	}
 	if reconsidered {
 		if _, err = tx.Exec(`INSERT INTO po_replan_parent_wakes(prior_task_id,source_id) VALUES(?,?)`, parent, source); err != nil {
 			return err
 		}
+	}
+	if err := s.enqueue(tx, po, j.Project, parent, source, "po_followup", instructions, j.ID); err != nil {
+		return err
 	}
 	_, err = tx.Exec(`UPDATE po_parent_outcome_events SET delivered_source_id=? WHERE parent_task_id=? AND delivered_source_id IS NULL`, source, parent)
 	return err

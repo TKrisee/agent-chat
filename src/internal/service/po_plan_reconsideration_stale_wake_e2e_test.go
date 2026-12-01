@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"database/sql"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -90,6 +91,9 @@ func TestReconsideredParentWakeSettlesWhenAuthorityChangesBeforeStart(t *testing
 					if err != nil {
 						return runtimeapi.Result{}, err
 					}
+					if req.TaskID == parent && req.DeltaPlanning {
+						return runtimeapi.Result{}, fmt.Errorf("reconsidered parent wake retained delta planning")
+					}
 					if req.TaskID == parent && mode != "current" && mutated.Add(1) == 1 {
 						var e error
 						if mode == "goal changed" {
@@ -157,6 +161,27 @@ func TestReconsideredParentWakeSettlesWhenAuthorityChangesBeforeStart(t *testing
 			if err := s.db.QueryRow(`SELECT po_id FROM projects WHERE id='fixture'`).Scan(&po); err != nil {
 				t.Fatal(err)
 			}
+			// The stale-wake assertions concern the old parent, but team reset
+			// intentionally fences every active job in the project. Let the
+			// independently running successor settle before stopping the project.
+			deadline := time.Now().Add(5 * time.Second)
+			for {
+				var active int
+				if err := s.db.QueryRow(`SELECT count(*) FROM jobs j WHERE (j.project_id='fixture' OR j.task_id IN (SELECT id FROM tasks WHERE project_id='fixture') OR j.agent_id IN (SELECT id FROM agents WHERE project_id='fixture')) AND j.status IN ('pending','submitted','running') AND NOT EXISTS(SELECT 1 FROM project_team_retired r WHERE r.kind='job' AND r.id=j.id)`).Scan(&active); err != nil {
+					t.Fatal(err)
+				}
+				if active == 0 {
+					break
+				}
+				if time.Now().After(deadline) {
+					rows, err := querySlice(s.db, `SELECT kind||':'||status FROM jobs WHERE project_id='fixture' AND status IN ('pending','submitted','running') ORDER BY rowid`, func(r *sql.Rows) (string, error) { var value string; e := r.Scan(&value); return value, e })
+					if err != nil {
+						t.Fatal(err)
+					}
+					t.Fatalf("project jobs did not settle: %v", rows)
+				}
+				time.Sleep(20 * time.Millisecond)
+			}
 			call := func(path, body string) (int, string) {
 				r := httptest.NewRequest(http.MethodPost, path, strings.NewReader(body))
 				r.Header.Set("Content-Type", "application/json")
@@ -167,6 +192,7 @@ func TestReconsideredParentWakeSettlesWhenAuthorityChangesBeforeStart(t *testing
 			if code, body := call("/api/projects/fixture/stop", ""); code != http.StatusOK {
 				t.Fatalf("stop %d %s", code, body)
 			}
+			waitProjectPlanCount(t, s, 1, wakeJobs, parent)
 			if code, body := call("/api/projects/fixture/team-reset", `{"id":"`+newID()+`","expected_po_id":"`+po+`"}`); code != http.StatusOK {
 				t.Fatalf("team reset %d %s", code, body)
 			}

@@ -87,6 +87,9 @@ type Request struct {
 	OperatorPreviews                   bool              `json:"operator_previews,omitempty"`
 	AllowOperatorResolveHold           bool              `json:"allow_operator_resolve_hold,omitempty"`
 	ReplanPlanRows                     []ReplanPlanRow   `json:"replan_plan_rows,omitempty"`
+	DeltaPlanning                      bool              `json:"delta_planning,omitempty"`
+	CurrentPlanRows                    []CurrentPlanRow  `json:"current_plan_rows,omitempty"`
+	CurrentPlanTruncated               bool              `json:"current_plan_truncated,omitempty"`
 	Model                              string            `json:"model"`
 	Effort                             string            `json:"effort"`
 	Instructions                       string            `json:"instructions"`
@@ -96,6 +99,17 @@ type Request struct {
 // ReplanPlanRow is one app-verified row of a prior blocked plan that an ordinary
 // PO planning turn may cite as a predecessor. Reference is the exact
 // app-issued "plan_job_id/item_key"; the row confers no authority by itself.
+// CurrentPlanRow is a bounded informational snapshot, not dispatch authority.
+type CurrentPlanRow struct {
+	Reference           string `json:"reference"`
+	Key                 string `json:"key"`
+	Status              string `json:"status"`
+	ChildStatus         string `json:"child_status,omitempty"`
+	ExternalIssueSource string `json:"external_issue_source,omitempty"`
+	ExternalIssueID     string `json:"external_issue_id,omitempty"`
+	ExternalIssueRole   string `json:"external_issue_role,omitempty"`
+}
+
 type ReplanPlanRow struct {
 	Reference              string   `json:"reference"`
 	Title                  string   `json:"title"`

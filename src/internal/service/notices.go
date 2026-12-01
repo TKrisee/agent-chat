@@ -64,6 +64,15 @@ func (s *Service) ownerAssignmentStarted(j job) error {
 		return workflowNotice(tx, j.Project, "start:"+j.ID, "Project owner run launched locally; agent acknowledgment is pending.")
 	})
 }
+
+// ownerTurnStarted projects a verified local launch without creating chat
+// notices or changing the job's completion and recovery behavior.
+func (s *Service) ownerTurnStarted(j job) error {
+	return s.write(func(tx *sql.Tx) error {
+		_, err := tx.Exec(`UPDATE jobs SET status='running' WHERE id=? AND project_id=? AND agent_id=? AND task_id=? AND kind=? AND kind IN ('po_continue','po_followup','review') AND status='submitted' AND EXISTS(SELECT 1 FROM projects p JOIN agents a ON a.id=p.po_id AND a.role='po' AND a.project_id=p.id WHERE p.id=jobs.project_id AND p.po_id=jobs.agent_id)`, j.ID, j.Project, j.Agent, j.Task, j.Kind)
+		return err
+	})
+}
 func stopNotice(tx *sql.Tx, project string, unsettled int) error {
 	text := "New dispatch is paused."
 	if unsettled > 0 {
