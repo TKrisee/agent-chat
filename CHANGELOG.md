@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.31.12](https://github.com/TKrisee/agent-chat/compare/v0.31.11...v0.31.12) (2026-12-01)
+
+
+### Bug Fixes
+
+* recover PO routing and stale reconsideration wakes ([#189](https://github.com/TKrisee/agent-chat/issues/189)) ([5186df9](https://github.com/TKrisee/agent-chat/commit/5186df9f161d273ed21ced87689503ef5878f3dd))
+
 ## [0.31.11](https://github.com/TKrisee/agent-chat/compare/v0.31.10...v0.31.11) (2026-11-30)
 
 
