@@ -3,7 +3,6 @@ package service
 import (
 	"database/sql"
 	"errors"
-	"strings"
 )
 
 // refillFreedLane recognizes a completed accepted worker whose own lane is
@@ -39,7 +38,6 @@ func (s *Service) refillFreedLane(tx *sql.Tx, parent, project, po string) (bool,
 	// The scheduler's existing predicate is the authority for whether an
 	// already queued job can fill this worker lane. Zero here is conservative
 	// for quota: it may suppress a wake, never bypass a quota fence.
-	ready := strings.Replace(pendingClaimPredicate, "?=0", "0=0", 1)
 	var eligible bool
 	err = tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM po_parent_outcome_events e JOIN jobs review ON review.id=e.job_id AND review.project_id=? AND review.agent_id=? AND review.kind IN ('review','po_followup') AND review.status='completed' AND COALESCE(review.diagnostic,'')=''
 		JOIN accepted_task_reports accepted ON accepted.job_id=review.id AND accepted.task_id=e.child_task_id
@@ -53,7 +51,7 @@ func (s *Service) refillFreedLane(tx *sql.Tx, parent, project, po string) (bool,
 		AND NOT EXISTS(SELECT 1 FROM agent_model_providers b WHERE b.agent_id=worker.id AND NOT EXISTS(SELECT 1 FROM local_model_providers lp WHERE lp.id=b.provider AND lp.enabled=1 AND lp.port=b.port))
 		AND NOT EXISTS(SELECT 1 FROM jobs other WHERE other.agent_id=worker.id AND other.status IN ('submitted','running','uncertain'))
 		AND NOT EXISTS(SELECT 1 FROM persistent_workspace_faults fault WHERE fault.project_id=worker.project_id AND fault.agent_id=worker.id)
-		AND NOT EXISTS(SELECT 1 FROM jobs j WHERE j.agent_id=worker.id AND j.kind='work' AND j.next_at<=? AND `+ready+`)
-		AND EXISTS(SELECT 1 FROM po_work_items sibling JOIN jobs running ON running.task_id=sibling.child_task_id AND running.kind='work' AND running.status IN ('submitted','running') AND running.agent_id<>worker.id WHERE sibling.parent_task_id=e.parent_task_id))`, project, po, parent, now()).Scan(&eligible)
+		AND NOT EXISTS(SELECT 1 FROM jobs j WHERE j.agent_id=worker.id AND j.kind='work' AND j.next_at<=? AND `+pendingClaimPredicate+`)
+		AND EXISTS(SELECT 1 FROM po_work_items sibling JOIN jobs running ON running.task_id=sibling.child_task_id AND running.kind='work' AND running.status IN ('submitted','running') AND running.agent_id<>worker.id WHERE sibling.parent_task_id=e.parent_task_id))`, project, po, parent, now(), false).Scan(&eligible)
 	return eligible, err
 }
