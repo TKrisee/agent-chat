@@ -145,6 +145,7 @@ func TestProjectPlanKeepsBlockedRowsAndReconcilesDependenciesAfterRestart(t *tes
 	dir := t.TempDir()
 	s := openTest(t, dir)
 	var initialAssignments, earlyStarts atomic.Int32
+	workEntered := make(chan struct{}, 1)
 	plan := []runtimeapi.Action{
 		{Type: "create_worker", Title: "First"}, {Type: "create_worker", Title: "Second"}, {Type: "create_worker", Title: "Third"},
 		{Type: "queue_work_item", Recipient: "First", Title: "Ready prerequisite", Body: "Produce the ready prerequisite.", PlanKey: "ready", ExternalIssueSource: "tracker:fixture", ExternalIssueID: "exact-id", ExternalIssueRole: "prerequisite"},
@@ -161,6 +162,10 @@ func TestProjectPlanKeepsBlockedRowsAndReconcilesDependenciesAfterRestart(t *tes
 			initialAssignments.Add(1)
 			return runtimeapi.Result{Actions: plan}, nil
 		case "work":
+			select {
+			case workEntered <- struct{}{}:
+			default:
+			}
 			<-ctx.Done()
 			earlyStarts.Add(1)
 			return runtimeapi.Result{}, runtimeapi.ErrStartWithheld
@@ -174,6 +179,11 @@ func TestProjectPlanKeepsBlockedRowsAndReconcilesDependenciesAfterRestart(t *tes
 	waitProjectPlanCount(t, s, 1, `SELECT count(*) FROM po_assignment_plan_rows WHERE item_key='wait' AND status='pending' AND reason='Awaiting required work: ready'`)
 	waitProjectPlanCount(t, s, 2, `SELECT count(*) FROM po_assignment_plan_rows WHERE status='blocked'`)
 	waitProjectPlanCount(t, s, 1, `SELECT EXISTS(SELECT 1 FROM jobs WHERE kind='work' AND status='submitted')`)
+	select {
+	case <-workEntered:
+	case <-time.After(12 * time.Second):
+		t.Fatal("worker callback did not enter before restart")
+	}
 	waitProjectPlanCount(t, s, 0, `SELECT count(*) FROM workflow_notices WHERE event_key LIKE 'start:%' AND message_id IN (SELECT id FROM messages WHERE text='Worker run launched.')`)
 	stop()
 	if earlyStarts.Load() == 0 {
