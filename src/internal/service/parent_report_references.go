@@ -1,6 +1,7 @@
 package service
 
 import (
+	"database/sql"
 	"path/filepath"
 
 	"agentchat/src/internal/runtimeapi"
@@ -59,6 +60,16 @@ const acceptedChildReportContextQuery = ` UNION SELECT * FROM (` + acceptedChild
 	SELECT m.id,m.sender,m.role,m.text,m.seq,'' AS group_recipient,m.recipient,m.room_id
 	FROM child_report_evidence evidence JOIN messages m ON m.id=evidence.message_id
 	WHERE EXISTS (SELECT 1 FROM message_attachments links WHERE links.message_id=m.id)
+	AND (m.role<>'po' OR EXISTS (
+		SELECT 1 FROM message_attachments report_link
+		WHERE report_link.message_id=m.id AND NOT EXISTS (
+			SELECT 1 FROM child_report_evidence worker_evidence
+			JOIN messages worker ON worker.id=worker_evidence.message_id
+			JOIN message_attachments worker_link ON worker_link.message_id=worker.id
+			WHERE worker.task_id=m.task_id AND worker.role='worker'
+				AND worker_link.attachment_id=report_link.attachment_id
+		)
+	))
 	ORDER BY m.seq DESC LIMIT 24)`
 
 // Accepted references already travel with the report through attachment_shares.
@@ -96,4 +107,48 @@ func (s *Service) parentReportStoredAttachments(db attachmentQuerier, j job, res
 		}
 	}
 	return allowed, rows.Err()
+}
+
+// A child report and the reviewed receipt can both reference the same immutable
+// attachment. Offer it once in the parent context while retaining both stored links.
+func deduplicateAcceptedChildAttachments(tx *sql.Tx, po, task, project, applying string, messages []runtimeapi.Message) error {
+	seen := map[string]bool{}
+	for i := range messages {
+		if len(messages[i].Attachments) == 0 {
+			continue
+		}
+		rows, err := tx.Query(acceptedChildReportEvidence+`
+			SELECT links.attachment_id FROM child_report_evidence evidence
+			JOIN message_attachments links ON links.message_id=evidence.message_id
+			WHERE evidence.message_id=?`, po, directRoom(po, po), task, project, applying, messages[i].ID)
+		if err != nil {
+			return err
+		}
+		eligible := map[string]bool{}
+		for rows.Next() {
+			var id string
+			if err := rows.Scan(&id); err != nil {
+				rows.Close()
+				return err
+			}
+			eligible[id] = true
+		}
+		if err := rows.Err(); err != nil {
+			rows.Close()
+			return err
+		}
+		rows.Close()
+		refs := messages[i].Attachments[:0]
+		for _, ref := range messages[i].Attachments {
+			if eligible[ref.ID] {
+				if seen[ref.ID] {
+					continue
+				}
+				seen[ref.ID] = true
+			}
+			refs = append(refs, ref)
+		}
+		messages[i].Attachments = refs
+	}
+	return nil
 }

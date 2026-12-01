@@ -795,6 +795,11 @@ func (s *Service) runtimeContextForApplying(tx *sql.Tx, a agent, project, task, 
 			return nil, err
 		}
 	}
+	if a.Role == "po" && task != "" && project == a.Project && kind == "po_followup" {
+		if err := deduplicateAcceptedChildAttachments(tx, a.ID, task, project, applyingID, messages); err != nil {
+			return nil, err
+		}
+	}
 	return messages, nil
 }
 
@@ -1979,8 +1984,28 @@ func (s *Service) applyActionWithApproval(tx *sql.Tx, a agent, j job, action run
 			if err := moveTask(tx, j, "accepted", "completed", a.ID, a.ID); err != nil {
 				return err
 			}
-			_, err = recordAcceptedTaskReport(tx, a, j, a.ID, action.Body, reportFiles)
-			return err
+			reportID, err := recordAcceptedTaskReport(tx, a, j, a.ID, action.Body, reportFiles)
+			if err != nil {
+				return err
+			}
+			// The review has already validated the exact current receipt above.
+			// Approval turns can include a separate operator selection, so leave
+			// their existing attachment behavior unchanged.
+			source := ""
+			switch j.Kind {
+			case "review":
+				source = j.Source
+			case "po_followup":
+				follow, err := readPOFollowup(tx, j.Source)
+				if err != nil {
+					return err
+				}
+				source = follow.review
+			}
+			if source != "" {
+				return shareTaskAttachments(tx, source, reportID)
+			}
+			return nil
 		}
 		if action.Recipient != "" && action.Recipient != root {
 			return fmt.Errorf("%w: report requires Root and a body", errWorkflow)
