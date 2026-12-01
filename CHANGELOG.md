@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.31.15](https://github.com/TKrisee/agent-chat/compare/v0.31.14...v0.31.15) (2026-12-01)
+
+
+### Bug Fixes
+
+* keep PO continuations focused and show live activity ([#196](https://github.com/TKrisee/agent-chat/issues/196)) ([263f335](https://github.com/TKrisee/agent-chat/commit/263f335e0b5560b331954debff0046d68978b311))
+
 ## [0.31.14](https://github.com/TKrisee/agent-chat/compare/v0.31.13...v0.31.14) (2026-12-01)
 
 
