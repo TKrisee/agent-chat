@@ -686,6 +686,23 @@ func trackerStewardshipAllowed(req runtimeapi.Request) bool {
 	return false
 }
 
+const agentChatRuntimeGuidance = "\nThis is an Agent Chat project turn. Use this turn and its supplied result, action and attachment capabilities to communicate; the Agent Chat service records your assignment identity, admission, ownership and the results you return. " +
+	"The retired agent-chat-client command is not part of this runtime and is not a prerequisite: its absence is not a blocker and needs no separate admission or identity route. " +
+	"This does not change any assignment, workspace, approval, hold or identity rule, and a result you propose is not applied until the service accepts it. Report genuine failures of other tools your work actually needs.\n"
+
+// agentChatRuntimeGuidanceAllowed reports whether an ordinary PO or worker
+// project turn may receive the Agent Chat runtime guidance. Conversation
+// turns and isolated turns that ignore user configuration do not.
+func agentChatRuntimeGuidanceAllowed(req runtimeapi.Request) bool {
+	if (req.Role != "po" && req.Role != "worker") || req.ProjectID == "" || req.TaskID == "" {
+		return false
+	}
+	if req.Kind == "operator_message" || req.Kind == "project_message" || req.Kind == runtimeapi.BacklogPlanKind {
+		return false
+	}
+	return !req.IndependentReviewIsolation && !req.IndependentPOContinuationIsolation && !req.IndependentParentOutcome && !req.IsolatedDirectAssignment
+}
+
 func prompt(req runtimeapi.Request) string {
 	if req.Kind == runtimeapi.BacklogPlanKind && req.BacklogPlan != nil {
 		return backlogPlanPrompt(req)
@@ -806,6 +823,9 @@ func prompt(req runtimeapi.Request) string {
 		b.WriteString("\nWorkspace policy: An empty app-provided job directory is scratch, not an instruction to copy the project. For Git work, when authorized and permitted by the sandbox, reuse an existing isolated worktree or branch for the same owner, repository and work lane; keep concurrent work isolated. For small changes prefer an appropriately scoped checkout or sparse scope when practical. Do not recursively copy a full repository, generated dependencies or caches. For non-Git work, prefer the existing authorized workspace or a small local patch instead of a blanket copy. Preserve unmerged, dirty, uncertain and evidence-bearing work; do not reuse another owner's lane or overwrite unresolved work. Put deliverable artifacts and evidence in durable authorized project or app storage. Clean only scratch explicitly designated disposable; never delete source, workspaces, caches or evidence merely because a job ended.\n")
 		if req.Scratch != "" {
 			fmt.Fprintf(&b, "\nApp-owned disposable scratch for temporary work: %s. Keep deliverables and evidence in durable authorized storage; this scratch may be cleaned only after the work is accepted and reported.\n", req.Scratch)
+		}
+		if agentChatRuntimeGuidanceAllowed(req) {
+			b.WriteString(agentChatRuntimeGuidance)
 		}
 	}
 	if req.Role == "root" {
