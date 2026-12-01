@@ -94,6 +94,13 @@ func (s *Service) startGateForAttempt(ctx context.Context, j job, start func() e
 	}
 	if j.Kind == "po_followup" {
 		if err := s.write(func(tx *sql.Tx) error {
+			bound, valid, err := s.currentCustodyContinuation(tx, j)
+			if err != nil {
+				return err
+			}
+			if bound && !valid {
+				return runtimeapi.ErrStartWithheld
+			}
 			current, err := replanParentWakeCurrent(tx, j)
 			if err != nil {
 				return err
@@ -101,7 +108,7 @@ func (s *Service) startGateForAttempt(ctx context.Context, j job, start func() e
 			if !current {
 				return runtimeapi.ErrStartWithheld
 			}
-			bound, valid, err := s.validIndependentParentOutcome(tx, j)
+			bound, valid, err = s.validIndependentParentOutcome(tx, j)
 			if err != nil {
 				return err
 			}

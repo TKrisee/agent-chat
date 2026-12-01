@@ -15,6 +15,7 @@ func (s *Service) ConfigureRuntime(ctx context.Context, runner runtimeapi.Runner
 	defer s.startMu.Unlock()
 	s.setupMu.Lock()
 	s.modelCatalog, _ = runner.(runtimeapi.ModelCatalog)
+	s.diagnosticReader, _ = runner.(runtimeapi.DiagnosticReader)
 	s.models = nil
 	s.modelsAt = time.Time{}
 	s.setupMu.Unlock()

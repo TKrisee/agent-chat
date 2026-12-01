@@ -50,6 +50,7 @@ type Options struct {
 type Service struct {
 	setupMu                      sync.RWMutex
 	setup                        runtimeapi.CodexSetup
+	diagnosticReader             runtimeapi.DiagnosticReader
 	modelCatalog                 runtimeapi.ModelCatalog
 	models                       []string
 	modelDetails                 map[string]runtimeapi.ModelDescriptor

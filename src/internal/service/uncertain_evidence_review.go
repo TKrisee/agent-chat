@@ -21,6 +21,15 @@ func uncertainEvidenceEligible(tx *sql.Tx, parent, child, work, evidence, curren
 }
 
 func (s *Service) reviewUncertainEvidence(w http.ResponseWriter, r *http.Request) {
+	if err := r.ParseForm(); err == nil && len(r.PostForm) == 3 && len(r.PostForm["id"]) == 1 && len(r.PostForm["job"]) == 1 && len(r.PostForm["audit"]) == 1 {
+		id, job, audit := r.PostForm.Get("id"), r.PostForm.Get("job"), strings.TrimSpace(r.PostForm.Get("audit"))
+		if !continuationID.MatchString(id) || !continuationID.MatchString(job) || len(audit) < 8 || len(audit) > 4096 {
+			http.Error(w, "Invalid audit review request", 400)
+			return
+		}
+		s.reviewUncertainPOJob(w, r, id, job, audit)
+		return
+	}
 	if err := r.ParseForm(); err != nil || len(r.PostForm) != 4 || len(r.PostForm["id"]) != 1 || len(r.PostForm["child"]) != 1 || len(r.PostForm["job"]) != 1 || len(r.PostForm["evidence"]) != 1 {
 		http.Error(w, "Invalid evidence review request", 400)
 		return

@@ -410,6 +410,50 @@ CREATE TABLE IF NOT EXISTS uncertain_evidence_reviews (
  po_id TEXT NOT NULL REFERENCES agents(id),
  assessment_id TEXT REFERENCES messages(id)
 );
+CREATE TABLE IF NOT EXISTS po_uncertain_job_reviews (
+ source_id TEXT PRIMARY KEY REFERENCES messages(id),
+ project_id TEXT NOT NULL REFERENCES projects(id),
+ po_id TEXT NOT NULL REFERENCES agents(id),
+ task_id TEXT NOT NULL REFERENCES tasks(id),
+ uncertain_job_id TEXT NOT NULL UNIQUE REFERENCES jobs(id),
+ diagnostic TEXT NOT NULL,
+ pinned TEXT NOT NULL,
+ successor_job_id TEXT NOT NULL REFERENCES jobs(id),
+ successor_request_hash TEXT NOT NULL,
+ audit_text TEXT NOT NULL,
+ assessment_id TEXT REFERENCES messages(id),
+ created_at INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS po_uncertain_job_review_events (
+ review_source_id TEXT NOT NULL REFERENCES po_uncertain_job_reviews(source_id),
+ event_job_id TEXT NOT NULL REFERENCES jobs(id),
+ child_task_id TEXT NOT NULL REFERENCES tasks(id),
+ PRIMARY KEY(review_source_id,event_job_id)
+);
+CREATE TABLE IF NOT EXISTS po_uncertain_job_rebuilt (
+ job_id TEXT PRIMARY KEY REFERENCES jobs(id),
+ review_source_id TEXT NOT NULL UNIQUE REFERENCES po_uncertain_job_reviews(source_id),
+ source_id TEXT NOT NULL UNIQUE REFERENCES po_followups(source_id),
+ assignment_id TEXT NOT NULL REFERENCES messages(id)
+);
+CREATE TABLE IF NOT EXISTS po_uncertain_job_releases (
+ request_id TEXT PRIMARY KEY,
+ review_source_id TEXT NOT NULL UNIQUE REFERENCES po_uncertain_job_reviews(source_id),
+ uncertain_job_id TEXT NOT NULL UNIQUE REFERENCES jobs(id),
+ decided_by TEXT NOT NULL CHECK(decided_by='operator'),
+ decided_at INTEGER NOT NULL,
+ audit_text TEXT NOT NULL,
+ assessment_id TEXT NOT NULL REFERENCES messages(id),
+ decision_text TEXT NOT NULL,
+ notice_key TEXT NOT NULL UNIQUE
+);
+CREATE TABLE IF NOT EXISTS po_uncertain_job_denials (
+ request_id TEXT PRIMARY KEY,
+ review_source_id TEXT NOT NULL UNIQUE REFERENCES po_uncertain_job_reviews(source_id),
+ uncertain_job_id TEXT NOT NULL UNIQUE REFERENCES jobs(id),
+ assessment_id TEXT NOT NULL REFERENCES messages(id),
+ decided_at INTEGER NOT NULL
+);
 
 CREATE TABLE IF NOT EXISTS po_progress_notes (
  message_id TEXT PRIMARY KEY REFERENCES messages(id)

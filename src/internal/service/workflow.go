@@ -907,6 +907,7 @@ func (s *Service) complete(j job, result runtimeapi.Result, uploads []runtimeapi
 		}
 		var incompleteReceipt *incompleteReceiptCorrection
 		var staleReceipt *staleReceiptCorrection
+		var staleCustody *staleCustodyContinuation
 		outcomeBound, err := independentOutcomeBound(tx, j.Source)
 		if err != nil {
 			return err
@@ -925,7 +926,7 @@ func (s *Service) complete(j job, result runtimeapi.Result, uploads []runtimeapi
 				return err
 			}
 		}
-		if invalid != nil && !outcomeBound && !j.Request.IndependentParentOutcome && !retriedIncompleteReceipt && !errors.As(invalid, &staleReceipt) && j.Kind != "project_report" && j.Kind != projectReportRecovery {
+		if invalid != nil && !outcomeBound && !j.Request.IndependentParentOutcome && !retriedIncompleteReceipt && !errors.As(invalid, &staleReceipt) && !errors.As(invalid, &staleCustody) && j.Kind != "project_report" && j.Kind != projectReportRecovery {
 			var reviewErr *reviewConflictError
 			var childPlanningErr *childPlanningConflictError
 			if (errors.As(invalid, &reviewErr) || errors.As(invalid, &childPlanningErr)) && len(files) == 0 && len(uploads) == 0 {
@@ -1168,6 +1169,11 @@ func (s *Service) applyResult(tx *sql.Tx, j job, result runtimeapi.Result, files
 			}
 			return s.applyIndependentParentOutcome(tx, j, a, result, files)
 		}
+	}
+	if bound, current, err := s.currentCustodyContinuation(tx, j); err != nil {
+		return err
+	} else if bound && !current {
+		return &staleCustodyContinuation{}
 	}
 	if bound, current, err := s.currentReceiptRetry(tx, j); err != nil {
 		return err
