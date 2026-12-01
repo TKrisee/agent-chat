@@ -191,6 +191,9 @@ func (s *Service) claimLockedMode(active map[string]bool, controlOnly bool) (*jo
 			return err
 		}
 		paused := enabled && s.usageBlocked(reserve)
+		if err := settleStaleReplanParentWakes(tx); err != nil {
+			return err
+		}
 		query := `
 			SELECT ` + jobColumns + ` FROM jobs j
 			WHERE j.next_at<=? AND NOT EXISTS(SELECT 1 FROM po_review_batch_members bm WHERE bm.member_id=j.id) AND NOT EXISTS(SELECT 1 FROM project_team_retired x WHERE x.kind='job' AND x.id=j.id) AND NOT EXISTS(SELECT 1 FROM isolated_direct_assignments iw WHERE iw.job_id=j.id AND (iw.blocked=1 OR EXISTS(SELECT 1 FROM jobs live WHERE live.agent_id=j.agent_id AND live.id<>j.id AND live.status IN ('submitted','running')))) AND NOT EXISTS(SELECT 1 FROM independent_review_workspaces iw WHERE iw.job_id=j.id AND (iw.blocked=1 OR EXISTS(SELECT 1 FROM jobs live WHERE live.agent_id=j.agent_id AND live.id<>j.id AND live.status IN ('submitted','running')))) AND NOT EXISTS(SELECT 1 FROM independent_po_continuation_workspaces iw WHERE iw.job_id=j.id AND (iw.blocked=1 OR EXISTS(SELECT 1 FROM jobs live WHERE live.agent_id=j.agent_id AND live.id<>j.id AND live.status IN ('submitted','running')))) AND
