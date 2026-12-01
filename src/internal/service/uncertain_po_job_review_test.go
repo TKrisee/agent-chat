@@ -539,3 +539,93 @@ func TestUncertainPOJobRejectsAdditionalPending(t *testing.T) {
 		})
 	}
 }
+
+func TestUncertainPOJobFinalizedIndependentCustody(t *testing.T) {
+	for _, bad := range []bool{false, true} {
+		t.Run(strconv.FormatBool(bad), func(t *testing.T) {
+			f := newUncertainPOFixture(t, independentPreapplyRoleDiagnostic)
+			defer f.s.Close()
+			err := f.s.write(func(tx *sql.Tx) error {
+				var worker string
+				if e := tx.QueryRow(`SELECT id FROM agents WHERE project_id='alpha' AND role='worker' LIMIT 1`).Scan(&worker); e != nil {
+					return e
+				}
+				child, input, receipt, work := newID(), newID(), newID(), newID()
+				if _, e := tx.Exec(`INSERT INTO tasks VALUES(?,'alpha','separate child','completed',?)`, child, f.po); e != nil {
+					return e
+				}
+				if _, e := tx.Exec(`INSERT INTO po_work_items VALUES(?,?)`, f.parentB, child); e != nil {
+					return e
+				}
+				if e := addMessage(tx, input, f.po, worker, "po", "Authorized instruction", "alpha", child); e != nil {
+					return e
+				}
+				if e := addMessage(tx, receipt, worker, f.po, "worker", "Independent receipt", "alpha", child); e != nil {
+					return e
+				}
+				if _, e := tx.Exec(`INSERT INTO jobs(id,agent_id,project_id,task_id,source_id,kind,status,request,result,next_at) VALUES(?,?,'alpha',?,?,'work','completed',X'7B7D',X'7B7D',0)`, work, worker, child, input); e != nil {
+					return e
+				}
+				for _, mode := range []string{"review", "continuation"} {
+					id, source := newID(), receipt
+					kind := "review"
+					req := runtimeapi.Request{ID: id, AgentID: f.po, Role: "po", ProjectID: "alpha", TaskID: child, Kind: kind, Workspace: filepath.Join(f.s.dir, "clean", id), IndependentReviewIsolation: true}
+					if mode == "continuation" {
+						source = newID()
+						if e := addMessage(tx, source, "service", f.po, "system", "Continue receipt", "alpha", child); e != nil {
+							return e
+						}
+						kind = "po_followup"
+						req.Kind = kind
+						req.IndependentReviewIsolation = false
+						req.IndependentPOContinuationIsolation = true
+					}
+					payload, e := json.Marshal(req)
+					if e != nil {
+						return e
+					}
+					status := "completed"
+					if bad && mode == "continuation" {
+						status = "uncertain"
+					}
+					if _, e = tx.Exec(`INSERT INTO jobs(id,agent_id,project_id,task_id,source_id,kind,status,request,result,next_at) VALUES(?,?,'alpha',?,?,?,?,?,X'7B7D',0)`, id, f.po, child, source, kind, status, payload); e != nil {
+						return e
+					}
+					if _, e = tx.Exec(`INSERT INTO job_attempt_timing(job_id,ordinal,claimed_at,invoked_at,returned_at,settled_at,outcome) VALUES(?,1,1,2,3,4,'completed')`, id); e != nil {
+						return e
+					}
+					if _, e = tx.Exec(`INSERT INTO clean_workspace_jobs(job_id,project_id,agent_id,path,identity) VALUES(?,'alpha',?,?,?)`, id, f.po, filepath.Join(f.s.dir, "clean", id), "fixture"); e != nil {
+						return e
+					}
+					if mode == "review" {
+						_, e = tx.Exec(`INSERT INTO independent_review_workspaces(job_id,uncertain_job_id,uncertain_workspace_path,project_id,po_id,parent_task_id,child_task_id,receipt_id,source_id,work_job_id,work_source_id) VALUES(?,?,?,'alpha',?,?,?,?,?,?,?)`, id, f.uncertain, f.workspace, f.po, f.parentB, child, receipt, source, work, input)
+					} else {
+						_, e = tx.Exec(`INSERT INTO independent_po_continuation_workspaces(job_id,uncertain_job_id,uncertain_workspace_path,project_id,po_id,parent_task_id,child_task_id,source_id,mode,assignment_id,receipt_id,work_job_id,work_source_id) VALUES(?,?,?,'alpha',?,?,?,?,'review',?,?,?,?)`, id, f.uncertain, f.workspace, f.po, f.parentB, child, source, input, receipt, work, input)
+					}
+					if e != nil {
+						return e
+					}
+				}
+				return nil
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			form := url.Values{"id": {newID()}, "job": {f.uncertain}, "audit": {"I inspected the situation; external effects remain unknown."}}
+			req := httptest.NewRequest("POST", "/api/tasks/"+f.parentA+"/review-uncertain-evidence", strings.NewReader(form.Encode()))
+			req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+			w := httptest.NewRecorder()
+			f.s.Handler(nil).ServeHTTP(w, req)
+			got := w.Code
+			if !bad && got != 202 {
+				t.Fatalf("finalized history review=%d", got)
+			}
+			if bad && got != 409 {
+				t.Fatalf("unsettled history review=%d", got)
+			}
+			if bad && !strings.Contains(w.Body.String(), "Independent custody history is unresolved or inconsistent") {
+				t.Fatalf("missing actionable reason: %s", w.Body.String())
+			}
+		})
+	}
+}
