@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.31.13](https://github.com/TKrisee/agent-chat/compare/v0.31.12...v0.31.13) (2026-12-01)
+
+
+### Bug Fixes
+
+* preserve reviewed worker attachments on accepted reports ([#191](https://github.com/TKrisee/agent-chat/issues/191)) ([37fa065](https://github.com/TKrisee/agent-chat/commit/37fa06536e8ee4f2ba517ff895e1bec62a4fb3b7))
+
 ## [0.31.12](https://github.com/TKrisee/agent-chat/compare/v0.31.11...v0.31.12) (2026-12-01)
 
 
