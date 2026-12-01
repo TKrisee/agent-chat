@@ -390,7 +390,10 @@ func (s *Service) maybeFollowParent(tx *sql.Tx, j job) error {
 		return s.enqueueIndependentParentOutcome(tx, j.Project, parent, poID)
 	}
 	if open != 0 && !blockedPending {
-		return nil
+		refill, err := s.refillFreedLane(tx, parent, j.Project, poID)
+		if err != nil || !refill {
+			return err
+		}
 	}
 	return s.enqueueParentOutcomeFollowup(tx, j, parent, poID, false)
 }
