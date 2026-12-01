@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.31.17](https://github.com/TKrisee/agent-chat/compare/v0.31.16...v0.31.17) (2026-12-01)
+
+
+### Bug Fixes
+
+* clarify PO tracker updates and managed runtime admission ([#201](https://github.com/TKrisee/agent-chat/issues/201)) ([1dcfed9](https://github.com/TKrisee/agent-chat/commit/1dcfed9084e77503228c7f98bec03da5bd408c0f))
+
 ## [0.31.16](https://github.com/TKrisee/agent-chat/compare/v0.31.15...v0.31.16) (2026-12-01)
 
 
