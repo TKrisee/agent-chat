@@ -178,6 +178,7 @@ func (s *Service) Handler(static http.Handler) http.Handler {
 	mux.HandleFunc("POST /api/tasks/{id}/continue-po", s.continuePO)
 	mux.HandleFunc("POST /api/tasks/{id}/share-operator-reference", s.shareOperatorTaskReference)
 	mux.HandleFunc("POST /api/tasks/{id}/review-uncertain-evidence", s.reviewUncertainEvidence)
+	mux.HandleFunc("POST /api/tasks/{id}/decide-uncertain-po-job", s.decideUncertainPOJob)
 	mux.HandleFunc("POST /api/tasks/{id}/recover-retained-receipt", s.recoverRetainedReceipt)
 	mux.HandleFunc("POST /api/tasks/{id}/recover-po-attachment", s.recoverParentAttachment)
 	mux.HandleFunc("POST /api/tasks/{id}/recover-po-attachment-again", s.recoverParentAttachmentAgain)

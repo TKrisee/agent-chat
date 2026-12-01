@@ -149,6 +149,7 @@ const pendingClaimPredicate = `j.status='pending' AND ((?=0 AND NOT EXISTS (SELE
 			        NOT EXISTS (SELECT 1 FROM clean_workspace_jobs cw WHERE cw.job_id=j.id AND cw.blocked=1) AND
 			        (j.kind!='work' OR EXISTS(SELECT 1 FROM jobs replan_worker WHERE replan_worker.id=j.id AND ` + replanChildReady + `)) AND
 			        (j.kind!='po_followup' OR ` + currentReplanParentWake + `) AND
+				        (j.kind!='po_followup' OR NOT EXISTS(SELECT 1 FROM po_uncertain_job_rebuilt recovered WHERE recovered.job_id=j.id AND (EXISTS(SELECT 1 FROM task_holds h WHERE h.task_id=j.task_id AND h.status='active') OR EXISTS(SELECT 1 FROM approvals a WHERE a.task_id=j.task_id AND a.status='pending')))) AND
 			        NOT EXISTS (SELECT 1 FROM agent_model_providers b WHERE b.agent_id=j.agent_id AND NOT EXISTS (SELECT 1 FROM local_model_providers lp WHERE lp.id=b.provider AND lp.enabled=1 AND lp.port=b.port)) AND
 			        (j.kind!='assignment' OR NOT EXISTS(SELECT 1 FROM direct_root_assignments d WHERE d.task_id=j.task_id AND (EXISTS(SELECT 1 FROM task_holds h WHERE h.task_id=d.task_id AND h.status='active') OR EXISTS(SELECT 1 FROM approvals a WHERE a.task_id=d.task_id AND a.status='pending')))) AND
 			        (j.kind!='work' OR NOT EXISTS(SELECT 1 FROM direct_root_children c WHERE c.job_id=j.id AND (EXISTS(SELECT 1 FROM task_holds h WHERE h.task_id=c.parent_task_id AND h.status='active') OR EXISTS(SELECT 1 FROM approvals a WHERE a.task_id=c.parent_task_id AND a.status='pending')))) AND
@@ -228,6 +229,14 @@ func (s *Service) claimLockedMode(active map[string]bool, controlOnly bool) (*jo
 			return fmt.Errorf("decode durable job %s: %w", candidate.ID, err)
 		}
 		if candidate.Status == "pending" && candidate.Kind == "po_followup" {
+			custodyBound, custodyCurrent, custodyErr := s.currentCustodyContinuation(tx, candidate.job)
+			if custodyErr != nil {
+				return custodyErr
+			}
+			if custodyBound && !custodyCurrent {
+				_, custodyErr = tx.Exec(`UPDATE jobs SET status='completed',diagnostic='Recovered continuation authority changed; no action was taken.' WHERE id=? AND status='pending'`, candidate.ID)
+				return custodyErr
+			}
 			bound, current, err := s.validIndependentParentOutcome(tx, candidate.job)
 			if err != nil {
 				return err
