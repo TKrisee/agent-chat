@@ -238,7 +238,7 @@ func (s *Service) resolveHold(tx *sql.Tx, j job, action runtimeapi.Action) error
 }
 
 // applyHoldResolution executes the shared held-task transition after authorization.
-func (s *Service) applyHoldResolution(tx *sql.Tx, h activeHold, text, note, rootJob string) error {
+func (s *Service) applyHoldResolution(tx *sql.Tx, h activeHold, text, note, rootJob string, poDecision ...bool) error {
 	var err error
 	if h.legacy {
 		_, err = tx.Exec(`INSERT INTO task_holds(job_id,task_id,project_id,po_id,phase,assignment_id,note_id,review_id,root_source_id,root_message_id,status) VALUES(?,?,?,?,?,?,?,?,?,?,'active')`, h.job, h.task, h.project, h.po, h.phase, h.assignment, nullIfEmpty(h.note), nullIfEmpty(h.review), h.rootSource, h.rootMessage)
@@ -263,8 +263,11 @@ func (s *Service) applyHoldResolution(tx *sql.Tx, h activeHold, text, note, root
 		return fmt.Errorf("%w: held task changed", errWorkflow)
 	}
 	sender, role, noteID := operator, "operator", note
+	poOwned := len(poDecision) == 1 && poDecision[0]
 	if rootJob != "" {
 		sender, role, noteID = root, "root", ""
+	} else if poOwned {
+		sender, role, noteID = h.po, "po", ""
 	}
 	if err := addMessage(tx, note, sender, h.po, role, text, h.project, h.task); err != nil {
 		return err
@@ -284,6 +287,8 @@ func (s *Service) applyHoldResolution(tx *sql.Tx, h activeHold, text, note, root
 	instruction := "The operator has explicitly responded to the held task. Read the pinned original assignment, any current worker receipt and the new operator instruction. Respect all earlier task-scoped safety constraints, stops and authorization boundaries. Continue only this held phase; do not replay earlier effects or create a new task."
 	if rootJob != "" {
 		instruction = "Root has made an explicit within-scope decision on this held task. Read the pinned original assignment, any current worker receipt and Root's task-linked decision. Respect all earlier safety constraints, production stops and authorization boundaries. Continue only this held phase; do not replay earlier effects or create a new task."
+	} else if poOwned {
+		instruction = "You resolved your explicitly classified technical hold based on pinned evidence. Continue only the original authorized phase, preserve all stops and approvals, and do not replay uncertain work."
 	}
 	instruction += fmt.Sprintf(" The hold on task %s has already been resolved; the current task phase is %s and its owning PO is %s. You are the PO: do not emit resolve_hold, which is Root-only. Make the next permitted decision or delegate approved scoped work through normal actions, preserving the recorded receipt and all constraints.", h.task, h.phase, h.po)
 	return s.enqueue(tx, a, h.project, h.task, note, "po_followup", instruction)

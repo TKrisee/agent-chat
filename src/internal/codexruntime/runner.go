@@ -263,6 +263,12 @@ func fingerprint(req runtimeapi.Request) string {
 			add(row.ExternalIssueRole)
 		}
 	}
+	if req.TechnicalHoldSelection {
+		add("technical-hold-selection-v1")
+	}
+	if req.AllowTechnicalHoldResolution {
+		add("technical-hold-resolution-v1")
+	}
 	if req.ParentPlanning {
 		add("parent-planning")
 	}
@@ -453,6 +459,12 @@ func validate(req runtimeapi.Request) error {
 	}
 	if !req.DeltaPlanning && (len(req.CurrentPlanRows) != 0 || req.CurrentPlanTruncated) {
 		return errors.New("plan status requires delta planning")
+	}
+	if req.TechnicalHoldSelection && !technicalHoldSelectionAllowed(req) {
+		return errors.New("technical hold selection unavailable")
+	}
+	if req.AllowTechnicalHoldResolution && !technicalHoldResolutionAllowed(req) {
+		return errors.New("technical hold resolution unavailable")
 	}
 	if req.InitialProjectPlan && !initialProjectPlanAllowed(req) {
 		return errors.New("invalid initial project plan capability")
@@ -871,8 +883,18 @@ func prompt(req runtimeapi.Request) string {
 	if req.Role == "po" && req.Kind == "po_evidence" {
 		b.WriteString("\nThis private evidence turn is for a substantive assessment of the pinned project summaries only. Return text without actions, task changes, hold resolution, replay, or operator output. Existing authorized task turns govern any subsequent work.\n")
 	}
+	if technicalHoldSelectionAllowed(req) {
+		b.WriteString("Set technical_hold true only for a local technical hold whose blocker can be verified without an operator decision. Do not mark approvals, protected inputs or uncertain effects technical. Otherwise leave it false.\n")
+	}
+	if technicalHoldResolutionAllowed(req) {
+		b.WriteString("If the exact pinned evidence proves this technical hold's blocker is resolved, return one resolve_hold with exact project and task and a concise evidence-based body. Otherwise return only your assessment text and leave the hold active. Do not resolve operator decisions, approvals, protected holds or uncertainty.\n")
+	}
 	if req.Role == "po" && (req.Kind == "po_hold_investigation" || req.Kind == "po_uncertain_evidence") {
-		b.WriteString("\nAssess the exact existing held task and pinned evidence. Return a private factual text assessment only; do not perform new effects, dispatch, replay, change a hold, or treat this request as additional authority. Preserve all stops, approvals, privacy and uncertainty boundaries.\n")
+		if technicalHoldResolutionAllowed(req) {
+			b.WriteString("\nAssess only the exact existing held task and pinned evidence. Do not dispatch, replay, or treat this request as additional authority. Preserve all stops, approvals, privacy and uncertainty boundaries.\n")
+		} else {
+			b.WriteString("\nAssess the exact existing held task and pinned evidence. Return a private factual text assessment only; do not perform new effects, dispatch, replay, change a hold, or treat this request as additional authority. Preserve all stops, approvals, privacy and uncertainty boundaries.\n")
+		}
 	}
 	if !req.FastHandoff {
 		writePONativeSubagentGuidance(&b, req)

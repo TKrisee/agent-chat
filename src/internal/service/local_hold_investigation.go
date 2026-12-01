@@ -38,6 +38,33 @@ func (s *Service) investigateLocalHold(tx *sql.Tx, a agent, j job, action runtim
 }
 
 func (s *Service) consumeLocalHoldInvestigation(tx *sql.Tx, a agent, j job, result runtimeapi.Result, files []attachmentData) error {
+	if j.Request.AllowTechnicalHoldResolution {
+		if a.Role != "po" || len(result.Attachments) != 0 || len(files) != 0 || len(result.Actions) > 1 || (len(result.Actions) == 0 && strings.TrimSpace(result.Text) == "") {
+			return fmt.Errorf("%w: technical hold review requires a decision or assessment", errWorkflow)
+		}
+		current, err := s.technicalHoldReviewCurrent(tx, j.Source, j.Task, j.Project, a.ID, j.ID)
+		if err != nil {
+			return err
+		}
+		if !current {
+			return fmt.Errorf("%w: technical hold authority changed", errWorkflow)
+		}
+		if len(result.Actions) == 0 {
+			return addMessage(tx, newID(), a.ID, a.ID, "po", result.Text, j.Project, j.Task)
+		}
+		action := result.Actions[0]
+		if action.Type != "resolve_hold" || action.Project != j.Project || action.Task != j.Task || action.Title != "" || action.Recipient != "" || action.ReplyTo != "" || len(action.DependsOn) != 0 || strings.TrimSpace(action.Body) == "" {
+			return fmt.Errorf("%w: invalid technical hold decision", errWorkflow)
+		}
+		h, ok, err := s.activeTaskHold(tx, j.Task)
+		if err != nil {
+			return err
+		}
+		if !ok {
+			return fmt.Errorf("%w: held task unavailable", errWorkflow)
+		}
+		return s.applyHoldResolution(tx, h, strings.TrimSpace(action.Body), newID(), "", true)
+	}
 	if a.Role != "po" || len(result.Actions) != 0 || len(result.Attachments) != 0 || len(files) != 0 || strings.TrimSpace(result.Text) == "" {
 		return fmt.Errorf("%w: investigation requires text only", errWorkflow)
 	}

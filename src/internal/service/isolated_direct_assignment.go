@@ -74,6 +74,8 @@ func (s *Service) rehomeIsolatedDirectAssignments(tx *sql.Tx, project string) er
 		j.Request.ArtifactRecovery = false
 		j.Request.POCoordination = false
 		j.Request.CleanWorkspaceSelection = false
+		j.Request.TechnicalHoldSelection = false
+		j.Request.AllowTechnicalHoldResolution = false
 		j.Request.Instructions = "Use only the current authenticated assignment. Preserve all holds, approvals and uncertain effects. Do not replay or propose work on any unresolved offered tracker issue. Propose only exact tracked issue work under this assignment."
 		if _, e = tx.Exec(`INSERT INTO isolated_direct_assignments(job_id,uncertain_job_id,old_workspace_path,project_id,po_id,task_id,source_id) VALUES(?,?,?,?,?,?,?)`, j.ID, old, path, j.Project, j.Agent, j.Task, j.Source); e != nil {
 			return e

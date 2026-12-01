@@ -30,6 +30,9 @@ func (s *Service) reconcileFencedParentOutcomes() error {
 		if err := s.registerHoldAssessmentOutcomes(tx, ""); err != nil {
 			return err
 		}
+		if err := s.scheduleTechnicalHoldReviews(tx, ""); err != nil {
+			return err
+		}
 		if err := s.reconcileIndependentParentOutcomes(tx); err != nil {
 			return err
 		}
@@ -99,6 +102,9 @@ func (s *Service) reconcileProjectWakes(tx *sql.Tx, project string) error {
 		return err
 	}
 	if err := s.registerHoldAssessmentOutcomes(tx, project); err != nil {
+		return err
+	}
+	if err := s.scheduleTechnicalHoldReviews(tx, project); err != nil {
 		return err
 	}
 	snapshots, err := querySlice(tx, `SELECT id FROM backlog_snapshots WHERE project_id=? AND status='planning' ORDER BY rowid`, func(rows *sql.Rows) (string, error) { var id string; e := rows.Scan(&id); return id, e }, project)

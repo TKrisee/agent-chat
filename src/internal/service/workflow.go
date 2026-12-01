@@ -343,6 +343,27 @@ func (s *Service) enqueue(tx *sql.Tx, a agent, project, task, source, kind, inst
 	}
 	req.ArtifactRecovery = req.InitialProjectPlan
 	req.CleanWorkspaceSelection = req.ReferenceSelection && persistent
+	req.TechnicalHoldSelection = a.Role == "po" && project != "" && task != "" && (kind == "assignment" || kind == "po_continue" || kind == "po_followup" || kind == "review") && !req.FastHandoff && !req.POIntake && !req.ChildReceiptOnly && !req.ChildHoldReview && !req.ParentHoldProgressReview && !req.ReportOnly && !req.IndependentReviewIsolation && !req.IndependentPOContinuationIsolation && !req.IndependentParentOutcome && !req.IsolatedDirectAssignment && len(req.ReviewBatch) == 0
+	if req.TechnicalHoldSelection {
+		if err := tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM direct_root_assignments d JOIN tasks t ON t.id=d.task_id AND t.project_id=d.project_id AND t.owner_id=d.po_id WHERE d.task_id=? AND d.project_id=? AND d.po_id=? AND NOT EXISTS(SELECT 1 FROM po_work_items i WHERE i.child_task_id=t.id))`, task, project, a.ID).Scan(&req.TechnicalHoldSelection); err != nil {
+			return err
+		}
+		if req.TechnicalHoldSelection {
+			private, err := poHasPrivateOperatorInput(tx, job{Project: project, Task: task, Source: source, Request: req}, a)
+			if err != nil {
+				return err
+			}
+			req.TechnicalHoldSelection = !private
+		}
+	}
+	if a.Role == "po" && kind == "po_hold_investigation" {
+		if err := tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM po_technical_hold_reviews WHERE source_id=?)`, source).Scan(&req.AllowTechnicalHoldResolution); err != nil {
+			return err
+		}
+		if req.AllowTechnicalHoldResolution {
+			req.Instructions = strings.Replace(req.Instructions, "Return a substantive text assessment only; take no actions, attach no files, and do not clear the hold or repeat uncertain effects.", "Return a substantive text assessment. You may instead return one exact resolve_hold action only when the pinned technical blocker is resolved; attach no files and do not repeat uncertain effects.", 1)
+		}
+	}
 	body, err := json.Marshal(req)
 	if err != nil {
 		return err
@@ -575,7 +596,7 @@ func (s *Service) runtimeContextForApplying(tx *sql.Tx, a agent, project, task, 
 			return nil, fmt.Errorf("%w: held investigation context unavailable", errWorkflow)
 		}
 		var assignment, note, review string
-		err := tx.QueryRow(`SELECT h.assignment_id,COALESCE(h.note_id,''),COALESCE(h.review_id,'') FROM local_hold_investigations i JOIN task_holds h ON h.job_id=i.hold_job_id JOIN tasks t ON t.id=h.task_id AND t.owner_id=h.po_id AND t.status='blocked' JOIN projects p ON p.id=h.project_id AND p.po_id=h.po_id WHERE i.source_id=? AND h.task_id=? AND h.project_id=? AND h.po_id=? AND h.status='active' AND i.assessment_id IS NULL`, source[0], task, project, a.ID).Scan(&assignment, &note, &review)
+		err := tx.QueryRow(`SELECT h.assignment_id,COALESCE(h.note_id,''),COALESCE(h.review_id,'') FROM task_holds h JOIN tasks t ON t.id=h.task_id AND t.owner_id=h.po_id AND t.status='blocked' JOIN projects p ON p.id=h.project_id AND p.po_id=h.po_id WHERE h.task_id=? AND h.project_id=? AND h.po_id=? AND h.status='active' AND (EXISTS(SELECT 1 FROM local_hold_investigations i WHERE i.hold_job_id=h.job_id AND i.source_id=? AND i.assessment_id IS NULL) OR EXISTS(SELECT 1 FROM po_technical_hold_reviews x WHERE x.hold_job_id=h.job_id AND x.source_id=?))`, task, project, a.ID, source[0], source[0]).Scan(&assignment, &note, &review)
 		if err != nil {
 			return nil, fmt.Errorf("%w: held investigation context unavailable", errWorkflow)
 		}
@@ -613,6 +634,8 @@ func (s *Service) runtimeContextForApplying(tx *sql.Tx, a agent, project, task, 
 		}
 		query += ` UNION SELECT ` + privateColumns + ` FROM messages WHERE id IN (?,?,?)`
 		args = append(args, assignment, note, review)
+		query += ` UNION SELECT ` + privateColumns + ` FROM messages WHERE id=(SELECT evidence_id FROM po_technical_hold_reviews WHERE source_id=?)`
+		args = append(args, source[0])
 	}
 	if kind == "po_followup" {
 		if len(source) != 1 {
@@ -987,7 +1010,16 @@ func (s *Service) complete(j job, result runtimeapi.Result, uploads []runtimeapi
 				}
 			}
 			if j.Task != "" && j.Kind != "po_hold_investigation" {
-				if err := workflowNotice(tx, j.Project, "blocked:"+j.ID, "A task could not continue and needs attention."); err != nil {
+				text, err := blockedNoticeText(tx, j.Task)
+				if err != nil {
+					return err
+				}
+				if err := workflowNotice(tx, j.Project, "blocked:"+j.ID, text); err != nil {
+					return err
+				}
+			}
+			if j.Kind == "po_hold_investigation" {
+				if err := recordHoldInvestigationStopped(tx, j.Project, j.ID, j.Source); err != nil {
 					return err
 				}
 			}
@@ -1017,6 +1049,14 @@ func (s *Service) complete(j job, result runtimeapi.Result, uploads []runtimeapi
 				if err := addMessage(tx, newID(), "service", operator, "system", diagnostic, j.Project, j.Task); err != nil {
 					return err
 				}
+			}
+		}
+		if invalid == nil {
+			if err := recordHoldSupervisionNoAction(tx, j, result); err != nil {
+				return err
+			}
+			if err := recordTechnicalHoldKept(tx, j, result); err != nil {
+				return err
 			}
 		}
 		_, err = tx.Exec("UPDATE jobs SET status='completed',result=?,diagnostic=? WHERE id=?", payload, nullIfEmpty(diagnostic), j.ID)
@@ -1061,6 +1101,9 @@ func (s *Service) applyResult(tx *sql.Tx, j job, result runtimeapi.Result, files
 		}
 	}
 	for _, a := range result.Actions {
+		if a.TechnicalHold && (a.Type != "hold_task" || !j.Request.TechnicalHoldSelection || j.Request.Role != "po") {
+			return fmt.Errorf("%w: technical hold classification unavailable", errWorkflow)
+		}
 		if a.ReplanFromTask != "" && (j.Agent != root || j.Kind != "operator_message" || a.Type != "delegate") {
 			return fmt.Errorf("%w: a prior assignment may be selected only by an ordinary Root delegation", errWorkflow)
 		}

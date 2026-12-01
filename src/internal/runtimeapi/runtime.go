@@ -51,6 +51,8 @@ type DiagnosticReader interface {
 }
 
 type Request struct {
+	TechnicalHoldSelection             bool              `json:"technical_hold_selection,omitempty"`
+	AllowTechnicalHoldResolution       bool              `json:"allow_technical_hold_resolution,omitempty"`
 	CleanWorkspaceSelection            bool              `json:"clean_workspace_selection,omitempty"`
 	ArtifactRecovery                   bool              `json:"artifact_recovery,omitempty"`
 	InitialProjectPlan                 bool              `json:"initial_project_plan,omitempty"`
@@ -200,6 +202,7 @@ type Result struct {
 // only on an ordinary PO planned queue_work_item and cites one offered
 // ReplanPlanRow.Reference. Neither field grants authority.
 type Action struct {
+	TechnicalHold        bool     `json:"technical_hold,omitempty"`
 	CleanWorkspace       bool     `json:"clean_workspace,omitempty"`
 	ExternalIssueSource  string   `json:"external_issue_source,omitempty"`
 	ExternalIssueID      string   `json:"external_issue_id,omitempty"`
