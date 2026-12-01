@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.31.16](https://github.com/TKrisee/agent-chat/compare/v0.31.15...v0.31.16) (2026-12-01)
+
+
+### Bug Fixes
+
+* preserve valid PO actions and refill idle worker lanes ([#198](https://github.com/TKrisee/agent-chat/issues/198)) ([61a4b9e](https://github.com/TKrisee/agent-chat/commit/61a4b9ed0198fdf989ab5f46d8fdb614134f81df))
+
 ## [0.31.15](https://github.com/TKrisee/agent-chat/compare/v0.31.14...v0.31.15) (2026-12-01)
 
 
