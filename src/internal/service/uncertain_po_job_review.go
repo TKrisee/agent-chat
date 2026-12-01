@@ -42,6 +42,70 @@ var uncertainPOJobCustody = map[string]bool{
 	"po_uncertain_job_denials.uncertain_job_id":  true,
 }
 
+var errHistoricalCustodyConflict = fmt.Errorf("%w: independently isolated custody is unresolved or inconsistent", errConflict)
+var errSourcedPOJobEffects = fmt.Errorf("%w: app records are sourced from the rejected job", errConflict)
+
+// These markers refer to the old job as an isolation fence, not as the source
+// of the independently completed child result. Only finalized, proven history
+// can be excluded from the conservative source-effect scan.
+func finalizedIndependentCustody(tx *sql.Tx, table, oldID, po string) (bool, error) {
+	if table != "independent_review_workspaces" && table != "independent_po_continuation_workspaces" {
+		return false, nil
+	}
+	q := `SELECT x.job_id FROM ` + table + ` x WHERE x.uncertain_job_id=?`
+	ids, err := querySlice(tx, q, func(r *sql.Rows) (string, error) { var id string; e := r.Scan(&id); return id, e }, oldID)
+	if err != nil {
+		return false, err
+	}
+	for _, id := range ids {
+		q = `SELECT EXISTS(SELECT 1 FROM ` + table + ` x JOIN jobs old ON old.id=x.uncertain_job_id AND old.agent_id=x.po_id AND old.project_id=x.project_id AND old.task_id<>x.child_task_id
+			JOIN persistent_workspace_jobs original ON original.job_id=old.id AND original.path=x.uncertain_workspace_path
+			JOIN projects p ON p.id=x.project_id AND p.po_id=x.po_id
+			JOIN jobs current ON current.id=x.job_id AND current.agent_id=x.po_id AND current.project_id=x.project_id AND current.task_id=x.child_task_id AND current.source_id=x.source_id AND current.status='completed' AND current.result IS NOT NULL AND COALESCE(current.diagnostic,'')=''
+			JOIN clean_workspace_jobs clean ON clean.job_id=current.id AND clean.project_id=x.project_id AND clean.agent_id=x.po_id AND clean.path<>original.path AND clean.blocked=0 AND clean.identity<>'' AND clean.identity NOT LIKE 'pending:%'
+			JOIN po_work_items item ON item.child_task_id=x.child_task_id AND item.parent_task_id=x.parent_task_id
+			JOIN jobs work ON work.id=x.work_job_id AND work.task_id=x.child_task_id AND work.project_id=x.project_id AND work.kind='work' AND work.status='completed' AND COALESCE(work.diagnostic,'')='' AND work.source_id=x.work_source_id
+			JOIN agents worker ON worker.id=work.agent_id AND worker.role='worker' AND worker.project_id=x.project_id
+			JOIN messages receipt ON receipt.id=x.receipt_id AND receipt.task_id=x.child_task_id AND receipt.project_id=x.project_id AND receipt.sender=work.agent_id AND receipt.recipient=x.po_id AND receipt.role='worker'
+			JOIN messages input ON input.id=x.work_source_id AND input.task_id=x.child_task_id AND input.project_id=x.project_id AND input.sender=x.po_id AND input.recipient=work.agent_id AND input.role='po' AND input.seq<receipt.seq
+			JOIN job_attempt_timing attempt ON attempt.job_id=current.id AND attempt.ordinal=(SELECT max(a.ordinal) FROM job_attempt_timing a WHERE a.job_id=current.id) AND attempt.invoked_at IS NOT NULL AND attempt.returned_at>=attempt.invoked_at AND attempt.settled_at>=attempt.returned_at AND attempt.outcome='completed'
+			WHERE x.job_id=? AND x.uncertain_job_id=? AND x.po_id=? AND x.blocked=0 AND NOT EXISTS(SELECT 1 FROM persistent_workspace_jobs z WHERE z.job_id=current.id)
+			AND NOT EXISTS(SELECT 1 FROM project_team_retired r WHERE (r.kind='job' AND r.id IN (current.id,work.id)) OR (r.kind='task' AND r.id IN (x.parent_task_id,x.child_task_id)) OR (r.kind='agent' AND r.id=x.po_id)))`
+		var valid bool
+		if err = tx.QueryRow(q, id, oldID, po).Scan(&valid); err != nil {
+			return false, err
+		}
+		if !valid {
+			return false, nil
+		}
+		raw, e := scanJob(tx.QueryRow(`SELECT `+jobColumns+` FROM jobs WHERE id=?`, id))
+		if e != nil {
+			return false, e
+		}
+		if e = raw.decodeRequest(); e != nil {
+			return false, nil
+		}
+		if raw.Request.ID != raw.ID || raw.Request.AgentID != raw.Agent || raw.Request.ProjectID != raw.Project || raw.Request.TaskID != raw.Task || raw.Request.Kind != raw.Kind || raw.Request.Role != "po" {
+			return false, nil
+		}
+		var workspace string
+		if e = tx.QueryRow(`SELECT path FROM clean_workspace_jobs WHERE job_id=?`, id).Scan(&workspace); e != nil {
+			return false, e
+		}
+		if raw.Request.Workspace != workspace {
+			return false, nil
+		}
+		if table == "independent_review_workspaces" {
+			if !raw.Request.IndependentReviewIsolation || (raw.Kind != "review" && raw.Kind != "po_followup") {
+				return false, nil
+			}
+		} else if !raw.Request.IndependentPOContinuationIsolation || (raw.Kind != "po_followup" && raw.Kind != "po_hold_investigation") {
+			return false, nil
+		}
+	}
+	return true, nil
+}
+
 const uncertainPOReleaseAck = "reuse-existing-po-workspace-effects-remain-unknown"
 
 type uncertainPOJob struct {
@@ -207,8 +271,11 @@ func (s *Service) uncertainPOJobEligible(tx *sql.Tx, task, jobID, current string
 		return uncertainPOJob{}, false, err
 	}
 	effects, err := uncertainPOJobEffects(tx, jobID, u.po)
-	if err != nil || effects {
+	if err != nil {
 		return uncertainPOJob{}, false, err
+	}
+	if effects {
+		return uncertainPOJob{}, false, errSourcedPOJobEffects
 	}
 	return u, true, nil
 }
@@ -228,6 +295,16 @@ func uncertainPOJobEffects(tx *sql.Tx, jobID, po string) (bool, error) {
 		return false, err
 	}
 	for _, r := range refs {
+		if r.column == "uncertain_job_id" && (r.table == "independent_review_workspaces" || r.table == "independent_po_continuation_workspaces") {
+			ok, e := finalizedIndependentCustody(tx, r.table, jobID, po)
+			if e != nil {
+				return false, e
+			}
+			if !ok {
+				return false, errHistoricalCustodyConflict
+			}
+			continue
+		}
 		if uncertainPOJobCustody[r.table+"."+r.column] {
 			continue
 		}
@@ -407,7 +484,11 @@ func (s *Service) reviewUncertainPOJob(w http.ResponseWriter, r *http.Request, i
 		return e
 	})
 	if err != nil {
-		if errors.Is(err, errConflict) {
+		if errors.Is(err, errHistoricalCustodyConflict) {
+			http.Error(w, "Independent custody history is unresolved or inconsistent; review it before continuing.", 409)
+		} else if errors.Is(err, errSourcedPOJobEffects) {
+			http.Error(w, "App records are sourced from this job; inspect those effects before continuing.", 409)
+		} else if errors.Is(err, errConflict) {
 			http.Error(w, "Evidence review unavailable", 409)
 		} else {
 			http.Error(w, "Evidence review failed", 500)
