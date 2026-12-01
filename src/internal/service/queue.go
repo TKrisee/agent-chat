@@ -633,6 +633,8 @@ func (s *Service) claimLockedMode(active map[string]bool, controlOnly bool) (*jo
 					candidate.Request.ReportOnly = true
 					candidate.Request.ReferenceSelection = false
 					candidate.Request.CleanWorkspaceSelection = false
+					candidate.Request.TechnicalHoldSelection = false
+					candidate.Request.AllowTechnicalHoldResolution = false
 					candidate.Request.POCoordination = false
 					candidate.Request.ParentPlanning = false
 					candidate.Request.InitialProjectPlan = false
@@ -670,6 +672,8 @@ func (s *Service) claimLockedMode(active map[string]bool, controlOnly bool) (*jo
 		if candidate.Status == "pending" && !preserveAttemptedReport && candidate.Request.ReferenceSelection && (candidate.Request.FastHandoff || candidate.Request.POIntake || candidate.Request.LocalHoldSupervisor || candidate.Request.ParentHoldProgressReview || candidate.Request.ChildHoldReview || candidate.Request.ChildReceiptOnly || candidate.Request.ReportOnly || len(candidate.Request.ReviewBatch) != 0) {
 			candidate.Request.ReferenceSelection = false
 			candidate.Request.CleanWorkspaceSelection = false
+			candidate.Request.TechnicalHoldSelection = false
+			candidate.Request.AllowTechnicalHoldResolution = false
 			candidate.Request.ReplanPlanRows = nil
 			candidate.Request.DeltaPlanning = false
 			candidate.Request.CurrentPlanRows = nil

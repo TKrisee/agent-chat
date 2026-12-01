@@ -409,6 +409,7 @@ func (s *Service) isolateIndependentParentOutcome(tx *sql.Tx, source string) err
 	req.CurrentPlanRows = nil
 	req.CurrentPlanTruncated = false
 	req.ArtifactRecovery, req.POCoordination, req.CleanWorkspaceSelection = false, false, false
+	req.TechnicalHoldSelection, req.AllowTechnicalHoldResolution = false, false
 	req.Instructions = "Coordinate only the listed independent child outcomes and authorized tracker issue identities. Report actual next work and unresolved prerequisites to Root. Use an exact worker ID and a distinct role only for necessary independent work. Do not use attachments, reuse a workspace, clear a hold, repeat prior work, or request approval in this turn."
 	payload, err := json.Marshal(req)
 	if err != nil {

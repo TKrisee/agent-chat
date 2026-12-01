@@ -93,8 +93,8 @@ func runIsolatedDirectAssignment(t *testing.T, priorTaken bool) {
 			t.Fatalf("run %s: %v", kind, e)
 		}
 	}
-	if req := <-poStart; !req.IsolatedDirectAssignment {
-		t.Fatal("PO did not use isolated mode")
+	if req := <-poStart; !req.IsolatedDirectAssignment || req.TechnicalHoldSelection || req.AllowTechnicalHoldResolution {
+		t.Fatal("PO did not use the restricted isolated mode")
 	}
 	if priorTaken {
 		var blocked, children int

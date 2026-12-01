@@ -135,6 +135,8 @@ func (s *Service) prepareReviewBatch(tx *sql.Tx, first rawJob) (rawJob, error) {
 	leader.Source = newID()
 	leader.Kind = "po_review_batch"
 	leader.Request = first.Request
+	leader.Request.TechnicalHoldSelection = false
+	leader.Request.AllowTechnicalHoldResolution = false
 	leader.Request.ID = leader.ID
 	leader.Request.Kind = leader.Kind
 	leader.Request.Context = nil

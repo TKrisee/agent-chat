@@ -120,6 +120,23 @@ func TestReviewBatchClaimsAndCommitsEachReceipt(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
+			if mode == "complete" {
+				raw, e := scanJob(s.db.QueryRow(`SELECT `+jobColumns+` FROM jobs WHERE id=?`, first.ID))
+				if e != nil {
+					t.Fatal(e)
+				}
+				if e = raw.decodeRequest(); e != nil {
+					t.Fatal(e)
+				}
+				raw.Request.TechnicalHoldSelection = true
+				payload, e := json.Marshal(raw.Request)
+				if e != nil {
+					t.Fatal(e)
+				}
+				if _, e = s.db.Exec(`UPDATE jobs SET request=? WHERE id=?`, payload, first.ID); e != nil {
+					t.Fatal(e)
+				}
+			}
 			batch, err := s.claim(nil)
 			if mode == "persistent" && err == nil && batch != nil {
 				if bound, e := s.preparePersistentWorkspace(*batch); e != nil || !bound {
@@ -138,6 +155,9 @@ func TestReviewBatchClaimsAndCommitsEachReceipt(t *testing.T) {
 			}
 			if err != nil || batch == nil || batch.Kind != "po_review_batch" || len(batch.Request.ReviewBatch) != 2 {
 				t.Fatalf("batch=%+v error=%v", batch, err)
+			}
+			if batch.Request.TechnicalHoldSelection || batch.Request.AllowTechnicalHoldResolution {
+				t.Fatal("batch retained technical-hold capability")
 			}
 			if mode == "active-leader" {
 				task, source, id := newID(), newID(), newID()

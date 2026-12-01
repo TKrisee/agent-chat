@@ -198,6 +198,8 @@ func (s *Service) rehomeIndependentReviews(tx *sql.Tx, project string) error {
 		j.Request.ModelSelection = false
 		j.Request.ReferenceSelection = false
 		j.Request.CleanWorkspaceSelection = false
+		j.Request.TechnicalHoldSelection = false
+		j.Request.AllowTechnicalHoldResolution = false
 		j.Request.InitialProjectPlan = false
 		j.Request.ReplanPlanRows = nil
 		j.Request.ArtifactRecovery = false
