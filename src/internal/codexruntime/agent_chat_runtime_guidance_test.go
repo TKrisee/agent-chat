@@ -48,6 +48,30 @@ func TestAgentChatRuntimeGuidancePresentForOrdinaryProjectTurns(t *testing.T) {
 	}
 }
 
+func TestWorkerExternalUpdatesGuidanceScope(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		req  runtimeapi.Request
+		want bool
+	}{
+		{"worker work", ordinaryProjectRequest("worker", "work"), true},
+		{"worker message", ordinaryProjectRequest("worker", "project_message"), false},
+		{"po work", ordinaryProjectRequest("po", "work"), false},
+		{"po review", ordinaryProjectRequest("po", "review"), false},
+		{"isolated worker", func() runtimeapi.Request {
+			r := ordinaryProjectRequest("worker", "work")
+			r.IsolatedDirectAssignment = true
+			return r
+		}(), false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			if got := strings.Contains(prompt(c.req), workerExternalUpdatesGuidance); got != c.want {
+				t.Fatalf("worker guidance present=%v, want %v", got, c.want)
+			}
+		})
+	}
+}
+
 func TestAgentChatRuntimeGuidanceAbsentOutsideOrdinaryProjectTurns(t *testing.T) {
 	cases := map[string]func(*runtimeapi.Request){
 		"root":                                  func(r *runtimeapi.Request) { r.Role = "root" },
