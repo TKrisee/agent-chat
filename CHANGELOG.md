@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.31.19](https://github.com/TKrisee/agent-chat/compare/v0.31.18...v0.31.19) (2026-12-01)
+
+
+### Bug Fixes
+
+* resume technical holds from verified recovery evidence ([#205](https://github.com/TKrisee/agent-chat/issues/205)) ([42fac15](https://github.com/TKrisee/agent-chat/commit/42fac15a9b0e623f0c6cab17c1f9e4cb7ac0af98))
+
 ## [0.31.18](https://github.com/TKrisee/agent-chat/compare/v0.31.17...v0.31.18) (2026-12-01)
 
 
