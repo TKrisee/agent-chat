@@ -181,6 +181,17 @@ func TestPOTeamBacklogRoundTrip(t *testing.T) {
 			if _, err := s.db.Exec("UPDATE jobs SET status='submitted' WHERE id=?", workers[1].ID); err != nil {
 				t.Fatal(err)
 			}
+			early, err := s.claim(map[string]bool{workers[1].Agent: true})
+			if err != nil || early == nil || early.Kind != "po_followup" || early.Task != parent {
+				t.Fatalf("early followup %+v: %v", early, err)
+			}
+			var first, other int
+			if err := s.db.QueryRow(`SELECT count(*), count(CASE WHEN child_task_id<>? THEN 1 END) FROM po_parent_outcome_events WHERE delivered_source_id=?`, w.Task, early.Source).Scan(&first, &other); err != nil || first != 1 || other != 0 {
+				t.Fatalf("early outcomes=%d other=%d: %v", first, other, err)
+			}
+			if err := s.complete(*early, runtimeapi.Result{Text: "Waiting for the other result."}, nil, nil, nil); err != nil {
+				t.Fatal(err)
+			}
 		}
 	}
 	var completed int
@@ -194,6 +205,10 @@ func TestPOTeamBacklogRoundTrip(t *testing.T) {
 	follow := followupClaim(t, s)
 	if follow.Task != parent {
 		t.Fatal("followup belongs to another parent")
+	}
+	var remainingCount, remainingOther int
+	if err := s.db.QueryRow(`SELECT count(*), count(CASE WHEN child_task_id<>? THEN 1 END) FROM po_parent_outcome_events WHERE delivered_source_id=?`, workers[1].Task, follow.Source).Scan(&remainingCount, &remainingOther); err != nil || remainingCount != 1 || remainingOther != 0 {
+		t.Fatalf("remaining outcomes=%d other=%d: %v", remainingCount, remainingOther, err)
 	}
 	if err := s.complete(follow, runtimeapi.Result{Actions: []runtimeapi.Action{{Type: "queue_work_item", Title: "art followup", Body: "Check one remaining approved source.", Recipient: "Character-Art"}}}, nil, nil, nil); err != nil {
 		t.Fatal(err)
