@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.31.18](https://github.com/TKrisee/agent-chat/compare/v0.31.17...v0.31.18) (2026-12-01)
+
+
+### Bug Fixes
+
+* keep PO and worker tracker roles inside Agent Chat ([#203](https://github.com/TKrisee/agent-chat/issues/203)) ([e027925](https://github.com/TKrisee/agent-chat/commit/e0279252c48daf6848e39dbfe6daeba236f0dee6))
+
 ## [0.31.17](https://github.com/TKrisee/agent-chat/compare/v0.31.16...v0.31.17) (2026-12-01)
 
 
