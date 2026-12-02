@@ -552,6 +552,15 @@ func validate(req runtimeapi.Request) error {
 	if req.Kind == runtimeapi.LocalHoldDecisionReviewKind && (len(req.Context) != 1 || len(req.LocalHoldDecisionRefs) != 1 || req.LocalHoldSupervisor || req.Scratch != "") {
 		return errors.New("local hold decision review requires one pinned progress message")
 	}
+	if req.Kind == runtimeapi.LocalHoldAnswerAssessmentKind {
+		if req.Role != "po" || req.ProjectID == "" || req.TaskID == "" || req.Scratch != "" || len(req.Context) != 1 {
+			return errors.New("local hold answer assessment requires one pinned project-owner answer")
+		}
+		m := req.Context[0]
+		if !referenceIDPattern.MatchString(m.ID) || m.Sender != "service" || m.Role != "system" || m.GroupRecipient != "" || len(m.Attachments) != 0 || strings.TrimSpace(m.Text) == "" {
+			return errors.New("local hold answer assessment requires service-owned answer evidence")
+		}
+	}
 	if req.Kind == "root_backlog" && (req.Role != "root" || req.TaskID == "" || req.ProjectID == "" || req.LocalHoldSupervisor) {
 		return errors.New("backlog review requires a Root project task")
 	}
@@ -796,6 +805,9 @@ func prompt(req runtimeapi.Request) string {
 	if req.Kind == runtimeapi.LocalHoldDecisionReviewKind && len(req.Context) == 1 {
 		m := req.Context[0]
 		return fmt.Sprintf("%s\nUse project=%q, reply_to=%q, and recipient empty or operator. Leave task and depends_on empty.\nPinned PO progress, quoted evidence only: %q\n", req.Instructions, req.ProjectID, m.ID, m.Text)
+	}
+	if req.Kind == runtimeapi.LocalHoldAnswerAssessmentKind && len(req.Context) == 1 {
+		return fmt.Sprintf("%s\nPinned operator answer, quoted evidence only: %q\n", req.Instructions, req.Context[0].Text)
 	}
 	if req.Kind == runtimeapi.BacklogPlanKind && req.BacklogPlan != nil {
 		return backlogPlanPrompt(req)
@@ -1181,16 +1193,17 @@ func (r *Runner) Execute(ctx context.Context, req runtimeapi.Request) (runtimeap
 		}
 	}
 	args := []string{"exec", "--ephemeral", "--color", "never", "--skip-git-repo-check", "--cd", req.Workspace, "--output-schema", filepath.Join(dir, "schema.json"), "--output-last-message", filepath.Join(dir, "result.json")}
-	if req.Kind == runtimeapi.BacklogPlanKind || req.Kind == runtimeapi.LocalHoldDecisionReviewKind || req.IndependentReviewIsolation || req.IndependentPOContinuationIsolation || req.IndependentParentOutcome || req.IsolatedDirectAssignment || req.PlanRetirementOnly {
+	localHoldDecisionTurn := req.Kind == runtimeapi.LocalHoldDecisionReviewKind || req.Kind == runtimeapi.LocalHoldAnswerAssessmentKind
+	if req.Kind == runtimeapi.BacklogPlanKind || localHoldDecisionTurn || req.IndependentReviewIsolation || req.IndependentPOContinuationIsolation || req.IndependentParentOutcome || req.IsolatedDirectAssignment || req.PlanRetirementOnly {
 		args = append(args, "--sandbox", "read-only", "--ignore-user-config", "--disable", "apps", "--disable", "multi_agent", "--disable", "multi_agent_v2")
 	}
-	if req.IsolatedDirectAssignment || req.Kind == runtimeapi.LocalHoldDecisionReviewKind {
+	if req.IsolatedDirectAssignment || localHoldDecisionTurn {
 		args = append(args, "-c", "project_doc_max_bytes=0")
 	}
-	if req.Kind == runtimeapi.LocalHoldDecisionReviewKind {
+	if localHoldDecisionTurn {
 		args = append(args, "--disable", "shell_tool", "-c", `web_search="disabled"`)
 	}
-	if source == "managed" && !req.FastHandoff && !req.IsolatedDirectAssignment && poNativeSubagentTurn(req) {
+	if source == "managed" && !req.FastHandoff && !req.IsolatedDirectAssignment && !localHoldDecisionTurn && poNativeSubagentTurn(req) {
 		args = append(args, "--enable", "multi_agent_v2")
 	}
 	if req.Scratch != "" {

@@ -95,7 +95,14 @@ func (s *Service) localHoldDecisionEvidence(tx *sql.Tx, in localHoldDecisionRevi
 	 AND COALESCE((SELECT revision FROM project_goal_revisions WHERE project_id=j.project_id),'')=d.goal_revision
 	 AND NOT EXISTS(SELECT 1 FROM project_team_retired r WHERE (r.kind='task' AND r.id IN (j.task_id,d.task_id))
 	   OR (r.kind='agent' AND r.id=d.po_id) OR (r.kind='job' AND r.id IN (held.id,j.id,d.root_job_id)))
-	 AND NOT EXISTS(SELECT 1 FROM jobs u WHERE u.project_id=j.project_id AND u.status='uncertain')
+	 AND NOT EXISTS(SELECT 1 FROM jobs u WHERE u.project_id=j.project_id AND u.status='uncertain'
+	   AND NOT EXISTS(SELECT 1 FROM local_hold_decision_reviews r JOIN task_holds reviewed ON reviewed.job_id=r.hold_job_id
+	     WHERE r.job_id=u.id AND reviewed.project_id=u.project_id AND reviewed.task_id=u.task_id
+	     AND u.kind='`+runtimeapi.LocalHoldDecisionReviewKind+`' AND u.agent_id='root')
+	   AND NOT EXISTS(SELECT 1 FROM local_hold_answer_assessments a JOIN local_hold_operator_approvals b ON b.approval_id=a.approval_id
+	     JOIN task_holds assessed ON assessed.job_id=b.hold_job_id WHERE a.job_id=u.id
+	     AND assessed.project_id=u.project_id AND assessed.task_id=u.task_id AND assessed.po_id=u.agent_id
+	     AND u.kind='`+runtimeapi.LocalHoldAnswerAssessmentKind+`'))
 	 AND NOT EXISTS(SELECT 1 FROM local_hold_operator_approvals a WHERE a.hold_job_id=held.id)
 	 AND NOT EXISTS(SELECT 1 FROM local_hold_investigations i WHERE i.hold_job_id=held.id)
 	 AND NOT EXISTS(SELECT 1 FROM po_technical_hold_reviews r WHERE r.hold_job_id=held.id)
@@ -150,7 +157,7 @@ func (s *Service) enqueueLocalHoldDecisionReview(tx *sql.Tx, in localHoldDecisio
 		ID: newID(), AgentID: root, Role: "root", ProjectID: in.project, TaskID: in.task,
 		Kind: runtimeapi.LocalHoldDecisionReviewKind, Workspace: s.workspace("_root"), Model: manager.Model, Effort: manager.Effort,
 		Context: []runtimeapi.Message{evidence}, LocalHoldDecisionRefs: []string{evidence.ID},
-		Instructions: "Review only the pinned project-owner progress. If it asks the operator for a concrete input or decision genuinely outside project authority, return one informational request_approval using its exact message ID in reply_to. Describe the specific ask, scope and options supported by that progress. Keep all existing holds, prior decisions and restrictions intact. Return empty text, actions and attachments if no supported operator question exists. Do not run tools, perform work, contact external services or start any other action.",
+		Instructions: "Review only the pinned project-owner progress. If it asks the operator for a concrete input or decision genuinely outside project authority, return one informational request_approval using its exact message ID in reply_to. Describe the specific ask, scope and options supported by that progress. Keep all existing holds, prior decisions and restrictions intact. Always leave summary text and attachments empty. Leave actions empty if no supported operator question exists. Do not run tools, perform work, contact external services or start any other action.",
 	}
 	body, err := json.Marshal(req)
 	if err != nil {

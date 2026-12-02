@@ -527,6 +527,12 @@ CREATE TABLE IF NOT EXISTS local_hold_decision_reviews (
  progress_id TEXT NOT NULL REFERENCES po_explicit_progress(message_id),
  job_id TEXT NOT NULL UNIQUE REFERENCES jobs(id)
 );
+CREATE TABLE IF NOT EXISTS local_hold_answer_assessments (
+ approval_id TEXT PRIMARY KEY REFERENCES local_hold_operator_approvals(approval_id),
+ answer_id TEXT NOT NULL UNIQUE REFERENCES messages(id),
+ job_id TEXT NOT NULL UNIQUE REFERENCES jobs(id),
+ assessment_id TEXT UNIQUE REFERENCES messages(id)
+);
 
 -- Operator explicitly chose the already-recorded Root draft while retaining
 -- the uncertain scope-review receipt and its unknown effects.

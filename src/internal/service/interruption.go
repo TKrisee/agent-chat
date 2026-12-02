@@ -101,6 +101,18 @@ func (s *Service) startGateForAttempt(ctx context.Context, j job, start func() e
 			return errors.Join(runtimeapi.ErrStartWithheld, err)
 		}
 	}
+	if j.Kind == runtimeapi.LocalHoldAnswerAssessmentKind {
+		err := s.write(func(tx *sql.Tx) error {
+			current, err := s.localHoldAnswerAssessmentCurrent(tx, j)
+			if err == nil && !current {
+				return runtimeapi.ErrStartWithheld
+			}
+			return err
+		})
+		if err != nil {
+			return errors.Join(runtimeapi.ErrStartWithheld, err)
+		}
+	}
 	if j.Kind == "po_hold_investigation" {
 		var bound, valid bool
 		err := s.write(func(tx *sql.Tx) error { var e error; bound, valid, e = s.fallbackAssessmentCurrent(tx, j); return e })

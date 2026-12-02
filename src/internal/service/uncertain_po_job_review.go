@@ -29,6 +29,7 @@ var preApplyRejections = map[string]string{
 // uncertainPOJobCustody lists job references that bind, time or review a job
 // rather than record an effect of its output. Any other reference refuses.
 var uncertainPOJobCustody = map[string]bool{
+	"operator_task_retirements.uncertain_job_id": true,
 	"persistent_workspace_jobs.job_id":           true,
 	"clean_workspace_jobs.job_id":                true,
 	"job_timing.job_id":                          true,
@@ -216,7 +217,8 @@ func (s *Service) uncertainPOJobEligible(tx *sql.Tx, task, jobID, current string
 		WHERE j.id=? AND j.task_id=? AND j.kind='po_followup' AND j.status='uncertain' AND j.result IS NULL
 		AND a.invoked_at IS NOT NULL AND a.returned_at>=a.invoked_at AND a.settled_at>=a.returned_at AND a.outcome='uncertain'
 		AND NOT EXISTS(SELECT 1 FROM job_attempt_timing open WHERE open.job_id=j.id AND open.settled_at IS NULL)
-		AND NOT EXISTS(SELECT 1 FROM project_team_retired r WHERE (r.kind='job' AND r.id=j.id) OR (r.kind='agent' AND r.id=p.po_id) OR (r.kind='task' AND r.id=t.id))
+		AND NOT EXISTS(SELECT 1 FROM project_team_retired r WHERE (r.kind='job' AND r.id=j.id) OR (r.kind='agent' AND r.id=p.po_id) OR (r.kind='task' AND r.id=t.id AND NOT EXISTS(
+			SELECT 1 FROM operator_task_retirements x WHERE x.request_id=r.task_retirement_id AND x.task_id=t.id AND x.uncertain_job_id=j.id)))
 		AND NOT EXISTS(SELECT 1 FROM persistent_workspace_faults f WHERE f.project_id=p.id AND f.agent_id=p.po_id)
 		AND NOT EXISTS(SELECT 1 FROM approvals ap WHERE ap.task_id=t.id AND ap.status='pending')
 		AND NOT EXISTS(SELECT 1 FROM jobs live WHERE live.agent_id=p.po_id AND live.id<>? AND live.status IN ('submitted','running'))`,
@@ -412,6 +414,23 @@ func (s *Service) restrictRebuiltContinuationContext(tx *sql.Tx, po, project, ta
 	return err
 }
 
+// Only the separately authorized review may access a task-only retirement.
+// The decision path revalidates the pinned exact job before settling it.
+func requireUncertainPOReviewTask(tx *sql.Tx, task, job string) error {
+	var unavailable bool
+	err := tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM project_team_retired r
+		WHERE r.kind='task' AND r.id=? AND NOT EXISTS (
+			SELECT 1 FROM operator_task_retirements x WHERE x.request_id=r.task_retirement_id
+			AND x.task_id=r.id AND (?='' OR x.uncertain_job_id=?)))`, task, job, job).Scan(&unavailable)
+	if err != nil {
+		return err
+	}
+	if unavailable {
+		return errConflict
+	}
+	return nil
+}
+
 func (s *Service) reviewUncertainPOJob(w http.ResponseWriter, r *http.Request, id, jobID, audit string) {
 	task := r.PathValue("id")
 	var path string
@@ -426,7 +445,10 @@ func (s *Service) reviewUncertainPOJob(w http.ResponseWriter, r *http.Request, i
 	listing := "not inspected; files and external native effects remain unverified"
 	created := false
 	var summary string
-	err = s.writeCurrentRow("task", task, func(tx *sql.Tx) error {
+	err = s.write(func(tx *sql.Tx) error {
+		if e := requireUncertainPOReviewTask(tx, task, jobID); e != nil {
+			return e
+		}
 		var priorTask, priorJob, priorAudit string
 		e := tx.QueryRow(`SELECT task_id,uncertain_job_id,audit_text FROM po_uncertain_job_reviews WHERE source_id=?`, id).Scan(&priorTask, &priorJob, &priorAudit)
 		if e == nil {
@@ -518,7 +540,10 @@ func (s *Service) decideUncertainPOJob(w http.ResponseWriter, r *http.Request) {
 	task := r.PathValue("id")
 	w.Header().Set("Cache-Control", "no-store")
 	created := false
-	err := s.writeCurrentRow("task", task, func(tx *sql.Tx) error {
+	err := s.write(func(tx *sql.Tx) error {
+		if e := requireUncertainPOReviewTask(tx, task, ""); e != nil {
+			return e
+		}
 		var denialReview string
 		denialErr := tx.QueryRow(`SELECT d.review_source_id FROM po_uncertain_job_denials d JOIN po_uncertain_job_reviews r ON r.source_id=d.review_source_id WHERE d.request_id=? AND r.task_id=?`, id, task).Scan(&denialReview)
 		if denialErr == nil {

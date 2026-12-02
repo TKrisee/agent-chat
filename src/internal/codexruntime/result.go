@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 
 	"agentchat/src/internal/runtimeapi"
@@ -209,6 +210,17 @@ func newJobSchema(req runtimeapi.Request) string {
 		return backlogPlanSelectorSchema(req)
 	}
 	schema, oldEnum := outputSchema, `"enum":["create_project","delegate","stop_project","resume_project","set_project_goal","set_project_goal_status","queue_worker","accept_result","report","report_progress","request_approval","post_group","hold_task","resolve_hold","create_worker","queue_work_item"]`
+	if req.Kind == runtimeapi.LocalHoldDecisionReviewKind {
+		for _, field := range []string{"text", "task"} {
+			schema = strings.Replace(schema, `"`+field+`":{"type":"string"}`, `"`+field+`":{"type":"string","enum":[""]}`, 1)
+		}
+		schema = strings.Replace(schema, `"project":{"type":"string"}`, `"project":{"type":"string","enum":[`+strconv.Quote(req.ProjectID)+`]}`, 1)
+		schema = strings.Replace(schema, `"recipient":{"type":"string",`, `"recipient":{"type":"string","enum":["","operator"],`, 1)
+		schema = strings.Replace(schema, `"depends_on":{"type":"array"`, `"depends_on":{"type":"array","maxItems":0`, 1)
+		if len(req.LocalHoldDecisionRefs) == 1 {
+			schema = strings.Replace(schema, `"reply_to":{"type":"string"}`, `"reply_to":{"type":"string","enum":[`+strconv.Quote(req.LocalHoldDecisionRefs[0])+`]}`, 1)
+		}
+	}
 	if req.PlanRetirementOnly {
 		for _, field := range []string{"task", "reply_to"} {
 			schema = strings.Replace(schema, `"`+field+`":{"type":"string"}`, `"`+field+`":{"type":"string","enum":[""]}`, 1)
@@ -284,7 +296,7 @@ func newJobSchema(req runtimeapi.Request) string {
 	if technicalHoldResolutionAllowed(req) {
 		allowed = append(allowed, `"resolve_hold"`)
 	}
-	if len(req.ReviewBatch) > 0 || req.FastHandoff || req.IndependentParentOutcome || req.IsolatedDirectAssignment || req.PlanRetirementOnly || req.Kind == runtimeapi.LocalHoldDecisionReviewKind {
+	if len(req.ReviewBatch) > 0 || req.FastHandoff || req.IndependentParentOutcome || req.IsolatedDirectAssignment || req.PlanRetirementOnly || req.Kind == runtimeapi.LocalHoldDecisionReviewKind || req.Kind == runtimeapi.LocalHoldAnswerAssessmentKind {
 		schema = strings.Replace(schema, `"attachments":{"type":"array","items":`, `"attachments":{"type":"array","maxItems":0,"items":`, 1)
 	}
 	if (req.Kind == "root_backlog" || req.Kind == "root_independent_backlog") || req.Kind == "root_coordination" || req.Kind == "po_coordination" || req.Kind == "po_hold_investigation" || req.Kind == "po_uncertain_evidence" {
@@ -303,6 +315,9 @@ func newJobSchema(req runtimeapi.Request) string {
 // schemaActionOffered reports whether the action type enum of the job schema
 // includes action for this request.
 func schemaActionOffered(req runtimeapi.Request, action string) bool {
+	if req.Kind == runtimeapi.LocalHoldAnswerAssessmentKind {
+		return false
+	}
 	if req.Kind == runtimeapi.LocalHoldDecisionReviewKind {
 		return action == "request_approval" && localHoldDecisionOffered(req)
 	}
@@ -685,7 +700,7 @@ func (r *Runner) readResult(ctx context.Context, dir string, req runtimeapi.Requ
 			if req.FastHandoff && values[0] != "queue_work_item" {
 				return result, errRoleAction
 			}
-			if req.Kind == runtimeapi.LocalHoldDecisionReviewKind && values[0] != "request_approval" {
+			if req.Kind == runtimeapi.LocalHoldDecisionReviewKind && (values[0] != "request_approval" || values[5] != "" || values[7] != "") {
 				return result, errRoleAction
 			}
 			if !actionAllowed(req.Role, values[0]) && !(technicalHoldResolutionAllowed(req) && values[0] == "resolve_hold") {
@@ -880,6 +895,9 @@ func (r *Runner) readResult(ctx context.Context, dir string, req runtimeapi.Requ
 		result.Text = ""
 	}
 	if req.Kind == runtimeapi.LocalHoldDecisionReviewKind && (len(result.Actions) > 1 || len(result.Attachments) != 0 || strings.TrimSpace(result.Text) != "") {
+		return result, errRoleAction
+	}
+	if req.Kind == runtimeapi.LocalHoldAnswerAssessmentKind && (len(result.Actions) != 0 || len(result.Attachments) != 0 || strings.TrimSpace(result.Text) == "") {
 		return result, errRoleAction
 	}
 	if req.PlanRetirementOnly && !planRetirementOnlyResult(result) {

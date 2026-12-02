@@ -6,6 +6,15 @@ import (
 )
 
 // workflowNotice commits only service-owned facts and never includes private task content.
+// operatorRootNotice puts an app-owned receipt in the operator's Root room.
+// Service attribution keeps it distinguishable from a Root response.
+func operatorRootNotice(tx *sql.Tx, project, task, text string) error {
+	_, err := tx.Exec(`INSERT INTO messages(id,sender,recipient,role,text,at,task_id,project_id,room_id)
+		VALUES(?,'service','operator','system',?,?,?,?,?)`,
+		newID(), text, now(), nullIfEmpty(task), nullIfEmpty(project), directRoom(operator, root))
+	return err
+}
+
 func workflowNotice(tx *sql.Tx, project, key, text string) error {
 	if project == "" {
 		return nil

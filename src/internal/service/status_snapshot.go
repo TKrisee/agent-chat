@@ -39,7 +39,7 @@ func (s *Service) statusSnapshot(tx *sql.Tx) (string, error) {
 	fmt.Fprintf(&out, "global_pending=%d submitted=%d running=%d uncertain=%d stopped_projects=%d\n", pending, submitted, running, uncertain, stopped)
 	// Pin the newest blocked task independently so active-project truncation cannot hide it.
 	var blockedProject, blockedID, blockedOwner string
-	err := tx.QueryRow(`SELECT project_id,id,owner_id FROM tasks WHERE status='blocked' ORDER BY rowid DESC LIMIT 1`).Scan(&blockedProject, &blockedID, &blockedOwner)
+	err := tx.QueryRow(`SELECT project_id,id,owner_id FROM tasks t WHERE status='blocked' AND NOT EXISTS(SELECT 1 FROM project_team_retired r WHERE r.kind='task' AND r.id=t.id) ORDER BY rowid DESC LIMIT 1`).Scan(&blockedProject, &blockedID, &blockedOwner)
 	if err != nil && err != sql.ErrNoRows {
 		return "", err
 	}
@@ -65,10 +65,10 @@ func (s *Service) statusSnapshot(tx *sql.Tx) (string, error) {
 		}
 	}
 	projects, err := querySlice(tx, `SELECT p.id,p.stopped,COALESCE(g.status,'none'),
- (SELECT COUNT(*) FROM tasks t WHERE t.project_id=p.id AND t.status IN ('assigned','queued','review','accepted','blocked')),
+ (SELECT COUNT(*) FROM tasks t WHERE t.project_id=p.id AND t.status IN ('assigned','queued','review','accepted','blocked') AND NOT EXISTS(SELECT 1 FROM project_team_retired r WHERE r.kind='task' AND r.id=t.id)),
  (SELECT COUNT(*) FROM jobs j WHERE j.project_id=p.id AND j.status IN ('pending','submitted','running','uncertain'))
  FROM projects p LEFT JOIN project_goals g ON g.project_id=p.id
- ORDER BY CASE WHEN p.stopped=1 OR EXISTS(SELECT 1 FROM tasks t WHERE t.project_id=p.id AND t.status IN ('assigned','queued','review','accepted','blocked')) OR EXISTS(SELECT 1 FROM jobs j WHERE j.project_id=p.id AND j.status IN ('pending','submitted','running','uncertain')) THEN 0 ELSE 1 END,p.rowid DESC LIMIT 21`, func(rows *sql.Rows) (snapshotProject, error) {
+ ORDER BY CASE WHEN p.stopped=1 OR EXISTS(SELECT 1 FROM tasks t WHERE t.project_id=p.id AND t.status IN ('assigned','queued','review','accepted','blocked') AND NOT EXISTS(SELECT 1 FROM project_team_retired r WHERE r.kind='task' AND r.id=t.id)) OR EXISTS(SELECT 1 FROM jobs j WHERE j.project_id=p.id AND j.status IN ('pending','submitted','running','uncertain')) THEN 0 ELSE 1 END,p.rowid DESC LIMIT 21`, func(rows *sql.Rows) (snapshotProject, error) {
 		var p snapshotProject
 		err := rows.Scan(&p.id, &p.stopped, &p.goal, &p.tasks, &p.jobs)
 		return p, err
@@ -87,7 +87,7 @@ func (s *Service) statusSnapshot(tx *sql.Tx) (string, error) {
 			admission = "stopped"
 		}
 		fmt.Fprintf(&out, "project=%s admission=%s po_goal_status=%s nonterminal_or_blocked_tasks=%d unsettled_jobs=%d\n", strconv.Quote(p.id), admission, strconv.Quote(p.goal), p.tasks, p.jobs)
-		tasks, err := querySlice(tx, `SELECT id,status,owner_id FROM tasks WHERE project_id=? ORDER BY CASE WHEN status='blocked' THEN 0 WHEN status IN ('assigned','queued','review','accepted') THEN 1 ELSE 2 END,rowid DESC LIMIT 7`, func(rows *sql.Rows) (snapshotTask, error) {
+		tasks, err := querySlice(tx, `SELECT id,status,owner_id FROM tasks t WHERE project_id=? AND NOT EXISTS(SELECT 1 FROM project_team_retired r WHERE r.kind='task' AND r.id=t.id) ORDER BY CASE WHEN status='blocked' THEN 0 WHEN status IN ('assigned','queued','review','accepted') THEN 1 ELSE 2 END,rowid DESC LIMIT 7`, func(rows *sql.Rows) (snapshotTask, error) {
 			var t snapshotTask
 			err := rows.Scan(&t.id, &t.status, &t.owner)
 			return t, err
@@ -100,7 +100,7 @@ func (s *Service) statusSnapshot(tx *sql.Tx) (string, error) {
 			tasks = tasks[:6]
 		}
 		var latestTask snapshotTask
-		e := tx.QueryRow("SELECT id,status,owner_id FROM tasks WHERE project_id=? ORDER BY rowid DESC LIMIT 1", p.id).Scan(&latestTask.id, &latestTask.status, &latestTask.owner)
+		e := tx.QueryRow("SELECT id,status,owner_id FROM tasks t WHERE project_id=? AND NOT EXISTS(SELECT 1 FROM project_team_retired r WHERE r.kind='task' AND r.id=t.id) ORDER BY rowid DESC LIMIT 1", p.id).Scan(&latestTask.id, &latestTask.status, &latestTask.owner)
 		if e != nil && e != sql.ErrNoRows {
 			return "", e
 		}
@@ -195,7 +195,17 @@ func (s *Service) statusSnapshot(tx *sql.Tx) (string, error) {
 					reason = "historical_rejection"
 				}
 			}
-			fmt.Fprintf(&out, "  job=%s task=%s agent=%s kind=%s status=%s reason=%s\n", strconv.Quote(j.id), strconv.Quote(j.task), strconv.Quote(j.agent), strconv.Quote(j.kind), strconv.Quote(j.status), reason)
+			fmt.Fprintf(&out, "  job=%s task=%s agent=%s kind=%s status=%s reason=%s", strconv.Quote(j.id), strconv.Quote(j.task), strconv.Quote(j.agent), strconv.Quote(j.kind), strconv.Quote(j.status), reason)
+			if j.task != "" {
+				var retired bool
+				if err := tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM project_team_retired r WHERE r.kind='task' AND r.id=?)`, j.task).Scan(&retired); err != nil {
+					return "", err
+				}
+				if retired {
+					out.WriteString(" task_retired=true")
+				}
+			}
+			out.WriteByte('\n')
 		}
 	}
 	return out.String(), nil

@@ -26,6 +26,14 @@ func TestIndependentParentWakeStartsWorkerWithoutChangingSourceHold(t *testing.T
 func independentParentWakeStartsWorker(t *testing.T, goal, exhausted bool) {
 	t.Helper()
 	f := newFastHandoffE2E(t)
+	if exhausted {
+		// This case never starts the runner, so runTest does not close the store.
+		t.Cleanup(func() {
+			if err := f.s.Close(); err != nil {
+				t.Error(err)
+			}
+		})
+	}
 	source := addFastHandoffAssignment(t, f, "Held source", "assigned")
 	rootPath, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil {

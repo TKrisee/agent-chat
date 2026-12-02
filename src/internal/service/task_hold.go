@@ -129,7 +129,14 @@ func (s *Service) holdCanResolve(tx *sql.Tx, h activeHold) (bool, error) {
 }
 func (s *Service) holdCanResolveExcluding(tx *sql.Tx, h activeHold, excludeJob string, requireRootMessage bool) (bool, error) {
 	var valid, other, approvals int
-	err := tx.QueryRow(`SELECT (SELECT count(*) FROM tasks t JOIN projects p ON p.id=t.project_id JOIN agents a ON a.id=p.po_id AND a.project_id=p.id AND a.role='po' WHERE t.id=? AND p.id=? AND p.po_id=? AND p.stopped=0 AND t.status='blocked' AND t.owner_id=p.po_id), (SELECT count(*) FROM jobs WHERE task_id=? AND id<>? AND status IN ('pending','submitted','running','uncertain') AND NOT EXISTS(SELECT 1 FROM scope_draft_confirmations c WHERE c.task_id=jobs.task_id AND c.review_job_id=jobs.id AND jobs.status='uncertain')), ((SELECT count(*) FROM approvals WHERE task_id=? AND status='pending')+(SELECT count(*) FROM root_hold_approvals ra JOIN approvals a ON a.id=ra.approval_id WHERE ra.hold_job_id=? AND a.status='denied'))`, h.task, h.project, h.po, h.task, excludeJob, h.task, h.job).Scan(&valid, &other, &approvals)
+	err := tx.QueryRow(`SELECT (SELECT count(*) FROM tasks t JOIN projects p ON p.id=t.project_id JOIN agents a ON a.id=p.po_id AND a.project_id=p.id AND a.role='po' WHERE t.id=? AND p.id=? AND p.po_id=? AND p.stopped=0 AND t.status='blocked' AND t.owner_id=p.po_id), (SELECT count(*) FROM jobs WHERE task_id=? AND id<>? AND status IN ('pending','submitted','running','uncertain') AND NOT EXISTS(SELECT 1 FROM scope_draft_confirmations c WHERE c.task_id=jobs.task_id AND c.review_job_id=jobs.id AND jobs.status='uncertain')
+	AND NOT EXISTS(SELECT 1 FROM local_hold_decision_reviews r JOIN task_holds reviewed ON reviewed.job_id=r.hold_job_id
+		WHERE r.job_id=jobs.id AND reviewed.task_id=jobs.task_id AND reviewed.project_id=jobs.project_id
+		AND jobs.agent_id='root' AND jobs.kind='`+runtimeapi.LocalHoldDecisionReviewKind+`' AND jobs.status='uncertain')
+	AND NOT EXISTS(SELECT 1 FROM local_hold_answer_assessments a JOIN local_hold_operator_approvals b ON b.approval_id=a.approval_id
+		JOIN task_holds assessed ON assessed.job_id=b.hold_job_id
+		WHERE a.job_id=jobs.id AND assessed.task_id=jobs.task_id AND assessed.project_id=jobs.project_id
+		AND assessed.po_id=jobs.agent_id AND jobs.kind='`+runtimeapi.LocalHoldAnswerAssessmentKind+`' AND jobs.status='uncertain')), ((SELECT count(*) FROM approvals WHERE task_id=? AND status='pending')+(SELECT count(*) FROM root_hold_approvals ra JOIN approvals a ON a.id=ra.approval_id WHERE ra.hold_job_id=? AND a.status='denied'))`, h.task, h.project, h.po, h.task, excludeJob, h.task, h.job).Scan(&valid, &other, &approvals)
 	if err != nil {
 		return false, err
 	}
@@ -296,7 +303,7 @@ func (s *Service) applyHoldResolution(tx *sql.Tx, h activeHold, text, note, root
 
 // Outstanding hold references are bounded; ambiguity fails closed.
 func (s *Service) activeHolds(tx *sql.Tx) ([]activeHold, bool, error) {
-	tasks, err := querySlice(tx, `SELECT id FROM tasks WHERE status='blocked' ORDER BY rowid DESC LIMIT 21`, func(rows *sql.Rows) (string, error) { var id string; err := rows.Scan(&id); return id, err })
+	tasks, err := querySlice(tx, `SELECT id FROM tasks t WHERE status='blocked' AND NOT EXISTS(SELECT 1 FROM project_team_retired r WHERE r.kind='task' AND r.id=t.id) ORDER BY rowid DESC LIMIT 21`, func(rows *sql.Rows) (string, error) { var id string; err := rows.Scan(&id); return id, err })
 	if err != nil {
 		return nil, false, err
 	}

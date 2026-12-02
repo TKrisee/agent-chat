@@ -476,7 +476,7 @@ func (s *Service) decideApproval(w http.ResponseWriter, r *http.Request) {
 				return err
 			}
 		}
-		if handled, err := recordLocalHoldOperatorDecision(tx, id, body.Decision, body.Note); handled || err != nil {
+		if handled, err := s.recordLocalHoldOperatorDecision(tx, id, body.Decision, body.Note); handled || err != nil {
 			return err
 		}
 		if handled, err := s.resolveRootHoldApproval(tx, id, body.Decision, body.Note); handled || err != nil {

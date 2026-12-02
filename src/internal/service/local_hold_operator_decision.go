@@ -95,7 +95,7 @@ func recordLocalHoldApproval(tx *sql.Tx, j job, hold string, a runtimeapi.Action
 
 // Record a decision without treating it as permission to resume the hold or
 // launching an unrestricted approval turn.
-func recordLocalHoldOperatorDecision(tx *sql.Tx, id, decision, note string) (bool, error) {
+func (s *Service) recordLocalHoldOperatorDecision(tx *sql.Tx, id, decision, note string) (bool, error) {
 	var project, task, title, body string
 	err := tx.QueryRow(`SELECT COALESCE(a.project_id,''),COALESCE(a.task_id,''),a.title,a.body FROM local_hold_operator_approvals x JOIN approvals a ON a.id=x.approval_id WHERE x.approval_id=?`, id).Scan(&project, &task, &title, &body)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -119,5 +119,10 @@ func recordLocalHoldOperatorDecision(tx *sql.Tx, id, decision, note string) (boo
 	if err != nil {
 		return true, err
 	}
-	return true, addMessage(tx, newID(), "service", po, "system", "Informational operator decision; this does not release the hold or grant authority.\n\n"+text, project, task)
+	source := newID()
+	text = "Informational operator decision; this does not release the hold or grant authority.\n\n" + text
+	if err = addMessage(tx, source, "service", po, "system", text, project, task); err != nil {
+		return true, err
+	}
+	return true, s.enqueueLocalHoldAnswerAssessment(tx, id, source, po, project, task, text)
 }
