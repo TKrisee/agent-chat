@@ -86,6 +86,7 @@ type Request struct {
 	ParentHoldProgressReview           bool                `json:"parent_hold_progress_review,omitempty"`
 	ParentPlanning                     bool                `json:"parent_planning,omitempty"`
 	LocalHoldSupervisor                bool                `json:"local_hold_supervisor,omitempty"`
+	LocalHoldDecisionRefs              []string            `json:"local_hold_decision_refs,omitempty"`
 	OperatorPreviews                   bool                `json:"operator_previews,omitempty"`
 	AllowOperatorResolveHold           bool                `json:"allow_operator_resolve_hold,omitempty"`
 	ReplanPlanRows                     []ReplanPlanRow     `json:"replan_plan_rows,omitempty"`

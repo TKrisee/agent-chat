@@ -1,12 +1,42 @@
 package codexruntime
 
 import (
+	"context"
 	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
 	"agentchat/src/internal/runtimeapi"
 )
+
+func TestPlanRetirementCorrectionNativeIsolation(t *testing.T) {
+	r, req, dir := setup(t)
+	r.setupState.Source = "managed"
+	req.Role, req.Kind, req.ProjectID, req.TaskID = "po", "po_followup", "project", "parent"
+	req.PlanRetirementOnly = true
+	req.PlanRetirementRows = []runtimeapi.PlanRetirementRow{{Reference: retirementRef, Title: "Earlier row", Status: "blocked", Reason: "Evidence."}}
+	argsPath := filepath.Join(dir, "args")
+	t.Setenv("FAKE_ARGS", argsPath)
+	t.Setenv("FAKE_RESULT", `{"text":"No decision.","actions":[],"attachments":[]}`)
+	if _, err := r.Execute(context.Background(), req); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(argsPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	args := "\n" + string(data) + "\n"
+	for _, want := range []string{"\n--sandbox\nread-only\n", "\n--disable\napps\n", "\n--disable\nmulti_agent\n", "\n--disable\nmulti_agent_v2\n"} {
+		if !strings.Contains(args, want) {
+			t.Fatalf("missing %q", want)
+		}
+	}
+	if strings.Contains(args, "\n--enable\nmulti_agent_v2\n") {
+		t.Fatal("correction enabled native helpers")
+	}
+}
 
 const retirementRef = "a552eb9f-c530-4c51-b5ea-d66c34710a10/0"
 
@@ -40,6 +70,7 @@ func TestPlanRetirementSchemaAndRequestScope(t *testing.T) {
 		t.Fatal(err)
 	}
 	schemaCheck(t, newJobSchema(req), `(.properties.actions.items.properties.type.enum|sort)==["report","report_progress","retire_plan_row"] and .properties.attachments.maxItems == 0 and `+strictItems)
+	schemaCheck(t, newJobSchema(req), `all(.properties.actions.items.properties | .task,.reply_to; .enum == [""])`)
 	if text := prompt(req); !strings.Contains(text, "final report") || strings.Contains(text, trackerStewardshipGuidance) || strings.Contains(text, "Use queue_work_item for independent") {
 		t.Fatal("correction received unrelated planning or tracker instructions")
 	}
@@ -86,6 +117,23 @@ func TestPlanRetirementDecodeScopeAndCorrectionOrder(t *testing.T) {
 		t.Fatalf("unoffered retirement: %v", err)
 	}
 	req.PlanRetirementOnly = true
+	liveReport := strings.Replace(strings.Replace(report, `"task":""`, `"task":"`+req.TaskID+`"`, 1), `"title":""`, `"title":"Closeout"`, 1)
+	_, err := readRaw(t, req, output(retire+","+liveReport))
+	if err != errRoleAction {
+		t.Fatalf("nonempty bound task accepted: %v", err)
+	}
+	titledReport := strings.Replace(report, `"title":""`, `"title":"Closeout"`, 1)
+	if _, err = readRaw(t, req, output(retire+","+titledReport)); err != nil {
+		t.Fatalf("titled blank-task report rejected: %v", err)
+	}
+	foreignReport := strings.Replace(liveReport, req.TaskID, "foreign-task", 1)
+	if _, err = readRaw(t, req, output(retire+","+foreignReport)); err != errRoleAction {
+		t.Fatalf("foreign task accepted: %v", err)
+	}
+	withReply := strings.Replace(liveReport, `"reply_to":""`, `"reply_to":"foreign-message"`, 1)
+	if _, err = readRaw(t, req, output(retire+","+withReply)); err != errRoleAction {
+		t.Fatalf("reply accepted: %v", err)
+	}
 	for _, action := range []string{"", progress, retire + "," + report} {
 		if _, err := readRaw(t, req, output(action)); err != nil {
 			t.Fatalf("authorized correction failed: %v", err)

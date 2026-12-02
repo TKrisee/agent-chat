@@ -729,7 +729,8 @@ function render() {
   if(!message || !target || pendingId(target))return;
   sessionStorage.setItem(replyKey(target),message.id);render();app.querySelector<HTMLTextAreaElement>('#message')?.focus();
  });
- app.querySelector<HTMLButtonElement>('#cancel-reply')?.addEventListener('click',()=>{sessionStorage.removeItem(replyKey(recipient));render();app.querySelector<HTMLTextAreaElement>('#message')?.focus();});
+ function cancelReply():void {sessionStorage.removeItem(replyKey(recipient));render();focusComposerAtSaved();}
+ app.querySelector<HTMLButtonElement>('#cancel-reply')?.addEventListener('click',cancelReply);
  app.querySelectorAll<HTMLButtonElement>('[data-copy]').forEach(b=>b.onclick=async()=>{const m=msgs.find(x=>x.id===b.dataset.copy);if(!m)return;try{await navigator.clipboard.writeText(messageDisplayText(m));copyFeedback='';}catch{copyFeedback='Could not copy message.';}const status=app.querySelector<HTMLElement>('.copy-feedback');if(status)status.textContent=copyFeedback;});
  app.querySelector<HTMLButtonElement>('#retry')?.addEventListener('click',()=>void refresh());
  const attach=app.querySelector<HTMLButtonElement>('#attach-files')!;
@@ -795,6 +796,7 @@ function render() {
   }
   if(mentionOpen && (e.altKey || e.ctrlKey || e.metaKey))return;
   if(mentionOpen && e.key==='Escape'){e.preventDefault();closeMentionPicker();render();focusComposerAtSaved();return;}
+  if(e.key==='Escape' && draftReply(recipient) && !pendingId(recipient)){e.preventDefault();saveCaret();cancelReply();return;}
   if(mentionRows.length && !e.shiftKey && (e.key==='ArrowDown' || e.key==='ArrowUp')){
    e.preventDefault();
    mentionRows[mentionIndex].setAttribute('aria-selected','false');
