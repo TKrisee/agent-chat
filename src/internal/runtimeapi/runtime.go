@@ -51,51 +51,53 @@ type DiagnosticReader interface {
 }
 
 type Request struct {
-	TechnicalHoldSelection             bool              `json:"technical_hold_selection,omitempty"`
-	AllowTechnicalHoldResolution       bool              `json:"allow_technical_hold_resolution,omitempty"`
-	CleanWorkspaceSelection            bool              `json:"clean_workspace_selection,omitempty"`
-	ArtifactRecovery                   bool              `json:"artifact_recovery,omitempty"`
-	InitialProjectPlan                 bool              `json:"initial_project_plan,omitempty"`
-	ReviewBatch                        []ReviewBatchItem `json:"review_batch,omitempty"`
-	BacklogPlan                        *BacklogPlanInput `json:"backlog_plan,omitempty"`
-	POIntake                           bool              `json:"po_intake,omitempty"`
-	POCoordination                     bool              `json:"po_coordination,omitempty"`
-	ReferenceSelection                 bool              `json:"reference_selection,omitempty"`
-	Provider                           string            `json:"provider,omitempty"`
-	ProviderID                         string            `json:"provider_id,omitempty"`
-	ProviderPort                       int               `json:"provider_port,omitempty"`
-	ModelSelection                     bool              `json:"model_selection,omitempty"`
-	ID                                 string            `json:"id"`
-	AgentID                            string            `json:"agent_id"`
-	Role                               string            `json:"role"`
-	ProjectID                          string            `json:"project_id"`
-	TaskID                             string            `json:"task_id"`
-	Kind                               string            `json:"kind,omitempty"`
-	FastRouting                        bool              `json:"fast_routing,omitempty"`
-	FastHandoff                        bool              `json:"fast_handoff,omitempty"`
-	Workspace                          string            `json:"workspace"`
-	Scratch                            string            `json:"scratch,omitempty"`
-	ReportOnly                         bool              `json:"report_only,omitempty"`
-	ChildReceiptOnly                   bool              `json:"child_receipt_only,omitempty"`
-	IndependentReviewIsolation         bool              `json:"independent_review_isolation,omitempty"`
-	IndependentPOContinuationIsolation bool              `json:"independent_po_continuation_isolation,omitempty"`
-	IndependentParentOutcome           bool              `json:"independent_parent_outcome,omitempty"`
-	IsolatedDirectAssignment           bool              `json:"isolated_direct_assignment,omitempty"`
-	IsolatedReadyActions               []Action          `json:"isolated_ready_actions,omitempty"`
-	ChildHoldReview                    bool              `json:"child_hold_review,omitempty"`
-	ParentHoldProgressReview           bool              `json:"parent_hold_progress_review,omitempty"`
-	ParentPlanning                     bool              `json:"parent_planning,omitempty"`
-	LocalHoldSupervisor                bool              `json:"local_hold_supervisor,omitempty"`
-	OperatorPreviews                   bool              `json:"operator_previews,omitempty"`
-	AllowOperatorResolveHold           bool              `json:"allow_operator_resolve_hold,omitempty"`
-	ReplanPlanRows                     []ReplanPlanRow   `json:"replan_plan_rows,omitempty"`
-	DeltaPlanning                      bool              `json:"delta_planning,omitempty"`
-	CurrentPlanRows                    []CurrentPlanRow  `json:"current_plan_rows,omitempty"`
-	CurrentPlanTruncated               bool              `json:"current_plan_truncated,omitempty"`
-	Model                              string            `json:"model"`
-	Effort                             string            `json:"effort"`
-	Instructions                       string            `json:"instructions"`
-	Context                            []Message         `json:"context,omitempty"`
+	TechnicalHoldSelection             bool                `json:"technical_hold_selection,omitempty"`
+	AllowTechnicalHoldResolution       bool                `json:"allow_technical_hold_resolution,omitempty"`
+	CleanWorkspaceSelection            bool                `json:"clean_workspace_selection,omitempty"`
+	ArtifactRecovery                   bool                `json:"artifact_recovery,omitempty"`
+	InitialProjectPlan                 bool                `json:"initial_project_plan,omitempty"`
+	ReviewBatch                        []ReviewBatchItem   `json:"review_batch,omitempty"`
+	BacklogPlan                        *BacklogPlanInput   `json:"backlog_plan,omitempty"`
+	POIntake                           bool                `json:"po_intake,omitempty"`
+	POCoordination                     bool                `json:"po_coordination,omitempty"`
+	ReferenceSelection                 bool                `json:"reference_selection,omitempty"`
+	Provider                           string              `json:"provider,omitempty"`
+	ProviderID                         string              `json:"provider_id,omitempty"`
+	ProviderPort                       int                 `json:"provider_port,omitempty"`
+	ModelSelection                     bool                `json:"model_selection,omitempty"`
+	ID                                 string              `json:"id"`
+	AgentID                            string              `json:"agent_id"`
+	Role                               string              `json:"role"`
+	ProjectID                          string              `json:"project_id"`
+	TaskID                             string              `json:"task_id"`
+	Kind                               string              `json:"kind,omitempty"`
+	FastRouting                        bool                `json:"fast_routing,omitempty"`
+	FastHandoff                        bool                `json:"fast_handoff,omitempty"`
+	Workspace                          string              `json:"workspace"`
+	Scratch                            string              `json:"scratch,omitempty"`
+	ReportOnly                         bool                `json:"report_only,omitempty"`
+	ChildReceiptOnly                   bool                `json:"child_receipt_only,omitempty"`
+	IndependentReviewIsolation         bool                `json:"independent_review_isolation,omitempty"`
+	IndependentPOContinuationIsolation bool                `json:"independent_po_continuation_isolation,omitempty"`
+	IndependentParentOutcome           bool                `json:"independent_parent_outcome,omitempty"`
+	IsolatedDirectAssignment           bool                `json:"isolated_direct_assignment,omitempty"`
+	IsolatedReadyActions               []Action            `json:"isolated_ready_actions,omitempty"`
+	ChildHoldReview                    bool                `json:"child_hold_review,omitempty"`
+	ParentHoldProgressReview           bool                `json:"parent_hold_progress_review,omitempty"`
+	ParentPlanning                     bool                `json:"parent_planning,omitempty"`
+	LocalHoldSupervisor                bool                `json:"local_hold_supervisor,omitempty"`
+	OperatorPreviews                   bool                `json:"operator_previews,omitempty"`
+	AllowOperatorResolveHold           bool                `json:"allow_operator_resolve_hold,omitempty"`
+	ReplanPlanRows                     []ReplanPlanRow     `json:"replan_plan_rows,omitempty"`
+	PlanRetirementRows                 []PlanRetirementRow `json:"plan_retirement_rows,omitempty"`
+	PlanRetirementOnly                 bool                `json:"plan_retirement_only,omitempty"`
+	DeltaPlanning                      bool                `json:"delta_planning,omitempty"`
+	CurrentPlanRows                    []CurrentPlanRow    `json:"current_plan_rows,omitempty"`
+	CurrentPlanTruncated               bool                `json:"current_plan_truncated,omitempty"`
+	Model                              string              `json:"model"`
+	Effort                             string              `json:"effort"`
+	Instructions                       string              `json:"instructions"`
+	Context                            []Message           `json:"context,omitempty"`
 }
 
 // ReplanPlanRow is one app-verified row of a prior blocked plan that an ordinary
@@ -110,6 +112,7 @@ type CurrentPlanRow struct {
 	ExternalIssueSource string `json:"external_issue_source,omitempty"`
 	ExternalIssueID     string `json:"external_issue_id,omitempty"`
 	ExternalIssueRole   string `json:"external_issue_role,omitempty"`
+	Reason              string `json:"reason,omitempty"`
 }
 
 type ReplanPlanRow struct {
@@ -119,6 +122,15 @@ type ReplanPlanRow struct {
 	ExternalIssueID        string   `json:"external_issue_id"`
 	ExternalIssueRole      string   `json:"external_issue_role"`
 	UnresolvedPredecessors []string `json:"unresolved_predecessors,omitempty"`
+}
+
+// PlanRetirementRow identifies one prior row the app offers for explicit retirement.
+// Reference encodes the exact plan job ID and zero-based ordinal.
+type PlanRetirementRow struct {
+	Reference string `json:"reference"`
+	Title     string `json:"title,omitempty"`
+	Status    string `json:"status,omitempty"`
+	Reason    string `json:"reason,omitempty"`
 }
 
 const BacklogPlanKind = "po_backlog_plan"
@@ -198,9 +210,9 @@ type Result struct {
 
 // Action is a proposal the service validates. ReplanFromTask appears only on an
 // ordinary Root delegate and names the exact prior parent task whose blocked
-// plan the operator explicitly asked to reconsider. PlanPredecessor appears
-// only on an ordinary PO planned queue_work_item and cites one offered
-// ReplanPlanRow.Reference. Neither field grants authority.
+// plan the operator explicitly asked to reconsider. PlanPredecessor cites an
+// offered reconsideration row on queue_work_item or an offered retirement row
+// on retire_plan_row. Neither field grants authority.
 type Action struct {
 	TechnicalHold        bool     `json:"technical_hold,omitempty"`
 	CleanWorkspace       bool     `json:"clean_workspace,omitempty"`

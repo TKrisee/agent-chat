@@ -60,7 +60,7 @@ func (s *Service) applyAssignmentArtifactRequest(tx *sql.Tx, j job, po agent, a 
 		}
 	}
 	var n int
-	if err = tx.QueryRow(`SELECT count(*) FROM po_assignment_plan_rows r JOIN po_assignment_plans p ON p.job_id=r.plan_job_id WHERE r.plan_job_id=? AND r.item_key=? AND r.status='blocked' AND p.parent_task_id=? AND p.project_id=?`, j.ID, a.PlanKey, j.Task, j.Project).Scan(&n); err != nil {
+	if err = tx.QueryRow(`SELECT count(*) FROM po_assignment_plan_rows r JOIN po_assignment_plans p ON p.job_id=r.plan_job_id WHERE r.plan_job_id=? AND r.item_key=? AND r.status='blocked' AND p.parent_task_id=? AND p.project_id=? AND NOT EXISTS(SELECT 1 FROM po_plan_row_retirements retired WHERE retired.plan_job_id=r.plan_job_id AND retired.ordinal=r.ordinal AND retired.action_sha256=r.action_sha256)`, j.ID, a.PlanKey, j.Task, j.Project).Scan(&n); err != nil {
 		return err
 	}
 	if n != 1 {
@@ -134,7 +134,7 @@ func (s *Service) recordArtifactReplacement(tx *sql.Tx, messageID string) (bool,
 		return false, err
 	}
 	var n int
-	err = tx.QueryRow(`SELECT count(*) FROM projects p JOIN tasks t ON t.id=? AND t.project_id=p.id JOIN po_assignment_plan_rows r ON r.plan_job_id=? AND r.item_key=? JOIN project_goal_revisions gr ON gr.project_id=p.id AND gr.revision=? JOIN project_goals g ON g.project_id=p.id AND g.status='active' WHERE p.id=? AND p.po_id=? AND p.stopped=0 AND t.owner_id=? AND t.status='assigned' AND r.status='blocked' AND NOT EXISTS(SELECT 1 FROM project_team_retired WHERE (kind='agent' AND id=?) OR (kind='task' AND id=?)) AND NOT EXISTS(SELECT 1 FROM task_holds WHERE task_id=? AND status='active') AND NOT EXISTS(SELECT 1 FROM approvals WHERE task_id=? AND status='pending')`, parent, plan, key, revision, project, po, po, po, parent, parent, parent).Scan(&n)
+	err = tx.QueryRow(`SELECT count(*) FROM projects p JOIN tasks t ON t.id=? AND t.project_id=p.id JOIN po_assignment_plan_rows r ON r.plan_job_id=? AND r.item_key=? JOIN project_goal_revisions gr ON gr.project_id=p.id AND gr.revision=? JOIN project_goals g ON g.project_id=p.id AND g.status='active' WHERE p.id=? AND p.po_id=? AND p.stopped=0 AND t.owner_id=? AND t.status='assigned' AND r.status='blocked' AND NOT EXISTS(SELECT 1 FROM po_plan_row_retirements retired WHERE retired.plan_job_id=r.plan_job_id AND retired.ordinal=r.ordinal AND retired.action_sha256=r.action_sha256) AND NOT EXISTS(SELECT 1 FROM project_team_retired WHERE (kind='agent' AND id=?) OR (kind='task' AND id=?)) AND NOT EXISTS(SELECT 1 FROM task_holds WHERE task_id=? AND status='active') AND NOT EXISTS(SELECT 1 FROM approvals WHERE task_id=? AND status='pending')`, parent, plan, key, revision, project, po, po, po, parent, parent, parent).Scan(&n)
 	if err != nil {
 		return false, err
 	}

@@ -31,7 +31,7 @@ func recordHoldSupervisionNoAction(tx *sql.Tx, j job, result runtimeapi.Result) 
 	if err != nil {
 		return err
 	}
-	return workflowNotice(tx, j.Project, "hold-supervision-noop:"+hold, fmt.Sprintf("Root reviewed the local hold on task %s and did not select a recovery. The hold stays with the current project owner; no automatic review is scheduled.", task))
+	return workflowNotice(tx, j.Project, "hold-supervision-noop:"+hold, fmt.Sprintf("Root reviewed the local hold on task %s and did not select a recovery. The hold stays with the current project owner.", task))
 }
 
 // blockedNoticeText names the local hold when a linked recovery task stops.

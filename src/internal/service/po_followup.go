@@ -71,11 +71,14 @@ func (s *Service) poAssignmentSource(tx *sql.Tx, j job, po string) (string, erro
 	return id, nil
 }
 func (s *Service) poFollowThrough(tx *sql.Tx, j job, a agent, result runtimeapi.Result, correction ...string) error {
+	return s.poFollowThroughFeedback(tx, j, a, result, "", correction...)
+}
+func (s *Service) poFollowThroughFeedback(tx *sql.Tx, j job, a agent, result runtimeapi.Result, feedback string, correction ...string) error {
 	if a.Role != "po" || j.Task == "" || (j.Kind != "assignment" && j.Kind != "po_continue" && j.Kind != "review" && j.Kind != "po_followup" && j.Kind != "approval_approved" && j.Kind != "approval_denied") {
 		return nil
 	}
 	for _, action := range result.Actions {
-		if action.Type != "post_group" && action.Type != "accept_result" && action.Type != "create_worker" && action.Type != "create_one_shot_worker" && action.Type != "report_progress" {
+		if action.Type != "post_group" && action.Type != "accept_result" && action.Type != "create_worker" && action.Type != "create_one_shot_worker" && action.Type != "report_progress" && action.Type != "retire_plan_row" {
 			return nil
 		}
 	}
@@ -184,6 +187,9 @@ func (s *Service) poFollowThrough(tx *sql.Tx, j job, a agent, result runtimeapi.
 		}
 	}
 	instruction := "Make the next safe decision for this same task using the pinned original assignment and task-scoped operator instructions. When instructions differ, follow the latest one within existing safety and authorization boundaries. Preserve scope, explicit holds, read-only and production restrictions; do not repeat prior effects or assume authorization. If a genuine blocker or deliberate hold prevents progress, use hold_task with its exact reason."
+	if feedback != "" {
+		instruction += " Review the artifact request feedback. Other valid plan actions may have applied; do not repeat them."
+	}
 	if len(correction) > 0 {
 		instruction += " The prior proposal was rejected before applying it: " + correction[0] + " Correct the stated issue without repeating effects; choose a valid next action or an explicit hold."
 		if correction[0] == fmt.Sprintf("%v: operator approval must be requested separately and a denial cannot dispatch work", errWorkflow) {

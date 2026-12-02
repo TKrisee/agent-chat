@@ -147,7 +147,7 @@ func TestParentReportRecoveryLegacyPendingIdentity(t *testing.T) {
 			if err := s.db.QueryRow(`SELECT j.id,j.agent_id,j.source_id FROM jobs j JOIN po_report_recoveries r ON r.source_id=j.source_id WHERE j.task_id=?`, parent).Scan(&id, &agent, &source); err != nil {
 				t.Fatal(err)
 			}
-			legacy := runtimeapi.Request{ID: id, AgentID: agent, Role: "po", ProjectID: "alpha", TaskID: parent, Kind: "po_followup", Workspace: t.TempDir(), ReportOnly: true, ReferenceSelection: true, InitialProjectPlan: true, ArtifactRecovery: true, DeltaPlanning: true, TechnicalHoldSelection: true, CurrentPlanRows: []runtimeapi.CurrentPlanRow{{Reference: "plan/row", Key: "row"}}}
+			legacy := runtimeapi.Request{ID: id, AgentID: agent, Role: "po", ProjectID: "alpha", TaskID: parent, Kind: "po_followup", Workspace: t.TempDir(), Instructions: "Retain scope." + artifactFeedbackStart + "private planning feedback" + artifactFeedbackEnd, ReportOnly: true, ReferenceSelection: true, InitialProjectPlan: true, ArtifactRecovery: true, DeltaPlanning: true, TechnicalHoldSelection: true, CurrentPlanRows: []runtimeapi.CurrentPlanRow{{Reference: "plan/row", Key: "row"}}}
 			data, err := json.Marshal(legacy)
 			if err != nil {
 				t.Fatal(err)
@@ -170,6 +170,8 @@ func TestParentReportRecoveryLegacyPendingIdentity(t *testing.T) {
 				}
 			} else if !j.Request.ReportOnly || j.Request.InitialProjectPlan || j.Request.ArtifactRecovery || j.Request.ReferenceSelection || j.Request.DeltaPlanning || j.Request.TechnicalHoldSelection || j.Request.AllowTechnicalHoldResolution || len(j.Request.CurrentPlanRows) != 0 {
 				t.Fatal("unattempted report request retained planning")
+			} else if j.Request.Instructions != "Retain scope." {
+				t.Fatal("unattempted report request retained artifact feedback")
 			}
 		})
 	}

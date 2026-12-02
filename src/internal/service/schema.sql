@@ -262,6 +262,10 @@ CREATE TABLE IF NOT EXISTS local_hold_investigations (
  assessment_id TEXT UNIQUE REFERENCES messages(id)
 );
 
+CREATE TABLE IF NOT EXISTS technical_hold_noop_assessments (
+ source_id TEXT PRIMARY KEY REFERENCES local_hold_investigations(source_id)
+);
+
 CREATE TABLE IF NOT EXISTS project_goals (
  project_id TEXT PRIMARY KEY REFERENCES projects(id),
  objective TEXT NOT NULL,
@@ -587,6 +591,20 @@ CREATE TABLE IF NOT EXISTS po_assignment_plan_rows (
 );
 CREATE INDEX IF NOT EXISTS po_assignment_plan_pending ON po_assignment_plan_rows(plan_job_id) WHERE status='pending';
 CREATE UNIQUE INDEX IF NOT EXISTS po_assignment_plan_keys ON po_assignment_plan_rows(plan_job_id,item_key) WHERE item_key<>'';
+CREATE TABLE IF NOT EXISTS po_plan_row_retirements (
+ plan_job_id TEXT NOT NULL, ordinal INTEGER NOT NULL,
+ decision_job_id TEXT NOT NULL REFERENCES jobs(id), reason TEXT NOT NULL,
+ action_sha256 TEXT NOT NULL,
+ PRIMARY KEY(plan_job_id,ordinal),
+ FOREIGN KEY(plan_job_id,ordinal) REFERENCES po_assignment_plan_rows(plan_job_id,ordinal)
+);
+CREATE TABLE IF NOT EXISTS po_plan_retirement_corrections (
+ source_id TEXT PRIMARY KEY REFERENCES messages(id),
+ task_id TEXT NOT NULL REFERENCES tasks(id),
+ failed_job_id TEXT NOT NULL UNIQUE REFERENCES jobs(id),
+ assignment_id TEXT NOT NULL REFERENCES messages(id),
+ goal_status TEXT NOT NULL, goal_revision TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS po_replan_assignments (
  task_id TEXT PRIMARY KEY REFERENCES direct_root_assignments(task_id),
  prior_task_id TEXT NOT NULL REFERENCES direct_root_assignments(task_id), CHECK(task_id<>prior_task_id)
@@ -605,6 +623,10 @@ CREATE TABLE IF NOT EXISTS po_replan_parent_wakes (
 CREATE TABLE IF NOT EXISTS po_assignment_plan_communications (
  plan_job_id TEXT NOT NULL REFERENCES po_assignment_plans(job_id), source_index INTEGER NOT NULL, action_type TEXT NOT NULL,
  status TEXT NOT NULL CHECK(status IN ('applied','rejected')), reason TEXT NOT NULL DEFAULT '', PRIMARY KEY(plan_job_id,source_index)
+);
+
+CREATE TABLE IF NOT EXISTS po_artifact_rejection_corrections (
+ parent_task_id TEXT NOT NULL REFERENCES tasks(id), plan_job_id TEXT PRIMARY KEY REFERENCES jobs(id), source_id TEXT NOT NULL UNIQUE REFERENCES po_followups(source_id)
 );
 
 CREATE TABLE IF NOT EXISTS po_child_review_extras (

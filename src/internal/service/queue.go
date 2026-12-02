@@ -143,6 +143,7 @@ func (s *Service) claim(active map[string]bool) (*job, error) {
 
 // pendingClaimPredicate uses job alias j and one paused boolean parameter.
 const pendingClaimPredicate = `j.status='pending' AND ((?=0 AND NOT EXISTS (SELECT 1 FROM agent_model_providers route WHERE route.agent_id=j.agent_id)) OR EXISTS (SELECT 1 FROM agent_model_providers route WHERE route.agent_id=j.agent_id AND route.provider LIKE 'local:%')) AND NOT EXISTS
+			        (SELECT 1 FROM technical_hold_noop_assessments n JOIN jobs u ON u.agent_id=j.agent_id AND u.id<>j.id AND u.status='uncertain' WHERE n.source_id=j.source_id) AND NOT EXISTS
 			        (SELECT 1 FROM projects p WHERE p.id=j.project_id AND p.stopped=1) AND
 			        COALESCE(j.diagnostic,'') NOT IN ('Persistent workspace requires inspection before launch.','Clean workspace requires inspection before launch.','Independent review requires inspection before launch.','Isolated assignment requires inspection before launch.') AND
 			        NOT EXISTS (SELECT 1 FROM persistent_workspace_jobs pw WHERE pw.job_id=j.id AND (EXISTS(SELECT 1 FROM persistent_workspace_faults f WHERE f.project_id=pw.project_id AND f.agent_id=pw.agent_id) OR EXISTS(SELECT 1 FROM persistent_workspace_jobs other JOIN jobs x ON x.id=other.job_id WHERE other.project_id=pw.project_id AND other.agent_id=pw.agent_id AND x.id!=j.id AND x.status IN ('submitted','running','uncertain')))) AND
@@ -162,6 +163,7 @@ const pendingClaimPredicate = `j.status='pending' AND ((?=0 AND NOT EXISTS (SELE
 			        (j.kind NOT IN ('root_coordination','po_coordination') OR NOT EXISTS (SELECT 1 FROM po_coordination_requests cr WHERE (cr.source_id=j.source_id OR cr.response_id=j.source_id) AND (EXISTS(SELECT 1 FROM task_holds h WHERE h.task_id=cr.task_id AND h.status='active') OR EXISTS(SELECT 1 FROM approvals ap WHERE ap.task_id=cr.task_id AND ap.status='pending') OR EXISTS(SELECT 1 FROM project_goals g WHERE g.project_id=cr.project_id AND g.status='paused')))) AND
 			        (j.kind!='po_followup' OR NOT EXISTS (SELECT 1 FROM po_child_receipt_corrections c JOIN jobs first ON first.id=c.review_job_id AND first.kind='po_followup' WHERE c.source_id=j.source_id AND (EXISTS(SELECT 1 FROM task_holds h WHERE h.task_id IN (c.task_id,c.parent_task_id) AND h.status='active') OR EXISTS(SELECT 1 FROM approvals ap WHERE ap.task_id IN (c.task_id,c.parent_task_id) AND ap.status='pending') OR EXISTS(SELECT 1 FROM project_goals g WHERE g.project_id=j.project_id AND g.status='paused')))) AND
 			        (j.kind!='po_followup' OR NOT EXISTS (SELECT 1 FROM (SELECT source_id,task_id FROM po_parent_attachment_corrections UNION ALL SELECT source_id,task_id FROM po_parent_attachment_second_corrections) pc WHERE pc.source_id=j.source_id AND (EXISTS(SELECT 1 FROM task_holds h WHERE h.task_id=pc.task_id AND h.status='active') OR EXISTS(SELECT 1 FROM approvals ap WHERE ap.task_id=pc.task_id AND ap.status='pending') OR EXISTS(SELECT 1 FROM project_goals g WHERE g.project_id=j.project_id AND g.status='paused') OR EXISTS(SELECT 1 FROM jobs other WHERE other.task_id=pc.task_id AND other.id<>j.id AND other.status IN ('pending','submitted','running','uncertain'))))) AND
+			        NOT EXISTS(SELECT 1 FROM po_plan_retirement_corrections c WHERE c.source_id=j.source_id AND (EXISTS(SELECT 1 FROM task_holds h WHERE h.task_id=c.task_id AND h.status='active') OR EXISTS(SELECT 1 FROM approvals a WHERE a.task_id=c.task_id AND a.status='pending') OR EXISTS(SELECT 1 FROM jobs other WHERE other.task_id=c.task_id AND other.id<>j.id AND other.status IN ('pending','submitted','running','uncertain')) OR EXISTS(SELECT 1 FROM jobs other WHERE other.agent_id=j.agent_id AND other.status='uncertain') OR EXISTS(SELECT 1 FROM po_work_items i JOIN jobs other ON other.task_id=i.child_task_id WHERE i.parent_task_id=c.task_id AND other.status IN ('submitted','running','uncertain')))) AND
 				        NOT EXISTS (SELECT 1 FROM po_independent_outcome_wakes o WHERE o.source_id=j.source_id AND (EXISTS(SELECT 1 FROM task_holds h WHERE h.task_id=o.parent_task_id AND h.status='active') OR EXISTS(SELECT 1 FROM approvals ap WHERE ap.task_id=o.parent_task_id AND ap.status='pending') OR EXISTS(SELECT 1 FROM project_goals g WHERE g.project_id=j.project_id AND g.status='paused'))) AND
 			        (j.kind!='work' OR NOT EXISTS (SELECT 1 FROM po_coordination_children cc JOIN po_coordination_requests cr ON cr.response_id=cc.response_id WHERE cc.job_id=j.id AND (EXISTS(SELECT 1 FROM task_holds h WHERE h.task_id=cr.task_id AND h.status='active') OR EXISTS(SELECT 1 FROM approvals ap WHERE ap.task_id=cr.task_id AND ap.status='pending') OR EXISTS(SELECT 1 FROM project_goals g WHERE g.project_id=cr.project_id AND g.status='paused')))) AND
 			        (j.kind!='work' OR NOT EXISTS (SELECT 1 FROM po_work_dependencies d JOIN tasks prerequisite ON prerequisite.id=d.prerequisite_task_id WHERE d.child_task_id=j.task_id AND prerequisite.status!='completed')) AND
@@ -229,6 +231,16 @@ func (s *Service) claimLockedMode(active map[string]bool, controlOnly bool) (*jo
 		if err := json.Unmarshal(candidate.request, &candidate.Request); err != nil {
 			return fmt.Errorf("decode durable job %s: %w", candidate.ID, err)
 		}
+		if candidate.Status == "pending" && candidate.Kind == "po_followup" {
+			bound, current, err := planRetirementCorrectionCurrent(tx, candidate.job)
+			if err != nil {
+				return err
+			}
+			if (bound && (!current || !candidate.Request.PlanRetirementOnly)) || (!bound && candidate.Request.PlanRetirementOnly) {
+				_, err = tx.Exec(`UPDATE jobs SET status='completed',diagnostic='Plan retirement correction authority changed; no action was taken.' WHERE id=? AND status='pending'`, candidate.ID)
+				return err
+			}
+		}
 		if candidate.Status == "pending" && candidate.Request.AllowTechnicalHoldResolution {
 			current, err := s.technicalHoldReviewCurrent(tx, candidate.Source, candidate.Task, candidate.Project, candidate.Agent, candidate.ID)
 			if err != nil {
@@ -236,6 +248,16 @@ func (s *Service) claimLockedMode(active map[string]bool, controlOnly bool) (*jo
 			}
 			if !current {
 				_, err = tx.Exec(`UPDATE jobs SET status='completed',diagnostic='Technical hold review authority changed; no action was taken.' WHERE id=? AND status='pending'`, candidate.ID)
+				return err
+			}
+		}
+		if candidate.Status == "pending" && candidate.Kind == "po_hold_investigation" {
+			bound, valid, err := s.fallbackAssessmentCurrent(tx, candidate.job)
+			if err != nil {
+				return err
+			}
+			if bound && !valid {
+				_, err = tx.Exec(`UPDATE jobs SET status='completed',diagnostic='Technical hold assessment authority changed; no action was taken.' WHERE id=? AND status='pending'`, candidate.ID)
 				return err
 			}
 		}
@@ -630,6 +652,7 @@ func (s *Service) claimLockedMode(active map[string]bool, controlOnly bool) (*jo
 				// Legacy never-claimed rows have no native request identity yet.
 				// Once an attempt exists, preserve its request byte-for-byte.
 				if !attempted {
+					candidate.Request.Instructions = stripArtifactFeedback(candidate.Request.Instructions)
 					candidate.Request.ReportOnly = true
 					candidate.Request.ReferenceSelection = false
 					candidate.Request.CleanWorkspaceSelection = false
@@ -667,6 +690,19 @@ func (s *Service) claimLockedMode(active map[string]bool, controlOnly bool) (*jo
 		if candidate.Status == "pending" && candidate.Kind == "po_followup" {
 			if err := tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM po_report_recoveries WHERE source_id=? AND task_id=?) AND EXISTS(SELECT 1 FROM job_attempt_timing WHERE job_id=?)`, candidate.Source, candidate.Task, candidate.ID).Scan(&preserveAttemptedReport); err != nil {
 				return err
+			}
+		}
+		if candidate.Status == "pending" && (candidate.Request.ParentHoldProgressReview || candidate.Request.ChildHoldReview || candidate.Request.ChildReceiptOnly) && strings.Contains(candidate.Request.Instructions, artifactFeedbackStart) {
+			var attempted bool
+			if err := tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM job_attempt_timing WHERE job_id=?)`, candidate.ID).Scan(&attempted); err != nil {
+				return err
+			}
+			if !attempted {
+				candidate.Request.Instructions = stripArtifactFeedback(candidate.Request.Instructions)
+				candidate.request, err = json.Marshal(candidate.Request)
+				if err != nil {
+					return err
+				}
 			}
 		}
 		if candidate.Status == "pending" && !preserveAttemptedReport && candidate.Request.ReferenceSelection && (candidate.Request.FastHandoff || candidate.Request.POIntake || candidate.Request.LocalHoldSupervisor || candidate.Request.ParentHoldProgressReview || candidate.Request.ChildHoldReview || candidate.Request.ChildReceiptOnly || candidate.Request.ReportOnly || len(candidate.Request.ReviewBatch) != 0) {

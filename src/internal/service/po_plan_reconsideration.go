@@ -46,7 +46,8 @@ const effectivePlanDependency = `SELECT CASE WHEN replacement.child_task_id IS N
 	WHERE r.plan_job_id=? AND r.item_key=?`
 
 const incompletePlanRow = `(r.status<>'applied' OR COALESCE(child.status,'')<>'completed')
-	AND NOT EXISTS(SELECT 1 FROM (` + acceptedPlanSupersessions + `) replacement WHERE replacement.prior_plan_id=r.plan_job_id AND replacement.prior_ordinal=r.ordinal)`
+	AND NOT EXISTS(SELECT 1 FROM (` + acceptedPlanSupersessions + `) replacement WHERE replacement.prior_plan_id=r.plan_job_id AND replacement.prior_ordinal=r.ordinal)
+	AND NOT EXISTS(SELECT 1 FROM po_plan_row_retirements retired WHERE retired.plan_job_id=r.plan_job_id AND retired.ordinal=r.ordinal AND retired.action_sha256=r.action_sha256)`
 
 const currentReplanParentWake = `NOT EXISTS(SELECT 1 FROM po_replan_parent_wakes wake WHERE wake.source_id=j.source_id AND NOT EXISTS(
 	SELECT 1 FROM tasks prior JOIN direct_root_assignments d ON d.task_id=prior.id AND d.project_id=prior.project_id AND d.po_id=prior.owner_id
@@ -236,6 +237,7 @@ func reconsiderationRows(tx *sql.Tx, req runtimeapi.Request, exact string) ([]re
 		AND (?='' OR r.plan_job_id||'/'||r.item_key=?)
 		AND NOT EXISTS(SELECT 1 FROM po_artifact_requests a WHERE a.plan_job_id=r.plan_job_id AND a.item_key=r.item_key)
 		AND NOT EXISTS(SELECT 1 FROM po_plan_supersessions x WHERE x.prior_plan_id=r.plan_job_id AND x.prior_ordinal=r.ordinal)
+		AND NOT EXISTS(SELECT 1 FROM po_plan_row_retirements retired WHERE retired.plan_job_id=r.plan_job_id AND retired.ordinal=r.ordinal AND retired.action_sha256=r.action_sha256)
 		AND NOT EXISTS(SELECT 1 FROM project_team_retired retired WHERE (retired.kind='job' AND retired.id IN (j.id,d.root_job_id)) OR (retired.kind='agent' AND retired.id=j.agent_id))
 		ORDER BY j.rowid,r.ordinal`, func(r *sql.Rows) (saved, error) {
 		var v saved

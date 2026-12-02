@@ -226,6 +226,14 @@ func (s *Service) enqueue(tx *sql.Tx, a agent, project, task, source, kind, inst
 	req := runtimeapi.Request{ID: id, AgentID: a.ID, Role: a.Role, ProjectID: project, TaskID: task, Kind: kind,
 		Workspace: workspace, Model: a.Model, Effort: a.Effort, Context: history, ModelSelection: modelSelection,
 		Instructions: guide + "\n\nEvent: " + kind + "\n" + instructions}
+	if a.Role == "po" && kind == "po_followup" {
+		if err := tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM po_plan_retirement_corrections WHERE source_id=? AND task_id=?)`, source, task).Scan(&req.PlanRetirementOnly); err != nil {
+			return err
+		}
+		if req.PlanRetirementOnly {
+			req.ModelSelection = false
+		}
+	}
 	if a.Role == "po" && kind == "po_continue" {
 		_, _, fast, e := validFastHandoff(tx, source, task, project, a.ID, "")
 		if e != nil {
@@ -233,7 +241,7 @@ func (s *Service) enqueue(tx *sql.Tx, a agent, project, task, source, kind, inst
 		}
 		req.FastHandoff = fast
 	}
-	if a.Role == "po" && !req.FastHandoff && task != "" && (kind == "assignment" || kind == "po_continue" || kind == "po_followup") {
+	if a.Role == "po" && !req.PlanRetirementOnly && !req.FastHandoff && task != "" && (kind == "assignment" || kind == "po_continue" || kind == "po_followup") {
 		scopeErr := parentTaskOwned(tx, job{Project: project, Task: task}, a)
 		if scopeErr != nil && !errors.Is(scopeErr, errWorkflow) {
 			return scopeErr
@@ -292,7 +300,7 @@ func (s *Service) enqueue(tx *sql.Tx, a agent, project, task, source, kind, inst
 		}
 	}
 	coordinationRevision := ""
-	if a.Role == "po" && !req.FastHandoff && !req.ReportOnly && !req.ParentHoldProgressReview && !req.ChildHoldReview && !req.ChildReceiptOnly && task != "" && (kind == "assignment" || kind == "po_continue" || kind == "po_followup") {
+	if a.Role == "po" && !req.PlanRetirementOnly && !req.FastHandoff && !req.ReportOnly && !req.ParentHoldProgressReview && !req.ChildHoldReview && !req.ChildReceiptOnly && task != "" && (kind == "assignment" || kind == "po_continue" || kind == "po_followup") {
 		eligible := job{ID: applyingID, Agent: a.ID, Project: project, Task: task, Source: source, Kind: kind, Request: req}
 		parentErr := parentTaskOwned(tx, eligible, a)
 		if parentErr != nil && !errors.Is(parentErr, errWorkflow) {
@@ -340,10 +348,25 @@ func (s *Service) enqueue(tx *sql.Tx, a agent, project, task, source, kind, inst
 		if err := offerDeltaPlanStatus(tx, &req, source); err != nil {
 			return err
 		}
+		if (kind == "po_continue" || kind == "po_followup") && !req.IsolatedDirectAssignment && !req.IndependentParentOutcome {
+			notes, e := artifactRejectionNotes(tx, task, project, a.ID)
+			if e != nil {
+				return e
+			}
+			if notes != "" {
+				req.Instructions += artifactFeedbackStart + "Earlier artifact requests were rejected locally: " + notes + ". Other valid plan actions may have applied; do not repeat them. Use exact authorized references where available." + artifactFeedbackEnd
+			}
+		}
 	}
 	req.ArtifactRecovery = req.InitialProjectPlan
 	req.CleanWorkspaceSelection = req.ReferenceSelection && persistent
-	req.TechnicalHoldSelection = a.Role == "po" && project != "" && task != "" && (kind == "assignment" || kind == "po_continue" || kind == "po_followup" || kind == "review") && !req.FastHandoff && !req.POIntake && !req.ChildReceiptOnly && !req.ChildHoldReview && !req.ParentHoldProgressReview && !req.ReportOnly && !req.IndependentReviewIsolation && !req.IndependentPOContinuationIsolation && !req.IndependentParentOutcome && !req.IsolatedDirectAssignment && len(req.ReviewBatch) == 0
+	if err := offerPlanRetirements(tx, &req); err != nil {
+		return err
+	}
+	if req.PlanRetirementOnly && len(req.PlanRetirementRows) == 0 {
+		return fmt.Errorf("%w: no eligible unadmitted plan rows", errConflict)
+	}
+	req.TechnicalHoldSelection = a.Role == "po" && project != "" && task != "" && (kind == "assignment" || kind == "po_continue" || kind == "po_followup" || kind == "review") && !req.PlanRetirementOnly && !req.FastHandoff && !req.POIntake && !req.ChildReceiptOnly && !req.ChildHoldReview && !req.ParentHoldProgressReview && !req.ReportOnly && !req.IndependentReviewIsolation && !req.IndependentPOContinuationIsolation && !req.IndependentParentOutcome && !req.IsolatedDirectAssignment && len(req.ReviewBatch) == 0
 	if req.TechnicalHoldSelection {
 		if err := tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM direct_root_assignments d JOIN tasks t ON t.id=d.task_id AND t.project_id=d.project_id AND t.owner_id=d.po_id WHERE d.task_id=? AND d.project_id=? AND d.po_id=? AND NOT EXISTS(SELECT 1 FROM po_work_items i WHERE i.child_task_id=t.id))`, task, project, a.ID).Scan(&req.TechnicalHoldSelection); err != nil {
 			return err
@@ -1107,7 +1130,7 @@ func (s *Service) applyResult(tx *sql.Tx, j job, result runtimeapi.Result, files
 		if a.ReplanFromTask != "" && (j.Agent != root || j.Kind != "operator_message" || a.Type != "delegate") {
 			return fmt.Errorf("%w: a prior assignment may be selected only by an ordinary Root delegation", errWorkflow)
 		}
-		if a.PlanPredecessor != "" && (a.Type != "queue_work_item" || !j.Request.InitialProjectPlan || j.Request.IsolatedDirectAssignment) {
+		if a.PlanPredecessor != "" && a.Type != "retire_plan_row" && (a.Type != "queue_work_item" || !j.Request.InitialProjectPlan || j.Request.IsolatedDirectAssignment) {
 			return fmt.Errorf("%w: a plan predecessor requires an ordinary project plan work item", errWorkflow)
 		}
 	}
@@ -1215,6 +1238,18 @@ func (s *Service) applyResult(tx *sql.Tx, j job, result runtimeapi.Result, files
 	}
 	if a.Role != j.Request.Role || (a.Role != "root" && a.Project != j.Project) {
 		return fmt.Errorf("%w: runtime owner scope changed", errWorkflow)
+	}
+	if j.Kind == "po_followup" {
+		bound, current, err := planRetirementCorrectionCurrent(tx, j)
+		if err != nil {
+			return err
+		}
+		if bound != j.Request.PlanRetirementOnly || (bound && !current) {
+			return fmt.Errorf("%w: retirement correction authority changed", errWorkflow)
+		}
+	}
+	if j.Request.PlanRetirementOnly {
+		return s.applyPlanRetirementCorrection(tx, j, a, result, files)
 	}
 	if j.Kind == "po_followup" || j.Request.IndependentParentOutcome {
 		bound, current, err := s.validIndependentParentOutcome(tx, j)
@@ -1976,6 +2011,11 @@ func (s *Service) applyActionWithApproval(tx *sql.Tx, a agent, j job, action run
 		return err
 	case "hold_task":
 		return s.poHoldAction(tx, j, a, action)
+	case "retire_plan_row":
+		if err := parentTaskOwned(tx, j, a); err != nil {
+			return err
+		}
+		return s.retirePlanRow(tx, j, a, action)
 	case "report_progress":
 		return s.reportPOProgress(tx, j, a, action, false, false)
 	case "queue_worker":

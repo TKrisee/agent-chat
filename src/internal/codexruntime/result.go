@@ -36,7 +36,7 @@ var errValidationUnavailable = errors.New("native output validator was unavailab
 // actionTypes is the single role allowlist used for new schemas and decoding.
 var actionTypes = map[string][]string{
 	"root":   {"create_project", "delegate", "fast_delegate", "stop_project", "resume_project", "set_project_goal", "set_project_goal_status", "request_approval", "resolve_hold", "handoff_evidence", "investigate_hold", "answer_po_decision"},
-	"po":     {"queue_worker", "create_worker", "create_one_shot_worker", "queue_work_item", "accept_result", "report", "report_progress", "request_approval", "post_group", "hold_task", "propose_work", "request_root_decision", "request_artifact"},
+	"po":     {"queue_worker", "create_worker", "create_one_shot_worker", "queue_work_item", "accept_result", "report", "report_progress", "request_approval", "post_group", "hold_task", "propose_work", "request_root_decision", "request_artifact", "retire_plan_row"},
 	"worker": {"post_group", "send_operator_previews", "share_with_po"},
 }
 
@@ -217,7 +217,7 @@ func newJobSchema(req runtimeapi.Request) string {
 		}
 		schema = strings.Replace(schema, `"depends_on":{"type":"array"`, `"external_issue_source":{"type":"string"},"external_issue_id":{"type":"string"},"external_issue_role":{"type":"string"},"plan_key":{"type":"string"},"plan_blocked_reason":{"type":"string"},"depends_on":{"type":"array"`, 1)
 	}
-	if planPredecessorAllowed(req) {
+	if planPredecessorAllowed(req) || planRetirementAllowed(req) {
 		schema = addRequiredStringProperty(schema, "plan_predecessor")
 	}
 	if replanFromTaskAllowed(req) {
@@ -259,7 +259,7 @@ func newJobSchema(req runtimeapi.Request) string {
 	if technicalHoldResolutionAllowed(req) {
 		allowed = append(allowed, `"resolve_hold"`)
 	}
-	if len(req.ReviewBatch) > 0 || req.FastHandoff || req.IndependentParentOutcome || req.IsolatedDirectAssignment {
+	if len(req.ReviewBatch) > 0 || req.FastHandoff || req.IndependentParentOutcome || req.IsolatedDirectAssignment || req.PlanRetirementOnly {
 		schema = strings.Replace(schema, `"attachments":{"type":"array","items":`, `"attachments":{"type":"array","maxItems":0,"items":`, 1)
 	}
 	if (req.Kind == "root_backlog" || req.Kind == "root_independent_backlog") || req.Kind == "root_coordination" || req.Kind == "po_coordination" || req.Kind == "po_hold_investigation" || req.Kind == "po_uncertain_evidence" {
@@ -280,6 +280,10 @@ func newJobSchema(req runtimeapi.Request) string {
 func schemaActionOffered(req runtimeapi.Request, action string) bool {
 	ok := true
 	switch {
+	case req.PlanRetirementOnly:
+		ok = planRetirementAllowed(req) && planRetirementOnlyAction(action)
+	case action == "retire_plan_row":
+		ok = planRetirementAllowed(req)
 	case req.IndependentParentOutcome || req.IsolatedDirectAssignment:
 		ok = isolatedPlanningAction(action)
 	case retiredScopeTurn(req.Kind):
@@ -600,6 +604,17 @@ func (r *Runner) readResult(ctx context.Context, dir string, req runtimeapi.Requ
 			if len(values) != 24 {
 				return result, errors.New("malformed action")
 			}
+			if req.PlanRetirementOnly && (!planRetirementAllowed(req) || !planRetirementOnlyAction(values[0])) {
+				return result, errRoleAction
+			}
+			if values[0] == "retire_plan_row" {
+				action := extractedAction(values, nil, nil)
+				if values[7] != "" || values[14] != "" || !planRetirementActionAllowed(req, action) {
+					return result, errRoleAction
+				}
+				result.Actions = append(result.Actions, action)
+				continue
+			}
 			if values[23] != "" && !technicalHoldSelectionAllowed(req) {
 				return result, errRoleAction
 			}
@@ -610,8 +625,8 @@ func (r *Runner) readResult(ctx context.Context, dir string, req runtimeapi.Requ
 				return result, errRoleAction
 			}
 			// Replan bindings exist only on the ordinary Root delegate and the
-			// ordinary PO planned queue_work_item; every other mode, including the
-			// isolated per-row modes whose schemas omit them, rejects them.
+			// ordinary PO planned queue_work_item. Retirement references were
+			// checked separately above and cannot serve as replan grants.
 			if values[21] != "" && (!replanFromTaskAllowed(req) || values[0] != "delegate") {
 				return result, errRoleAction
 			}
@@ -773,7 +788,7 @@ func (r *Runner) readResult(ctx context.Context, dir string, req runtimeapi.Requ
 			}
 			result.Actions = append(result.Actions, extractedAction(values, dependencies, referenceIDs))
 		case "attachment":
-			if req.Kind == "root_coordination" || req.Kind == "po_coordination" || req.IndependentParentOutcome || req.IsolatedDirectAssignment {
+			if req.Kind == "root_coordination" || req.Kind == "po_coordination" || req.IndependentParentOutcome || req.IsolatedDirectAssignment || req.PlanRetirementOnly {
 				return result, errRoleAction
 			}
 			if len(req.ReviewBatch) > 0 {
@@ -819,6 +834,9 @@ func (r *Runner) readResult(ctx context.Context, dir string, req runtimeapi.Requ
 		return result, errRoleAction
 	}
 	if ((req.Kind == "root_backlog" || req.Kind == "root_independent_backlog") || req.FastHandoff || (req.POIntake && len(result.Actions) != 0)) && len(result.Attachments) != 0 {
+		return result, errRoleAction
+	}
+	if req.PlanRetirementOnly && !planRetirementOnlyResult(result) {
 		return result, errRoleAction
 	}
 	if req.Kind == runtimeapi.BacklogPlanKind {

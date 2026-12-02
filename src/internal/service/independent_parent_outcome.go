@@ -350,7 +350,7 @@ func (s *Service) enqueueIndependentParentOutcomeEvents(tx *sql.Tx, project, par
 	type prerequisites struct{ blocked, waiting int }
 	var deps prerequisites
 	if err = tx.QueryRow(`SELECT count(*) FILTER (WHERE r.reason LIKE 'Required work is blocked:%'),count(*) FILTER (WHERE r.reason LIKE 'Awaiting required work:%')
-		FROM po_assignment_plan_rows r JOIN po_assignment_plans p ON p.job_id=r.plan_job_id WHERE p.parent_task_id=? AND p.project_id=? AND r.status='pending'`, parent, project).
+		FROM po_assignment_plan_rows r JOIN po_assignment_plans p ON p.job_id=r.plan_job_id WHERE p.parent_task_id=? AND p.project_id=? AND r.status='pending' AND NOT EXISTS(SELECT 1 FROM po_plan_row_retirements retired WHERE retired.plan_job_id=r.plan_job_id AND retired.ordinal=r.ordinal AND retired.action_sha256=r.action_sha256)`, parent, project).
 		Scan(&deps.blocked, &deps.waiting); err != nil {
 		return err
 	}
@@ -473,7 +473,7 @@ func parentOutcomeIssues(tx *sql.Tx, j job) ([]parentOutcomeIssue, map[trackedIs
 		if err != nil {
 			return nil, nil, err
 		}
-		rows, err := querySlice(tx, `SELECT item_key,action_sha256,status,COALESCE(child_task_id,''),source_index FROM po_assignment_plan_rows WHERE plan_job_id=? AND item_key<>'' ORDER BY ordinal`, func(row *sql.Rows) (index, error) {
+		rows, err := querySlice(tx, `SELECT item_key,action_sha256,status,COALESCE(child_task_id,''),source_index FROM po_assignment_plan_rows r WHERE plan_job_id=? AND item_key<>'' AND NOT EXISTS(SELECT 1 FROM po_plan_row_retirements retired WHERE retired.plan_job_id=r.plan_job_id AND retired.ordinal=r.ordinal AND retired.action_sha256=r.action_sha256) ORDER BY ordinal`, func(row *sql.Rows) (index, error) {
 			var i index
 			err := row.Scan(&i.key, &i.hash, &i.status, &i.child, &i.position)
 			return i, err

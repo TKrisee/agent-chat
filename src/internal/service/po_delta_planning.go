@@ -4,6 +4,8 @@ import (
 	"database/sql"
 	"fmt"
 	"sort"
+	"strconv"
+	"unicode/utf8"
 
 	"agentchat/src/internal/runtimeapi"
 )
@@ -19,16 +21,16 @@ func offerDeltaPlanStatus(tx *sql.Tx, req *runtimeapi.Request, source string) er
 		return err
 	}
 	type saved struct {
-		plan, key, status, child, childStatus, hash string
-		index                                       int
-		payload                                     []byte
+		plan, key, status, child, childStatus, hash, reason string
+		index                                               int
+		payload                                             []byte
 	}
-	rows, err := querySlice(tx, `SELECT j.id,r.item_key,r.status,COALESCE(r.child_task_id,''),COALESCE(c.status,''),r.action_sha256,r.source_index,j.result
+	rows, err := querySlice(tx, `SELECT j.id,r.item_key,r.status,COALESCE(r.child_task_id,''),COALESCE(c.status,''),r.action_sha256,r.source_index,j.result,r.reason
  FROM po_assignment_plans p JOIN jobs j ON j.id=p.job_id AND j.status='completed' AND `+admittedPlanDiagnostic+`
  JOIN po_assignment_plan_rows r ON r.plan_job_id=p.job_id LEFT JOIN tasks c ON c.id=r.child_task_id
- WHERE p.parent_task_id=? AND p.project_id=? AND j.agent_id=? AND r.item_key<>'' ORDER BY j.rowid DESC,r.ordinal DESC LIMIT 513`, func(rows *sql.Rows) (saved, error) {
+ WHERE p.parent_task_id=? AND p.project_id=? AND j.agent_id=? AND r.item_key<>'' AND NOT EXISTS(SELECT 1 FROM po_plan_row_retirements retired WHERE retired.plan_job_id=r.plan_job_id AND retired.ordinal=r.ordinal AND retired.action_sha256=r.action_sha256) ORDER BY j.rowid DESC,r.ordinal DESC LIMIT 513`, func(rows *sql.Rows) (saved, error) {
 		var v saved
-		err := rows.Scan(&v.plan, &v.key, &v.status, &v.child, &v.childStatus, &v.hash, &v.index, &v.payload)
+		err := rows.Scan(&v.plan, &v.key, &v.status, &v.child, &v.childStatus, &v.hash, &v.index, &v.payload, &v.reason)
 		return v, err
 	}, req.TaskID, req.ProjectID, req.AgentID)
 	if err != nil {
@@ -76,7 +78,7 @@ func offerDeltaPlanStatus(tx *sql.Tx, req *runtimeapi.Request, source string) er
 			continue
 		}
 		seen[identity] = true
-		req.CurrentPlanRows = append(req.CurrentPlanRows, runtimeapi.CurrentPlanRow{Reference: v.plan + "/" + v.key, Key: v.key, Status: v.status, ChildStatus: v.childStatus, ExternalIssueSource: issue.source, ExternalIssueID: issue.issue, ExternalIssueRole: issue.role})
+		req.CurrentPlanRows = append(req.CurrentPlanRows, runtimeapi.CurrentPlanRow{Reference: v.plan + "/" + v.key, Key: v.key, Status: v.status, ChildStatus: v.childStatus, ExternalIssueSource: issue.source, ExternalIssueID: issue.issue, ExternalIssueRole: issue.role, Reason: boundedPlanReason(v.reason)})
 	}
 	priority := func(s string) int {
 		switch s {
@@ -94,6 +96,9 @@ func offerDeltaPlanStatus(tx *sql.Tx, req *runtimeapi.Request, source string) er
 	size := 0
 	for i, row := range req.CurrentPlanRows {
 		size += len(row.Reference) + len(row.Key) + len(row.Status) + len(row.ChildStatus) + len(row.ExternalIssueSource) + len(row.ExternalIssueID) + len(row.ExternalIssueRole)
+		if row.Reason != "" {
+			size += len(" reason=") + len(strconv.Quote(row.Reason))
+		}
 		if i >= 64 || size > 16384 {
 			req.CurrentPlanRows = req.CurrentPlanRows[:i]
 			req.CurrentPlanTruncated = true
@@ -101,4 +106,21 @@ func offerDeltaPlanStatus(tx *sql.Tx, req *runtimeapi.Request, source string) er
 		}
 	}
 	return nil
+}
+
+// maxPlanReasonBytes bounds each persisted admission or blocker reason shown
+// back to the owning PO so the row snapshot keeps its context budget.
+const maxPlanReasonBytes = 512
+
+// boundedPlanReason returns the stored row reason, cut on a UTF-8 boundary.
+func boundedPlanReason(reason string) string {
+	if len(reason) <= maxPlanReasonBytes {
+		return reason
+	}
+	suffix := "…"
+	cut := maxPlanReasonBytes - len(suffix)
+	for cut > 0 && !utf8.RuneStart(reason[cut]) {
+		cut--
+	}
+	return reason[:cut] + suffix
 }
