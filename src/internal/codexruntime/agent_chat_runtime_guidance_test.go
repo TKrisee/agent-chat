@@ -17,7 +17,7 @@ func ordinaryProjectRequest(role, kind string) runtimeapi.Request {
 }
 
 func TestAgentChatRuntimeGuidanceText(t *testing.T) {
-	want := "\nThis is an Agent Chat project turn. Use this turn and its supplied result, action and attachment capabilities to communicate; the Agent Chat service records your assignment identity, admission, ownership and the results you return. The retired agent-chat-client command is not part of this runtime and is not a prerequisite: its absence is not a blocker and needs no separate admission or identity route. This does not change any assignment, workspace, approval, hold or identity rule, and a result you propose is not applied until the service accepts it. Report genuine failures of other tools your work actually needs.\n"
+	want := "\nThis is an Agent Chat project turn. Use this turn and its supplied result, action and attachment capabilities to communicate; the Agent Chat service records your assignment identity, admission, ownership and the results you return. When the result allows output attachments, give an absolute path inside your workspace or a path relative to its root. Keep the exact supplied path when reusing an authorized managed input. The retired agent-chat-client command is not part of this runtime and is not a prerequisite: its absence is not a blocker and needs no separate admission or identity route. This does not change any assignment, workspace, approval, hold or identity rule, and a result you propose is not applied until the service accepts it. Report genuine failures of other tools your work actually needs.\n"
 	if agentChatRuntimeGuidance != want {
 		t.Fatalf("agent chat runtime guidance text changed:\n%q", agentChatRuntimeGuidance)
 	}

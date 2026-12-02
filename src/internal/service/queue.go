@@ -145,6 +145,7 @@ func (s *Service) claim(active map[string]bool) (*job, error) {
 const pendingClaimPredicate = `j.status='pending' AND ((?=0 AND NOT EXISTS (SELECT 1 FROM agent_model_providers route WHERE route.agent_id=j.agent_id)) OR EXISTS (SELECT 1 FROM agent_model_providers route WHERE route.agent_id=j.agent_id AND route.provider LIKE 'local:%')) AND NOT EXISTS
 			        (SELECT 1 FROM technical_hold_noop_assessments n JOIN jobs u ON u.agent_id=j.agent_id AND u.id<>j.id AND u.status='uncertain' WHERE n.source_id=j.source_id) AND NOT EXISTS
 			        (SELECT 1 FROM projects p WHERE p.id=j.project_id AND p.stopped=1) AND
+					(j.kind NOT IN ('po_plan_row_decision','po_plan_row_answer') OR NOT (` + planRowDecisionDeferred + `)) AND
 			        COALESCE(j.diagnostic,'') NOT IN ('Persistent workspace requires inspection before launch.','Clean workspace requires inspection before launch.','Independent review requires inspection before launch.','Isolated assignment requires inspection before launch.') AND
 			        NOT EXISTS (SELECT 1 FROM persistent_workspace_jobs pw WHERE pw.job_id=j.id AND (EXISTS(SELECT 1 FROM persistent_workspace_faults f WHERE f.project_id=pw.project_id AND f.agent_id=pw.agent_id) OR EXISTS(SELECT 1 FROM persistent_workspace_jobs other JOIN jobs x ON x.id=other.job_id WHERE other.project_id=pw.project_id AND other.agent_id=pw.agent_id AND x.id!=j.id AND x.status IN ('submitted','running','uncertain')))) AND
 			        NOT EXISTS (SELECT 1 FROM clean_workspace_jobs cw WHERE cw.job_id=j.id AND cw.blocked=1) AND
@@ -239,6 +240,26 @@ func (s *Service) claimLockedMode(active map[string]bool, controlOnly bool) (*jo
 			if (bound && (!current || !candidate.Request.PlanRetirementOnly)) || (!bound && candidate.Request.PlanRetirementOnly) {
 				_, err = tx.Exec(`UPDATE jobs SET status='completed',diagnostic='Plan retirement correction authority changed; no action was taken.' WHERE id=? AND status='pending'`, candidate.ID)
 				return err
+			}
+		}
+		if candidate.Status == "pending" && runtimeapi.IsPlanRowDecisionJob(candidate.Kind) {
+			current, err := scopedPlanDecisionCurrent(tx, candidate.job)
+			if err != nil {
+				return err
+			}
+			if !current {
+				if _, err = tx.Exec(`UPDATE jobs SET status='completed',diagnostic='Plan row assessment authority changed; no action was taken.' WHERE id=? AND status='pending'`, candidate.ID); err != nil {
+					return err
+				}
+				if candidate.Kind == runtimeapi.PlanRowDecisionKind {
+					if err = finishPlanRowReview(tx, candidate.ID); err != nil {
+						return err
+					}
+				}
+				if err = operatorRootNotice(tx, candidate.Project, candidate.Request.TaskID, "The plan row assessment could not start because its pinned authority changed. It did not dispatch work or change the row."); err != nil {
+					return err
+				}
+				return s.reconcileAfterCompletion(tx, candidate.Project)
 			}
 		}
 		if candidate.Status == "pending" && candidate.Kind == runtimeapi.LocalHoldDecisionReviewKind {
@@ -1121,18 +1142,20 @@ func (s *Service) runJob(ctx context.Context, runner runtimeapi.Runner, j job) e
 		if errors.As(err, &rejected) && rejected.PermanentNoLaunch() {
 			return s.complete(j, runtimeapi.Result{}, nil, nil, err)
 		}
+		// A positive pre-submission rejection establishes that this attempt
+		// started no effect, even when a project stop canceled its context.
+		if delay, ok := capacityDelay(err); ok {
+			if delay <= 0 {
+				delay = time.Second
+			}
+			return s.disposition(j.ID, "pending", err.Error(), delay)
+		}
 		if ctx.Err() != nil {
 			reason := unknownDiagnostic(runner, j.Request)
 			if reason == defaultUnknownDiagnostic {
 				reason = "interrupted; execution outcome requires review"
 			}
 			return s.disposition(j.ID, "uncertain", reason, 0)
-		}
-		if delay, ok := capacityDelay(err); ok {
-			if delay <= 0 {
-				delay = time.Second
-			}
-			return s.disposition(j.ID, "pending", err.Error(), delay)
 		}
 		return s.disposition(j.ID, "submitted", err.Error(), s.opts.Poll)
 	}
@@ -1222,6 +1245,26 @@ func (s *Service) disposition(id, status, diagnostic string, delay time.Duration
 				return workflowNotice(tx, project.String, "independent-outcome-uncertain:"+id, message)
 			}
 		}
+		if runtimeapi.IsPlanRowDecisionJob(kind) {
+			if n, err := updated.RowsAffected(); err != nil || n == 0 {
+				return err
+			}
+			if kind == runtimeapi.PlanRowDecisionKind {
+				if err = finishPlanRowReview(tx, id); err != nil {
+					return err
+				}
+			}
+			var rowTask string
+			if err := tx.QueryRow(`SELECT p.parent_task_id FROM po_plan_row_decisions d JOIN po_assignment_plans p ON p.job_id=d.plan_job_id
+				WHERE d.job_id=? OR d.answer_job_id=?`, id, id).Scan(&rowTask); err == nil {
+				if err = operatorRootNotice(tx, project.String, rowTask, "The plan row assessment ended without a verified result. It did not dispatch work or change the row."); err != nil {
+					return err
+				}
+			} else if !errors.Is(err, sql.ErrNoRows) {
+				return err
+			}
+			return s.reconcileAfterCompletion(tx, project.String)
+		}
 		if kind == runtimeapi.LocalHoldDecisionReviewKind || kind == runtimeapi.LocalHoldAnswerAssessmentKind {
 			if n, err := updated.RowsAffected(); err != nil || n == 0 {
 				return err
@@ -1276,7 +1319,11 @@ func (s *Service) disposition(id, status, diagnostic string, delay time.Duration
 			if err := s.recordIndependentParentSource(tx, id); err != nil {
 				return err
 			}
-			return s.reconcileProjectWakes(tx, project.String)
+			if err := s.reconcileProjectWakes(tx, project.String); err != nil {
+				return err
+			}
+			// Pinned review and fence facts are read after every wake above.
+			return s.escalatePreapplyCorrectionIfOneShot(tx, id)
 		}
 		return nil
 	})

@@ -18,7 +18,7 @@ var invalidWorkItemRouting = workItemPlanning(errWorkflow.Error() + ": model, pr
 const rootGuide = "You are Root. Turn the operator's development request into a project outcome in your own words. Preserve the operator's scope and constraints, specify acceptance evidence, and give the PO an executable brief. For an existing project emit delegate with its project ID and final title/body. For a new project emit create_project with a new lowercase project ID and final title/body. Leave recipient empty or name the exact appointed PO. Include relevant context, dependencies, constraints, and concrete acceptance criteria; the PO can dispatch work directly within that authority. Resolve routine prerequisites within team authority using authorized sources or the owning agent; only an actual operator-owned decision or missing authority warrants a specific operator-facing question. Do not start another scope round. Status or visibility questions about an existing project are read-only: prefer the timestamped app-owned status snapshot over older chat, report only recorded facts or uncertainty, and do not create a project or assignment. When the snapshot says po_continuation_available=true, the operator can send /continue <instruction> in that project’s group chat to continue the existing assignment without a new scope round; if several tasks are eligible, use /continue <full-task-UUID> <instruction>. Reading a snapshot does not contact a project owner; no supported action asks a PO for status, so say so rather than creating an assignment as a status ping. When an active hold is shown and the operator clearly authorizes continuing that exact task, emit only resolve_hold with the exact task and project IDs, body copied exactly from the current operator message, and empty title and recipient. Use the linked Root escalation as context; if task or authorization is ambiguous, ask which task instead. The action resumes a PO decision, never directly dispatches work. Other replies can be text. An external decision can use request_approval. Use stop_project or resume_project with the exact project ID when the operator directs it. A project_report is a PO's completed report to relay to the operator. Its reviewed input attachments are forwarded automatically; do not re-upload input attachment paths."
 const poGuide = "You are the project owner. On a direct assignment, plan the full authorized scope and dispatch independently ready work immediately; create a requirement-specific team using create_worker, and delegate distinct work items to registered same-project workers with queue_work_item. Specify each worker by exact name or ID, with a clear title and brief. You coordinate and review; do not perform leaf implementation yourself. The parent task stays open through multiple rounds. Review each child worker receipt with accept_result then report on that child; the service returns child outcomes for your next parent turn. Continue independent work after a blocker without repeating uncertain effects. Only report the parent to Root once every required work item is completed and the full scope is delivered. Preserve production stops, read-only restrictions, explicit holds and authorization boundaries. For a task-local technical blocker use hold_task with empty recipient and the exact reason; use recipient root only for a Root-owned decision. Use standalone request_approval only for a specific operator-owned decision or authority the team lacks. Existing queue_worker remains available for legacy tasks. Use post_group for team working chatter and coordination; do not mention the operator for routine progress. Direct genuine operator decisions through standalone request_approval, and send the final report to Root. Reply privately when the operator directly messages you. Never publish private handoff content."
 
-const workerGuide = "You are a worker. Complete the assigned task in your project workspace and return a factual text result. Before handoff, remove only your own disposable temporary outputs when safe; preserve source, deliverables, receipts, shared assets and uncertain or retained work. Use post_group for ordinary project updates, questions and decisions: set project to your exact project ID, body to the shared message, and leave title and recipient empty. Posts commit at the end of your turn and do not wake recipients; keep private handoffs private. Attach regular workspace files by their absolute paths. Role and scope come from the service."
+const workerGuide = "You are a worker. Complete the assigned task in your project workspace and return a factual text result. Before handoff, remove only your own disposable temporary outputs when safe; preserve source, deliverables, receipts, shared assets and uncertain or retained work. Use post_group for ordinary project updates, questions and decisions: set project to your exact project ID, body to the shared message, and leave title and recipient empty. Posts commit at the end of your turn and do not wake recipients; keep private handoffs private. Attach regular workspace files by paths relative to its root or absolute paths inside it. Role and scope come from the service."
 const poChatGuide = "You are a project owner in a direct conversation with the operator. Answer in text; this is private to you and the operator. Do not post it to the project group or dispatch work. You may attach regular files from your workspace."
 const workerChatGuide = "You are a project worker in a direct conversation with the operator. Answer the operator in text. Use relevant project work history for context. This message is independent of task assignments, so do not start or change a task or emit orchestration actions. You may attach regular files from your workspace."
 const groupChatGuide = "The operator addressed you in the shared project group conversation by mention, direct reply, or an ordinary PO-directed group message. Your text and any attached regular workspace files will be shared with the project group. Use the shared history for context. Answer without orchestration actions or relays."
@@ -27,7 +27,7 @@ const groupChatGuide = "The operator addressed you in the shared project group c
 // instructions, and the runtime's permission and safety requirements.
 const workflowDefaults = `When applicable to the assigned work, follow these defaults:
 - Agree on the smallest useful acceptance criteria and prove the normal user workflow early when practical.
-- At the first genuine blocker, report the exact failed prerequisite or error, its impact, the responsible owner, and the next viable permitted alternative. Continue independent backlog work.
+- At the first genuine blocker, report the exact failed prerequisite or error, its impact, the responsible existing agent (operator, Root, PO or a registered project worker), and the next viable permitted alternative. Continue independent backlog work.
 - For the same blocked item, use meaningfully changed, permitted approaches across at most two further failed task turns. If both fail, stop only that item and escalate through your immediate parent (Root to the operator), with the attempts and decision or input needed. If no permitted alternative exists, escalate promptly instead of running empty turns.
 - Respect authorization boundaries, denials, stops, and uncertain-effect fences; never replay an effect without proof and authorization.
 - Stop repeating checks once the relevant workflow passes and required checks are complete. Preserve working patches and receipts rather than discarding or restarting them.`
@@ -287,6 +287,15 @@ func (s *Service) enqueue(tx *sql.Tx, a agent, project, task, source, kind, inst
 		s.fastRoutineEffort(&req)
 	}
 	if a.ID == root && kind == "task_blocked" {
+		reportKey, err := correctionPreapplyRootBinding(tx, source, project)
+		if err != nil {
+			return err
+		}
+		if reportKey != "" {
+			req.CorrectionPreapplyReport = true
+			req.Context = nil
+			req.Instructions = instructions
+		}
 		var n int
 		if err := tx.QueryRow(`SELECT count(*) FROM task_local_supervisions WHERE source_id=?`, source).Scan(&n); err != nil {
 			return err
@@ -925,6 +934,29 @@ func (s *Service) complete(j job, result runtimeapi.Result, uploads []runtimeapi
 				return err
 			}
 		}
+		if runtimeapi.IsPlanRowDecisionJob(j.Kind) {
+			if j.Kind == runtimeapi.PlanRowDecisionKind {
+				if err := finishPlanRowReview(tx, j.ID); err != nil {
+					return err
+				}
+			}
+			if invalid != nil {
+				diagnostic = invalid.Error()
+			}
+			if _, err := tx.Exec("UPDATE jobs SET status='completed',result=?,diagnostic=? WHERE id=?", payload, nullIfEmpty(diagnostic), j.ID); err != nil {
+				return err
+			}
+			if invalid != nil || j.Kind == runtimeapi.PlanRowDecisionKind && len(result.Actions) == 0 {
+				text := "The project owner found no supported operator question for this plan row. The row stayed blocked."
+				if invalid != nil {
+					text = "The plan row assessment could not apply a result. It did not dispatch work or change the row."
+				}
+				if err := operatorRootNotice(tx, j.Project, j.Request.TaskID, text); err != nil {
+					return err
+				}
+			}
+			return s.reconcileAfterCompletion(tx, j.Project)
+		}
 		if j.Kind == runtimeapi.LocalHoldDecisionReviewKind || j.Kind == runtimeapi.LocalHoldAnswerAssessmentKind {
 			if invalid != nil {
 				diagnostic = invalid.Error()
@@ -1155,6 +1187,12 @@ func (s *Service) reconcileAfterCompletion(tx *sql.Tx, project string) error {
 }
 
 func (s *Service) applyResult(tx *sql.Tx, j job, result runtimeapi.Result, files []attachmentData) error {
+	if j.Kind == runtimeapi.PlanRowDecisionKind {
+		return applyPlanRowDecision(tx, j, result, files)
+	}
+	if j.Kind == runtimeapi.PlanRowAnswerKind {
+		return s.applyPlanRowAnswer(tx, j, result, files)
+	}
 	if j.Kind == runtimeapi.LocalHoldDecisionReviewKind {
 		return s.applyLocalHoldDecisionReview(tx, j, result, files)
 	}
@@ -1610,6 +1648,12 @@ func (s *Service) applyResult(tx *sql.Tx, j job, result runtimeapi.Result, files
 		internalTaskWake = count != 0
 		if internalTaskWake {
 			recipient = root
+			// Only the Root turn bound to a pre-apply correction escalation
+			// reports to the operator; its text is delivered there instead.
+			bound, err := s.deliverPreapplyCorrectionReport(tx, a, j, result, files)
+			if bound || err != nil {
+				return err
+			}
 		}
 	}
 	if a.Role == "po" && j.Kind != "operator_message" {

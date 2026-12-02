@@ -117,6 +117,14 @@ func TestProtectedLocalHoldAsksFromExplicitProgressWithoutReleasing(t *testing.T
 					if scenario == "review-interrupted" {
 						return runtimeapi.Result{}, errors.New("review completion was not observed")
 					}
+					if scenario == "recovery" {
+						if err := runtimeapi.StartThroughGate(ctx, func() error { return nil }); err != nil {
+							return runtimeapi.Result{}, err
+						}
+						if _, err := insertUncertainHoldDecisionFixtureJob(s, req.ProjectID, ""); err != nil {
+							return runtimeapi.Result{}, err
+						}
+					}
 					if len(req.LocalHoldDecisionRefs) != 1 || len(req.Context) != 1 || strings.Contains(req.Context[0].Text, "PRIVATE HOLD") {
 						return runtimeapi.Result{}, fmt.Errorf("review received unexpected context: %+v", req.Context)
 					}
@@ -161,13 +169,15 @@ func TestProtectedLocalHoldAsksFromExplicitProgressWithoutReleasing(t *testing.T
 			}
 			if scenario == "recovery" {
 				exerciseLocalHoldDecisionRecovery(t, s, false)
-				if err := s.write(func(tx *sql.Tx) error {
-					_, err := tx.Exec(`INSERT INTO jobs(id,agent_id,project_id,source_id,kind,status,request,next_at)
-					 SELECT ?,agent_id,project_id,source_id,'other_root_work','uncertain',request,next_at
-					 FROM jobs WHERE kind='task_blocked'`, newID())
-					return err
-				}); err != nil {
+				// The unrelated callbacks stay fenced until after Root delivers
+				// the question. Clear the fixture fences for the answer test.
+				result, err := s.db.Exec(`UPDATE jobs SET status='completed' WHERE kind='approval_denied' AND status='uncertain'`)
+				if err != nil {
 					t.Fatal(err)
+				}
+				n, err := result.RowsAffected()
+				if err != nil || n != 2 {
+					t.Fatalf("unrelated callbacks remained uncertain: count=%d err=%v", n, err)
 				}
 				decision = "approved"
 			}
@@ -238,7 +248,7 @@ func TestProtectedLocalHoldAsksFromExplicitProgressWithoutReleasing(t *testing.T
 				t.Fatalf("decision changed private operator inputs: %d → %d (%v)", privateBefore, privateAfter, err)
 			}
 			var held, turns, visible, leaks int
-			if err := s.db.QueryRow(`SELECT (SELECT count(*) FROM task_holds WHERE status='active'),(SELECT count(*) FROM jobs WHERE kind IN ('approval_approved','approval_denied')),(SELECT count(*) FROM messages WHERE (sender='operator' AND recipient='root' AND text LIKE 'Operator %') OR (sender='service' AND role='system' AND recipient=(SELECT po_id FROM projects WHERE id='protected') AND text LIKE 'Informational operator decision;%')),(SELECT count(*) FROM approvals WHERE title LIKE '%PRIVATE HOLD%' OR body LIKE '%PRIVATE HOLD%')+(SELECT count(*) FROM messages WHERE text LIKE '%INCIDENTAL PRIVATE OUTPUT%')+(SELECT count(*) FROM jobs WHERE kind='task_blocked' AND CAST(result AS TEXT) LIKE '%INCIDENTAL PRIVATE OUTPUT%')`).Scan(&held, &turns, &visible, &leaks); err != nil {
+			if err := s.db.QueryRow(`SELECT (SELECT count(*) FROM task_holds WHERE status='active'),(SELECT count(*) FROM jobs WHERE kind IN ('approval_approved','approval_denied') AND task_id IN (SELECT task_id FROM task_holds WHERE status='active')),(SELECT count(*) FROM messages WHERE (sender='operator' AND recipient='root' AND text LIKE 'Operator %') OR (sender='service' AND role='system' AND recipient=(SELECT po_id FROM projects WHERE id='protected') AND text LIKE 'Informational operator decision;%')),(SELECT count(*) FROM approvals WHERE title LIKE '%PRIVATE HOLD%' OR body LIKE '%PRIVATE HOLD%')+(SELECT count(*) FROM messages WHERE text LIKE '%INCIDENTAL PRIVATE OUTPUT%')+(SELECT count(*) FROM jobs WHERE kind='task_blocked' AND CAST(result AS TEXT) LIKE '%INCIDENTAL PRIVATE OUTPUT%')`).Scan(&held, &turns, &visible, &leaks); err != nil {
 				t.Fatal(err)
 			}
 			if held != 1 || turns != 0 || visible != 2 || leaks != 0 {
@@ -287,6 +297,32 @@ func TestProtectedLocalHoldAsksFromExplicitProgressWithoutReleasing(t *testing.T
 	}
 }
 
+// Model a fenced PO approval callback in the same project but outside the held task.
+func insertUncertainHoldDecisionFixtureJob(s *Service, project, task string) (string, error) {
+	id, source := newID(), newID()
+	err := s.write(func(tx *sql.Tx) error {
+		var po string
+		if err := tx.QueryRow(`SELECT po_id FROM projects WHERE id=?`, project).Scan(&po); err != nil {
+			return err
+		}
+		kind := "po_followup"
+		if task == "" {
+			kind = "approval_denied"
+			task = newID()
+			if _, err := tx.Exec(`INSERT INTO tasks VALUES(?,?,'Another approval','blocked',?)`, task, project, po); err != nil {
+				return err
+			}
+		}
+		if err := addMessage(tx, source, operator, po, "operator", "Fixture approval callback.", project, task); err != nil {
+			return err
+		}
+		_, err := tx.Exec(`INSERT INTO jobs(id,agent_id,project_id,task_id,source_id,kind,status,request,next_at)
+            VALUES(?,?,?,?,?,?,'uncertain','{}',0)`, id, po, project, task, source, kind)
+		return err
+	})
+	return id, err
+}
+
 func exerciseLocalHoldDecisionRecovery(t *testing.T, s *Service, interrupted bool) {
 	t.Helper()
 	waitProjectPlanCount(t, s, 1, `SELECT count(*) FROM jobs WHERE kind='task_blocked' AND status='completed'`)
@@ -311,6 +347,21 @@ func exerciseLocalHoldDecisionRecovery(t *testing.T, s *Service, interrupted boo
 		t.Fatalf("foreign progress %d %s", code, body)
 	}
 	form.Set("progress", progress)
+	if !interrupted {
+		if _, err := insertUncertainHoldDecisionFixtureJob(s, project, ""); err != nil {
+			t.Fatal(err)
+		}
+		blocked, err := insertUncertainHoldDecisionFixtureJob(s, project, task)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if code, body := post(); code != 409 {
+			t.Fatalf("same-task uncertainty allowed review: %d %s", code, body)
+		}
+		if _, err = s.db.Exec(`UPDATE jobs SET status='completed' WHERE id=?`, blocked); err != nil {
+			t.Fatal(err)
+		}
+	}
 	code, body := post()
 	if code != 202 {
 		t.Fatalf("review %d %s", code, body)

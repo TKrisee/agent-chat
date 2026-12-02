@@ -95,8 +95,6 @@ func (s *Service) localHoldDecisionEvidence(tx *sql.Tx, in localHoldDecisionRevi
 	 AND COALESCE((SELECT revision FROM project_goal_revisions WHERE project_id=j.project_id),'')=d.goal_revision
 	 AND NOT EXISTS(SELECT 1 FROM project_team_retired r WHERE (r.kind='task' AND r.id IN (j.task_id,d.task_id))
 	   OR (r.kind='agent' AND r.id=d.po_id) OR (r.kind='job' AND r.id IN (held.id,j.id,d.root_job_id)))
-	 AND NOT EXISTS(SELECT 1 FROM jobs other WHERE other.project_id=j.project_id AND other.status='uncertain'
-	   AND NOT `+localHoldReadOnlyJob+`)
 	 AND NOT EXISTS(SELECT 1 FROM local_hold_operator_approvals a WHERE a.hold_job_id=held.id)
 	 AND NOT EXISTS(SELECT 1 FROM local_hold_investigations i WHERE i.hold_job_id=held.id)
 	 AND NOT EXISTS(SELECT 1 FROM po_technical_hold_reviews r WHERE r.hold_job_id=held.id)
