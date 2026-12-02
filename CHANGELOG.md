@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.31.22](https://github.com/TKrisee/agent-chat/compare/v0.31.21...v0.31.22) (2026-12-02)
+
+
+### Bug Fixes
+
+* preserve scoped operator decisions and reply cancellation ([d6b57cf](https://github.com/TKrisee/agent-chat/commit/d6b57cfe6b4260c111cb99bdd46e5ad63b512d02))
+
 ## [0.31.21](https://github.com/TKrisee/agent-chat/compare/v0.31.20...v0.31.21) (2026-12-02)
 
 
