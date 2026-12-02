@@ -33,7 +33,7 @@ func isPlanWorkAction(action runtimeapi.Action) bool {
 
 func isPlanLocalAction(action runtimeapi.Action) bool {
 	switch action.Type {
-	case "create_worker", "create_one_shot_worker", "queue_work_item", "request_artifact":
+	case "create_worker", "create_one_shot_worker", "queue_work_item", "request_artifact", runtimeapi.PlanDecisionAction:
 		return true
 	default:
 		return isPlanAncillaryAction(action)
@@ -45,7 +45,7 @@ func isPlanLocalAction(action runtimeapi.Action) bool {
 // required plan validation path even when the model mixes them into a plan.
 func isPlanAncillaryAction(action runtimeapi.Action) bool {
 	switch action.Type {
-	case "create_worker", "create_one_shot_worker", "queue_work_item", "request_artifact",
+	case "create_worker", "create_one_shot_worker", "queue_work_item", "request_artifact", runtimeapi.PlanDecisionAction,
 		"create_project", "delegate", "fast_delegate", "stop_project", "resume_project", "set_project_goal", "set_project_goal_status",
 		"request_approval", "resolve_hold", "hold_task", "handoff_evidence", "investigate_hold", "answer_po_decision", "propose_work",
 		"queue_worker", "accept_result", "report", "request_root_decision", "retire_plan_row":
@@ -78,6 +78,10 @@ func projectPlanOffered(tx *sql.Tx, req runtimeapi.Request) (bool, error) {
 // The plan inherits the original direct assignment rather than deriving new
 // authority from a title, a tracker tag, or a service-generated planning wake.
 func projectPlanCurrent(tx *sql.Tx, j job) (bool, error) {
+	return projectPlanCurrentAtStatus(tx, j, "assigned")
+}
+
+func projectPlanCurrentAtStatus(tx *sql.Tx, j job, taskStatus string) (bool, error) {
 	var assignment rawJob
 	err := tx.QueryRow(`SELECT j.id,j.agent_id,j.project_id,j.task_id,j.source_id,j.kind,j.request
 		FROM direct_root_assignments d JOIN jobs j ON j.source_id=d.assignment_id AND j.task_id=d.task_id AND j.agent_id=d.po_id AND j.kind='assignment'
@@ -85,6 +89,9 @@ func projectPlanCurrent(tx *sql.Tx, j job) (bool, error) {
 		AND (j.id=? OR (j.status='completed' AND `+admittedPlanDiagnostic+`))`, j.Task, j.Project, j.Agent, j.ID).
 		Scan(&assignment.ID, &assignment.Agent, &assignment.Project, &assignment.Task, &assignment.Source, &assignment.Kind, &assignment.request)
 	if errors.Is(err, sql.ErrNoRows) {
+		if taskStatus == "assigned" {
+			return isolatedIntakeReviewParent(tx, j)
+		}
 		return false, nil
 	}
 	if err != nil {
@@ -93,7 +100,7 @@ func projectPlanCurrent(tx *sql.Tx, j job) (bool, error) {
 	if err = assignment.decodeRequest(); err != nil {
 		return false, err
 	}
-	bound, current, err := directRootAssignmentValid(tx, assignment.job)
+	bound, current, err := directRootAssignmentValidAtStatus(tx, assignment.job, taskStatus)
 	return bound && current, err
 }
 
@@ -139,7 +146,7 @@ func orderedProjectPlan(tx *sql.Tx, project string, actions []runtimeapi.Action)
 			keyCounts[action.PlanKey]++
 			issueCounts[issueRoleFor(action)]++
 			work = append(work, entry)
-		case "request_artifact":
+		case "request_artifact", runtimeapi.PlanDecisionAction:
 			remaining = append(remaining, entry)
 		default:
 			return nil, nil, fmt.Errorf("%w: assignment plan cannot mix %s with staffing and dispatch", errWorkflow, action.Type)
@@ -186,13 +193,24 @@ func orderedProjectPlan(tx *sql.Tx, project string, actions []runtimeapi.Action)
 	}
 	ordered = orderPlanDependencies(ordered, work, byKey, keyCounts)
 	artifactRequests := make(map[string]int)
+	decisionRequests := make(map[string]int)
 	for _, entry := range remaining {
 		if entry.action.Type == "request_artifact" {
 			artifactRequests[entry.action.PlanKey]++
 		}
+		if entry.action.Type == runtimeapi.PlanDecisionAction {
+			decisionRequests[entry.action.PlanKey]++
+		}
 	}
 	for i := range remaining {
 		entry := &remaining[i]
+		if entry.action.Type == runtimeapi.PlanDecisionAction {
+			rowIndex, found := byKey[entry.action.PlanKey]
+			if !runtimeapi.ValidPlanDecisionAction(project, entry.action) || !found || work[rowIndex].reason != "" ||
+				work[rowIndex].action.PlanBlockedReason == "" || decisionRequests[entry.action.PlanKey] > 1 || artifactRequests[entry.action.PlanKey] > 0 {
+				entry.reason = "Operator decision requires one unique blocked row, exact choices, and no competing artifact request."
+			}
+		}
 		if entry.action.Type == "request_artifact" {
 			rowIndex, found := byKey[entry.action.PlanKey]
 			if !found || work[rowIndex].reason != "" || work[rowIndex].action.PlanBlockedReason == "" || artifactRequests[entry.action.PlanKey] > 1 {
@@ -344,6 +362,8 @@ func (s *Service) saveProjectPlan(tx *sql.Tx, j job, po agent, actions []runtime
 			err = recordPlanCommunication(tx, j.ID, entry, "rejected", entry.reason)
 		case entry.action.Type == "request_artifact":
 			err = s.applyPlanArtifactRequest(tx, j, po, entry)
+		case entry.action.Type == runtimeapi.PlanDecisionAction:
+			err = s.applyPlanDecisionIntent(tx, j, entry)
 		default:
 			err = s.applyPlanAncillaryAction(tx, j, po, entry)
 		}
@@ -478,6 +498,17 @@ func (s *Service) admitProjectPlan(tx *sql.Tx, j job, po agent, actions []runtim
 		if action.PlanKey != row.key || fingerprint != row.fingerprint {
 			return fmt.Errorf("%w: saved assignment plan action changed", errWorkflow)
 		}
+		confirmed := false
+		if action.PlanBlockedReason != "" && row.status == "pending" {
+			var ready bool
+			action, confirmed, ready, err = approvedPlanRowAction(tx, j, row.ordinal, row.fingerprint, action)
+			if err != nil {
+				return err
+			}
+			if !ready {
+				continue
+			}
+		}
 		var artifact string
 		if action.PlanBlockedReason != "" || row.status == "blocked" {
 			artifact, err = verifiedPlanArtifact(tx, j, action.PlanKey, "")
@@ -500,6 +531,13 @@ func (s *Service) admitProjectPlan(tx *sql.Tx, j job, po agent, actions []runtim
 				return err
 			}
 			status, child, reason = "blocked", "", itemErr.Error()
+		}
+		if confirmed {
+			if status == "applied" {
+				reason = "Admitted with the exact operator decision."
+			} else {
+				status = "pending"
+			}
 		}
 		if _, err = tx.Exec(`UPDATE po_assignment_plan_rows SET status=?,child_task_id=?,reason=?,artifact_attempted=CASE WHEN ?<>'' AND ?<>'pending' THEN 1 ELSE artifact_attempted END WHERE plan_job_id=? AND ordinal=?`, status, nullIfEmpty(child), reason, artifact, status, j.ID, row.ordinal); err != nil {
 			return err

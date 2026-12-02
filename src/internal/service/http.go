@@ -183,7 +183,9 @@ func (s *Service) Handler(static http.Handler) http.Handler {
 	mux.HandleFunc("POST /api/tasks/{id}/recover-po-attachment", s.recoverParentAttachment)
 	mux.HandleFunc("POST /api/tasks/{id}/recover-po-attachment-again", s.recoverParentAttachmentAgain)
 	mux.HandleFunc("POST /api/tasks/{id}/resolve-hold", s.operatorResolveHold)
+	mux.HandleFunc("POST /api/tasks/{id}/isolate-operator-intake", s.isolateOperatorIntake)
 	mux.HandleFunc("POST /api/tasks/{id}/review-hold-decision", s.reviewLocalHoldDecision)
+	mux.HandleFunc("POST /api/tasks/{id}/review-plan-row-decision", s.reviewPlanRowDecision)
 	mux.HandleFunc("POST /api/tasks/{id}/retire", s.operatorRetireTask)
 	mux.HandleFunc("POST /api/projects/{id}/workspace", s.setProjectWorkspace)
 	mux.HandleFunc("POST /api/projects/{id}/backlog-snapshot", s.createBacklogSnapshot)
@@ -475,6 +477,9 @@ func (s *Service) decideApproval(w http.ResponseWriter, r *http.Request) {
 			if _, err := tx.Exec("INSERT INTO approval_decision_notes(approval_id,note) VALUES(?,?)", id, body.Note); err != nil {
 				return err
 			}
+		}
+		if handled, err := s.recordPlanRowOperatorDecision(tx, id, body.Decision, body.Note); handled || err != nil {
+			return err
 		}
 		if handled, err := s.recordLocalHoldOperatorDecision(tx, id, body.Decision, body.Note); handled || err != nil {
 			return err

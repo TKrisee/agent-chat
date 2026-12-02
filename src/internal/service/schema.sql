@@ -717,6 +717,9 @@ CREATE TABLE IF NOT EXISTS independent_review_workspaces (
  work_job_id TEXT NOT NULL REFERENCES jobs(id), work_source_id TEXT NOT NULL REFERENCES messages(id),
  blocked INTEGER NOT NULL DEFAULT 0 CHECK(blocked IN (0,1))
 );
+CREATE TABLE IF NOT EXISTS independent_blocked_parent_reviews (
+ job_id TEXT PRIMARY KEY REFERENCES independent_review_workspaces(job_id)
+);
 
 CREATE TABLE IF NOT EXISTS independent_po_continuation_workspaces (
  job_id TEXT PRIMARY KEY REFERENCES jobs(id), uncertain_job_id TEXT NOT NULL REFERENCES jobs(id), uncertain_workspace_path TEXT NOT NULL,

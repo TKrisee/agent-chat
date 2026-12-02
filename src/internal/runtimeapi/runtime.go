@@ -51,6 +51,8 @@ type DiagnosticReader interface {
 }
 
 type Request struct {
+	IsolatedOperatorIntake             bool                `json:"isolated_operator_intake,omitempty"`
+	PlanRowAnswerAuthorized            bool                `json:"plan_row_answer_authorized,omitempty"`
 	TechnicalHoldSelection             bool                `json:"technical_hold_selection,omitempty"`
 	AllowTechnicalHoldResolution       bool                `json:"allow_technical_hold_resolution,omitempty"`
 	CleanWorkspaceSelection            bool                `json:"clean_workspace_selection,omitempty"`
@@ -76,8 +78,10 @@ type Request struct {
 	Workspace                          string              `json:"workspace"`
 	Scratch                            string              `json:"scratch,omitempty"`
 	ReportOnly                         bool                `json:"report_only,omitempty"`
+	CorrectionPreapplyReport           bool                `json:"correction_preapply_report,omitempty"`
 	ChildReceiptOnly                   bool                `json:"child_receipt_only,omitempty"`
 	IndependentReviewIsolation         bool                `json:"independent_review_isolation,omitempty"`
+	BlockedParentReceiptReview         bool                `json:"blocked_parent_receipt_review,omitempty"`
 	IndependentPOContinuationIsolation bool                `json:"independent_po_continuation_isolation,omitempty"`
 	IndependentParentOutcome           bool                `json:"independent_parent_outcome,omitempty"`
 	IsolatedDirectAssignment           bool                `json:"isolated_direct_assignment,omitempty"`
@@ -223,6 +227,7 @@ type Action struct {
 	ExternalIssueID      string   `json:"external_issue_id,omitempty"`
 	ExternalIssueRole    string   `json:"external_issue_role,omitempty"`
 	PlanKey              string   `json:"plan_key,omitempty"`
+	PlanDecisionEvidence string   `json:"plan_decision_evidence,omitempty"`
 	PlanBlockedReason    string   `json:"plan_blocked_reason,omitempty"`
 	ReplanFromTask       string   `json:"replan_from_task,omitempty"`
 	PlanPredecessor      string   `json:"plan_predecessor,omitempty"`

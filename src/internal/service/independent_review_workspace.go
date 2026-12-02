@@ -12,7 +12,7 @@ import (
 	"agentchat/src/internal/runtimeapi"
 )
 
-type independentReceipt struct{ parent, receipt, work, input string }
+type independentReceipt struct{ parent, receipt, work, input, parentFence string }
 
 // independentReviewReceipt verifies current task ownership and an exact clean
 // worker receipt. It never treats the old uncertain review as resolved.
@@ -40,7 +40,8 @@ func (s *Service) independentReviewReceipt(tx *sql.Tx, j job) (independentReceip
 		receipt = f.review
 	}
 	var n int
-	err := tx.QueryRow(`SELECT count(*),COALESCE(min(i.parent_task_id),''),COALESCE(min(w.id),''),COALESCE(min(w.source_id),'') FROM tasks c JOIN po_work_items i ON i.child_task_id=c.id JOIN tasks parent ON parent.id=i.parent_task_id AND parent.status='assigned' JOIN projects p ON p.id=c.project_id AND p.id=parent.project_id AND p.po_id=? AND p.stopped=0 JOIN messages receipt ON receipt.id=? AND receipt.task_id=c.id AND receipt.project_id=p.id AND receipt.recipient=p.po_id AND receipt.role='worker' JOIN agents worker ON worker.id=receipt.sender AND worker.role='worker' AND worker.project_id=p.id JOIN jobs w ON w.task_id=c.id AND w.agent_id=worker.id AND w.project_id=p.id AND w.kind='work' AND w.status='completed' AND COALESCE(w.diagnostic,'')='' JOIN messages input ON input.id=w.source_id AND input.task_id=c.id AND input.seq<receipt.seq WHERE c.id=? AND c.status='review' AND c.owner_id=p.po_id AND parent.owner_id=p.po_id AND NOT EXISTS(SELECT 1 FROM task_holds h WHERE h.status='active' AND h.task_id IN (c.id,parent.id)) AND NOT EXISTS(SELECT 1 FROM approvals a WHERE a.status='pending' AND a.task_id IN (c.id,parent.id)) AND NOT EXISTS(SELECT 1 FROM project_team_retired r WHERE (r.kind='agent' AND r.id IN (p.po_id,worker.id)) OR (r.kind='task' AND r.id IN (c.id,parent.id)) OR (r.kind='job' AND r.id IN (w.id,?)))`, j.Agent, receipt, j.Task, j.ID).Scan(&n, &out.parent, &out.work, &out.input)
+	var parentStatus string
+	err := tx.QueryRow(`SELECT count(*),COALESCE(min(i.parent_task_id),''),COALESCE(min(w.id),''),COALESCE(min(w.source_id),''),COALESCE(min(parent.status),'') FROM tasks c JOIN po_work_items i ON i.child_task_id=c.id JOIN tasks parent ON parent.id=i.parent_task_id AND parent.status IN ('assigned','blocked') JOIN projects p ON p.id=c.project_id AND p.id=parent.project_id AND p.po_id=? AND p.stopped=0 JOIN messages receipt ON receipt.id=? AND receipt.task_id=c.id AND receipt.project_id=p.id AND receipt.recipient=p.po_id AND receipt.role='worker' JOIN agents worker ON worker.id=receipt.sender AND worker.role='worker' AND worker.project_id=p.id JOIN jobs w ON w.task_id=c.id AND w.agent_id=worker.id AND w.project_id=p.id AND w.kind='work' AND w.status='completed' AND COALESCE(w.diagnostic,'')='' JOIN messages input ON input.id=w.source_id AND input.task_id=c.id AND input.seq<receipt.seq WHERE c.id=? AND c.status='review' AND c.owner_id=p.po_id AND parent.owner_id=p.po_id AND NOT EXISTS(SELECT 1 FROM task_holds h WHERE h.status='active' AND h.task_id IN (c.id,parent.id)) AND NOT EXISTS(SELECT 1 FROM approvals a WHERE a.status='pending' AND a.task_id IN (c.id,parent.id)) AND NOT EXISTS(SELECT 1 FROM project_team_retired r WHERE (r.kind='agent' AND r.id IN (p.po_id,worker.id)) OR (r.kind='task' AND r.id IN (c.id,parent.id)) OR (r.kind='job' AND r.id IN (w.id,?)))`, j.Agent, receipt, j.Task, j.ID).Scan(&n, &out.parent, &out.work, &out.input, &parentStatus)
 	if err != nil {
 		return out, false, err
 	}
@@ -48,6 +49,15 @@ func (s *Service) independentReviewReceipt(tx *sql.Tx, j job) (independentReceip
 		return out, false, nil
 	}
 	out.receipt = receipt
+	if parentStatus == "blocked" {
+		if j.Kind != "review" {
+			return out, false, nil
+		}
+		out.parentFence, err = blockedParentReceiptFence(tx, j, out.parent)
+		if err != nil || out.parentFence == "" {
+			return out, false, err
+		}
+	}
 	if _, err = activeReviewWorker(tx, j, j.Agent); errors.Is(err, errWorkflow) {
 		return out, false, nil
 	} else if err != nil {
@@ -55,7 +65,7 @@ func (s *Service) independentReviewReceipt(tx *sql.Tx, j job) (independentReceip
 	}
 	parentScope := j
 	parentScope.Task = out.parent
-	current, err := projectPlanCurrent(tx, parentScope)
+	current, err := projectPlanCurrentAtStatus(tx, parentScope, parentStatus)
 	if err != nil {
 		return out, false, err
 	}
@@ -63,6 +73,34 @@ func (s *Service) independentReviewReceipt(tx *sql.Tx, j job) (independentReceip
 		return out, false, nil
 	}
 	return out, true, nil
+}
+
+// A blocked parent can supply authority for a receipt review only when one
+// current-PO pre-apply rejection accounts for the fence. No parent work may
+// be active, and the independent receipt itself must have no competing job.
+func blockedParentReceiptFence(tx *sql.Tx, j job, parent string) (string, error) {
+	var old, diagnostic string
+	err := tx.QueryRow(`SELECT old.id,COALESCE(old.diagnostic,'') FROM jobs old
+	 JOIN persistent_workspace_jobs pw ON pw.job_id=old.id AND pw.project_id=old.project_id AND pw.agent_id=old.agent_id
+	 WHERE old.project_id=? AND old.agent_id=? AND old.task_id=? AND old.status='uncertain' AND old.result IS NULL
+	 AND NOT EXISTS(SELECT 1 FROM project_team_retired r WHERE r.kind='job' AND r.id=old.id)
+	 AND NOT EXISTS(SELECT 1 FROM persistent_workspace_faults f WHERE f.project_id=old.project_id AND f.agent_id=old.agent_id)
+	 AND NOT EXISTS(SELECT 1 FROM jobs other WHERE other.project_id=old.project_id AND other.agent_id=old.agent_id
+	   AND other.status='uncertain' AND other.id<>old.id)
+	 AND NOT EXISTS(SELECT 1 FROM jobs other WHERE other.task_id=old.task_id AND other.id<>old.id
+	   AND (other.rowid>old.rowid OR other.status IN ('pending','submitted','running','uncertain')))
+	 AND NOT EXISTS(SELECT 1 FROM jobs other WHERE other.task_id=? AND other.id<>?
+	   AND other.status IN ('pending','submitted','running','uncertain'))`, j.Project, j.Agent, parent, j.Task, j.ID).Scan(&old, &diagnostic)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	if _, known := preApplyRejections[diagnostic]; !known {
+		return "", nil
+	}
+	return old, nil
 }
 
 // validIndependentReview is called at claim, start and apply. The matching old
@@ -92,6 +130,16 @@ func (s *Service) validIndependentReview(tx *sql.Tx, j job) (bool, error) {
 		return false, err
 	}
 	if current.parent != parent || current.receipt != receipt || current.work != work || current.input != input {
+		return false, nil
+	}
+	var blockedScoped, oldUncertain bool
+	if err := tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM independent_blocked_parent_reviews WHERE job_id=?),
+	 EXISTS(SELECT 1 FROM jobs WHERE id=? AND status='uncertain')`, j.ID, old).Scan(&blockedScoped, &oldUncertain); err != nil {
+		return false, err
+	}
+	if j.Request.BlockedParentReceiptReview != blockedScoped ||
+		(current.parentFence != "" && (!blockedScoped || current.parentFence != old)) ||
+		(blockedScoped && oldUncertain && current.parentFence != old) {
 		return false, nil
 	}
 	if len(j.Request.Context) != 2 {
@@ -168,7 +216,7 @@ func (s *Service) rehomeIndependentReviews(tx *sql.Tx, project string) error {
 		if err != nil {
 			return err
 		}
-		if !ok {
+		if !ok || (receipt.parentFence != "" && receipt.parentFence != old) {
 			continue
 		}
 		filtered := make([]runtimeapi.Message, 0, 2)
@@ -191,10 +239,21 @@ func (s *Service) rehomeIndependentReviews(tx *sql.Tx, project string) error {
 		j.Request.Context = filtered
 		j.Request.Workspace = path
 		j.Request.Instructions = "Review only the supplied authorized worker assignment and its exact receipt. Preserve existing stops, holds, approval and uncertainty boundaries; do not dispatch, create staff or replay previous work."
+		preview, e := isolatedIntakePreviewOffered(tx, receipt.work)
+		if e != nil {
+			return e
+		}
+		if preview {
+			j.Request.Instructions += " If accepting this receipt, nominate only the approved previewable images to show the operator. In attachments, copy the exact managed path, name and media type from the receipt for each selected view. Do not nominate source data, text documents, unaccepted alternatives, or unrelated files. If none qualify, state what visual evidence is missing."
+		}
+		if receipt.parentFence != "" {
+			j.Request.Instructions += " The parent remains fenced. Return only an exact receipt acceptance and report if justified, optional receipt progress, or text explaining why the receipt cannot be accepted."
+		}
 		if j.Kind == "po_followup" {
 			j.Request.Instructions += " Return accept_result followed by report for that exact receipt, optionally report_progress; do not substitute a text-only answer."
 		}
 		j.Request.IndependentReviewIsolation = true
+		j.Request.BlockedParentReceiptReview = receipt.parentFence != ""
 		j.Request.ModelSelection = false
 		j.Request.ReferenceSelection = false
 		j.Request.CleanWorkspaceSelection = false
@@ -216,6 +275,11 @@ func (s *Service) rehomeIndependentReviews(tx *sql.Tx, project string) error {
 		}
 		if _, e = tx.Exec(`INSERT INTO independent_review_workspaces(job_id,uncertain_job_id,uncertain_workspace_path,project_id,po_id,parent_task_id,child_task_id,receipt_id,source_id,work_job_id,work_source_id) VALUES(?,?,?,?,?,?,?,?,?,?,?)`, j.ID, old, oldPath, j.Project, j.Agent, receipt.parent, j.Task, receipt.receipt, j.Source, receipt.work, receipt.input); e != nil {
 			return e
+		}
+		if receipt.parentFence != "" {
+			if _, e = tx.Exec(`INSERT INTO independent_blocked_parent_reviews(job_id) VALUES(?)`, j.ID); e != nil {
+				return e
+			}
 		}
 		if _, e = tx.Exec(`INSERT INTO po_review_batch_exclusions(member_id) VALUES(?) ON CONFLICT DO NOTHING`, j.ID); e != nil {
 			return e

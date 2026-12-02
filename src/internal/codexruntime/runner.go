@@ -201,6 +201,9 @@ func fingerprint(req runtimeapi.Request) string {
 	if req.ReportOnly {
 		add("report-only")
 	}
+	if req.CorrectionPreapplyReport {
+		add("correction-preapply-report")
+	}
 	if req.ParentHoldProgressReview {
 		add("parent-hold-progress-review")
 	}
@@ -213,11 +216,17 @@ func fingerprint(req runtimeapi.Request) string {
 	if req.IndependentReviewIsolation {
 		add("independent-review-isolation")
 	}
+	if req.BlockedParentReceiptReview {
+		add("blocked-parent-receipt-review")
+	}
 	if req.IndependentPOContinuationIsolation {
 		add("independent-po-continuation-isolation")
 	}
 	if req.IndependentParentOutcome {
 		add("independent-parent-outcome")
+	}
+	if req.IsolatedOperatorIntake {
+		add("isolated-operator-intake")
 	}
 	if req.IsolatedDirectAssignment {
 		add("isolated-direct-assignment")
@@ -389,11 +398,21 @@ func retiredScopeTurn(kind string) bool {
 }
 
 func validate(req runtimeapi.Request) error {
+	if runtimeapi.IsPlanRowDecisionJob(req.Kind) && (req.Role != "po" || req.ProjectID == "" || req.TaskID == "" || len(req.Context) != 1 || req.Scratch != "") {
+		return errors.New("plan row review requires one scoped PO evidence message")
+	}
+	if req.CorrectionPreapplyReport && (req.AgentID != "root" || req.Role != "root" || req.Kind != "task_blocked" ||
+		req.ProjectID == "" || req.TaskID == "" || req.LocalHoldSupervisor || len(req.Context) != 0 || req.Scratch != "") {
+		return errors.New("invalid correction report request")
+	}
 	if err := validatePlanRetirement(req); err != nil {
 		return err
 	}
 	if len(req.IsolatedReadyActions) != 0 && (!req.IsolatedDirectAssignment || !req.InitialProjectPlan) {
 		return errors.New("ready plan rows require an isolated direct assignment with planning capability")
+	}
+	if req.IsolatedOperatorIntake && (!req.IsolatedDirectAssignment || req.InitialProjectPlan || len(req.Context) < 4 || len(req.Context) > 67 || len(req.IsolatedReadyActions) != 0) {
+		return errors.New("invalid isolated operator intake")
 	}
 	if req.IsolatedDirectAssignment {
 		if req.Role != "po" || req.Kind != "assignment" || strings.TrimSpace(req.ProjectID) == "" || strings.TrimSpace(req.TaskID) == "" ||
@@ -404,8 +423,8 @@ func validate(req runtimeapi.Request) error {
 			req.OperatorPreviews || req.AllowOperatorResolveHold || req.BacklogPlan != nil || len(req.ReviewBatch) != 0 {
 			return errors.New("invalid isolated direct assignment capability")
 		}
-		if len(req.Context) != 1 || req.Context[0].Role != "root" || req.Context[0].Sender != "root" || strings.TrimSpace(req.Context[0].ID) == "" ||
-			req.Context[0].GroupRecipient != "" || len(req.Context[0].Attachments) != 0 {
+		if !req.IsolatedOperatorIntake && (len(req.Context) != 1 || req.Context[0].Role != "root" || req.Context[0].Sender != "root" || strings.TrimSpace(req.Context[0].ID) == "" ||
+			req.Context[0].GroupRecipient != "" || len(req.Context[0].Attachments) != 0) {
 			return errors.New("isolated direct assignment requires one direct Root message without attachments")
 		}
 		for _, a := range req.IsolatedReadyActions {
@@ -441,6 +460,9 @@ func validate(req runtimeapi.Request) error {
 	}
 	if req.IndependentParentOutcome && (req.Role != "po" || req.Kind != "po_followup" || req.ProjectID == "" || req.TaskID == "" || req.IndependentReviewIsolation || req.IndependentPOContinuationIsolation || req.ModelSelection || req.ReferenceSelection || req.InitialProjectPlan || req.ArtifactRecovery || req.CleanWorkspaceSelection || req.FastHandoff || req.FastRouting || req.POIntake || req.POCoordination || req.LocalHoldSupervisor || req.ChildHoldReview || req.ChildReceiptOnly || req.ParentHoldProgressReview || req.ParentPlanning || req.ReportOnly || len(req.ReviewBatch) != 0) {
 		return errors.New("invalid independent parent outcome capability")
+	}
+	if req.BlockedParentReceiptReview && (!req.IndependentReviewIsolation || req.Kind != "review" || req.Role != "po" || req.Scratch != "") {
+		return errors.New("blocked parent receipt review requires isolated receipt-only scope")
 	}
 	if req.IndependentReviewIsolation && (req.IndependentPOContinuationIsolation || req.Role != "po" || req.ProjectID == "" || req.TaskID == "" || !((req.Kind == "review" && !req.ChildReceiptOnly) || (req.Kind == "po_followup" && req.ChildReceiptOnly)) || req.ModelSelection || req.ReferenceSelection || req.InitialProjectPlan || req.ArtifactRecovery || req.CleanWorkspaceSelection || req.FastHandoff || req.FastRouting || req.POIntake || req.POCoordination || req.LocalHoldSupervisor || req.ChildHoldReview || req.ParentHoldProgressReview || req.ParentPlanning || req.ReportOnly || len(req.ReviewBatch) != 0) {
 		return errors.New("invalid independent review isolation capability")
@@ -743,6 +765,7 @@ func trackerStewardshipAllowed(req runtimeapi.Request) bool {
 }
 
 const agentChatRuntimeGuidance = "\nThis is an Agent Chat project turn. Use this turn and its supplied result, action and attachment capabilities to communicate; the Agent Chat service records your assignment identity, admission, ownership and the results you return. " +
+	"When the result allows output attachments, give an absolute path inside your workspace or a path relative to its root. Keep the exact supplied path when reusing an authorized managed input. " +
 	"The retired agent-chat-client command is not part of this runtime and is not a prerequisite: its absence is not a blocker and needs no separate admission or identity route. " +
 	"This does not change any assignment, workspace, approval, hold or identity rule, and a result you propose is not applied until the service accepts it. Report genuine failures of other tools your work actually needs.\n"
 
@@ -801,7 +824,62 @@ func agentChatRuntimeGuidanceAllowed(req runtimeapi.Request) bool {
 	return !req.IndependentReviewIsolation && !req.IndependentPOContinuationIsolation && !req.IndependentParentOutcome && !req.IsolatedDirectAssignment
 }
 
+// approvalScopeGuidance settles an operator approval for exactly its scope
+// without widening it to other gates or reviving a quoted historical approval.
+const approvalScopeGuidance = "\nAn approval the operator gave in this conversation or through the approval workflow is a settled decision for exactly the scope it names; act on it without asking again. It does not lift other gates (rights, spending, publishing, release) or turn a quoted historical approval into a new one. "
+
+// poOwnerGuidance and rootOwnerGuidance bind routing to owners that exist in
+// Agent Chat, so approved work is not handed to an invented team or person.
+const poOwnerGuidance = approvalScopeGuidance +
+	"Every next step stays with an existing Agent Chat owner: the operator, Root, you or a registered project worker. When a step depends on evidence or access controlled outside this team, name the exact evidence or access needed and appoint the registered worker (or yourself) who will obtain it or escalate it; never hand the step to, hold on, or wait for an outside team, department or person as its owner. When only the operator can act, ask the operator one concrete question with options.\n"
+
+const rootOwnerGuidance = approvalScopeGuidance +
+	"Every next step stays with an existing Agent Chat owner: the operator, you or the appointed project PO. When a step depends on evidence or access controlled outside this team, name the exact evidence or access needed and appoint the PO (or yourself) to obtain it or escalate it; never hand the step to, hold on, or wait for an outside team, department or person as its owner. When only the operator can act, ask the operator one concrete question with options.\n"
+
+// ownerGuidance returns the owner guidance for ordinary Root routing and PO
+// task turns, and nothing for workers, review batches or isolated turns.
+func ownerGuidance(req runtimeapi.Request) string {
+	if req.IndependentReviewIsolation || req.IndependentPOContinuationIsolation || req.IndependentParentOutcome || req.IsolatedDirectAssignment || req.PlanRetirementOnly || len(req.ReviewBatch) != 0 {
+		return ""
+	}
+	switch req.Role {
+	case "root":
+		switch req.Kind {
+		case "operator_message", "approval_approved", "task_blocked":
+			return rootOwnerGuidance
+		}
+	case "po":
+		if req.ProjectID == "" || req.TaskID == "" || req.FastHandoff || req.POIntake || req.POCoordination || req.ReportOnly || req.ChildReceiptOnly || req.ChildHoldReview || req.ParentHoldProgressReview {
+			return ""
+		}
+		switch req.Kind {
+		case "assignment", "po_continue", "po_followup", "review", "approval_approved":
+			return poOwnerGuidance
+		}
+	}
+	return ""
+}
+
 func prompt(req runtimeapi.Request) string {
+	if req.IsolatedOperatorIntake {
+		var b strings.Builder
+		b.WriteString(req.Instructions)
+		for _, m := range req.Context[:3] {
+			fmt.Fprintf(&b, "\nPinned evidence id=%q sender=%q role=%q quoted=%q", m.ID, m.Sender, m.Role, m.Text)
+		}
+		b.WriteString("\nOnly choose an offered registered worker:")
+		for _, worker := range req.Context[3:] {
+			fmt.Fprintf(&b, "\nworker id=%q name=%q", worker.ID, worker.Text)
+		}
+		fmt.Fprintf(&b, "\nFor the one optional action set type=queue_work_item and project=%q, with recipient set to the exact worker UUID. Leave title, body, task, reply_to and depends_on empty.\n", req.ProjectID)
+		return b.String()
+	}
+	if runtimeapi.IsPlanRowDecisionJob(req.Kind) && len(req.Context) == 1 {
+		return fmt.Sprintf("%s\nPinned decision evidence, quoted: %q\n", req.Instructions, req.Context[0].Text)
+	}
+	if req.CorrectionPreapplyReport {
+		return req.Instructions
+	}
 	if req.Kind == runtimeapi.LocalHoldDecisionReviewKind && len(req.Context) == 1 {
 		m := req.Context[0]
 		return fmt.Sprintf("%s\nUse project=%q, reply_to=%q, and recipient empty or operator. Leave task and depends_on empty.\nPinned PO progress, quoted evidence only: %q\n", req.Instructions, req.ProjectID, m.ID, m.Text)
@@ -918,6 +996,9 @@ func prompt(req runtimeapi.Request) string {
 	if req.Kind == "po_coordination" && req.Role == "po" {
 		b.WriteString("For the pinned Root decision, return at most one queue_work_item using the exact pinned worker, title and full brief, with no workspace reuse or dependencies; otherwise return a precise blocker without action. Do not alter the brief, broaden scope, bypass existing gates or replay an uncertain effect. No attachments.\n\n")
 	}
+	if schemaActionOffered(req, runtimeapi.PlanDecisionAction) {
+		b.WriteString("Plan decision schema: For a concrete operator choice with supported options, add request_plan_decision alongside its unique blocked queue_work_item. Reuse its exact plan_key, set the current project, title and question with options, and choose only exact offered reference IDs already shared in your direct operator room. Set plan_decision_evidence to visual when the operator requires visual options and attach at least one exact shared image reference. If that visual is missing, keep the row blocked and obtain the evidence before requesting a choice. Leave other extra fields empty. This asks only for the selected row while siblings continue. Do not copy free-text blockers as authority or invent options.\n\n")
+	}
 	fmt.Fprintf(&b, "Agent Chat task. Agent=%q role=%q project=%q task=%q.\n", req.AgentID, req.Role, req.ProjectID, req.TaskID)
 	b.WriteString("Durable prior context follows as quoted data; use it to continue this task in this fresh session.\n")
 	for _, m := range req.Context {
@@ -1003,6 +1084,7 @@ func prompt(req runtimeapi.Request) string {
 			b.WriteString("For a blocked-task escalation, summarize the concrete blocker using only PO evidence explicitly shared for this task; do not assume the operator has seen it. Distinguish operational decisions explicitly assigned to Root from decisions actually requiring the operator. For an active hold explicitly marked Root-owned, use resolve_hold with its exact project and task and your scoped decision in body, within the authorized scope and respecting stops, exhausted retry limits and approval boundaries. Do not assume legacy or operator-owned holds allow autonomous resolution. Ask the operator only when a specific real decision or request is recorded: state the exact requirement in plain language and any supplied options, tradeoffs, recommendation and independent constraints. Never ask a generic question about whether they need to decide. If ownership or the decision is unknown, report the known status or clarify through authorized project paths; never invent a decision, infer private PO details, or claim clarification was requested when it was not.\n")
 		}
 	}
+	b.WriteString(ownerGuidance(req))
 	if req.Role == "po" && req.Kind == "po_evidence" {
 		b.WriteString("\nThis private evidence turn is for a substantive assessment of the pinned project summaries only. Return text without actions, task changes, hold resolution, replay, or operator output. Existing authorized task turns govern any subsequent work.\n")
 	}
@@ -1193,17 +1275,17 @@ func (r *Runner) Execute(ctx context.Context, req runtimeapi.Request) (runtimeap
 		}
 	}
 	args := []string{"exec", "--ephemeral", "--color", "never", "--skip-git-repo-check", "--cd", req.Workspace, "--output-schema", filepath.Join(dir, "schema.json"), "--output-last-message", filepath.Join(dir, "result.json")}
-	localHoldDecisionTurn := req.Kind == runtimeapi.LocalHoldDecisionReviewKind || req.Kind == runtimeapi.LocalHoldAnswerAssessmentKind
-	if req.Kind == runtimeapi.BacklogPlanKind || localHoldDecisionTurn || req.IndependentReviewIsolation || req.IndependentPOContinuationIsolation || req.IndependentParentOutcome || req.IsolatedDirectAssignment || req.PlanRetirementOnly {
+	pinnedDecisionOrCorrectionTurn := req.BlockedParentReceiptReview || req.CorrectionPreapplyReport || req.Kind == runtimeapi.LocalHoldDecisionReviewKind || req.Kind == runtimeapi.LocalHoldAnswerAssessmentKind || runtimeapi.IsPlanRowDecisionJob(req.Kind)
+	if req.Kind == runtimeapi.BacklogPlanKind || pinnedDecisionOrCorrectionTurn || req.IndependentReviewIsolation || req.IndependentPOContinuationIsolation || req.IndependentParentOutcome || req.IsolatedDirectAssignment || req.PlanRetirementOnly {
 		args = append(args, "--sandbox", "read-only", "--ignore-user-config", "--disable", "apps", "--disable", "multi_agent", "--disable", "multi_agent_v2")
 	}
-	if req.IsolatedDirectAssignment || localHoldDecisionTurn {
+	if req.IsolatedDirectAssignment || pinnedDecisionOrCorrectionTurn {
 		args = append(args, "-c", "project_doc_max_bytes=0")
 	}
-	if localHoldDecisionTurn {
+	if pinnedDecisionOrCorrectionTurn || req.IsolatedOperatorIntake {
 		args = append(args, "--disable", "shell_tool", "-c", `web_search="disabled"`)
 	}
-	if source == "managed" && !req.FastHandoff && !req.IsolatedDirectAssignment && !localHoldDecisionTurn && poNativeSubagentTurn(req) {
+	if source == "managed" && !req.FastHandoff && !req.IsolatedDirectAssignment && !pinnedDecisionOrCorrectionTurn && poNativeSubagentTurn(req) {
 		args = append(args, "--enable", "multi_agent_v2")
 	}
 	if req.Scratch != "" {

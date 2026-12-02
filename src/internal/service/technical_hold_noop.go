@@ -39,8 +39,8 @@ func (s *Service) fallbackAssessmentCurrent(tx *sql.Tx, j job) (bool, bool, erro
 	 AND COALESCE((SELECT revision FROM project_goal_revisions WHERE project_id=p.id),'')=d.goal_revision
 	 AND NOT EXISTS(SELECT 1 FROM project_team_retired r WHERE (r.kind='task' AND r.id=t.id) OR (r.kind='agent' AND r.id=a.id) OR (r.kind='job' AND r.id IN (h.job_id,d.root_job_id)))
 	 AND NOT EXISTS(SELECT 1 FROM approvals ap WHERE ap.task_id=t.id AND ap.status='pending')
-	 AND NOT EXISTS(SELECT 1 FROM jobs u WHERE u.agent_id=a.id AND u.status='uncertain')
-	 AND NOT EXISTS(SELECT 1 FROM jobs other WHERE other.task_id=t.id AND other.id<>? AND other.status IN ('pending','submitted','running','uncertain')))`, j.Source, j.Task, j.Project, j.Agent, j.ID).Scan(&valid)
+	 AND NOT EXISTS(SELECT 1 FROM jobs other WHERE other.agent_id=a.id AND other.status='uncertain' AND NOT `+localHoldReadOnlyJob+`)
+	 AND NOT EXISTS(SELECT 1 FROM jobs other WHERE other.task_id=t.id AND other.id<>? AND other.status IN ('pending','submitted','running','uncertain') AND NOT `+localHoldReadOnlyUncertain+`))`, j.Source, j.Task, j.Project, j.Agent, j.ID).Scan(&valid)
 	if err != nil || !valid {
 		return true, valid, err
 	}
@@ -89,11 +89,11 @@ func (s *Service) reconcileTechnicalHoldNoops(tx *sql.Tx, project string) error 
 	 AND COALESCE((SELECT status FROM project_goals WHERE project_id=p.id),'')=d.goal_status
 	 AND COALESCE((SELECT revision FROM project_goal_revisions WHERE project_id=p.id),'')=d.goal_revision
 	 AND NOT EXISTS(SELECT 1 FROM project_team_retired r WHERE (r.kind='task' AND r.id=t.id) OR (r.kind='agent' AND r.id=a.id) OR (r.kind='job' AND r.id IN (h.job_id,d.root_job_id)))
-	 AND NOT EXISTS(SELECT 1 FROM jobs u WHERE u.agent_id=a.id AND u.status='uncertain')
+	 AND NOT EXISTS(SELECT 1 FROM jobs other WHERE other.agent_id=a.id AND other.status='uncertain' AND NOT `+localHoldReadOnlyJob+`)
 	 AND NOT EXISTS(SELECT 1 FROM local_hold_investigations i WHERE i.hold_job_id=h.job_id)
 	 AND NOT EXISTS(SELECT 1 FROM po_technical_hold_reviews r WHERE r.hold_job_id=h.job_id)
 	 AND NOT EXISTS(SELECT 1 FROM approvals a WHERE a.task_id=t.id AND a.status='pending')
-	 AND NOT EXISTS(SELECT 1 FROM jobs other WHERE other.task_id=t.id AND other.id<>j.id AND other.status IN ('pending','submitted','running','uncertain')) ORDER BY j.rowid`, func(r *sql.Rows) (candidate, error) {
+	 AND NOT EXISTS(SELECT 1 FROM jobs other WHERE other.task_id=t.id AND other.id<>j.id AND other.status IN ('pending','submitted','running','uncertain') AND NOT `+localHoldReadOnlyUncertain+`) ORDER BY j.rowid`, func(r *sql.Rows) (candidate, error) {
 		var c candidate
 		err := r.Scan(&c.j.ID, &c.j.Agent, &c.j.Project, &c.j.Task, &c.j.Source, &c.result, &c.hold, &c.po)
 		return c, err

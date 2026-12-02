@@ -78,6 +78,15 @@ func TestTechnicalHoldEvidenceReachesOwningPO(t *testing.T) {
 						return runtimeapi.Result{Text: "No action selected."}, nil
 					}
 					if mode == "noop" {
+						if err := s.write(func(tx *sql.Tx) error {
+							var hold string
+							if err := tx.QueryRow(`SELECT job_id FROM task_holds WHERE task_id=? AND status='active'`, req.TaskID).Scan(&hold); err != nil {
+								return err
+							}
+							return seedUncertainInformationalAssessment(tx, hold)
+						}); err != nil {
+							return runtimeapi.Result{}, err
+						}
 						return runtimeapi.Result{Text: "No action selected."}, nil
 					}
 					if mode == "report" {

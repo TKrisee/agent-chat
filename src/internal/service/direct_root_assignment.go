@@ -29,6 +29,12 @@ func directGoalState(tx *sql.Tx, project string) (string, string, error) {
 }
 
 func directRootAssignmentValid(tx *sql.Tx, j job) (bool, bool, error) {
+	return directRootAssignmentValidAtStatus(tx, j, "assigned")
+}
+
+// A blocked status is requested only after a receipt-specific fence check.
+// The ordinary direct assignment and child dispatch paths require assigned.
+func directRootAssignmentValidAtStatus(tx *sql.Tx, j job, taskStatus string) (bool, bool, error) {
 	var status, revision, origin, assignment, project, po string
 	err := tx.QueryRow(`SELECT goal_status,goal_revision,origin_id,assignment_id,project_id,po_id FROM direct_root_assignments WHERE task_id=?`, j.Task).Scan(&status, &revision, &origin, &assignment, &project, &po)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -41,7 +47,7 @@ func directRootAssignmentValid(tx *sql.Tx, j job) (bool, bool, error) {
 		return true, false, nil
 	}
 	var n int
-	err = tx.QueryRow(`SELECT count(*) FROM direct_root_assignments d JOIN projects p ON p.id=d.project_id AND p.po_id=d.po_id AND p.stopped=0 JOIN agents po ON po.id=p.po_id AND po.role='po' AND po.project_id=p.id JOIN tasks t ON t.id=d.task_id AND t.project_id=p.id AND t.owner_id=p.po_id AND t.status='assigned' JOIN task_origins o ON o.task_id=t.id AND o.message_id=d.origin_id JOIN messages original ON original.id=d.origin_id AND original.sender='operator' AND original.recipient='root' AND original.role='operator' JOIN messages m ON m.id=d.assignment_id AND m.sender='root' AND m.recipient=po.id AND m.role='root' AND m.project_id=p.id AND m.task_id=t.id WHERE d.task_id=? AND d.origin_id=? AND d.assignment_id=? AND COALESCE((SELECT g.status FROM project_goals g WHERE g.project_id=p.id),'')=? AND COALESCE((SELECT rev.revision FROM project_goal_revisions rev WHERE rev.project_id=p.id),'')=? AND NOT EXISTS(SELECT 1 FROM task_holds h WHERE h.task_id=t.id AND h.status='active') AND NOT EXISTS(SELECT 1 FROM approvals a WHERE a.task_id=t.id AND a.status='pending') AND NOT EXISTS(SELECT 1 FROM project_team_retired r WHERE (r.kind='task' AND r.id=t.id) OR (r.kind='agent' AND r.id=po.id) OR (r.kind='job' AND r.id=d.root_job_id))`, j.Task, origin, assignment, status, revision).Scan(&n)
+	err = tx.QueryRow(`SELECT count(*) FROM direct_root_assignments d JOIN projects p ON p.id=d.project_id AND p.po_id=d.po_id AND p.stopped=0 JOIN agents po ON po.id=p.po_id AND po.role='po' AND po.project_id=p.id JOIN tasks t ON t.id=d.task_id AND t.project_id=p.id AND t.owner_id=p.po_id AND t.status=? JOIN task_origins o ON o.task_id=t.id AND o.message_id=d.origin_id JOIN messages original ON original.id=d.origin_id AND original.sender='operator' AND original.recipient='root' AND original.role='operator' JOIN messages m ON m.id=d.assignment_id AND m.sender='root' AND m.recipient=po.id AND m.role='root' AND m.project_id=p.id AND m.task_id=t.id WHERE d.task_id=? AND d.origin_id=? AND d.assignment_id=? AND COALESCE((SELECT g.status FROM project_goals g WHERE g.project_id=p.id),'')=? AND COALESCE((SELECT rev.revision FROM project_goal_revisions rev WHERE rev.project_id=p.id),'')=? AND NOT EXISTS(SELECT 1 FROM task_holds h WHERE h.task_id=t.id AND h.status='active') AND NOT EXISTS(SELECT 1 FROM approvals a WHERE a.task_id=t.id AND a.status='pending') AND NOT EXISTS(SELECT 1 FROM project_team_retired r WHERE (r.kind='task' AND r.id=t.id) OR (r.kind='agent' AND r.id=po.id) OR (r.kind='job' AND r.id=d.root_job_id))`, taskStatus, j.Task, origin, assignment, status, revision).Scan(&n)
 	return true, n == 1, err
 }
 
