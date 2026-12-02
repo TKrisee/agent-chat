@@ -593,6 +593,17 @@ CREATE TABLE IF NOT EXISTS backlog_plan_turns (
  source_id TEXT PRIMARY KEY REFERENCES messages(id), snapshot_id TEXT NOT NULL REFERENCES backlog_snapshots(id), first_ordinal INTEGER NOT NULL,
  UNIQUE(snapshot_id,first_ordinal)
 );
+CREATE TABLE IF NOT EXISTS backlog_followup_recoveries (
+ failed_job_id TEXT PRIMARY KEY REFERENCES jobs(id), snapshot_id TEXT NOT NULL REFERENCES backlog_snapshots(id)
+);
+CREATE TABLE IF NOT EXISTS backlog_followup_recovery_assessments (
+ failed_job_id TEXT PRIMARY KEY REFERENCES backlog_followup_recoveries(failed_job_id),
+ source_id TEXT NOT NULL UNIQUE REFERENCES po_followups(source_id)
+);
+CREATE TABLE IF NOT EXISTS backlog_no_launch_rearms (
+ job_id TEXT PRIMARY KEY REFERENCES jobs(id), failed_job_id TEXT NOT NULL REFERENCES backlog_followup_recoveries(failed_job_id),
+ diagnostic TEXT NOT NULL, settled_at INTEGER NOT NULL
+);
 CREATE TABLE IF NOT EXISTS backlog_plan_reconciliations (
  request_id TEXT PRIMARY KEY REFERENCES messages(id),
  snapshot_id TEXT NOT NULL UNIQUE REFERENCES backlog_snapshots(id),

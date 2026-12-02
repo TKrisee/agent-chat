@@ -8,6 +8,7 @@ import (
 	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -244,8 +245,19 @@ func TestCreateProjectAndGoalPinSameResult(t *testing.T) {
 	runner := fastHandoffTestRunner(func(ctx context.Context, req runtimeapi.Request) (runtimeapi.Result, error) {
 		switch req.Kind {
 		case "operator_message":
+			if strings.Contains(req.Instructions, "This dedicated operator intake") {
+				return runtimeapi.Result{Text: "No further fixture work is needed."}, nil
+			}
+			if !strings.Contains(req.Instructions, "emit create_project followed immediately by set_project_goal") {
+				return runtimeapi.Result{}, fmt.Errorf("Root prompt omitted same-result goal guidance")
+			}
 			return runtimeapi.Result{Actions: []runtimeapi.Action{{Type: "create_project", Project: "freshgoal", Title: "Deliver fixture", Body: "Perform authorized work."}, {Type: "set_project_goal", Project: "freshgoal", Body: "Deliver the fixture."}}}, nil
 		case "assignment":
+			if !strings.Contains(req.Instructions, "Current active PO goal (project context, subject to the current assignment): Deliver the fixture.") {
+				e := fmt.Errorf("first PO request is missing the explicitly requested goal")
+				gate <- e
+				return runtimeapi.Result{}, e
+			}
 			e := runtimeapi.StartThroughGate(ctx, func() error { callback.Store(true); return nil })
 			gate <- e
 			return runtimeapi.Result{Text: "Ready."}, e
@@ -292,6 +304,44 @@ func TestCreateProjectAndGoalPinSameResult(t *testing.T) {
 	var goal, assigned string
 	if err := s.db.QueryRow(`SELECT rev.revision,d.goal_revision FROM direct_root_assignments d JOIN project_goal_revisions rev ON rev.project_id=d.project_id WHERE d.project_id='freshgoal'`).Scan(&goal, &assigned); err != nil || goal != assigned {
 		t.Fatalf("goal binding %q %q: %v", goal, assigned, err)
+	}
+	var grants int
+	if err := s.db.QueryRow(`SELECT count(*) FROM root_backlog_grants WHERE project_id='freshgoal'`).Scan(&grants); err != nil || grants != 0 {
+		t.Fatalf("creating the goal implied a backlog grant: %d (%v)", grants, err)
+	}
+	if status := postBacklogIntake(s, newID(), "/backlog freshgoal\nContinue the expressly authorized fixture work."); status != http.StatusCreated {
+		t.Fatalf("explicit backlog intake status = %d", status)
+	}
+	if err := s.db.QueryRow(`SELECT count(*) FROM root_backlog_grants WHERE project_id='freshgoal' AND goal_revision=?`, goal).Scan(&grants); err != nil || grants != 1 {
+		t.Fatalf("backlog grant did not bind the new revision: %d (%v)", grants, err)
+	}
+}
+
+func TestInvalidInitialGoalRollsBackProjectCreation(t *testing.T) {
+	s := openTest(t, t.TempDir())
+	defer s.Close()
+	runner := fastHandoffTestRunner(func(_ context.Context, req runtimeapi.Request) (runtimeapi.Result, error) {
+		if req.Kind != "operator_message" {
+			return runtimeapi.Result{}, fmt.Errorf("invalid creation incorrectly enqueued %s", req.Kind)
+		}
+		return runtimeapi.Result{Actions: []runtimeapi.Action{
+			{Type: "create_project", Project: "invalidgoal", Title: "Provision a fixture", Body: "Do the scoped fixture work."},
+			{Type: "set_project_goal", Project: "invalidgoal"},
+		}}, nil
+	})
+	stop := runTest(t, s, runner)
+	defer stop()
+	id := sendProjectPlanRequest(t, s, "Create the fixture project and set its goal.")
+	waitProjectPlanCount(t, s, 1, `SELECT count(*) FROM jobs WHERE source_id=? AND status='completed' AND diagnostic LIKE '%goal objective must be%'`, id)
+	for _, table := range []string{"agents", "tasks", "jobs", "project_goals", "project_goal_revisions", "root_backlog_grants"} {
+		var n int
+		if err := s.db.QueryRow("SELECT count(*) FROM " + table + " WHERE project_id='invalidgoal'").Scan(&n); err != nil || n != 0 {
+			t.Fatalf("creation leaked into %s: %d (%v)", table, n, err)
+		}
+	}
+	var n int
+	if err := s.db.QueryRow(`SELECT count(*) FROM projects WHERE id='invalidgoal'`).Scan(&n); err != nil || n != 0 {
+		t.Fatalf("creation leaked into projects: %d (%v)", n, err)
 	}
 }
 

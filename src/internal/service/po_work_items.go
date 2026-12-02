@@ -529,5 +529,5 @@ func (s *Service) followWorkPlanning(tx *sql.Tx, j job, po agent) error {
 	if err != nil {
 		return err
 	}
-	return s.enqueue(tx, po, j.Project, j.Task, source, "po_followup", instructions)
+	return s.enqueue(tx, po, j.Project, j.Task, source, "po_followup", instructions, j.ID)
 }

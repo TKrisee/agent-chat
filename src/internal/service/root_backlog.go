@@ -15,14 +15,26 @@ func isRootBacklogIntake(text string) bool {
 	return len(fields) != 0 && fields[0] == "/backlog"
 }
 
-func recordRootBacklogGrant(tx *sql.Tx, source, text string) error {
+type rootBacklogIntake struct {
+	project  string
+	scope    string
+	snapshot bool
+}
+
+func parseRootBacklogIntake(text string) (rootBacklogIntake, error) {
 	header, scope, hasScope := strings.Cut(text, "\n")
 	fields := strings.Fields(header)
 	scope = strings.TrimSpace(scope)
-	if len(fields) != 2 || !projectID.MatchString(fields[1]) || !hasScope || scope == "" {
-		return fmt.Errorf("%w: write /backlog <project-id> followed by the continuing scope on a new line", errInvalid)
+	snapshot := len(fields) == 3 && fields[2] == "--snapshot"
+	if (len(fields) != 2 && !snapshot) || fields[0] != "/backlog" ||
+		!projectID.MatchString(fields[1]) || !hasScope || scope == "" {
+		return rootBacklogIntake{}, fmt.Errorf("%w: write /backlog <project-id> [--snapshot] followed by the authorized scope on a new line", errInvalid)
 	}
-	project := fields[1]
+	return rootBacklogIntake{project: fields[1], scope: scope, snapshot: snapshot}, nil
+}
+
+func (intake rootBacklogIntake) recordGrant(tx *sql.Tx, source string) error {
+	project := intake.project
 	var po string
 	err := tx.QueryRow(`SELECT p.po_id FROM projects p JOIN project_goals g ON g.project_id=p.id AND g.status='active'
 		JOIN agents a ON a.id=p.po_id AND a.project_id=p.id AND a.role='po'
@@ -39,7 +51,7 @@ func recordRootBacklogGrant(tx *sql.Tx, source, text string) error {
 	}
 	grant, err := tx.Exec(`INSERT INTO root_backlog_grants(origin_id,project_id,po_id,goal_revision,scope)
 		SELECT ?,project_id,?,revision,? FROM project_goal_revisions WHERE project_id=?
-		ON CONFLICT(project_id,goal_revision) DO NOTHING`, source, po, scope, project)
+		ON CONFLICT(project_id,goal_revision) DO NOTHING`, source, po, intake.scope, project)
 	if err != nil {
 		return err
 	}

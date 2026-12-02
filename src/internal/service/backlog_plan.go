@@ -120,6 +120,9 @@ func backlogSnapshotCurrent(tx *sql.Tx, id string) (bool, error) {
 }
 
 func (s *Service) scheduleBacklogPlan(tx *sql.Tx, snapshot string) error {
+	if err := s.recoverBacklogFollowup(tx, snapshot); err != nil {
+		return err
+	}
 	return s.scheduleBacklogPlanTurn(tx, snapshot, "")
 }
 
