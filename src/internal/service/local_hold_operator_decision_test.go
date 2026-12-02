@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"testing"
 
@@ -13,7 +14,7 @@ import (
 )
 
 func TestProtectedLocalHoldAsksFromExplicitProgressWithoutReleasing(t *testing.T) {
-	for _, decision := range []string{"approved", "denied", "noop"} {
+	for _, decision := range []string{"approved", "denied", "noop", "recovery"} {
 		t.Run(decision, func(t *testing.T) {
 			s := openTest(t, t.TempDir())
 			runner := fastHandoffTestRunner(func(ctx context.Context, req runtimeapi.Request) (runtimeapi.Result, error) {
@@ -39,7 +40,7 @@ func TestProtectedLocalHoldAsksFromExplicitProgressWithoutReleasing(t *testing.T
 							t.Error("private hold context leaked to Root")
 						}
 					}
-					if decision == "noop" {
+					if decision == "noop" || decision == "recovery" {
 						return runtimeapi.Result{Text: "No decision selected."}, nil
 					}
 					if err := s.write(func(tx *sql.Tx) error {
@@ -111,6 +112,11 @@ func TestProtectedLocalHoldAsksFromExplicitProgressWithoutReleasing(t *testing.T
 						return runtimeapi.Result{}, err
 					}
 					return runtimeapi.Result{Text: "INCIDENTAL PRIVATE OUTPUT", Actions: []runtimeapi.Action{{Type: "request_approval", Project: req.ProjectID, Title: "Access audit", Body: "Is the scoped access audit available?", ReplyTo: req.LocalHoldDecisionRefs[0]}}}, nil
+				case runtimeapi.LocalHoldDecisionReviewKind:
+					if len(req.LocalHoldDecisionRefs) != 1 || len(req.Context) != 1 || strings.Contains(req.Context[0].Text, "PRIVATE HOLD") {
+						return runtimeapi.Result{}, fmt.Errorf("review received unexpected context: %+v", req.Context)
+					}
+					return runtimeapi.Result{Actions: []runtimeapi.Action{{Type: "request_approval", Project: req.ProjectID, Title: "Route scoped audit", Body: "Can Desktop Support perform the scoped read-only audit?", ReplyTo: req.LocalHoldDecisionRefs[0]}}}, nil
 				}
 				return runtimeapi.Result{Text: "No action."}, nil
 			})
@@ -124,6 +130,10 @@ func TestProtectedLocalHoldAsksFromExplicitProgressWithoutReleasing(t *testing.T
 					t.Fatalf("holds=%d questions=%d err=%v", holds, questions, err)
 				}
 				return
+			}
+			if decision == "recovery" {
+				exerciseLocalHoldDecisionRecovery(t, s)
+				decision = "approved"
 			}
 			waitProjectPlanCount(t, s, 1, `SELECT count(*) FROM local_hold_operator_approvals`)
 			var approval string
@@ -173,5 +183,52 @@ func TestProtectedLocalHoldAsksFromExplicitProgressWithoutReleasing(t *testing.T
 				t.Fatal(err)
 			}
 		})
+	}
+}
+
+func exerciseLocalHoldDecisionRecovery(t *testing.T, s *Service) {
+	t.Helper()
+	waitProjectPlanCount(t, s, 1, `SELECT count(*) FROM jobs WHERE kind='task_blocked' AND status='completed'`)
+	var prior, project, task, hold, progress string
+	var originalResult []byte
+	if err := s.db.QueryRow(`SELECT j.id,j.project_id,j.task_id,x.hold_job_id,e.message_id,j.result
+	 FROM jobs j JOIN task_local_supervisions x ON x.source_id=j.source_id
+	 JOIN messages m ON m.task_id=j.task_id JOIN po_explicit_progress e ON e.message_id=m.id
+	 WHERE j.kind='task_blocked'`).Scan(&prior, &project, &task, &hold, &progress, &originalResult); err != nil {
+		t.Fatal(err)
+	}
+	form := url.Values{"id": {newID()}, "hold": {hold}, "review": {prior}, "progress": {progress}, "project": {project}}
+	post := func() (int, string) {
+		r := httptest.NewRequest("POST", "/api/tasks/"+task+"/review-hold-decision", strings.NewReader(form.Encode()))
+		r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		w := httptest.NewRecorder()
+		s.Handler(nil).ServeHTTP(w, r)
+		return w.Code, w.Body.String()
+	}
+	form.Set("progress", newID())
+	if code, body := post(); code != 409 {
+		t.Fatalf("foreign progress %d %s", code, body)
+	}
+	form.Set("progress", progress)
+	code, body := post()
+	if code != 202 {
+		t.Fatalf("review %d %s", code, body)
+	}
+	if replayCode, replayBody := post(); replayCode != code || replayBody != body {
+		t.Fatalf("replay %d %s, expected %d %s", replayCode, replayBody, code, body)
+	}
+	form.Set("id", newID())
+	if code, body := post(); code != 409 {
+		t.Fatalf("second review %d %s", code, body)
+	}
+	waitProjectPlanCount(t, s, 1, `SELECT count(*) FROM local_hold_operator_approvals`)
+	var holds, old, question, jobs int
+	if err := s.db.QueryRow(`SELECT (SELECT count(*) FROM task_holds WHERE job_id=? AND status='active'),
+	 (SELECT count(*) FROM jobs WHERE id=? AND result=? AND kind='task_blocked' AND status='completed'),
+	 (SELECT count(*) FROM local_hold_operator_approvals a JOIN approval_deliveries d ON d.approval_id=a.approval_id JOIN messages m ON m.id=d.message_id
+	  WHERE a.hold_job_id=? AND a.progress_id=? AND m.sender='root' AND m.recipient='operator' AND m.text LIKE '%scoped read-only audit%'),
+	 (SELECT count(*) FROM jobs WHERE task_id=? AND kind IN ('task_blocked','root_hold_decision_review'))`,
+		hold, prior, originalResult, hold, progress, task).Scan(&holds, &old, &question, &jobs); err != nil || holds != 1 || old != 1 || question != 1 || jobs != 2 {
+		t.Fatalf("active=%d old=%d delivered=%d jobs=%d err=%v", holds, old, question, jobs, err)
 	}
 }

@@ -10,12 +10,21 @@ import (
 	"agentchat/src/internal/runtimeapi"
 )
 
+// A classified task-local hold can wake a separate authorized assignment even
+// when a project has never had a goal. This authority never grants new work.
+const independentGoalCurrent = `(
+    (g.status='active' AND w.goal_revision<>'' AND r.revision=w.goal_revision)
+    OR (w.goal_revision='' AND g.project_id IS NULL AND r.project_id IS NULL
+        AND EXISTS(SELECT 1 FROM task_holds h JOIN task_local_holds l ON l.job_id=h.job_id
+            WHERE h.job_id=w.source_job_id AND h.status='active'))
+)`
+
 // recordIndependentParentSource records only an actual settled blocked/hold
 // transition. It never treats an active goal alone as a work grant.
 func (s *Service) recordIndependentParentSource(tx *sql.Tx, jobID string) error {
 	_, err := tx.Exec(`INSERT INTO independent_parent_wakes(source_job_id,source_task_id,project_id,po_id,goal_revision,outcome)
- SELECT j.id,COALESCE(i.parent_task_id,t.id),p.id,p.po_id,r.revision,'pending' FROM jobs j JOIN agents a ON a.id=j.agent_id AND a.role IN ('po','worker') AND a.project_id=j.project_id JOIN tasks t ON t.id=j.task_id AND t.project_id=j.project_id AND t.status='blocked' LEFT JOIN po_work_items i ON i.child_task_id=t.id JOIN projects p ON p.id=j.project_id JOIN tasks parent ON parent.id=COALESCE(i.parent_task_id,t.id) AND parent.project_id=p.id AND parent.owner_id=p.po_id JOIN project_goals g ON g.project_id=p.id AND g.status='active' JOIN project_goal_revisions r ON r.project_id=p.id
- WHERE j.id=? AND j.kind IN ('work','review','assignment','po_continue','po_followup') AND (j.status='uncertain' OR (j.status='completed' AND (COALESCE(j.diagnostic,'') LIKE 'invalid runtime result:%' OR EXISTS(SELECT 1 FROM task_holds h WHERE h.job_id=j.id AND h.status='active')))) AND NOT EXISTS(SELECT 1 FROM project_team_retired x WHERE (x.kind='job' AND x.id=j.id) OR (x.kind='task' AND x.id=t.id) OR (x.kind='agent' AND x.id IN (j.agent_id,p.po_id))) ON CONFLICT(source_job_id) DO NOTHING`, jobID)
+ SELECT j.id,COALESCE(i.parent_task_id,t.id),p.id,p.po_id,COALESCE(r.revision,''),'pending' FROM jobs j JOIN agents a ON a.id=j.agent_id AND a.role IN ('po','worker') AND a.project_id=j.project_id JOIN tasks t ON t.id=j.task_id AND t.project_id=j.project_id AND t.status='blocked' LEFT JOIN po_work_items i ON i.child_task_id=t.id JOIN projects p ON p.id=j.project_id JOIN tasks parent ON parent.id=COALESCE(i.parent_task_id,t.id) AND parent.project_id=p.id AND parent.owner_id=p.po_id LEFT JOIN project_goals g ON g.project_id=p.id LEFT JOIN project_goal_revisions r ON r.project_id=p.id
+ WHERE ((g.status='active' AND r.revision IS NOT NULL) OR (g.project_id IS NULL AND r.project_id IS NULL AND EXISTS(SELECT 1 FROM task_holds h JOIN task_local_holds l ON l.job_id=h.job_id WHERE h.job_id=j.id AND h.status='active'))) AND j.id=? AND j.kind IN ('work','review','assignment','po_continue','po_followup') AND (j.status='uncertain' OR (j.status='completed' AND (COALESCE(j.diagnostic,'') LIKE 'invalid runtime result:%' OR EXISTS(SELECT 1 FROM task_holds h WHERE h.job_id=j.id AND h.status='active')))) AND NOT EXISTS(SELECT 1 FROM project_team_retired x WHERE (x.kind='job' AND x.id=j.id) OR (x.kind='task' AND x.id=t.id) OR (x.kind='agent' AND x.id IN (j.agent_id,p.po_id))) ON CONFLICT(source_job_id) DO NOTHING`, jobID)
 	if err != nil {
 		return err
 	}
@@ -39,7 +48,7 @@ func (s *Service) tryDispatchIndependentParent(tx *sql.Tx, id string) error {
 func (s *Service) dispatchIndependentParent(tx *sql.Tx, jobID string) error {
 	var project, po, revision, sourceTask string
 	var active bool
-	err := tx.QueryRow(`SELECT w.project_id,w.po_id,w.goal_revision,w.source_task_id,EXISTS(SELECT 1 FROM projects p JOIN project_goals g ON g.project_id=p.id AND g.status='active' JOIN project_goal_revisions r ON r.project_id=p.id AND r.revision=w.goal_revision WHERE p.id=w.project_id AND p.po_id=w.po_id AND p.stopped=0) FROM independent_parent_wakes w WHERE w.source_job_id=? AND w.outcome='pending' AND w.wake_source_id IS NULL`, jobID).Scan(&project, &po, &revision, &sourceTask, &active)
+	err := tx.QueryRow(`SELECT w.project_id,w.po_id,w.goal_revision,w.source_task_id,EXISTS(SELECT 1 FROM projects p LEFT JOIN project_goals g ON g.project_id=p.id LEFT JOIN project_goal_revisions r ON r.project_id=p.id WHERE p.id=w.project_id AND p.po_id=w.po_id AND p.stopped=0 AND `+independentGoalCurrent+`) FROM independent_parent_wakes w WHERE w.source_job_id=? AND w.outcome='pending' AND w.wake_source_id IS NULL`, jobID).Scan(&project, &po, &revision, &sourceTask, &active)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil
 	}
@@ -48,7 +57,7 @@ func (s *Service) dispatchIndependentParent(tx *sql.Tx, jobID string) error {
 	}
 	if !active {
 		var paused int
-		if err = tx.QueryRow(`SELECT count(*) FROM projects p JOIN project_goals g ON g.project_id=p.id AND g.status='active' JOIN project_goal_revisions r ON r.project_id=p.id AND r.revision=? WHERE p.id=? AND p.po_id=? AND p.stopped=1`, revision, project, po).Scan(&paused); err != nil {
+		if err = tx.QueryRow(`SELECT count(*) FROM independent_parent_wakes w JOIN projects p ON p.id=w.project_id AND p.po_id=w.po_id LEFT JOIN project_goals g ON g.project_id=p.id LEFT JOIN project_goal_revisions r ON r.project_id=p.id WHERE w.source_job_id=? AND p.stopped=1 AND `+independentGoalCurrent, jobID).Scan(&paused); err != nil {
 			return err
 		}
 		if paused != 0 {
@@ -67,7 +76,7 @@ func (s *Service) dispatchIndependentParent(tx *sql.Tx, jobID string) error {
 	}
 	// No blocked-source text or private history is carried into another parent.
 	type target struct{ task, assignment, trigger string }
-	candidates, err := querySlice(tx, `SELECT t.id FROM tasks t JOIN projects p ON p.id=t.project_id AND p.po_id=t.owner_id JOIN task_origins o ON o.task_id=t.id JOIN messages origin ON origin.id=o.message_id AND origin.sender='operator' AND origin.recipient='root' AND origin.role='operator' AND origin.room_id=? WHERE t.project_id=? AND t.owner_id=? AND t.id<>? AND t.status='assigned' AND NOT EXISTS(SELECT 1 FROM po_work_items WHERE child_task_id=t.id) AND NOT EXISTS(SELECT 1 FROM project_team_retired x WHERE x.kind='task' AND x.id=t.id) AND NOT EXISTS(SELECT 1 FROM task_holds h WHERE h.task_id=t.id AND h.status='active') AND NOT EXISTS(SELECT 1 FROM approvals ap WHERE ap.task_id=t.id AND ap.status='pending') AND NOT EXISTS(SELECT 1 FROM jobs q WHERE q.task_id=t.id AND q.status IN ('pending','submitted','running','uncertain')) ORDER BY t.rowid`, func(r *sql.Rows) (string, error) { var id string; e := r.Scan(&id); return id, e }, directRoom(operator, root), project, po, sourceTask)
+	candidates, err := querySlice(tx, `SELECT t.id FROM tasks t JOIN projects p ON p.id=t.project_id AND p.po_id=t.owner_id JOIN task_origins o ON o.task_id=t.id JOIN messages origin ON origin.id=o.message_id AND origin.sender='operator' AND origin.recipient='root' AND origin.role='operator' AND origin.room_id=? WHERE t.project_id=? AND t.owner_id=? AND t.id<>? AND t.status='assigned' AND NOT EXISTS(SELECT 1 FROM po_work_items WHERE child_task_id=t.id) AND NOT EXISTS(SELECT 1 FROM project_team_retired x WHERE x.kind='task' AND x.id=t.id) AND NOT EXISTS(SELECT 1 FROM task_holds h WHERE h.task_id=t.id AND h.status='active') AND NOT EXISTS(SELECT 1 FROM approvals ap WHERE ap.task_id=t.id AND ap.status='pending') AND NOT EXISTS(SELECT 1 FROM jobs q WHERE q.task_id=t.id AND q.status IN ('pending','submitted','running','uncertain')) AND (?<>'' OR NOT EXISTS(SELECT 1 FROM independent_parent_wakes previous WHERE previous.target_task_id=t.id AND previous.outcome='po' AND previous.goal_revision='')) ORDER BY t.rowid`, func(r *sql.Rows) (string, error) { var id string; e := r.Scan(&id); return id, e }, directRoom(operator, root), project, po, sourceTask, revision)
 	if err != nil {
 		return err
 	}
@@ -82,12 +91,27 @@ func (s *Service) dispatchIndependentParent(tx *sql.Tx, jobID string) error {
 		if n != 1 {
 			continue
 		}
-		err = tx.QueryRow(`SELECT j.id FROM jobs j WHERE j.task_id=? AND j.project_id=? AND j.agent_id=? AND j.kind IN ('assignment','po_continue','po_followup') AND j.status='completed' AND COALESCE(j.diagnostic,'')='' AND NOT EXISTS(SELECT 1 FROM project_team_retired x WHERE x.kind='job' AND x.id=j.id) AND NOT EXISTS(SELECT 1 FROM po_followups f WHERE f.trigger_id=j.id AND f.phase='assigned' AND f.ordinal=1) ORDER BY j.rowid DESC LIMIT 1`, task, project, po).Scan(&trigger)
+		err = tx.QueryRow(`SELECT j.id FROM jobs j WHERE j.task_id=? AND j.project_id=? AND j.agent_id=? AND j.kind IN ('assignment','po_continue','po_followup') AND j.status='completed' AND COALESCE(j.diagnostic,'')='' AND NOT EXISTS(SELECT 1 FROM project_team_retired x WHERE x.kind='job' AND x.id=j.id) AND (?='' OR NOT EXISTS(SELECT 1 FROM po_followups f WHERE f.trigger_id=j.id AND f.phase='assigned' AND f.ordinal=1)) ORDER BY j.rowid DESC LIMIT 1`, task, project, po, revision).Scan(&trigger)
 		if errors.Is(err, sql.ErrNoRows) {
 			continue
 		}
 		if err != nil {
 			return err
+		}
+		if revision == "" {
+			// The latest turn is the only one with current evidence. An
+			// earlier trigger cannot get around a settled blocked-only plan.
+			var alreadyAssessed bool
+			err = tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM po_followups f WHERE f.trigger_id=? AND f.phase='assigned' AND f.ordinal=1)
+                OR (EXISTS(SELECT 1 FROM po_assignment_plan_rows WHERE plan_job_id=? AND status='blocked')
+                    AND NOT EXISTS(SELECT 1 FROM po_assignment_plan_rows WHERE plan_job_id=? AND status<>'blocked'))`,
+				trigger, trigger, trigger).Scan(&alreadyAssessed)
+			if err != nil {
+				return err
+			}
+			if alreadyAssessed {
+				continue
+			}
 		}
 		selected = target{task, assignment, trigger}
 		break
@@ -108,6 +132,10 @@ func (s *Service) dispatchIndependentParent(tx *sql.Tx, jobID string) error {
 			return err
 		}
 		return s.enqueue(tx, owner, project, selected.task, source, "po_followup", "Consider only this existing assignment. Dispatch independently ready work through normal gates; do not repeat prior work or change other task holds.")
+	}
+	if revision == "" {
+		_, err = tx.Exec(`UPDATE independent_parent_wakes SET outcome='unavailable' WHERE source_job_id=? AND outcome='pending'`, jobID)
+		return err
 	}
 	activePlan, err := backlogPlanActive(tx, project)
 	if err != nil {
@@ -260,12 +288,12 @@ func independentWakeValid(tx *sql.Tx, j job) (bool, bool, error) {
 		return true, false, nil
 	}
 	var n int
-	err = tx.QueryRow(`SELECT count(*) FROM independent_parent_wakes w JOIN jobs source ON source.id=w.source_job_id JOIN tasks blocked ON blocked.id=source.task_id AND blocked.project_id=w.project_id AND blocked.status='blocked' JOIN agents actor ON actor.id=source.agent_id AND actor.project_id=w.project_id AND actor.role IN ('po','worker') JOIN tasks parent ON parent.id=w.source_task_id AND parent.project_id=w.project_id AND parent.owner_id=w.po_id AND (parent.id=blocked.id OR EXISTS(SELECT 1 FROM po_work_items i WHERE i.parent_task_id=parent.id AND i.child_task_id=blocked.id)) JOIN projects p ON p.id=w.project_id AND p.po_id=w.po_id AND p.stopped=0 JOIN project_goals g ON g.project_id=p.id AND g.status='active' JOIN project_goal_revisions r ON r.project_id=p.id AND r.revision=w.goal_revision WHERE w.wake_source_id=? AND w.project_id=? AND (source.status='uncertain' OR (source.status='completed' AND (COALESCE(source.diagnostic,'') LIKE 'invalid runtime result:%' OR EXISTS(SELECT 1 FROM task_holds h WHERE h.job_id=source.id AND h.status='active')))) AND NOT EXISTS(SELECT 1 FROM project_team_retired x WHERE (x.kind='job' AND x.id=source.id) OR (x.kind='task' AND x.id=blocked.id) OR (x.kind='agent' AND x.id IN (w.po_id,source.agent_id)))`, j.Source, j.Project).Scan(&n)
+	err = tx.QueryRow(`SELECT count(*) FROM independent_parent_wakes w JOIN jobs source ON source.id=w.source_job_id JOIN tasks blocked ON blocked.id=source.task_id AND blocked.project_id=w.project_id AND blocked.status='blocked' JOIN agents actor ON actor.id=source.agent_id AND actor.project_id=w.project_id AND actor.role IN ('po','worker') JOIN tasks parent ON parent.id=w.source_task_id AND parent.project_id=w.project_id AND parent.owner_id=w.po_id AND (parent.id=blocked.id OR EXISTS(SELECT 1 FROM po_work_items i WHERE i.parent_task_id=parent.id AND i.child_task_id=blocked.id)) JOIN projects p ON p.id=w.project_id AND p.po_id=w.po_id AND p.stopped=0 LEFT JOIN project_goals g ON g.project_id=p.id LEFT JOIN project_goal_revisions r ON r.project_id=p.id WHERE w.wake_source_id=? AND w.project_id=? AND `+independentGoalCurrent+` AND (source.status='uncertain' OR (source.status='completed' AND (COALESCE(source.diagnostic,'') LIKE 'invalid runtime result:%' OR EXISTS(SELECT 1 FROM task_holds h WHERE h.job_id=source.id AND h.status='active')))) AND NOT EXISTS(SELECT 1 FROM project_team_retired x WHERE (x.kind='job' AND x.id=source.id) OR (x.kind='task' AND x.id=blocked.id) OR (x.kind='agent' AND x.id IN (w.po_id,source.agent_id)))`, j.Source, j.Project).Scan(&n)
 	if err != nil || n != 1 {
 		return true, false, err
 	}
 	if kind == "root" {
-		err = tx.QueryRow(`SELECT count(*) FROM independent_parent_wakes w JOIN authorized_root_backlog_intakes a ON a.origin_id=w.grant_origin AND a.project_id=w.project_id AND a.po_id=w.po_id JOIN messages wake ON wake.id=w.wake_source_id AND wake.sender='service' AND wake.recipient='root' AND wake.role='system' AND wake.project_id=w.project_id AND wake.task_id IS NULL WHERE w.wake_source_id=? AND w.outcome='root' AND w.next_task_id IS NULL AND ?='root' AND ?=''`, j.Source, j.Agent, j.Task).Scan(&n)
+		err = tx.QueryRow(`SELECT count(*) FROM independent_parent_wakes w JOIN authorized_root_backlog_intakes a ON a.origin_id=w.grant_origin AND a.project_id=w.project_id AND a.po_id=w.po_id JOIN messages wake ON wake.id=w.wake_source_id AND wake.sender='service' AND wake.recipient='root' AND wake.role='system' AND wake.project_id=w.project_id AND wake.task_id IS NULL WHERE w.wake_source_id=? AND w.outcome='root' AND w.goal_revision<>'' AND w.next_task_id IS NULL AND ?='root' AND ?=''`, j.Source, j.Agent, j.Task).Scan(&n)
 		return true, n == 1, err
 	}
 	err = tx.QueryRow(`SELECT count(*) FROM independent_parent_wakes w JOIN tasks t ON t.id=w.target_task_id AND t.project_id=w.project_id AND t.owner_id=w.po_id AND t.status='assigned' JOIN messages m ON m.id=w.assignment_id AND m.sender='root' AND m.recipient=w.po_id AND m.role='root' AND m.task_id=t.id AND m.project_id=t.project_id AND m.room_id=? JOIN jobs assignment ON assignment.source_id=m.id AND assignment.task_id=t.id AND assignment.project_id=t.project_id AND assignment.agent_id=w.po_id AND assignment.kind='assignment' AND assignment.status='completed' AND COALESCE(assignment.diagnostic,'')='' JOIN jobs trigger ON trigger.id=w.trigger_job_id AND trigger.task_id=t.id AND trigger.project_id=t.project_id AND trigger.agent_id=w.po_id AND trigger.status='completed' AND COALESCE(trigger.diagnostic,'')='' JOIN po_followups follow ON follow.source_id=w.wake_source_id AND follow.trigger_id=w.trigger_job_id AND follow.assignment_id=w.assignment_id AND follow.phase='assigned' JOIN messages wake ON wake.id=w.wake_source_id AND wake.sender='service' AND wake.role='system' AND wake.recipient=w.po_id AND wake.project_id=w.project_id AND wake.task_id=t.id JOIN task_origins o ON o.task_id=t.id JOIN messages origin ON origin.id=o.message_id AND origin.sender='operator' AND origin.recipient='root' AND origin.role='operator' AND origin.room_id=? WHERE w.wake_source_id=? AND w.target_task_id=? AND w.source_task_id<>w.target_task_id AND w.po_id=? AND NOT EXISTS(SELECT 1 FROM task_holds h WHERE h.task_id=t.id AND h.status='active') AND NOT EXISTS(SELECT 1 FROM approvals ap WHERE ap.task_id=t.id AND ap.status='pending') AND NOT EXISTS(SELECT 1 FROM jobs other WHERE other.task_id=t.id AND other.id<>? AND other.status IN ('pending','submitted','running','uncertain')) AND NOT EXISTS(SELECT 1 FROM project_team_retired x WHERE (x.kind='task' AND x.id=t.id) OR (x.kind='job' AND x.id IN (assignment.id,trigger.id)))`, directRoom(root, j.Agent), directRoom(operator, root), j.Source, j.Task, j.Agent, j.ID).Scan(&n)

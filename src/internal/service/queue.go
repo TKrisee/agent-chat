@@ -241,6 +241,16 @@ func (s *Service) claimLockedMode(active map[string]bool, controlOnly bool) (*jo
 				return err
 			}
 		}
+		if candidate.Status == "pending" && candidate.Kind == runtimeapi.LocalHoldDecisionReviewKind {
+			_, current, err := s.localHoldDecisionReviewCurrent(tx, candidate.job)
+			if err != nil {
+				return err
+			}
+			if !current {
+				_, err = tx.Exec(`UPDATE jobs SET status='completed',diagnostic='Local hold decision review authority changed; no action was taken.' WHERE id=? AND status='pending'`, candidate.ID)
+				return err
+			}
+		}
 		if candidate.Status == "pending" && candidate.Request.AllowTechnicalHoldResolution {
 			current, err := s.technicalHoldReviewCurrent(tx, candidate.Source, candidate.Task, candidate.Project, candidate.Agent, candidate.ID)
 			if err != nil {
@@ -1179,6 +1189,9 @@ func (s *Service) disposition(id, status, diagnostic string, delay time.Duration
 				message := fmt.Sprintf("Independent parent planning job %s has an uncertain outcome. Its %d delivered child events and %d issue–worker pairs remain reserved. Further planning for this parent is fenced while effects are unresolved.", id, events, pairs)
 				return workflowNotice(tx, project.String, "independent-outcome-uncertain:"+id, message)
 			}
+		}
+		if kind == runtimeapi.LocalHoldDecisionReviewKind {
+			return nil
 		}
 		if kind == "po_review_batch" {
 			_, err = tx.Exec(`UPDATE jobs SET diagnostic='Batched review outcome uncertain; ask Root for reconciliation before retrying.' WHERE id IN (SELECT member_id FROM po_review_batch_members WHERE leader_id=?) AND status='pending'`, id)

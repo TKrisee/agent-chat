@@ -183,6 +183,8 @@ func (s *Service) Handler(static http.Handler) http.Handler {
 	mux.HandleFunc("POST /api/tasks/{id}/recover-po-attachment", s.recoverParentAttachment)
 	mux.HandleFunc("POST /api/tasks/{id}/recover-po-attachment-again", s.recoverParentAttachmentAgain)
 	mux.HandleFunc("POST /api/tasks/{id}/resolve-hold", s.operatorResolveHold)
+	mux.HandleFunc("POST /api/tasks/{id}/review-hold-decision", s.reviewLocalHoldDecision)
+	mux.HandleFunc("POST /api/tasks/{id}/retire", s.operatorRetireTask)
 	mux.HandleFunc("POST /api/projects/{id}/workspace", s.setProjectWorkspace)
 	mux.HandleFunc("POST /api/projects/{id}/backlog-snapshot", s.createBacklogSnapshot)
 	mux.HandleFunc("POST /api/projects/{id}/backlog-distinct-scope", s.reconcileBacklogDistinctScope)

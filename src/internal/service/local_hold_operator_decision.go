@@ -74,18 +74,22 @@ func (s *Service) requestLocalHoldOperatorDecision(tx *sql.Tx, j job, a runtimea
 	if !recent {
 		return fmt.Errorf("%w: local hold decision source predates a resolved hold", errWorkflow)
 	}
+	return recordLocalHoldApproval(tx, j, h.job, a)
+}
+
+func recordLocalHoldApproval(tx *sql.Tx, j job, hold string, a runtimeapi.Action) error {
 	id := newID()
-	if _, err = tx.Exec(`INSERT INTO approvals VALUES(?,?,?,?,?,?,'pending')`, id, j.Project, j.Task, root, a.Title, a.Body); err != nil {
+	if _, err := tx.Exec(`INSERT INTO approvals VALUES(?,?,?,?,?,?,'pending')`, id, j.Project, j.Task, root, a.Title, a.Body); err != nil {
 		return err
 	}
-	if _, err = tx.Exec(`INSERT INTO local_hold_operator_approvals(approval_id,hold_job_id,progress_id) VALUES(?,?,?)`, id, h.job, a.ReplyTo); err != nil {
+	if _, err := tx.Exec(`INSERT INTO local_hold_operator_approvals(approval_id,hold_job_id,progress_id) VALUES(?,?,?)`, id, hold, a.ReplyTo); err != nil {
 		return err
 	}
 	messageID := newID()
-	if err = addMessage(tx, messageID, root, operator, "root", fmt.Sprintf("Root requests your decision: %s\n\n%s", a.Title, a.Body), j.Project, j.Task); err != nil {
+	if err := addMessage(tx, messageID, root, operator, "root", fmt.Sprintf("Root requests your decision: %s\n\n%s", a.Title, a.Body), j.Project, j.Task); err != nil {
 		return err
 	}
-	_, err = tx.Exec(`INSERT INTO approval_deliveries(approval_id,message_id) VALUES(?,?)`, id, messageID)
+	_, err := tx.Exec(`INSERT INTO approval_deliveries(approval_id,message_id) VALUES(?,?)`, id, messageID)
 	return err
 }
 

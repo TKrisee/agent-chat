@@ -39,9 +39,18 @@ CREATE TABLE IF NOT EXISTS project_team_resets (
  operator_seq INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS project_team_reset_project ON project_team_resets(project_id,operator_seq);
+CREATE TABLE IF NOT EXISTS operator_task_retirements (
+ request_id TEXT PRIMARY KEY, task_id TEXT NOT NULL UNIQUE REFERENCES tasks(id),
+ uncertain_job_id TEXT NOT NULL REFERENCES jobs(id), note TEXT NOT NULL, retired_at INTEGER NOT NULL,
+ UNIQUE(request_id,task_id)
+);
 CREATE TABLE IF NOT EXISTS project_team_retired (
  kind TEXT NOT NULL CHECK(kind IN ('agent','task','job','approval')),
- id TEXT NOT NULL, reset_id TEXT NOT NULL REFERENCES project_team_resets(request_id), PRIMARY KEY(kind,id)
+ id TEXT NOT NULL, reset_id TEXT REFERENCES project_team_resets(request_id), task_retirement_id TEXT,
+ PRIMARY KEY(kind,id),
+ FOREIGN KEY(task_retirement_id,id) REFERENCES operator_task_retirements(request_id,task_id),
+ CHECK((reset_id IS NOT NULL AND task_retirement_id IS NULL) OR
+       (reset_id IS NULL AND kind='task' AND task_retirement_id IS NOT NULL))
 );
 CREATE TABLE IF NOT EXISTS task_origins (
   task_id TEXT PRIMARY KEY REFERENCES tasks(id),
@@ -510,6 +519,13 @@ CREATE TABLE IF NOT EXISTS root_hold_decisions (
  task_id TEXT PRIMARY KEY REFERENCES tasks(id),
  hold_job_id TEXT NOT NULL REFERENCES task_holds(job_id),
  note_id TEXT NOT NULL REFERENCES messages(id)
+);
+CREATE TABLE IF NOT EXISTS local_hold_decision_reviews (
+ request_id TEXT PRIMARY KEY,
+ hold_job_id TEXT NOT NULL UNIQUE REFERENCES task_local_holds(job_id),
+ prior_job_id TEXT NOT NULL REFERENCES jobs(id),
+ progress_id TEXT NOT NULL REFERENCES po_explicit_progress(message_id),
+ job_id TEXT NOT NULL UNIQUE REFERENCES jobs(id)
 );
 
 -- Operator explicitly chose the already-recorded Root draft while retaining

@@ -925,6 +925,13 @@ func (s *Service) complete(j job, result runtimeapi.Result, uploads []runtimeapi
 				return err
 			}
 		}
+		if j.Kind == runtimeapi.LocalHoldDecisionReviewKind {
+			if invalid != nil {
+				diagnostic = invalid.Error()
+			}
+			_, err := tx.Exec("UPDATE jobs SET status='completed',result=?,diagnostic=? WHERE id=?", payload, nullIfEmpty(diagnostic), j.ID)
+			return err
+		}
 		if invalid != nil {
 			diagnostic = invalid.Error()
 			var independent int
@@ -1122,6 +1129,9 @@ func (s *Service) complete(j job, result runtimeapi.Result, uploads []runtimeapi
 }
 
 func (s *Service) applyResult(tx *sql.Tx, j job, result runtimeapi.Result, files []attachmentData) error {
+	if j.Kind == runtimeapi.LocalHoldDecisionReviewKind {
+		return s.applyLocalHoldDecisionReview(tx, j, result, files)
+	}
 	if j.Request.LocalHoldSupervisor && len(result.Actions) == 1 && result.Actions[0].Type == "request_approval" && (len(result.Attachments) != 0 || len(files) != 0) {
 		return fmt.Errorf("%w: local hold decision must be a standalone question", errWorkflow)
 	}
