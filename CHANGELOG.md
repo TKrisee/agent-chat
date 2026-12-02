@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.31.26](https://github.com/TKrisee/agent-chat/compare/v0.31.25...v0.31.26) (2026-12-02)
+
+
+### Bug Fixes
+
+* persist project goals and recover independent backlog dispatch ([#219](https://github.com/TKrisee/agent-chat/issues/219)) ([b9463ab](https://github.com/TKrisee/agent-chat/commit/b9463ab2a41f32f9333d216a9b5ec1940791d2ef))
+
 ## [0.31.25](https://github.com/TKrisee/agent-chat/compare/v0.31.24...v0.31.25) (2026-12-02)
 
 
