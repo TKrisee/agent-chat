@@ -1,4 +1,4 @@
-version	0.172.0
-darwin-arm64	codex-package-aarch64-apple-darwin.tar.gz	0970016d48209a09c4039139629ed79b4a31c5e3d864e792c043419d98fa6466
-linux-amd64	codex-package-x86_64-unknown-linux-musl.tar.gz	63e3b00065ed7f62166d0522e17f663cb866a31d80d03e63365482ed34a1d991
-windows-amd64	codex-package-x86_64-pc-windows-msvc.tar.gz	b723674d7caf26a3f55121a02d6cad8f3ac8ddf5860747a6edde1c904cf593af
+version	0.173.0
+darwin-arm64	codex-package-aarch64-apple-darwin.tar.gz	128aac3bc103ec9bceb98245b3354d3feb064291d80ee4895753b9174ef6e13c
+linux-amd64	codex-package-x86_64-unknown-linux-musl.tar.gz	9ea3669c8878de6578d8ad86653362d9f06b2bc285247a15857a7f845ce13dec
+windows-amd64	codex-package-x86_64-pc-windows-msvc.tar.gz	898c1f28feb61d663993a101c2f63c6880fa8922e87e0933cfa3e88f7479f9c0
