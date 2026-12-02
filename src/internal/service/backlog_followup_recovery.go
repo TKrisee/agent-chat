@@ -7,19 +7,22 @@ import (
 )
 
 const rejectedBacklogFollowup = "invalid runtime result: follow-up assignment unavailable"
+const legacyUncertainWorkerPlanningPrefix = "worker "
+const legacyUncertainWorkerPlanningSuffix = " has an uncertain work outcome; choose another eligible worker for independent work and do not replay or replace the uncertain work"
 const backlogChildNeverLaunched = "Backlog plan authority changed before launch; no action was taken."
 
-// Recover only the service's known pre-apply block on an already planned
-// snapshot. Refill from saved rows; the failed model output remains history.
+// Recover a proved legacy bookkeeping block on an already accepted snapshot.
+// The second branch recognizes the original recovery assessment hitting the
+// worker fence at its last allotted turn. It never removes that fence.
 func (s *Service) recoverBacklogFollowup(tx *sql.Tx, snapshot string) error {
-	var project, parent, failed, failedSource, po, trigger, assignment string
-	err := tx.QueryRow(`SELECT b.project_id,b.parent_id,j.id,j.source_id,b.po_id,trigger.id,b.assignment_id FROM backlog_snapshots b
+	var project, parent, failed, failedSource, po, trigger, assignment, diagnostic string
+	err := tx.QueryRow(`SELECT b.project_id,b.parent_id,j.id,j.source_id,b.po_id,trigger.id,b.assignment_id,j.diagnostic FROM backlog_snapshots b
 		JOIN authorized_root_backlog_intakes intake ON intake.origin_id=b.grant_origin AND intake.project_id=b.project_id AND intake.po_id=b.po_id
 		JOIN root_backlog_grants g ON g.origin_id=intake.origin_id AND g.goal_revision=b.goal_revision
 		JOIN projects p ON p.id=b.project_id AND p.po_id=b.po_id AND p.stopped=0
 		JOIN tasks t ON t.id=b.parent_id AND t.project_id=p.id AND t.owner_id=p.po_id AND t.status='blocked'
 		JOIN jobs j ON j.task_id=t.id AND j.project_id=p.id AND j.agent_id=p.po_id AND j.kind='po_followup'
-		  AND j.status='completed' AND j.diagnostic=? AND j.result IS NOT NULL
+		  AND j.status='completed' AND j.result IS NOT NULL
 		JOIN job_attempt_timing attempt ON attempt.job_id=j.id AND attempt.ordinal=(SELECT max(x.ordinal) FROM job_attempt_timing x WHERE x.job_id=j.id)
 		  AND attempt.invoked_at IS NOT NULL AND attempt.returned_at>=attempt.invoked_at
 		  AND attempt.settled_at>=attempt.returned_at AND attempt.outcome='completed'
@@ -30,9 +33,16 @@ func (s *Service) recoverBacklogFollowup(tx *sql.Tx, snapshot string) error {
 		JOIN backlog_plan_turns turn ON turn.source_id=trigger.source_id AND turn.snapshot_id=b.id
 		JOIN workflow_notices blocked ON blocked.event_key='blocked:'||j.id AND blocked.project_id=p.id
 		WHERE b.id=? AND b.status='planning'
-		AND EXISTS(SELECT 1 FROM po_parent_outcome_events e JOIN backlog_snapshot_issues i ON i.snapshot_id=b.id AND i.child_id=e.child_task_id
+		AND ((j.diagnostic=? AND EXISTS(SELECT 1 FROM po_parent_outcome_events e JOIN backlog_snapshot_issues i ON i.snapshot_id=b.id AND i.child_id=e.child_task_id
 			JOIN jobs receipt ON receipt.id=e.job_id AND receipt.task_id=i.child_id AND receipt.agent_id=b.po_id AND receipt.project_id=b.project_id
-			WHERE e.parent_task_id=b.parent_id AND e.delivered_source_id=j.source_id AND receipt.kind IN ('review','po_followup') AND receipt.status='completed' AND receipt.result IS NOT NULL AND COALESCE(receipt.diagnostic,'')='')
+			WHERE e.parent_task_id=b.parent_id AND e.delivered_source_id=j.source_id AND receipt.kind IN ('review','po_followup') AND receipt.status='completed' AND receipt.result IS NOT NULL AND COALESCE(receipt.diagnostic,'')=''))
+		OR (f.ordinal=2 AND EXISTS(SELECT 1 FROM backlog_followup_recovery_assessments assessment
+			JOIN backlog_followup_recoveries prior ON prior.failed_job_id=assessment.failed_job_id AND prior.snapshot_id=b.id
+			WHERE assessment.source_id=j.source_id)
+			AND EXISTS(SELECT 1 FROM jobs uncertain JOIN agents worker ON worker.id=uncertain.agent_id AND worker.role='worker'
+			  AND worker.project_id=b.project_id JOIN job_timing settled ON settled.job_id=uncertain.id
+			  WHERE uncertain.kind='work' AND uncertain.status='uncertain' AND uncertain.project_id=b.project_id
+			  AND settled.settled_at<=attempt.returned_at AND j.diagnostic=?||worker.id||?)))
 		AND NOT EXISTS(SELECT 1 FROM backlog_snapshot_issues i WHERE i.snapshot_id=b.id AND i.disposition='')
 		AND NOT EXISTS(SELECT 1 FROM jobs other WHERE other.task_id=t.id AND other.id<>j.id
 			AND (other.rowid>j.rowid OR other.status IN ('pending','submitted','running','uncertain')))
@@ -40,9 +50,10 @@ func (s *Service) recoverBacklogFollowup(tx *sql.Tx, snapshot string) error {
 			OR (r.kind='agent' AND r.id=p.po_id) OR (r.kind='job' AND r.id IN (j.id,trigger.id)))
 		AND NOT EXISTS(SELECT 1 FROM task_holds h WHERE h.task_id=t.id AND h.status='active')
 		AND NOT EXISTS(SELECT 1 FROM approvals a WHERE a.task_id=t.id AND a.status='pending')
-		AND NOT EXISTS(SELECT 1 FROM project_goals goal WHERE goal.project_id=p.id AND goal.status='paused')
+		AND NOT EXISTS(SELECT 1 FROM project_goals goal WHERE goal.project_id=p.id AND goal.status<>'active')
+		AND NOT EXISTS(SELECT 1 FROM project_goal_revisions revision WHERE revision.project_id=p.id AND revision.revision<>b.goal_revision)
 		AND NOT EXISTS(SELECT 1 FROM backlog_followup_recoveries recovery WHERE recovery.failed_job_id=j.id)`,
-		rejectedBacklogFollowup, snapshot).Scan(&project, &parent, &failed, &failedSource, &po, &trigger, &assignment)
+		snapshot, rejectedBacklogFollowup, legacyUncertainWorkerPlanningPrefix, legacyUncertainWorkerPlanningSuffix).Scan(&project, &parent, &failed, &failedSource, &po, &trigger, &assignment, &diagnostic)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil
 	}
@@ -58,7 +69,11 @@ func (s *Service) recoverBacklogFollowup(tx *sql.Tx, snapshot string) error {
 	if err := rearmUnlaunchedBacklogChildren(tx, snapshot, failed); err != nil {
 		return err
 	}
-	if err := s.enqueueBacklogRecoveryAssessment(tx, snapshot, project, parent, po, trigger, assignment, failed, failedSource); err != nil {
+	if diagnostic == rejectedBacklogFollowup {
+		if err := s.enqueueBacklogRecoveryAssessment(tx, snapshot, project, parent, po, trigger, assignment, failed, failedSource); err != nil {
+			return err
+		}
+	} else if err := recordBacklogTransferAssessmentAnchor(tx, snapshot, failed); err != nil {
 		return err
 	}
 	return workflowNotice(tx, project, "backlog-followup-recovered:"+failed,

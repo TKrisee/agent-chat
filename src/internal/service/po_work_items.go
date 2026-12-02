@@ -165,24 +165,17 @@ func (s *Service) queuePOWorkItem(tx *sql.Tx, j job, po agent, action runtimeapi
 	if id == "" {
 		return workItemPlanning("worker must identify one same-project worker")
 	}
-	var alreadyBound int
-	if err := tx.QueryRow(`SELECT count(*) FROM one_shot_workers WHERE agent_id=? AND child_task_id IS NOT NULL`, id).Scan(&alreadyBound); err != nil {
+	var dispatch workerDispatchState
+	if err := tx.QueryRow(`SELECT `+workerDispatchFences+` FROM agents a WHERE a.id=?`, id).
+		Scan(&dispatch.bound, &dispatch.uncertain, &dispatch.reviewPending); err != nil {
 		return err
 	}
-	if alreadyBound != 0 {
+	switch {
+	case dispatch.bound:
 		return workItemPlanning("one-shot worker already has its work item")
-	}
-	var busy int
-	if err := tx.QueryRow(`SELECT count(*) FROM jobs WHERE agent_id=? AND kind='work' AND status='uncertain'`, id).Scan(&busy); err != nil {
-		return err
-	}
-	if busy != 0 {
+	case dispatch.uncertain:
 		return workItemPlanning(fmt.Sprintf("worker %s has an uncertain work outcome; choose another eligible worker for independent work and do not replay or replace the uncertain work", id))
-	}
-	if err := tx.QueryRow(`SELECT count(*) FROM workspace_receipt_recoveries r JOIN jobs old ON old.id=r.job_id JOIN tasks c ON c.id=old.task_id WHERE old.agent_id=? AND c.status<>'completed'`, id).Scan(&busy); err != nil {
-		return err
-	}
-	if busy != 0 {
+	case dispatch.reviewPending:
 		return workItemPlanning("worker has a recovered receipt awaiting PO acceptance")
 	}
 	worker, err := getAgent(tx, id)

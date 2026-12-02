@@ -544,6 +544,24 @@ CREATE TABLE IF NOT EXISTS local_hold_answer_assessments (
  assessment_id TEXT UNIQUE REFERENCES messages(id)
 );
 
+CREATE TABLE IF NOT EXISTS quoted_hold_answer_assessments (
+ approval_id TEXT PRIMARY KEY REFERENCES approvals(id),
+ question_id TEXT NOT NULL UNIQUE REFERENCES messages(id),
+ answer_id TEXT NOT NULL UNIQUE REFERENCES messages(id),
+ hold_job_id TEXT NOT NULL REFERENCES task_holds(job_id),
+ goal_revision TEXT NOT NULL,
+ source_id TEXT NOT NULL UNIQUE REFERENCES messages(id),
+ job_id TEXT NOT NULL UNIQUE REFERENCES jobs(id),
+ assessment_id TEXT UNIQUE REFERENCES messages(id)
+);
+
+CREATE TABLE IF NOT EXISTS quoted_hold_answer_relays (
+ assessment_job_id TEXT PRIMARY KEY REFERENCES quoted_hold_answer_assessments(job_id),
+ source_id TEXT NOT NULL UNIQUE REFERENCES messages(id),
+ job_id TEXT NOT NULL UNIQUE REFERENCES jobs(id),
+ output_id TEXT UNIQUE REFERENCES messages(id)
+);
+
 -- Operator explicitly chose the already-recorded Root draft while retaining
 -- the uncertain scope-review receipt and its unknown effects.
 CREATE TABLE IF NOT EXISTS scope_draft_confirmations (
@@ -583,6 +601,15 @@ CREATE TABLE IF NOT EXISTS backlog_snapshot_issues (
  worker_id TEXT NOT NULL DEFAULT '', work_title TEXT NOT NULL DEFAULT '', brief TEXT NOT NULL DEFAULT '', reason TEXT NOT NULL DEFAULT '',
  child_id TEXT REFERENCES tasks(id), PRIMARY KEY(snapshot_id,issue_id), UNIQUE(snapshot_id,ordinal)
 );
+CREATE TABLE IF NOT EXISTS snapshot_work_transfers (
+ child_id TEXT PRIMARY KEY REFERENCES tasks(id), snapshot_id TEXT NOT NULL REFERENCES backlog_snapshots(id),
+ project_id TEXT NOT NULL REFERENCES projects(id), parent_id TEXT NOT NULL REFERENCES tasks(id),
+ po_id TEXT NOT NULL REFERENCES agents(id), transfer_job_id TEXT NOT NULL REFERENCES jobs(id),
+ old_job_id TEXT NOT NULL UNIQUE REFERENCES jobs(id), new_job_id TEXT NOT NULL UNIQUE REFERENCES jobs(id),
+ old_worker_id TEXT NOT NULL REFERENCES agents(id), new_worker_id TEXT NOT NULL REFERENCES agents(id),
+ old_kind TEXT NOT NULL CHECK(old_kind='work'), old_status TEXT NOT NULL CHECK(old_status='pending'),
+ old_enqueued_at INTEGER NOT NULL, transferred_at INTEGER NOT NULL
+);
 CREATE TABLE IF NOT EXISTS backlog_issue_dependencies (
  snapshot_id TEXT NOT NULL, issue_id TEXT NOT NULL, prerequisite_id TEXT NOT NULL,
  PRIMARY KEY(snapshot_id,issue_id,prerequisite_id),
@@ -599,6 +626,11 @@ CREATE TABLE IF NOT EXISTS backlog_followup_recoveries (
 CREATE TABLE IF NOT EXISTS backlog_followup_recovery_assessments (
  failed_job_id TEXT PRIMARY KEY REFERENCES backlog_followup_recoveries(failed_job_id),
  source_id TEXT NOT NULL UNIQUE REFERENCES po_followups(source_id)
+);
+CREATE TABLE IF NOT EXISTS backlog_transfer_assessments (
+ snapshot_id TEXT PRIMARY KEY REFERENCES backlog_snapshots(id),
+ failed_job_id TEXT NOT NULL UNIQUE REFERENCES jobs(id), plan_job_id TEXT NOT NULL REFERENCES jobs(id),
+ source_id TEXT UNIQUE REFERENCES po_followups(source_id)
 );
 CREATE TABLE IF NOT EXISTS backlog_no_launch_rearms (
  job_id TEXT PRIMARY KEY REFERENCES jobs(id), failed_job_id TEXT NOT NULL REFERENCES backlog_followup_recoveries(failed_job_id),

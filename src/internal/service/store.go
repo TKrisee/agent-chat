@@ -408,6 +408,42 @@ func (s *Service) userMessageWithCleanHandoff(ctx context.Context, id, to, proje
 				return err
 			}
 		}
+		if to == root && text == recoverQuotedHoldAnswer && parent == "" {
+			return fmt.Errorf("%w: reply to the existing quoted operator answer", errInvalid)
+		}
+		holdAnswerQueued := false
+		formalReplyOutcome := ""
+		if to == root && parent != "" && kind == "operator_message" {
+			recovery := text == recoverQuotedHoldAnswer
+			if recovery {
+				if len(files) != 0 || grant != nil {
+					return fmt.Errorf("%w: reply to an existing hold answer without attachments or another grant", errInvalid)
+				}
+				var question string
+				err := tx.QueryRow(`SELECT parent_id FROM message_replies WHERE message_id=?`, parent).Scan(&question)
+				if errors.Is(err, sql.ErrNoRows) {
+					return fmt.Errorf("%w: reply to the existing quoted operator answer", errInvalid)
+				}
+				if err != nil {
+					return err
+				}
+				routed, queued, err := s.routeQuotedHoldAnswer(tx, question, parent, true)
+				if !routed && err == nil {
+					return fmt.Errorf("%w: this reply does not identify a held-task question", errInvalid)
+				}
+				created, hasJobs = err == nil, queued && err == nil
+				return err
+			}
+			if grant == nil && len(files) == 0 && !isRootBacklogIntake(text) && text != "/recover-report" {
+				formalReplyOutcome, err = s.applyFormalHoldReply(tx, parent, id, text)
+				if err == nil && formalReplyOutcome == "" {
+					_, holdAnswerQueued, err = s.routeQuotedHoldAnswer(tx, parent, id, false)
+				}
+				if err != nil {
+					return err
+				}
+			}
+		}
 		if parent != "" && kind == "operator_message" {
 			routed, queued, err := s.routeWorkerQuestionAnswer(tx, id, parent, to, len(files) != 0)
 			if routed || err != nil {
@@ -472,6 +508,15 @@ func (s *Service) userMessageWithCleanHandoff(ctx context.Context, id, to, proje
 				}
 			}
 			instructions := text
+			switch formalReplyOutcome {
+			case "approved", "denied":
+				instructions = "The authenticated reply explicitly " + formalReplyOutcome + " its exact formal card. The service has recorded the decision. Acknowledge it without creating another action or treating it as wider authority.\n\n" + text
+			case "blocked":
+				instructions = "This exact formal decision was not applied because the hold checks did not pass. Its card remains pending. Acknowledge this without taking further action on that card.\n\n" + text
+			}
+			if holdAnswerQueued {
+				instructions = "This quoted answer was recorded for a bounded assessment by the appointed project owner. The hold and its formal approval remain separate. Continue the conversation without duplicating that assessment or assuming that the hold was released.\n\n" + text
+			}
 			if grant != nil {
 				instructions = fmt.Sprintf("Prepare one bounded, executable PO brief for project %s from the current authenticated operator message. Use exactly one delegate, no other action or tool. The app binds the earlier denied decision and authorized reference IDs; do not broaden the request, guess references, or revive the denied work. If the new deliverable is not independently actionable, explain why without actions. Operator request follows:\n%s", grant.Project, text)
 			}

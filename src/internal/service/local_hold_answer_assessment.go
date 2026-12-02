@@ -11,36 +11,58 @@ import (
 )
 
 func (s *Service) enqueueLocalHoldAnswerAssessment(tx *sql.Tx, approval, source, po, project, task, text string) error {
-	owner, err := getAgent(tx, po)
+	jobID, err := s.insertLocalHoldAnswerAssessment(tx, source, po, project, task, text)
 	if err != nil {
 		return err
 	}
+	if _, err = tx.Exec(`INSERT INTO local_hold_answer_assessments(approval_id,answer_id,job_id) VALUES(?,?,?)`, approval, source, jobID); err != nil {
+		return err
+	}
+	return finishEnqueueLocalHoldAnswer(tx, jobID, po, project, task)
+}
+
+func finishEnqueueLocalHoldAnswer(tx *sql.Tx, id, po, project, task string) error {
+	fenced, err := localHoldAnswerAssessmentFenced(tx, po)
+	if err != nil || !fenced {
+		return err
+	}
+	return settleFencedLocalHoldAnswer(tx, job{ID: id, Agent: po, Project: project, Task: task})
+}
+
+func (s *Service) insertLocalHoldAnswerAssessment(tx *sql.Tx, source, actor, project, task, text string) (string, error) {
+	owner, err := getAgent(tx, actor)
+	if err != nil {
+		return "", err
+	}
 	req := runtimeapi.Request{
-		ID: newID(), AgentID: po, Role: "po", ProjectID: project, TaskID: task,
+		ID: newID(), AgentID: actor, Role: owner.Role, ProjectID: project, TaskID: task,
 		Kind: runtimeapi.LocalHoldAnswerAssessmentKind, Workspace: s.workspace("_hold_answer_assessment"),
 		Model: owner.Model, Effort: owner.Effort,
 		Context:      []runtimeapi.Message{{ID: source, Sender: "service", Role: "system", Text: text}},
 		Instructions: "Assess only the pinned Root question and exact operator answer for this held task. Record what the answer concretely supplies, what it leaves unresolved, and the next step that would fit existing authority, if any. When authority or evidence is still missing, identify the exact prerequisite. Treat a denial as preserving its constraint. An answer to this informational question never releases the hold or authorizes task work. Any hold release requires its own valid basis. Return substantive text for Root in the private project-owner room. Summarize the scope and prerequisite without reproducing the operator's private note. Do not use tools, contact anyone, attach files, dispatch work, or propose actions.",
 	}
+	if actor == root {
+		req.Instructions = "Relay only the recorded project-owner assessment of this quoted answer to the operator. Distinguish the authorization explicitly provided, any unmet prerequisite and the current held state. Do not copy private PO wording unnecessarily. Return substantive text only. Do not use tools, contact anyone, attach files, dispatch work, propose actions or change the hold."
+	}
+
 	body, err := json.Marshal(req)
 	if err != nil {
-		return err
+		return "", err
 	}
 	if _, err = tx.Exec(`INSERT INTO jobs(id,agent_id,project_id,task_id,source_id,kind,status,request,next_at)
-	 VALUES(?,?,?,?,?,?,'pending',?,?)`, req.ID, po, project, task, source, req.Kind, body, now()); err != nil {
-		return err
+	 VALUES(?,?,?,?,?,?,'pending',?,?)`, req.ID, actor, project, task, source, req.Kind, body, now()); err != nil {
+		return "", err
 	}
-	if _, err = tx.Exec(`INSERT INTO local_hold_answer_assessments(approval_id,answer_id,job_id) VALUES(?,?,?)`, approval, source, req.ID); err != nil {
-		return err
-	}
-	fenced, err := localHoldAnswerAssessmentFenced(tx, po)
-	if err != nil || !fenced {
-		return err
-	}
-	return settleFencedLocalHoldAnswer(tx, job{ID: req.ID, Project: project, Task: task})
+	return req.ID, nil
 }
 
 func (s *Service) localHoldAnswerAssessmentCurrent(tx *sql.Tx, j job) (bool, error) {
+	if j.Agent == root {
+		return s.quotedHoldAnswerRelayCurrent(tx, j)
+	}
+	if bound, current, err := s.quotedHoldAnswerCurrent(tx, j); bound || err != nil {
+		return current, err
+	}
 	var hold, answer, text string
 	err := tx.QueryRow(`SELECT h.job_id,m.id,m.text FROM local_hold_answer_assessments x
 	 JOIN local_hold_operator_approvals b ON b.approval_id=x.approval_id
@@ -88,6 +110,10 @@ func (s *Service) applyLocalHoldAnswerAssessment(tx *sql.Tx, j job, result runti
 	if !current || len(result.Actions) != 0 || len(result.Attachments) != 0 || len(files) != 0 || strings.TrimSpace(result.Text) == "" {
 		return fmt.Errorf("%w: local hold answer assessment is stale or outside its allowed result", errWorkflow)
 	}
+	if j.Agent == root {
+		return finishQuotedHoldAnswerRelay(tx, j, result.Text)
+	}
+
 	output := newID()
 	if err = addMessage(tx, output, j.Agent, root, "po", result.Text, j.Project, j.Task); err != nil {
 		return err
@@ -95,6 +121,11 @@ func (s *Service) applyLocalHoldAnswerAssessment(tx *sql.Tx, j job, result runti
 	if _, err = tx.Exec(`UPDATE local_hold_answer_assessments SET assessment_id=? WHERE job_id=? AND assessment_id IS NULL`, output, j.ID); err != nil {
 		return err
 	}
+	routed, err := s.enqueueQuotedHoldAnswerRelay(tx, j, output)
+	if routed || err != nil {
+		return err
+	}
+
 	return operatorRootNotice(tx, j.Project, j.Task,
 		"The project owner sent Root an assessment of your answer. The hold remains active. Release requires a separate valid basis.")
 }

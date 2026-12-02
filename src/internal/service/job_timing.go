@@ -20,6 +20,8 @@ type jobTimingView struct {
 	AgentID               string             `json:"agent_id"`
 	JobID                 string             `json:"job_id"`
 	Status                string             `json:"status"`
+	SupersededByJobID     string             `json:"superseded_by_job_id,omitempty"`
+	SupersedesJobID       string             `json:"supersedes_job_id,omitempty"`
 	BatchLeaderID         string             `json:"batch_leader_id,omitempty"`
 	EnqueuedAt            *int64             `json:"enqueued_at"`
 	SettledAt             *int64             `json:"settled_at"`
@@ -80,7 +82,16 @@ func (s *Service) jobTiming(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer tx.Rollback()
-	err = tx.QueryRow(`SELECT j.agent_id,j.status,t.enqueued_at,t.settled_at,COALESCE((SELECT h.leader_id FROM po_review_batch_history h JOIN jobs leader ON leader.id=h.leader_id WHERE h.member_id=j.id ORDER BY leader.rowid DESC LIMIT 1),'') FROM jobs j LEFT JOIN job_timing t ON t.job_id=j.id WHERE j.id=? AND NOT EXISTS(SELECT 1 FROM project_team_retired r WHERE r.kind='job' AND r.id=j.id)`, id).Scan(&v.AgentID, &v.Status, &v.EnqueuedAt, &v.SettledAt, &v.BatchLeaderID)
+	err = tx.QueryRow(`
+		SELECT j.agent_id,CASE WHEN prior.old_job_id IS NOT NULL THEN 'superseded' ELSE j.status END,
+			t.enqueued_at,t.settled_at,COALESCE(prior.new_job_id,''),COALESCE(replacement.old_job_id,''),
+			COALESCE((SELECT h.leader_id FROM po_review_batch_history h JOIN jobs leader ON leader.id=h.leader_id
+				WHERE h.member_id=j.id ORDER BY leader.rowid DESC LIMIT 1),'')
+		FROM jobs j LEFT JOIN job_timing t ON t.job_id=j.id
+		LEFT JOIN snapshot_work_transfers prior ON prior.old_job_id=j.id
+		LEFT JOIN snapshot_work_transfers replacement ON replacement.new_job_id=j.id
+		WHERE j.id=? AND NOT EXISTS(SELECT 1 FROM project_team_retired r WHERE r.kind='job' AND r.id=j.id)`, id).
+		Scan(&v.AgentID, &v.Status, &v.EnqueuedAt, &v.SettledAt, &v.SupersededByJobID, &v.SupersedesJobID, &v.BatchLeaderID)
 	if errors.Is(err, sql.ErrNoRows) {
 		http.Error(w, "job unavailable", http.StatusNotFound)
 		return

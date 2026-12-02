@@ -115,15 +115,38 @@ func (s *Service) createBacklogSnapshot(w http.ResponseWriter, r *http.Request) 
 
 func backlogSnapshotCurrent(tx *sql.Tx, id string) (bool, error) {
 	var n int
-	err := tx.QueryRow(`SELECT count(*) FROM backlog_snapshots b JOIN authorized_root_backlog_intakes a ON a.origin_id=b.grant_origin AND a.project_id=b.project_id AND a.po_id=b.po_id JOIN root_backlog_grants g ON g.origin_id=a.origin_id AND g.goal_revision=b.goal_revision JOIN projects p ON p.id=b.project_id AND p.po_id=b.po_id AND p.stopped=0 JOIN tasks t ON t.id=b.parent_id AND t.project_id=p.id AND t.owner_id=p.po_id AND t.status='assigned' WHERE b.id=? AND b.status='planning' AND NOT EXISTS(SELECT 1 FROM project_team_retired x WHERE (x.kind='task' AND x.id=t.id) OR (x.kind='agent' AND x.id=b.po_id)) AND NOT EXISTS(SELECT 1 FROM task_holds h WHERE h.task_id=t.id AND h.status='active') AND NOT EXISTS(SELECT 1 FROM approvals a WHERE a.task_id=t.id AND a.status='pending')`, id).Scan(&n)
+	err := tx.QueryRow(`SELECT count(*) FROM backlog_snapshots b JOIN authorized_root_backlog_intakes a ON a.origin_id=b.grant_origin AND a.project_id=b.project_id AND a.po_id=b.po_id JOIN root_backlog_grants g ON g.origin_id=a.origin_id AND g.goal_revision=b.goal_revision JOIN projects p ON p.id=b.project_id AND p.po_id=b.po_id AND p.stopped=0 JOIN tasks t ON t.id=b.parent_id AND t.project_id=p.id AND t.owner_id=p.po_id AND t.status='assigned' WHERE b.id=? AND b.status='planning' AND NOT EXISTS(SELECT 1 FROM project_team_retired x WHERE (x.kind='task' AND x.id=t.id) OR (x.kind='agent' AND x.id=b.po_id)) AND NOT EXISTS(SELECT 1 FROM task_holds h WHERE h.task_id=t.id AND h.status='active') AND NOT EXISTS(SELECT 1 FROM approvals a WHERE a.task_id=t.id AND a.status='pending') AND NOT EXISTS(SELECT 1 FROM project_goals goal WHERE goal.project_id=p.id AND goal.status<>'active') AND NOT EXISTS(SELECT 1 FROM project_goal_revisions revision WHERE revision.project_id=p.id AND revision.revision<>b.goal_revision)`, id).Scan(&n)
 	return n == 1, err
+}
+
+// Accepted saved rows can keep flowing when optional PO planning ends without
+// a valid action. Initial or partial snapshots still need planning authority.
+func acceptedBacklogFollowupCurrent(tx *sql.Tx, j job, po agent) (bool, error) {
+	if j.Kind != "po_followup" || j.Task == "" {
+		return false, nil
+	}
+	var saved bool
+	if err := tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM backlog_snapshots b WHERE b.parent_id=?
+		AND b.project_id=? AND b.po_id=? AND b.status='planning'
+		AND NOT EXISTS(SELECT 1 FROM backlog_snapshot_issues i WHERE i.snapshot_id=b.id AND i.disposition=''))`,
+		j.Task, j.Project, po.ID).Scan(&saved); err != nil || !saved {
+		return false, err
+	}
+	f, err := readPOFollowup(tx, j.Source)
+	if err != nil {
+		return false, err
+	}
+	return backlogFollowupAssignmentCurrent(tx, po, j.Project, j.Task, j.Source, "", f)
 }
 
 func (s *Service) scheduleBacklogPlan(tx *sql.Tx, snapshot string) error {
 	if err := s.recoverBacklogFollowup(tx, snapshot); err != nil {
 		return err
 	}
-	return s.scheduleBacklogPlanTurn(tx, snapshot, "")
+	if err := s.scheduleBacklogPlanTurn(tx, snapshot, ""); err != nil {
+		return err
+	}
+	return s.scheduleBacklogTransferAssessment(tx, snapshot)
 }
 
 // Only the operator reconciliation transaction supplies a replaced source.
