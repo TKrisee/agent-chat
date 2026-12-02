@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.31.25](https://github.com/TKrisee/agent-chat/compare/v0.31.24...v0.31.25) (2026-12-02)
+
+
+### Bug Fixes
+
+* route forwarded replies, record commands, and enforce PO delegation ([#217](https://github.com/TKrisee/agent-chat/issues/217)) ([09b6431](https://github.com/TKrisee/agent-chat/commit/09b64312ed6bb1c200f05d617bef958f030162ab))
+
 ## [0.31.24](https://github.com/TKrisee/agent-chat/compare/v0.31.23...v0.31.24) (2026-12-02)
 
 
