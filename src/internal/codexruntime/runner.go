@@ -299,6 +299,13 @@ func fingerprint(req runtimeapi.Request) string {
 	if req.LocalHoldSupervisor {
 		add("local-hold-supervisor")
 	}
+	if len(req.LocalHoldDecisionRefs) > 0 {
+		add("local-hold-decision-refs")
+		add(strconv.Itoa(len(req.LocalHoldDecisionRefs)))
+		for _, ref := range req.LocalHoldDecisionRefs {
+			add(ref)
+		}
+	}
 	if req.OperatorPreviews {
 		add("operator-previews")
 	}
@@ -538,6 +545,9 @@ func validate(req runtimeapi.Request) error {
 	}
 	if req.LocalHoldSupervisor && (req.Role != "root" || req.Kind != "task_blocked" || req.TaskID == "" || req.ProjectID == "") {
 		return errors.New("local hold supervision requires a Root task-blocked project turn")
+	}
+	if len(req.LocalHoldDecisionRefs) > 0 && !localHoldDecisionOffered(req) {
+		return errors.New("local hold decisions require offered project-owner progress")
 	}
 	if req.Kind == "root_backlog" && (req.Role != "root" || req.TaskID == "" || req.ProjectID == "" || req.LocalHoldSupervisor) {
 		return errors.New("backlog review requires a Root project task")
@@ -957,7 +967,15 @@ func prompt(req runtimeapi.Request) string {
 		b.WriteString("\nWhen receiving project reports or escalations, summarize relevant facts for the operator and forward actual questions or choices needing their decision; do not relay routine team chatter or private PO conversations.\n")
 		if req.Kind == "task_blocked" && req.LocalHoldSupervisor {
 			b.WriteString("For a same-task technical assessment without resolving the hold, use investigate_hold with this exact project and task and a bounded instruction in body; leave other fields empty. This requests only a PO assessment under existing authority, never replay or a new assignment.\n")
-			b.WriteString("\nThe original local hold remains active. Inspect actual task and receipt records; distinguish reviewed designs from delivered work. If genuinely useful, delegate at most one distinct, nonduplicative, independently authorized same-project task to the appointed PO using an executable brief; otherwise take no action. Preserve the prior operator scope and every human, qualification, production, stop and uncertain-effect boundary. Do not repeat effects, launch recursive recovery, create a status-only task, repeat an exhausted lookup, resolve the original hold, or address the operator in this turn.\n")
+			b.WriteString("\nThe original local hold remains active. Inspect actual task and receipt records; distinguish reviewed designs from delivered work. If genuinely useful, delegate at most one distinct, nonduplicative, independently authorized same-project task to the appointed PO using an executable brief; otherwise take no action. Preserve the prior operator scope and every human, qualification, production, stop and uncertain-effect boundary. Do not repeat effects, launch recursive recovery, create a status-only task, repeat an exhausted lookup, or resolve the original hold.\n")
+			if localHoldDecisionOffered(req) {
+				b.WriteString("\nIf one of the offered, deliberately shared PO progress messages establishes a specific decision or input the operator owns, you may return one standalone request_approval. Use the exact project, one offered message ID in reply_to, an operator-safe title and exact question in body (up to 4096 UTF-8 bytes), and recipient empty or operator. Leave task, depends_on, response text and attachments empty. State only what the cited progress supports. Keep the private hold reason and task title private. Do not invent a decision, request a general grant, or treat an answer as resolving the hold. Otherwise keep this turn internal. Offered progress message IDs:\n")
+				for _, ref := range req.LocalHoldDecisionRefs {
+					fmt.Fprintf(&b, "%q\n", ref)
+				}
+			} else {
+				b.WriteString("Do not address the operator in this turn.\n")
+			}
 			b.WriteString("If you select no action on an eligible explicitly technical hold, the app may schedule one assessment by its PO; the hold remains active.\n")
 		} else if req.Kind == "task_blocked" {
 			b.WriteString(rootHoldSettingsGuidance)

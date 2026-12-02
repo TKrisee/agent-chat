@@ -292,6 +292,11 @@ func (s *Service) enqueue(tx *sql.Tx, a agent, project, task, source, kind, inst
 			return err
 		}
 		req.LocalHoldSupervisor = n == 1
+		if req.LocalHoldSupervisor {
+			if err := offerLocalHoldDecisionRefs(tx, &req); err != nil {
+				return err
+			}
+		}
 	}
 	if a.ID == root && kind == "operator_message" {
 		req.AllowOperatorResolveHold, err = s.offerOperatorHoldResolution(tx, source)
@@ -867,6 +872,9 @@ func (s *Service) runtimeContextForApplying(tx *sql.Tx, a agent, project, task, 
 func (s *Service) complete(j job, result runtimeapi.Result, uploads []runtimeapi.Attachment, files []attachmentData, invalid error) error {
 	s.startMu.Lock()
 	defer s.startMu.Unlock()
+	if invalid == nil && j.Request.LocalHoldSupervisor && len(result.Actions) == 1 && result.Actions[0].Type == "request_approval" && len(result.Attachments) == 0 && len(uploads) == 0 && len(files) == 0 {
+		result.Text = ""
+	}
 	if j.Kind == "po_review_batch" && invalid != nil {
 		var noLaunch interface{ PermanentNoLaunch() bool }
 		if errors.As(invalid, &noLaunch) && noLaunch.PermanentNoLaunch() {
@@ -1114,6 +1122,9 @@ func (s *Service) complete(j job, result runtimeapi.Result, uploads []runtimeapi
 }
 
 func (s *Service) applyResult(tx *sql.Tx, j job, result runtimeapi.Result, files []attachmentData) error {
+	if j.Request.LocalHoldSupervisor && len(result.Actions) == 1 && result.Actions[0].Type == "request_approval" && (len(result.Attachments) != 0 || len(files) != 0) {
+		return fmt.Errorf("%w: local hold decision must be a standalone question", errWorkflow)
+	}
 	if j.Kind == "po_followup" {
 		current, err := replanParentWakeCurrent(tx, j)
 		if err != nil {
@@ -1467,7 +1478,7 @@ func (s *Service) applyResult(tx *sql.Tx, j job, result runtimeapi.Result, files
 		if action.Task != "" && action.Type != "resolve_hold" && !(a.ID == root && j.Request.LocalHoldSupervisor && action.Type == "investigate_hold") && !(a.ID == root && action.Type == "fast_delegate" && j.Kind == "operator_message") && !(a.ID == root && j.Kind == "root_coordination" && action.Type == "answer_po_decision" && action.Task == j.Task) {
 			return fmt.Errorf("%w: task field is reserved for resolve_hold", errWorkflow)
 		}
-		if action.ReplyTo != "" && action.Type != "post_group" && !(a.Role == "root" && action.Type == "delegate") && !(a.Role == "po" && j.Request.ArtifactRecovery && action.Type == "request_artifact") {
+		if action.ReplyTo != "" && action.Type != "post_group" && !(a.Role == "root" && action.Type == "delegate") && !(a.Role == "root" && j.Request.LocalHoldSupervisor && action.Type == "request_approval") && !(a.Role == "po" && j.Request.ArtifactRecovery && action.Type == "request_artifact") {
 			return fmt.Errorf("%w: reply_to is reserved for project group posts", errWorkflow)
 		}
 		if action.Type == "resolve_hold" && len(result.Actions) != 1 {
@@ -1938,6 +1949,9 @@ func (s *Service) applyActionWithApproval(tx *sql.Tx, a agent, j job, action run
 		return fmt.Errorf("%w: action title or body exceeds limits", errWorkflow)
 	}
 	if a.ID == root && j.Kind == "task_blocked" && j.Request.LocalHoldSupervisor {
+		if action.Type == "request_approval" {
+			return s.requestLocalHoldOperatorDecision(tx, j, action)
+		}
 		if action.Type == "investigate_hold" {
 			return s.investigateLocalHold(tx, a, j, action)
 		}

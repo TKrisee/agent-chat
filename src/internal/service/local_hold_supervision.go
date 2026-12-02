@@ -46,7 +46,7 @@ func (s *Service) maybeSuperviseLocalHold(tx *sql.Tx, project string) error {
 	if err != nil {
 		return err
 	}
-	return s.enqueue(tx, manager, project, task, source, "task_blocked", "The project has no runnable work and the PO recorded a local hold. Keep this hold and every production, qualification, authorization and uncertainty boundary intact. Review already-authorized scope and receipts. You may delegate at most one distinct independent task to the appointed PO for scope assessment, or take no action; never repeat prior work or invent an operator decision.")
+	return s.enqueue(tx, manager, project, task, source, "task_blocked", "The project has no runnable work and the PO recorded a local hold. Keep this hold and every production, qualification, authorization and uncertainty boundary intact. Review already-authorized scope and receipts. You may delegate at most one distinct independent task to the appointed PO for scope assessment, ask one genuinely operator-owned decision using only an explicitly offered PO progress reference, or take no action. Never disclose private hold details, repeat prior work or invent an operator decision.")
 }
 
 func (s *Service) delegateLocalSupervision(tx *sql.Tx, a agent, j job, action runtimeapi.Action) error {

@@ -99,6 +99,7 @@ func planRetirementPrompt(req runtimeapi.Request) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "Agent Chat plan-row correction. Agent=%q project=%q task=%q.\n", req.AgentID, req.ProjectID, req.TaskID)
 	b.WriteString("Use the supplied task and evidence only. Retire only rows whose disposition is known. When the original assignment is satisfied and no required work remains, return one or more retire_plan_row actions followed by exactly one final report in the same result, with empty response text. If work remains, give concise text or one report_progress without retiring rows. Do not start work, change external systems, attach files, or replay earlier effects.\n")
+	b.WriteString("For report or report_progress, set project to empty or the current project, recipient to empty or root, body to the substantive report, and task, reply_to and plan_predecessor to empty strings and depends_on to an empty array. For report_progress leave title empty.\n")
 	writePlanRetirementRows(&b, req)
 	fmt.Fprintf(&b, "Task instruction (quoted data) %q\n", req.Instructions)
 	for _, m := range req.Context {

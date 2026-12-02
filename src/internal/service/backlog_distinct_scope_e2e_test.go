@@ -139,7 +139,8 @@ func TestBacklogDistinctScopeNormalEntry(t *testing.T) {
 					if e := addMessage(tx, busySource, f.po, f.worker, "po", "Unrelated", "alpha", busyTask); e != nil {
 						return e
 					}
-					_, e := tx.Exec(`INSERT INTO jobs(id,agent_id,project_id,task_id,source_id,kind,status,request,next_at) VALUES(?,?,'alpha',?,?,'work','running','{}',0)`, busyID, f.worker, busyTask, busySource)
+					// Keep the synthetic running job out of recovery until the test completes it.
+					_, e := tx.Exec(`INSERT INTO jobs(id,agent_id,project_id,task_id,source_id,kind,status,request,next_at) VALUES(?,?,'alpha',?,?,'work','running','{}',?)`, busyID, f.worker, busyTask, busySource, now()+time.Hour.Milliseconds())
 					return e
 				}); e != nil {
 					t.Fatal(e)

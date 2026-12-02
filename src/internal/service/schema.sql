@@ -501,6 +501,11 @@ CREATE TABLE IF NOT EXISTS root_hold_approvals (
  approval_id TEXT PRIMARY KEY REFERENCES approvals(id),
  hold_job_id TEXT NOT NULL UNIQUE REFERENCES root_owned_holds(job_id)
 );
+CREATE TABLE IF NOT EXISTS local_hold_operator_approvals (
+ approval_id TEXT PRIMARY KEY REFERENCES approvals(id),
+ hold_job_id TEXT NOT NULL UNIQUE REFERENCES task_local_holds(job_id),
+ progress_id TEXT NOT NULL REFERENCES po_explicit_progress(message_id)
+);
 CREATE TABLE IF NOT EXISTS root_hold_decisions (
  task_id TEXT PRIMARY KEY REFERENCES tasks(id),
  hold_job_id TEXT NOT NULL REFERENCES task_holds(job_id),
