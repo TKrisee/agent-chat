@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.31.27](https://github.com/TKrisee/agent-chat/compare/v0.31.26...v0.31.27) (2026-12-02)
+
+
+### Bug Fixes
+
+* keep independent backlog work running and route quoted decisions ([#221](https://github.com/TKrisee/agent-chat/issues/221)) ([3e7f72c](https://github.com/TKrisee/agent-chat/commit/3e7f72ce9f62919b14b0ed489463ac0da8196117))
+
 ## [0.31.26](https://github.com/TKrisee/agent-chat/compare/v0.31.25...v0.31.26) (2026-12-02)
 
 
