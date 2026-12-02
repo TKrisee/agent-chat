@@ -409,6 +409,7 @@ func validate(req runtimeapi.Request) error {
 	if runtimeapi.WorkerQuestionConversation(req.Kind) {
 		if req.ProjectID == "" || req.TaskID != "" || req.Scratch != "" ||
 			(req.Kind == runtimeapi.RootWorkerQuestionKind && (req.AgentID != "root" || req.Role != "root" || len(req.Context) != 1)) ||
+			(req.Kind == runtimeapi.POWorkerAnswerKind && (req.Role != "po" || len(req.Context) != 2)) ||
 			(req.Kind == runtimeapi.WorkerQuestionAnswerKind && (req.Role != "worker" || len(req.Context) != 2)) {
 			return errors.New("invalid forwarded worker question conversation")
 		}
@@ -555,7 +556,7 @@ func validate(req runtimeapi.Request) error {
 	if req.Role != "root" && req.Role != "po" && req.Role != "worker" {
 		return errors.New("unsupported agent role")
 	}
-	workerConversation := req.Kind == "operator_message" || req.Kind == "project_message"
+	workerConversation := req.Kind == "operator_message" || req.Kind == "project_message" || req.Kind == runtimeapi.WorkerQuestionAnswerKind
 	if strings.TrimSpace(req.ID) == "" || strings.TrimSpace(req.AgentID) == "" || strings.TrimSpace(req.Instructions) == "" || (req.Role != "root" && strings.TrimSpace(req.ProjectID) == "") || (req.Role == "worker" && strings.TrimSpace(req.TaskID) == "" && !workerConversation) {
 		return errors.New("run, agent, instructions and role-appropriate project/task are required")
 	}
@@ -883,6 +884,8 @@ func prompt(req runtimeapi.Request) string {
 		var b strings.Builder
 		if req.Kind == runtimeapi.RootWorkerQuestionKind {
 			fmt.Fprintf(&b, "Forward the single pinned PO question to the operator with one forward_worker_question action. Project %q; reply_to %q; recipient empty. Leave title, task, and depends_on empty. Leave body empty to preserve the PO wording or supply one faithful summary of this question. No attachments, tools, or other actions.\n", req.ProjectID, req.Context[0].ID)
+		} else if req.Kind == runtimeapi.POWorkerAnswerKind {
+			fmt.Fprintf(&b, "Relay the exact authenticated operator answer with one relay_worker_answer action. Project %q; reply_to %q; recipient %q. Leave body, title, task and depends_on empty. The service copies the authenticated answer unchanged. No tools, attachments or other actions.\n", req.ProjectID, req.Context[0].ID, req.Context[0].Sender)
 		} else {
 			b.WriteString("Answer the operator directly about the exact question and authenticated answer below. Reply in text only. This conversation supplies no authority to perform work, approve anything, use tools, or redistribute evidence.\n")
 		}
@@ -1224,7 +1227,8 @@ func (r *Runner) Execute(ctx context.Context, req runtimeapi.Request) (runtimeap
 	}
 	launchDir := req.Workspace
 	po := req.Role == "po"
-	if po {
+	questionConversation := runtimeapi.WorkerQuestionConversation(req.Kind)
+	if po || questionConversation {
 		// Native project configuration can launch MCP tools outside the
 		// shell sandbox. Discover config from a fresh, application-owned
 		// directory instead of the project checkout.
@@ -1328,11 +1332,11 @@ func (r *Runner) Execute(ctx context.Context, req runtimeapi.Request) (runtimeap
 		}
 	}
 	args := []string{"exec", "--ephemeral", "--color", "never", "--skip-git-repo-check", "--cd", launchDir, "--output-schema", filepath.Join(dir, "schema.json"), "--output-last-message", filepath.Join(dir, "result.json")}
-	pinnedDecisionOrCorrectionTurn := req.POApprovalDenialAck || req.BlockedParentReceiptReview || req.CorrectionPreapplyReport || req.Kind == runtimeapi.LocalHoldDecisionReviewKind || req.Kind == runtimeapi.LocalHoldAnswerAssessmentKind || runtimeapi.IsPlanRowDecisionJob(req.Kind)
+	pinnedDecisionOrCorrectionTurn := questionConversation || req.POApprovalDenialAck || req.BlockedParentReceiptReview || req.CorrectionPreapplyReport || req.Kind == runtimeapi.LocalHoldDecisionReviewKind || req.Kind == runtimeapi.LocalHoldAnswerAssessmentKind || runtimeapi.IsPlanRowDecisionJob(req.Kind)
 	if po || req.Kind == runtimeapi.BacklogPlanKind || pinnedDecisionOrCorrectionTurn || req.IndependentReviewIsolation || req.IndependentPOContinuationIsolation || req.IndependentParentOutcome || req.IsolatedDirectAssignment || req.PlanRetirementOnly {
 		args = append(args, "--sandbox", "read-only", "--ignore-user-config", "--disable", "apps", "--disable", "multi_agent", "--disable", "multi_agent_v2")
 	}
-	if po {
+	if po || questionConversation {
 		args = append(args, "--ignore-rules", "--disable", "image_generation", "--disable", "skill_mcp_dependency_install",
 			"-c", `approval_policy="never"`, "-c", `sandbox_workspace_write.network_access=false`)
 	}
@@ -1390,7 +1394,7 @@ func (r *Runner) Execute(ctx context.Context, req runtimeapi.Request) (runtimeap
 		args = append(args[:len(args)-1], "--json", "-")
 	}
 	cmd := exec.Command(codexPath, args...)
-	if po {
+	if po || questionConversation {
 		cmd.Dir = launchDir
 	}
 	configureProcess(cmd)

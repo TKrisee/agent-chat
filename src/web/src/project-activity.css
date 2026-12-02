@@ -35,3 +35,4 @@
 .job-command-history li { margin-block: .5rem; }
 .job-command-history code { white-space: pre-wrap; overflow-wrap: anywhere; }
 .job-command-history small { display: block; overflow-wrap: anywhere; }
+.forwarded-message-status { margin-block: .25rem; font-size: .85em; }

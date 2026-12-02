@@ -237,6 +237,9 @@ func (s *Service) enqueue(tx *sql.Tx, a agent, project, task, source, kind, inst
 	req := runtimeapi.Request{ID: id, AgentID: a.ID, Role: a.Role, ProjectID: project, TaskID: task, Kind: kind,
 		Workspace: workspace, Model: a.Model, Effort: a.Effort, Context: history, ModelSelection: modelSelection,
 		Instructions: guide + "\n\nEvent: " + kind + "\n" + instructions}
+	if runtimeapi.WorkerQuestionForwardAllowed(req) && a.Role == "po" {
+		req.Instructions += "\nIf the exact private worker message that triggered this review explicitly asks for an operator answer, you may use forward_worker_question with its message ID in reply_to, your project, and the operator as recipient (empty or operator), or root for deliberate mediation. Empty body preserves the question unchanged; otherwise faithfully summarize only that one question. Do not select an unrelated message, publish private content beyond the question, or include attachments."
+	}
 	if a.Role == "po" && kind == "approval_denied" {
 		req.POApprovalDenialAck = true
 		req.Instructions += "\nAcknowledge this exact operator denial and note. The denial remains in force. Return no actions and do not create or revise project evidence yourself. Any missing evidence can be delegated by the next normally authorized PO task turn. Do not ask for the denied decision again in this reply."

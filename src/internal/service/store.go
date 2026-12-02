@@ -149,6 +149,9 @@ func (s *Service) initialize() error {
 		if err := migrateRooms(tx); err != nil {
 			return err
 		}
+		if _, err := tx.Exec(workerQuestionSchema); err != nil {
+			return err
+		}
 		if _, err := tx.Exec(rootCleanHandoffSchema); err != nil {
 			return err
 		}
@@ -397,6 +400,13 @@ func (s *Service) userMessageWithCleanHandoff(ctx context.Context, id, to, proje
 		}
 		if parent != "" {
 			if _, err := tx.Exec("INSERT INTO message_replies(message_id,parent_id) VALUES(?,?)", id, parent); err != nil {
+				return err
+			}
+		}
+		if parent != "" && kind == "operator_message" {
+			routed, queued, err := s.routeWorkerQuestionAnswer(tx, id, parent, to, len(files) != 0)
+			if routed || err != nil {
+				created, hasJobs = routed && err == nil, queued && err == nil
 				return err
 			}
 		}
