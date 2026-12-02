@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.31.23](https://github.com/TKrisee/agent-chat/compare/v0.31.22...v0.31.23) (2026-12-02)
+
+
+### Bug Fixes
+
+* recover scoped project planning and held decisions ([#213](https://github.com/TKrisee/agent-chat/issues/213)) ([cd94cd8](https://github.com/TKrisee/agent-chat/commit/cd94cd80c26871643f6c8350ce8fb29c45cc93f2))
+
 ## [0.31.22](https://github.com/TKrisee/agent-chat/compare/v0.31.21...v0.31.22) (2026-12-02)
 
 
