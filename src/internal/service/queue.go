@@ -145,6 +145,10 @@ func (s *Service) claim(active map[string]bool) (*job, error) {
 const pendingClaimPredicate = `j.status='pending' AND ((?=0 AND NOT EXISTS (SELECT 1 FROM agent_model_providers route WHERE route.agent_id=j.agent_id)) OR EXISTS (SELECT 1 FROM agent_model_providers route WHERE route.agent_id=j.agent_id AND route.provider LIKE 'local:%')) AND NOT EXISTS
 			        (SELECT 1 FROM technical_hold_noop_assessments n JOIN jobs other ON other.agent_id=j.agent_id AND other.id<>j.id AND other.status='uncertain' AND NOT ` + localHoldReadOnlyJob + ` WHERE n.source_id=j.source_id) AND NOT EXISTS
 			        (SELECT 1 FROM projects p WHERE p.id=j.project_id AND p.stopped=1) AND
+			        NOT EXISTS(SELECT 1 FROM project_goals goal JOIN backlog_snapshots b ON b.project_id=goal.project_id
+			            WHERE goal.project_id=j.project_id AND goal.status='paused' AND (
+			                b.parent_id=j.task_id OR EXISTS(SELECT 1 FROM backlog_snapshot_issues i WHERE i.snapshot_id=b.id AND i.child_id=j.task_id)
+			                OR EXISTS(SELECT 1 FROM backlog_plan_turns turn WHERE turn.snapshot_id=b.id AND turn.source_id=j.source_id))) AND
 					(j.kind NOT IN ('po_plan_row_decision','po_plan_row_answer') OR NOT (` + planRowDecisionDeferred + `)) AND
 			        COALESCE(j.diagnostic,'') NOT IN ('Persistent workspace requires inspection before launch.','Clean workspace requires inspection before launch.','Independent review requires inspection before launch.','Isolated assignment requires inspection before launch.') AND
 			        NOT EXISTS (SELECT 1 FROM persistent_workspace_jobs pw WHERE pw.job_id=j.id AND (EXISTS(SELECT 1 FROM persistent_workspace_faults f WHERE f.project_id=pw.project_id AND f.agent_id=pw.agent_id) OR EXISTS(SELECT 1 FROM persistent_workspace_jobs other JOIN jobs x ON x.id=other.job_id WHERE other.project_id=pw.project_id AND other.agent_id=pw.agent_id AND x.id!=j.id AND x.status IN ('submitted','running','uncertain')))) AND
@@ -847,6 +851,19 @@ func (s *Service) claimLockedMode(active map[string]bool, controlOnly bool) (*jo
 				}
 			}
 		}
+		if candidate.Status == "pending" && candidate.Kind == "po_followup" {
+			instructions, refreshed, e := refreshSnapshotWorkerOffer(tx, candidate.job)
+			if e != nil {
+				return e
+			}
+			if refreshed {
+				candidate.Request.Instructions = instructions
+				candidate.request, err = json.Marshal(candidate.Request)
+				if err != nil {
+					return err
+				}
+			}
+		}
 		if candidate.Status == "pending" && candidate.Kind == "review" {
 			candidate, err = s.prepareReviewBatch(tx, candidate)
 			if err != nil {
@@ -1229,6 +1246,20 @@ func (s *Service) disposition(id, status, diagnostic string, delay time.Duration
 			return err
 		}
 		if kind == "po_followup" {
+			transfer, err := backlogTransferAssessmentBound(tx, source)
+			if err != nil {
+				return err
+			}
+			if transfer {
+				if n, err := updated.RowsAffected(); err != nil || n == 0 {
+					return err
+				}
+				if err := workflowNotice(tx, project.String, "backlog-transfer-assessment-ended:"+id,
+					"The transfer assessment ended without a verified result. Its uncertainty remains recorded. Independently eligible work from the saved backlog can continue."); err != nil {
+					return err
+				}
+				return s.reconcileAfterCompletion(tx, project.String)
+			}
 			bound, err := independentOutcomeBound(tx, source)
 			if err != nil {
 				return err

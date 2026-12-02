@@ -133,8 +133,27 @@ func (s *Service) poFollowThroughFeedback(tx *sql.Tx, j job, a agent, result run
 			return err
 		}
 		if planning != 0 {
-			f.trigger = j.ID
-			f.ordinal = 0
+			var keepCleanTrigger bool
+			if len(correction) != 0 {
+				keepCleanTrigger, err = acceptedBacklogFollowupCurrent(tx, j, a)
+				if err != nil {
+					return err
+				}
+			}
+			// A rejected proposal cannot authenticate its own correction.
+			if !keepCleanTrigger {
+				f.trigger = j.ID
+				f.ordinal = 0
+			} else if f.ordinal < 2 {
+				var occupied bool
+				if err := tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM po_followups WHERE trigger_id=? AND phase=? AND ordinal=?)`,
+					f.trigger, phase, f.ordinal+1).Scan(&occupied); err != nil {
+					return err
+				}
+				if occupied {
+					f.ordinal = 2
+				}
+			}
 		} else if f.phase != phase {
 			f.ordinal = 0
 		}
@@ -172,6 +191,24 @@ func (s *Service) poFollowThroughFeedback(tx *sql.Tx, j job, a agent, result run
 		}
 	}
 	if f.ordinal >= 2 {
+		saved, err := acceptedBacklogFollowupCurrent(tx, j, a)
+		if err != nil {
+			return err
+		}
+		if saved {
+			var snapshot string
+			if err := tx.QueryRow(`SELECT id FROM backlog_snapshots WHERE parent_id=? AND project_id=? AND po_id=?`, j.Task, j.Project, a.ID).Scan(&snapshot); err != nil {
+				return err
+			}
+			if err := recordBacklogTransferAssessmentAnchor(tx, snapshot, j.ID); err != nil {
+				return err
+			}
+			message := "The project owner reached the follow-up limit. Independently eligible work from the saved backlog can continue."
+			if len(correction) != 0 {
+				message = "The follow-up proposal was rejected and no proposed actions were applied. Independently eligible work from the saved backlog can continue."
+			}
+			return workflowNotice(tx, j.Project, "backlog-followup-ended:"+j.ID, message)
+		}
 		return s.escalatePOHold(tx, j, a, phase, "The project owner did not choose a next task action after two follow-up turns. The task needs a decision; no further work was dispatched by the service.", false, false)
 	}
 	f.ordinal++

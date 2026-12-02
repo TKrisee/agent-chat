@@ -461,7 +461,9 @@ func backlogFollowupAssignmentCurrent(tx *sql.Tx, a agent, project, task, source
 			AND assignment.role='system' AND assignment.room_id=?
 		JOIN messages wake ON wake.id=? AND wake.project_id=b.project_id AND wake.task_id=b.parent_id
 			AND wake.sender='service' AND wake.recipient=b.po_id AND wake.role='system' AND wake.room_id=assignment.room_id
-		JOIN jobs trigger ON trigger.id=? AND trigger.project_id=b.project_id AND trigger.agent_id=b.po_id
+		JOIN jobs trigger ON trigger.id=COALESCE((SELECT transfer.plan_job_id FROM backlog_transfer_assessments transfer
+			WHERE transfer.snapshot_id=b.id AND transfer.source_id=wake.id AND transfer.failed_job_id=?),?)
+			AND trigger.project_id=b.project_id AND trigger.agent_id=b.po_id
 			AND COALESCE(trigger.diagnostic,'')=''
 			AND ((trigger.status='completed' AND trigger.result IS NOT NULL)
 				OR (trigger.id=? AND trigger.kind='po_followup' AND trigger.status IN ('submitted','running')
@@ -477,7 +479,7 @@ func backlogFollowupAssignmentCurrent(tx *sql.Tx, a agent, project, task, source
 					AND previous.phase='assigned' AND previous_wake.project_id=b.project_id AND previous_wake.task_id=b.parent_id
 					AND previous_wake.sender='service' AND previous_wake.recipient=b.po_id AND previous_wake.role='system'
 					AND previous_wake.room_id=assignment.room_id))
-		)`, directRoom(operator, a.ID), directRoom("service", a.ID), source, f.trigger, applyingID,
+		)`, directRoom(operator, a.ID), directRoom("service", a.ID), source, f.trigger, f.trigger, applyingID,
 		task, project, a.ID, f.assignment, runtimeapi.BacklogPlanKind).Scan(&snapshot)
 	if errors.Is(err, sql.ErrNoRows) {
 		return false, nil
@@ -948,6 +950,7 @@ func (s *Service) complete(j job, result runtimeapi.Result, uploads []runtimeapi
 			}
 		}
 		diagnostic := ""
+		applyRolledBack := false
 		if invalid == nil {
 			if _, err := tx.Exec("SAVEPOINT apply_result"); err != nil {
 				return err
@@ -960,6 +963,7 @@ func (s *Service) complete(j job, result runtimeapi.Result, uploads []runtimeapi
 				if _, err := tx.Exec("ROLLBACK TO apply_result"); err != nil {
 					return err
 				}
+				applyRolledBack = true
 			}
 			if _, err := tx.Exec("RELEASE apply_result"); err != nil {
 				return err
@@ -1015,6 +1019,22 @@ func (s *Service) complete(j job, result runtimeapi.Result, uploads []runtimeapi
 		}
 		if invalid != nil {
 			diagnostic = invalid.Error()
+			if j.Kind == "po_followup" {
+				bound, err := backlogTransferAssessmentBound(tx, j.Source)
+				if err != nil {
+					return err
+				}
+				if bound {
+					if err := workflowNotice(tx, j.Project, "backlog-transfer-assessment-ended:"+j.ID,
+						"The bounded work transfer result was rejected. No proposed transfer was applied. Independently eligible work from the saved backlog can continue."); err != nil {
+						return err
+					}
+					if _, err := tx.Exec(`UPDATE jobs SET status='completed',result=?,diagnostic=? WHERE id=?`, payload, diagnostic, j.ID); err != nil {
+						return err
+					}
+					return s.reconcileAfterCompletion(tx, j.Project)
+				}
+			}
 			var independent int
 			if err := tx.QueryRow(`SELECT count(*) FROM independent_parent_wakes WHERE wake_source_id=?`, j.Source).Scan(&independent); err != nil {
 				return err
@@ -1114,7 +1134,11 @@ func (s *Service) complete(j job, result runtimeapi.Result, uploads []runtimeapi
 					if err = tx.QueryRow(`SELECT (SELECT count(*) FROM jobs WHERE task_id=? AND id<>? AND status IN ('pending','submitted','running','uncertain') AND NOT EXISTS(SELECT 1 FROM scope_draft_confirmations c WHERE c.task_id=jobs.task_id AND c.review_job_id=jobs.id AND jobs.status='uncertain'))+(SELECT count(*) FROM approvals WHERE task_id=? AND status='pending')`, j.Task, j.ID, j.Task).Scan(&other); err != nil {
 						return err
 					}
-					if other == 0 {
+					saved, err := acceptedBacklogFollowupCurrent(tx, j, a)
+					if err != nil {
+						return err
+					}
+					if other == 0 || saved {
 						if err = s.poFollowThrough(tx, j, a, runtimeapi.Result{}, planning.Error()); err != nil {
 							return err
 						}
@@ -1124,8 +1148,31 @@ func (s *Service) complete(j job, result runtimeapi.Result, uploads []runtimeapi
 							}
 						}
 						_, err = tx.Exec("UPDATE jobs SET status='completed',result=?,diagnostic=? WHERE id=?", payload, invalid.Error(), j.ID)
+						if err == nil && saved {
+							return s.reconcileAfterCompletion(tx, j.Project)
+						}
 						return err
 					}
+				}
+			}
+			if applyRolledBack && j.Kind == "po_followup" && j.Request.Role == "po" && len(files) == 0 && len(uploads) == 0 {
+				po, err := getAgent(tx, j.Agent)
+				if err != nil {
+					return err
+				}
+				saved, err := acceptedBacklogFollowupCurrent(tx, j, po)
+				if err != nil {
+					return err
+				}
+				if saved {
+					if err := workflowNotice(tx, j.Project, "backlog-followup-ended:"+j.ID,
+						"The follow-up result was rejected and no proposed actions were applied. Independently eligible work from the saved backlog can continue."); err != nil {
+						return err
+					}
+					if _, err := tx.Exec(`UPDATE jobs SET status='completed',result=?,diagnostic=? WHERE id=?`, payload, diagnostic, j.ID); err != nil {
+						return err
+					}
+					return s.reconcileAfterCompletion(tx, j.Project)
 				}
 			}
 			if j.Task != "" && j.Kind != "po_hold_investigation" {
@@ -1379,6 +1426,24 @@ func (s *Service) applyResult(tx *sql.Tx, j job, result runtimeapi.Result, files
 		return fmt.Errorf("%w: runtime owner scope changed", errWorkflow)
 	}
 	if j.Kind == "po_followup" {
+		var snapshot bool
+		if err := tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM backlog_snapshots b JOIN po_followups f
+			ON f.source_id=? AND f.assignment_id=b.assignment_id AND f.phase='assigned' AND f.note_id IS NULL AND f.review_id IS NULL
+			WHERE b.parent_id=? AND b.project_id=?)`, j.Source, j.Task, j.Project).Scan(&snapshot); err != nil {
+			return err
+		}
+		if snapshot {
+			current, err := acceptedBacklogFollowupCurrent(tx, j, a)
+			if err != nil {
+				return err
+			}
+			if !current {
+				return fmt.Errorf("%w: saved backlog follow-up authority changed", errWorkflow)
+			}
+		}
+		if bound, err := s.applyBacklogTransferAssessment(tx, j, a, result, files); bound || err != nil {
+			return err
+		}
 		bound, current, err := planRetirementCorrectionCurrent(tx, j)
 		if err != nil {
 			return err
@@ -1606,7 +1671,7 @@ func (s *Service) applyResult(tx *sql.Tx, j job, result runtimeapi.Result, files
 		if durablePlanRows && isPlanLocalAction(action) {
 			continue
 		}
-		if action.Task != "" && action.Type != "resolve_hold" && !(a.ID == root && j.Request.LocalHoldSupervisor && action.Type == "investigate_hold") && !(a.ID == root && action.Type == "fast_delegate" && j.Kind == "operator_message") && !(a.ID == root && j.Kind == "root_coordination" && action.Type == "answer_po_decision" && action.Task == j.Task) {
+		if action.Task != "" && action.Type != "resolve_hold" && !(a.Role == "po" && action.Type == runtimeapi.TransferSnapshotWorkAction && runtimeapi.SnapshotTransferAllowed(j.Request)) && !(a.ID == root && j.Request.LocalHoldSupervisor && action.Type == "investigate_hold") && !(a.ID == root && action.Type == "fast_delegate" && j.Kind == "operator_message") && !(a.ID == root && j.Kind == "root_coordination" && action.Type == "answer_po_decision" && action.Task == j.Task) {
 			return fmt.Errorf("%w: task field is reserved for resolve_hold", errWorkflow)
 		}
 		if action.ReplyTo != "" && action.Type != runtimeapi.ForwardWorkerQuestionAction && action.Type != "post_group" && !(a.Role == "root" && action.Type == "delegate") && !(a.Role == "root" && j.Request.LocalHoldSupervisor && action.Type == "request_approval") && !(a.Role == "po" && j.Request.ArtifactRecovery && action.Type == "request_artifact") {
@@ -2195,6 +2260,8 @@ func (s *Service) applyActionWithApproval(tx *sql.Tx, a agent, j job, action run
 		return s.createProjectWorker(tx, j, a, action)
 	case "queue_work_item":
 		return s.queuePOWorkItem(tx, j, a, action)
+	case runtimeapi.TransferSnapshotWorkAction:
+		return s.transferSnapshotWork(tx, j, a, action)
 	case "accept_result":
 		if j.Kind == "po_followup" && action.Recipient != "" {
 			var matched int

@@ -478,13 +478,8 @@ func (s *Service) decideApproval(w http.ResponseWriter, r *http.Request) {
 		if status != "pending" {
 			return fmt.Errorf("%w: approval already decided", errConflict)
 		}
-		if _, err := tx.Exec("UPDATE approvals SET status=? WHERE id=?", body.Decision, id); err != nil {
+		if err := persistApprovalDecision(tx, id, body.Decision, body.Note); err != nil {
 			return err
-		}
-		if body.Note != "" {
-			if _, err := tx.Exec("INSERT INTO approval_decision_notes(approval_id,note) VALUES(?,?)", id, body.Note); err != nil {
-				return err
-			}
 		}
 		if handled, err := s.recordPlanRowOperatorDecision(tx, id, body.Decision, body.Note); handled || err != nil {
 			return err

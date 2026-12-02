@@ -37,7 +37,7 @@ var errValidationUnavailable = errors.New("native output validator was unavailab
 // actionTypes is the single role allowlist used for new schemas and decoding.
 var actionTypes = map[string][]string{
 	"root":   {"create_project", "delegate", "fast_delegate", "stop_project", "resume_project", "set_project_goal", "set_project_goal_status", "request_approval", "resolve_hold", "handoff_evidence", "investigate_hold", "answer_po_decision", runtimeapi.ForwardWorkerQuestionAction},
-	"po":     {"queue_worker", "create_worker", "create_one_shot_worker", "queue_work_item", "accept_result", "report", "report_progress", "request_approval", "post_group", "hold_task", "propose_work", "request_root_decision", "request_artifact", "retire_plan_row", runtimeapi.PlanDecisionAction, runtimeapi.ForwardWorkerQuestionAction, runtimeapi.RelayWorkerAnswerAction},
+	"po":     {runtimeapi.TransferSnapshotWorkAction, "queue_worker", "create_worker", "create_one_shot_worker", "queue_work_item", "accept_result", "report", "report_progress", "request_approval", "post_group", "hold_task", "propose_work", "request_root_decision", "request_artifact", "retire_plan_row", runtimeapi.PlanDecisionAction, runtimeapi.ForwardWorkerQuestionAction, runtimeapi.RelayWorkerAnswerAction},
 	"worker": {"post_group", "send_operator_previews", "share_with_po"},
 }
 
@@ -345,6 +345,9 @@ func newJobSchema(req runtimeapi.Request) string {
 func schemaActionOffered(req runtimeapi.Request, action string) bool {
 	if runtimeapi.WorkerQuestionConversation(req.Kind) || action == runtimeapi.ForwardWorkerQuestionAction || action == runtimeapi.RelayWorkerAnswerAction {
 		return runtimeapi.WorkerQuestionActionAllowed(req, action)
+	}
+	if action == runtimeapi.TransferSnapshotWorkAction {
+		return runtimeapi.SnapshotTransferAllowed(req)
 	}
 	if req.IsolatedOperatorIntake {
 		return action == "queue_work_item"
@@ -805,7 +808,7 @@ func (r *Runner) readResult(ctx context.Context, dir string, req runtimeapi.Requ
 			if req.POIntake && values[0] != "propose_work" {
 				return result, errRoleAction
 			}
-			if values[5] != "" && values[0] != "resolve_hold" && values[0] != "investigate_hold" && values[0] != "fast_delegate" && values[0] != "answer_po_decision" && !(len(req.ReviewBatch) > 0 && (values[0] == "accept_result" || values[0] == "report" || values[0] == "hold_task" || values[0] == "request_approval")) {
+			if values[5] != "" && values[0] != runtimeapi.TransferSnapshotWorkAction && values[0] != "resolve_hold" && values[0] != "investigate_hold" && values[0] != "fast_delegate" && values[0] != "answer_po_decision" && !(len(req.ReviewBatch) > 0 && (values[0] == "accept_result" || values[0] == "report" || values[0] == "hold_task" || values[0] == "request_approval")) {
 				return result, errRoleAction
 			}
 			if values[0] == "request_root_decision" && (!coordinationRequestAllowed(req) || values[1] != req.ProjectID || strings.TrimSpace(values[2]) == "" || strings.TrimSpace(values[3]) == "" || len(values[3]) > 65536 || strings.TrimSpace(values[4]) == "" || values[5] != "" || values[6] != "") {
@@ -914,7 +917,12 @@ func (r *Runner) readResult(ctx context.Context, dir string, req runtimeapi.Requ
 			if values[20] != "" && (!cleanWorkspaceSelectionAllowed(req) || (values[0] != "queue_work_item" && values[20] != "false") || (values[20] == "true" && values[13] != "")) {
 				return result, errRoleAction
 			}
-			result.Actions = append(result.Actions, extractedAction(values, dependencies, referenceIDs))
+			action := extractedAction(values, dependencies, referenceIDs)
+			if action.Type == runtimeapi.TransferSnapshotWorkAction &&
+				(!runtimeapi.SnapshotTransferAllowed(req) || !runtimeapi.SnapshotTransferActionShape(action)) {
+				return result, errRoleAction
+			}
+			result.Actions = append(result.Actions, action)
 		case "attachment":
 			if req.Kind == "root_coordination" || req.Kind == "po_coordination" || req.IndependentParentOutcome || req.IsolatedDirectAssignment || req.PlanRetirementOnly {
 				return result, errRoleAction

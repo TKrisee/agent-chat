@@ -594,8 +594,8 @@ func validate(req runtimeapi.Request) error {
 		return errors.New("local hold decision review requires one pinned progress message")
 	}
 	if req.Kind == runtimeapi.LocalHoldAnswerAssessmentKind {
-		if req.Role != "po" || req.ProjectID == "" || req.TaskID == "" || req.Scratch != "" || len(req.Context) != 1 {
-			return errors.New("local hold answer assessment requires one pinned project-owner answer")
+		if (req.Role != "po" && req.Role != "root") || req.ProjectID == "" || req.TaskID == "" || req.Scratch != "" || len(req.Context) != 1 {
+			return errors.New("local hold answer assessment requires one pinned held-task answer")
 		}
 		m := req.Context[0]
 		if !referenceIDPattern.MatchString(m.ID) || m.Sender != "service" || m.Role != "system" || m.GroupRecipient != "" || len(m.Attachments) != 0 || strings.TrimSpace(m.Text) == "" {
