@@ -299,6 +299,11 @@ func (s *Service) userMessageWithCleanHandoff(ctx context.Context, id, to, proje
 		to = groupPrefix + project
 		kind = groupMessageKind
 	}
+	if to != root && isRootBacklogIntake(text) {
+		if intake, err := parseRootBacklogIntake(text); err == nil && intake.snapshot {
+			return false, fmt.Errorf("%w: send the backlog snapshot grant directly to Root", errInvalid)
+		}
+	}
 	mentions = slices.Clone(mentions)
 	slices.Sort(mentions)
 	mentions = slices.Compact(mentions)
@@ -441,8 +446,19 @@ func (s *Service) userMessageWithCleanHandoff(ctx context.Context, id, to, proje
 			if parent != "" || len(files) != 0 {
 				return fmt.Errorf("%w: send the backlog intake directly to Root without a reply or attachments", errInvalid)
 			}
-			if err := recordRootBacklogGrant(tx, id, text); err != nil {
+			intake, err := parseRootBacklogIntake(text)
+			if err != nil {
 				return err
+			}
+			if intake.snapshot && grant != nil {
+				return fmt.Errorf("%w: snapshot intake does not accept a clean handoff", errInvalid)
+			}
+			if err := intake.recordGrant(tx, id); err != nil {
+				return err
+			}
+			if intake.snapshot {
+				created = true
+				return operatorRootNotice(tx, intake.project, "", "Backlog snapshot authorized. Submit the snapshot to start project-owner planning.")
 			}
 		}
 		for _, a := range targets {

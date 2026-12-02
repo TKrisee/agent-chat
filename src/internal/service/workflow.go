@@ -40,7 +40,7 @@ func agentGuide(role, kind string, shared bool) string {
 	case "root":
 		guide = rootGuide
 		guide += "\nFor project reports and escalations, filter and summarize the facts for the operator; forward concrete questions or choices that require the operator's decision. Do not relay routine team chatter or private PO conversations."
-		guide += "\nOnly when the operator explicitly asks to set a PO goal, emit set_project_goal with the exact existing project ID, objective in body, and empty title and recipient. To change an existing goal only on explicit operator instruction, emit set_project_goal_status with the project ID and body exactly active, paused, or complete. These actions do not dispatch work."
+		guide += "\nOnly when the operator explicitly asks to set a PO goal, emit set_project_goal with the exact project ID, objective in body, and empty title and recipient. When the same request asks to create the project and set its goal, emit create_project followed immediately by set_project_goal for that same new project in the same response. The service creates the project and appointed PO before setting the goal, then includes the goal in the first PO assignment. Putting the goal in the brief alone does not save it. Use set_project_goal_status only on explicit operator instruction, with body exactly active, paused, or complete. Saving a goal does not grant continuing backlog authority; the operator can send /backlog <project-id> followed by the authorized continuing scope on a new line once the project has an active goal."
 	case "po":
 		guide = poGuide + " Submit each operator approval request alone, with no other actions in that response. Send independent assignments in a separate valid response so unrelated work can continue; never dispatch work on an approval denial."
 		if kind == "operator_message" {
@@ -447,7 +447,7 @@ func (s *Service) enqueue(tx *sql.Tx, a agent, project, task, source, kind, inst
 
 // A backlog parent gets an app-authored assignment. Its follow-up can carry
 // that exact assignment when the known planning or parent turn caused the wake.
-func backlogFollowupAssignmentCurrent(tx *sql.Tx, a agent, project, task, source string, f poFollowup) (bool, error) {
+func backlogFollowupAssignmentCurrent(tx *sql.Tx, a agent, project, task, source, applyingID string, f poFollowup) (bool, error) {
 	if a.Role != "po" || a.Project != project || f.phase != "assigned" || f.note != "" || f.review != "" {
 		return false, nil
 	}
@@ -462,7 +462,10 @@ func backlogFollowupAssignmentCurrent(tx *sql.Tx, a agent, project, task, source
 		JOIN messages wake ON wake.id=? AND wake.project_id=b.project_id AND wake.task_id=b.parent_id
 			AND wake.sender='service' AND wake.recipient=b.po_id AND wake.role='system' AND wake.room_id=assignment.room_id
 		JOIN jobs trigger ON trigger.id=? AND trigger.project_id=b.project_id AND trigger.agent_id=b.po_id
-			AND trigger.status='completed' AND COALESCE(trigger.diagnostic,'')='' AND trigger.result IS NOT NULL
+			AND COALESCE(trigger.diagnostic,'')=''
+			AND ((trigger.status='completed' AND trigger.result IS NOT NULL)
+				OR (trigger.id=? AND trigger.kind='po_followup' AND trigger.status IN ('submitted','running')
+					AND trigger.result IS NULL AND EXISTS(SELECT 1 FROM po_planning_wakes p WHERE p.source_id=wake.id)))
 		WHERE b.parent_id=? AND b.project_id=? AND b.po_id=? AND b.assignment_id=?
 		AND NOT EXISTS(SELECT 1 FROM project_team_retired r WHERE r.kind='job' AND r.id=trigger.id)
 		AND (
@@ -474,7 +477,7 @@ func backlogFollowupAssignmentCurrent(tx *sql.Tx, a agent, project, task, source
 					AND previous.phase='assigned' AND previous_wake.project_id=b.project_id AND previous_wake.task_id=b.parent_id
 					AND previous_wake.sender='service' AND previous_wake.recipient=b.po_id AND previous_wake.role='system'
 					AND previous_wake.room_id=assignment.room_id))
-		)`, directRoom(operator, a.ID), directRoom("service", a.ID), source, f.trigger,
+		)`, directRoom(operator, a.ID), directRoom("service", a.ID), source, f.trigger, applyingID,
 		task, project, a.ID, f.assignment, runtimeapi.BacklogPlanKind).Scan(&snapshot)
 	if errors.Is(err, sql.ErrNoRows) {
 		return false, nil
@@ -740,7 +743,7 @@ func (s *Service) runtimeContextForApplying(tx *sql.Tx, a agent, project, task, 
 				}
 			}
 			if !ok || id != f.assignment {
-				backlogWake, e = backlogFollowupAssignmentCurrent(tx, a, project, task, source[0], f)
+				backlogWake, e = backlogFollowupAssignmentCurrent(tx, a, project, task, source[0], applyingID, f)
 				if e != nil {
 					return nil, e
 				}
@@ -1784,7 +1787,8 @@ func (s *Service) applyResult(tx *sql.Tx, j job, result runtimeapi.Result, files
 	completedChildInResult := false
 	heldInResult := false
 	for pass := 0; pass < 2; pass++ {
-		for _, action := range result.Actions {
+		for i := 0; i < len(result.Actions); i++ {
+			action := result.Actions[i]
 			if j.Kind == "assignment" && action.Type == "queue_worker" {
 				var n int
 				if err := tx.QueryRow(`SELECT count(*) FROM direct_root_assignments WHERE task_id=?`, j.Task).Scan(&n); err != nil {
@@ -1841,7 +1845,15 @@ func (s *Service) applyResult(tx *sql.Tx, j job, result runtimeapi.Result, files
 							return err
 						}
 					}
-					if err := s.applyActionWithApproval(tx, a, j, action, approvalIDs, reportFiles...); err != nil {
+					var initialGoal *runtimeapi.Action
+					if a.ID == root && j.Kind == "operator_message" && action.Type == "create_project" && i+1 < len(result.Actions) {
+						next := &result.Actions[i+1]
+						if next.Type == "set_project_goal" && next.Project == action.Project {
+							initialGoal = next
+							i++
+						}
+					}
+					if err := s.applyActionWithApproval(tx, a, j, action, initialGoal, approvalIDs, reportFiles...); err != nil {
 						return err
 					}
 				}
@@ -2075,10 +2087,10 @@ func outputMessage(tx *sql.Tx, a agent, recipient string, j job, text string, fi
 }
 
 func (s *Service) applyAction(tx *sql.Tx, a agent, j job, action runtimeapi.Action, reportFiles ...attachmentData) error {
-	return s.applyActionWithApproval(tx, a, j, action, nil, reportFiles...)
+	return s.applyActionWithApproval(tx, a, j, action, nil, nil, reportFiles...)
 }
 
-func (s *Service) applyActionWithApproval(tx *sql.Tx, a agent, j job, action runtimeapi.Action, approvalIDs []string, reportFiles ...attachmentData) error {
+func (s *Service) applyActionWithApproval(tx *sql.Tx, a agent, j job, action runtimeapi.Action, initialGoal *runtimeapi.Action, approvalIDs []string, reportFiles ...attachmentData) error {
 	if action.Type == runtimeapi.ForwardWorkerQuestionAction {
 		return s.forwardWorkerQuestion(tx, a, j, action)
 	}
@@ -2138,7 +2150,7 @@ func (s *Service) applyActionWithApproval(tx *sql.Tx, a agent, j job, action run
 		case "set_project_goal", "set_project_goal_status":
 			return setProjectGoal(tx, action)
 		case "delegate", "create_project":
-			return s.rootAssignment(tx, a, j, action)
+			return s.rootAssignmentWithGoal(tx, a, j, action, initialGoal)
 		case "fast_delegate":
 			return s.fastDelegate(tx, a, j, action)
 		case "stop_project", "resume_project":
@@ -2392,6 +2404,10 @@ func activeReviewWorker(tx *sql.Tx, j job, po string) (string, error) {
 }
 
 func (s *Service) rootAssignment(tx *sql.Tx, a agent, j job, action runtimeapi.Action) error {
+	return s.rootAssignmentWithGoal(tx, a, j, action, nil)
+}
+
+func (s *Service) rootAssignmentWithGoal(tx *sql.Tx, a agent, j job, action runtimeapi.Action, initialGoal *runtimeapi.Action) error {
 	if err := validateDisplayName(action.Project); err != nil {
 		return fmt.Errorf("%w: project/channel name %v", errWorkflow, err)
 	}
@@ -2428,6 +2444,12 @@ func (s *Service) rootAssignment(tx *sql.Tx, a agent, j job, action runtimeapi.A
 			return fmt.Errorf("%w: delegation requires the existing project and its PO", errWorkflow)
 		}
 		if err != nil {
+			return err
+		}
+	}
+	if initialGoal != nil {
+		// The goal uses its ordinary validation and is visible when enqueue builds the PO request.
+		if err := s.applyAction(tx, a, j, *initialGoal); err != nil {
 			return err
 		}
 	}

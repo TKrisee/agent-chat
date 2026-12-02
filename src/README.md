@@ -22,6 +22,13 @@ The fixture accepts `Start project NAME: TASK` for a new project and `For projec
 
 Root drafts the project outcome from the operator request. The PO gathers project context and returns one scope assessment. Root sends the final assignment after reading that assessment or tells the operator what blocks it. The final assignment is the first step that lets the PO queue a worker.
 
+To import a backlog snapshot under an active project goal, send Root
+`/backlog <project-id> --snapshot` with the authorized scope on the next line.
+The app confirms the grant without starting a Root turn. Upload the complete
+issue snapshot through `POST /api/projects/<project-id>/backlog-snapshot` to
+start project-owner planning. Use `/backlog <project-id>` without the option
+when Root should choose the first assignment for continuing work.
+
 ## Service endpoints
 
 - `GET /api/state` lists messages, projects, tasks, agents, approvals, and job dispositions.
