@@ -73,6 +73,9 @@ func TestProjectGroupMessages(t *testing.T) {
 
 	post(t, base, newID(), root, "Start project atlas: check launch", 201)
 	post(t, base, newID(), root, "Start project birch: check tests", 201)
+	// Both projects must finish their full worker/review/Root relay chains.
+	// Allow the existing 12-second fixture deadline before checking the state projection.
+	waitProjectPlanCount(t, s, 2, `SELECT count(DISTINCT task_id) FROM messages WHERE sender=? AND recipient=? AND task_id IS NOT NULL AND (instr(text,?)>0 OR instr(text,?)>0)`, root, operator, "PO reviewed: Completed: check launch", "PO reviewed: Completed: check tests")
 	projects := await(t, base, func(state State) bool {
 		return completedTasks(state) == 2 && hasMessage(state, root, operator, "PO reviewed: Completed: check launch") &&
 			hasMessage(state, root, operator, "PO reviewed: Completed: check tests")
