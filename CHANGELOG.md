@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.31.21](https://github.com/TKrisee/agent-chat/compare/v0.31.20...v0.31.21) (2026-12-02)
+
+
+### Bug Fixes
+
+* recover rejected PO plans and retire stale work ([82eec3a](https://github.com/TKrisee/agent-chat/commit/82eec3ae7a604fd50292be0e3949b3af4f4ec298))
+* recover rejected PO plans and retire stale work ([35c7b01](https://github.com/TKrisee/agent-chat/commit/35c7b01f2069165e361da2b0d4f5561d5001b5cd))
+
 ## [0.31.20](https://github.com/TKrisee/agent-chat/compare/v0.31.19...v0.31.20) (2026-12-02)
 
 
