@@ -15,7 +15,7 @@ import (
 )
 
 func TestForwardedWorkerQuestionRelay(t *testing.T) {
-	for _, path := range []string{"direct", "root-summary", "stopped", "wrong-relay"} {
+	for _, path := range []string{"direct", "root-summary", "stopped", "wrong-relay", "distinct-uncertain-workspaces"} {
 		t.Run(path, func(t *testing.T) {
 			s, _, po, worker := continuationFixture(t)
 			defer s.Close()
@@ -38,7 +38,14 @@ func TestForwardedWorkerQuestionRelay(t *testing.T) {
 			if path == "root-summary" {
 				forwarder = root
 			}
-			runner := fastHandoffTestRunner(func(_ context.Context, req runtimeapi.Request) (runtimeapi.Result, error) {
+			runner := fastHandoffTestRunner(func(ctx context.Context, req runtimeapi.Request) (runtimeapi.Result, error) {
+				if err := runtimeapi.StartThroughGate(ctx, func() error { return nil }); err != nil {
+					return runtimeapi.Result{}, err
+				}
+				runtimeapi.NotifyStart(ctx)
+				if runtimeapi.WorkerQuestionConversation(req.Kind) && req.Workspace != s.workspace("_root") {
+					return runtimeapi.Result{}, fmt.Errorf("question conversation uses project workspace %q", req.Workspace)
+				}
 				action := runtimeapi.Action{Type: runtimeapi.ForwardWorkerQuestionAction, Project: "alpha", ReplyTo: source}
 				switch req.Kind {
 				case "review":
@@ -79,6 +86,30 @@ func TestForwardedWorkerQuestionRelay(t *testing.T) {
 			}
 			if path == "stopped" {
 				if _, err := s.db.Exec(`UPDATE projects SET stopped=1 WHERE id='alpha'`); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if path == "distinct-uncertain-workspaces" {
+				if err := s.write(func(tx *sql.Tx) error {
+					for _, agentID := range []string{po, worker} {
+						agent, err := getAgent(tx, agentID)
+						if err != nil {
+							return err
+						}
+						source, old := newID(), newID()
+						if err = addMessage(tx, source, root, agentID, "root", "Distinct previous work.", "alpha", ""); err != nil {
+							return err
+						}
+						if _, err = tx.Exec(`INSERT INTO jobs(id,agent_id,project_id,source_id,kind,status,request,next_at)
+							VALUES(?,?,'alpha',?,'work','uncertain',X'7B7D',0)`, old, agentID, source); err != nil {
+							return err
+						}
+						if _, bound, err := s.bindPersistentWorkspace(tx, agent, "alpha", old); err != nil || !bound {
+							return fmt.Errorf("expected distinct uncertain workspace binding: %v", err)
+						}
+					}
+					return nil
+				}); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -128,6 +159,13 @@ func TestForwardedWorkerQuestionRelay(t *testing.T) {
 					WHERE a.source_id=? AND delivery.sender=? AND delivery.recipient=? AND delivery.text=? AND q.parent_id=?`, reply, po, worker, answer, source)
 				waitProjectPlanCount(t, s, 2, `SELECT count(*) FROM jobs WHERE source_id=? AND kind IN ('po_worker_answer_relay','worker_question_answer')`, reply)
 				waitProjectPlanCount(t, s, 0, `SELECT count(*) FROM jobs WHERE source_id=? AND agent_id='root'`, reply)
+				if path == "distinct-uncertain-workspaces" {
+					waitProjectPlanCount(t, s, 2, `SELECT count(*) FROM jobs j JOIN job_attempt_timing timing ON timing.job_id=j.id
+						WHERE j.source_id=? AND j.kind IN ('po_worker_answer_relay','worker_question_answer') AND timing.invoked_at IS NOT NULL`, reply)
+					waitProjectPlanCount(t, s, 0, `SELECT count(*) FROM jobs j JOIN persistent_workspace_jobs binding ON binding.job_id=j.id WHERE j.source_id=?`, reply)
+					waitProjectPlanCount(t, s, 2, `SELECT count(*) FROM jobs j JOIN persistent_workspace_jobs binding ON binding.job_id=j.id
+						WHERE j.agent_id IN (?,?) AND j.status='uncertain' AND j.result IS NULL AND j.project_id='alpha'`, po, worker)
+				}
 			}
 			w := httptest.NewRecorder()
 			s.Handler(nil).ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/api/state", nil))

@@ -169,8 +169,9 @@ func (s *Service) enqueue(tx *sql.Tx, a agent, project, task, source, kind, inst
 		guide += "\nExisting project IDs: " + strings.Join(projects, ", ")
 	}
 
+	questionConversation := runtimeapi.WorkerQuestionConversation(kind)
 	workspace := s.workspace("_root")
-	if project != "" {
+	if project != "" && !questionConversation {
 		workspace = s.workspace(project)
 	}
 	var parent string
@@ -193,7 +194,7 @@ func (s *Service) enqueue(tx *sql.Tx, a agent, project, task, source, kind, inst
 	}
 	var history []runtimeapi.Message
 	var err error
-	if runtimeapi.WorkerQuestionConversation(kind) {
+	if questionConversation {
 		history, err = pinnedWorkerQuestionContext(tx, runtimeapi.Request{AgentID: a.ID, ProjectID: project, Kind: kind}, source)
 	} else {
 		history, err = s.runtimeContextForApplying(tx, a, project, task, parent, kind, applyingID, source)
@@ -202,14 +203,18 @@ func (s *Service) enqueue(tx *sql.Tx, a agent, project, task, source, kind, inst
 		return err
 	}
 	id := newID()
-	resolvedWorkspace, persistent, err := s.bindPersistentWorkspace(tx, a, project, id)
-	if err != nil {
-		return err
-	}
-	if persistent {
-		workspace = resolvedWorkspace
-		shared := filepath.Join(filepath.Dir(filepath.Dir(workspace)), "shared")
-		guide += "\nYour persistent project workspace is " + workspace + ". The project's separate shared directory is " + shared + ". Use your own workspace for mutable work and only assigned shared inputs."
+	var persistent bool
+	if !questionConversation {
+		var resolvedWorkspace string
+		resolvedWorkspace, persistent, err = s.bindPersistentWorkspace(tx, a, project, id)
+		if err != nil {
+			return err
+		}
+		if persistent {
+			workspace = resolvedWorkspace
+			shared := filepath.Join(filepath.Dir(filepath.Dir(workspace)), "shared")
+			guide += "\nYour persistent project workspace is " + workspace + ". The project's separate shared directory is " + shared + ". Use your own workspace for mutable work and only assigned shared inputs."
+		}
 	}
 	if kind == "work" {
 		digests, err := s.bindWorkerReferencePaths(tx, source, id, history)

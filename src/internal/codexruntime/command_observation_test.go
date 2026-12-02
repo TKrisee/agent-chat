@@ -80,3 +80,20 @@ func TestCommandAuditOmitsShellSecretArguments(t *testing.T) {
 		}
 	}
 }
+
+func TestCommandAuditRecognizesUnquotedShellPayload(t *testing.T) {
+	for _, tc := range []struct{ raw, want string }{
+		{"/bin/zsh -lc pwd", "pwd"},
+		{"/bin/bash -c git status", "git status " + omittedCommand},
+		{"/bin/sh -c ls -l /private/path", "ls " + omittedCommand},
+		{"/bin/zsh -lc PASSWORD=secret pwd", "zsh " + omittedCommand},
+		{"/bin/zsh -lc pwd; printf secret", "zsh " + omittedCommand},
+		{"zsh -lc curl -H private-bearer", "curl " + omittedCommand},
+		{"/bin/zsh -lc pwd $(private-cmd)", "zsh " + omittedCommand},
+		{"/bin/zsh -lc /private/secret-executable", omittedCommand},
+	} {
+		if got := safeCommandSummary(tc.raw); got != tc.want {
+			t.Errorf("summary for %q = %q, want %q", tc.raw, got, tc.want)
+		}
+	}
+}

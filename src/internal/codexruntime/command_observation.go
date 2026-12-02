@@ -172,7 +172,8 @@ func readCommandObservation(row string) (runtimeapi.CommandEvent, bool) {
 
 const omittedCommand = "[command details withheld]"
 
-var shellWrapper = regexp.MustCompile(`^(?:/bin/)?(?:bash|zsh|sh|fish) -(?:l?c) ['"]`)
+var shellWrapper = regexp.MustCompile(`^(?:/bin/)?(?:bash|zsh|sh|fish)[ \t]+-(?:l?c)[ \t]+`)
+var literalShellCommand = regexp.MustCompile(`^[a-zA-Z0-9_./-]+(?:[ \t]+[a-zA-Z0-9_./-]+)*$`)
 var unityVersion = regexp.MustCompile(`^[0-9]{1,4}\.[0-9]{1,3}\.[0-9]{1,4}[abfp][0-9]{1,4}$`)
 var simpleWord = regexp.MustCompile(`^[a-zA-Z0-9_./-]+$`)
 
@@ -184,11 +185,17 @@ func safeCommandSummary(raw string) string {
 		return omittedCommand
 	}
 	if wrapper := shellWrapper.FindStringIndex(raw); wrapper != nil {
-		quoted := raw[wrapper[1]-1]
-		if raw[len(raw)-1] != quoted {
-			return omittedCommand
+		script := raw[wrapper[1]:]
+		switch {
+		case len(script) >= 2 && (script[0] == '\'' || script[0] == '"') && script[len(script)-1] == script[0]:
+			raw = script[1 : len(script)-1]
+		case literalShellCommand.MatchString(script):
+			// Codex can display a simple shell payload without outer quotes.
+			// Keep the same static executable/subcommand vocabulary below.
+			raw = script
+		default:
+			return path.Base(strings.Fields(raw)[0]) + " " + omittedCommand
 		}
-		raw = raw[wrapper[1] : len(raw)-1]
 	}
 	words := strings.Fields(raw)
 	if len(words) == 0 || !simpleWord.MatchString(words[0]) {
