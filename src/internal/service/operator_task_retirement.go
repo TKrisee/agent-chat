@@ -93,6 +93,9 @@ func (s *Service) operatorRetireTask(w http.ResponseWriter, r *http.Request) {
 		if _, err := tx.Exec(`INSERT INTO project_team_retired(kind,id,task_retirement_id) VALUES('task',?,?)`, task, body.ID); err != nil {
 			return err
 		}
+		if err := settlePendingLocalHoldReadOnlyJobs(tx, body.Project, task); err != nil {
+			return err
+		}
 		return operatorRootNotice(tx, body.Project, task,
 			"Task "+task+" was retired. Project owner job "+body.UncertainJob+" remains uncertain and its workspace stays fenced. A separate uncertain-job review becomes available when an eligible, distinct continuation is pending for the same project owner.")
 	})
@@ -113,7 +116,8 @@ func taskRetirementEligible(tx *sql.Tx, task, project, uncertainJob string) (boo
 		AND NOT EXISTS(SELECT 1 FROM project_team_retired r WHERE
 			(r.kind='task' AND r.id=t.id) OR (r.kind='agent' AND r.id=a.id) OR (r.kind='job' AND r.id=j.id))
 		AND NOT EXISTS(SELECT 1 FROM jobs other WHERE other.task_id=t.id AND other.id<>j.id
-			AND (other.rowid>j.rowid OR other.status IN ('pending','submitted','running','uncertain')))
+			AND (other.rowid>j.rowid OR other.status IN ('pending','submitted','running','uncertain'))
+			AND NOT `+localHoldReadOnlyJob+`)
 		AND NOT EXISTS(SELECT 1 FROM po_work_items i WHERE i.child_task_id=t.id)
 		AND NOT EXISTS(SELECT 1 FROM po_work_dependencies d WHERE d.prerequisite_task_id=t.id)
 		AND NOT EXISTS(SELECT 1 FROM approvals a WHERE a.task_id=t.id AND a.status='pending')

@@ -14,7 +14,7 @@ import (
 )
 
 func TestProtectedLocalHoldAsksFromExplicitProgressWithoutReleasing(t *testing.T) {
-	for _, decision := range []string{"approved", "denied", "noop", "recovery", "review-interrupted", "answer-interrupted"} {
+	for _, decision := range []string{"approved", "denied", "noop", "recovery", "review-interrupted", "answer-interrupted", "answer-fenced"} {
 		t.Run(decision, func(t *testing.T) {
 			scenario := decision
 			s := openTest(t, t.TempDir())
@@ -122,6 +122,10 @@ func TestProtectedLocalHoldAsksFromExplicitProgressWithoutReleasing(t *testing.T
 					}
 					return runtimeapi.Result{Actions: []runtimeapi.Action{{Type: "request_approval", Project: req.ProjectID, Title: "Route scoped audit", Body: "Can Desktop Support perform the scoped read-only audit?", ReplyTo: req.LocalHoldDecisionRefs[0]}}}, nil
 				case runtimeapi.LocalHoldAnswerAssessmentKind:
+					if scenario == "answer-fenced" {
+						t.Error("ran answer assessment despite a substantive same-owner fence")
+						return runtimeapi.Result{}, nil
+					}
 					if scenario == "answer-interrupted" {
 						return runtimeapi.Result{}, errors.New("assessment completion was not observed")
 					}
@@ -167,7 +171,7 @@ func TestProtectedLocalHoldAsksFromExplicitProgressWithoutReleasing(t *testing.T
 				}
 				decision = "approved"
 			}
-			if scenario == "answer-interrupted" {
+			if scenario == "answer-interrupted" || scenario == "answer-fenced" {
 				decision = "approved"
 			}
 			waitProjectPlanCount(t, s, 1, `SELECT count(*) FROM local_hold_operator_approvals`)
@@ -185,6 +189,30 @@ func TestProtectedLocalHoldAsksFromExplicitProgressWithoutReleasing(t *testing.T
 				note = "Desktop Support declined access."
 				prerequisite = "obtain an authorized disposition before considering hold clearance."
 			}
+			var otherJob string
+			if scenario == "answer-fenced" {
+				otherTask := newID()
+				otherJob = newID()
+				if err := s.write(func(tx *sql.Tx) error {
+					if _, err := tx.Exec(`INSERT INTO tasks SELECT ?,'protected','Unrelated prior work','blocked',po_id FROM projects WHERE id='protected'`, otherTask); err != nil {
+						return err
+					}
+					var owner string
+					if err := tx.QueryRow(`SELECT po_id FROM projects WHERE id='protected'`).Scan(&owner); err != nil {
+						return err
+					}
+					source := newID()
+					if err := addMessage(tx, source, "service", owner, "system", "Earlier independent work.", "protected", otherTask); err != nil {
+						return err
+					}
+					_, err := tx.Exec(`INSERT INTO jobs(id,agent_id,project_id,task_id,source_id,kind,status,request,next_at)
+					 SELECT ?,j.agent_id,j.project_id,?,?,'po_followup','uncertain',j.request,j.next_at
+					 FROM task_holds h JOIN jobs j ON j.id=h.job_id WHERE h.status='active'`, otherJob, otherTask, source)
+					return err
+				}); err != nil {
+					t.Fatal(err)
+				}
+			}
 			operatorAnswer := `{"decision":"` + decision + `","note":"` + note + `"}`
 			req := httptest.NewRequest("POST", "/", strings.NewReader(operatorAnswer))
 			var privateBefore, privateAfter int
@@ -197,6 +225,10 @@ func TestProtectedLocalHoldAsksFromExplicitProgressWithoutReleasing(t *testing.T
 			s.decideApproval(w, req)
 			if w.Code != 200 {
 				t.Fatalf("decision=%d %s", w.Code, w.Body.String())
+			}
+			if scenario == "answer-fenced" {
+				assertFencedAnswerDoesNotParkHold(t, s, approval, otherJob)
+				return
 			}
 			if scenario == "answer-interrupted" {
 				assertInterruptedLocalHoldHasIndependentResolution(t, s, runtimeapi.LocalHoldAnswerAssessmentKind)
@@ -335,5 +367,32 @@ func assertInterruptedLocalHoldHasIndependentResolution(t *testing.T, s *Service
 	var status string
 	if err := s.db.QueryRow(`SELECT status FROM jobs WHERE id=?`, id).Scan(&status); err != nil || status != "uncertain" {
 		t.Fatalf("review journal no longer records uncertainty: %s %v", status, err)
+	}
+}
+
+func assertFencedAnswerDoesNotParkHold(t *testing.T, s *Service, approval, otherJob string) {
+	t.Helper()
+	var id, task, project, status string
+	var notices, attempts int
+	if err := s.db.QueryRow(`SELECT j.id,j.task_id,j.project_id,j.status,
+	 (SELECT count(*) FROM messages m WHERE m.task_id=j.task_id AND m.room_id='dm:operator:root' AND m.sender='service' AND text LIKE '%separate uncertain job still fences that owner%'),
+	 (SELECT count(*) FROM job_attempt_timing WHERE job_id=j.id)
+	 FROM local_hold_answer_assessments a JOIN jobs j ON j.id=a.job_id WHERE a.approval_id=?
+	 AND j.diagnostic LIKE '%answer assessment did not run.%' AND a.assessment_id IS NULL`,
+		approval).Scan(&id, &task, &project, &status, &notices, &attempts); err != nil || status != "completed" || notices != 1 || attempts != 0 {
+		t.Fatalf("fenced assessment status=%s notices=%d attempts=%d err=%v", status, notices, attempts, err)
+	}
+	// An existing pending interpretation from before separate uncertainty was
+	// observed still cannot veto the operator's independently authorized release.
+	if _, err := s.db.Exec(`UPDATE jobs SET status='pending',next_at=9223372036854775807 WHERE id=?`, id); err != nil {
+		t.Fatal(err)
+	}
+	if code := postOperatorHold(s, task, project, "Separately verified evidence now resolves this hold.", newID()); code != 202 {
+		t.Fatalf("pending informational assessment wedged the hold: %d", code)
+	}
+	var infoStatus, fenceStatus string
+	if err := s.db.QueryRow(`SELECT (SELECT status FROM jobs WHERE id=?),(SELECT status FROM jobs WHERE id=?)`,
+		id, otherJob).Scan(&infoStatus, &fenceStatus); err != nil || infoStatus != "completed" || fenceStatus != "uncertain" {
+		t.Fatalf("stale informational job=%s other job=%s err=%v", infoStatus, fenceStatus, err)
 	}
 }

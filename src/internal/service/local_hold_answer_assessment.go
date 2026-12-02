@@ -30,8 +30,14 @@ func (s *Service) enqueueLocalHoldAnswerAssessment(tx *sql.Tx, approval, source,
 	 VALUES(?,?,?,?,?,?,'pending',?,?)`, req.ID, po, project, task, source, req.Kind, body, now()); err != nil {
 		return err
 	}
-	_, err = tx.Exec(`INSERT INTO local_hold_answer_assessments(approval_id,answer_id,job_id) VALUES(?,?,?)`, approval, source, req.ID)
-	return err
+	if _, err = tx.Exec(`INSERT INTO local_hold_answer_assessments(approval_id,answer_id,job_id) VALUES(?,?,?)`, approval, source, req.ID); err != nil {
+		return err
+	}
+	fenced, err := localHoldAnswerAssessmentFenced(tx, po)
+	if err != nil || !fenced {
+		return err
+	}
+	return settleFencedLocalHoldAnswer(tx, job{ID: req.ID, Project: project, Task: task})
 }
 
 func (s *Service) localHoldAnswerAssessmentCurrent(tx *sql.Tx, j job) (bool, error) {
@@ -70,7 +76,8 @@ func (s *Service) localHoldAnswerAssessmentCurrent(tx *sql.Tx, j job) (bool, err
 	if err != nil || !active || h.legacy || h.job != hold {
 		return false, err
 	}
-	return true, nil
+	fenced, err := localHoldAnswerAssessmentFenced(tx, j.Agent)
+	return !fenced && err == nil, err
 }
 
 func (s *Service) applyLocalHoldAnswerAssessment(tx *sql.Tx, j job, result runtimeapi.Result, files []attachmentData) error {

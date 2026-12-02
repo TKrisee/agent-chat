@@ -15,7 +15,7 @@ func TestLocalHoldAnswerAssessmentNativeIsolation(t *testing.T) {
 	r.setupState.Source = "managed"
 	req.Role, req.AgentID, req.Kind, req.ProjectID, req.TaskID = "po", "po-id", runtimeapi.LocalHoldAnswerAssessmentKind, "project", "parent"
 	req.Context = []runtimeapi.Message{{ID: "a552eb9f-c530-4c51-b5ea-d66c34710a10", Sender: "service", Role: "system", Text: "Operator approved; scoped read-only audit disposition is unknown."}}
-	schemaCheck(t, newJobSchema(req), `.properties.actions.maxItems == 0 and .properties.attachments.maxItems == 0`)
+	schemaCheck(t, newJobSchema(req), `.properties.actions.maxItems == 0 and .properties.attachments.maxItems == 0 and .properties.text.minLength == 1`)
 	argsPath := filepath.Join(dir, "args")
 	t.Setenv("FAKE_ARGS", argsPath)
 	t.Setenv("FAKE_RESULT", `{"text":"The answer supplies a disposition. The records still need to be located.","actions":[],"attachments":[]}`)

@@ -145,8 +145,6 @@ func (s *Service) claim(active map[string]bool) (*job, error) {
 const pendingClaimPredicate = `j.status='pending' AND ((?=0 AND NOT EXISTS (SELECT 1 FROM agent_model_providers route WHERE route.agent_id=j.agent_id)) OR EXISTS (SELECT 1 FROM agent_model_providers route WHERE route.agent_id=j.agent_id AND route.provider LIKE 'local:%')) AND NOT EXISTS
 			        (SELECT 1 FROM technical_hold_noop_assessments n JOIN jobs u ON u.agent_id=j.agent_id AND u.id<>j.id AND u.status='uncertain' WHERE n.source_id=j.source_id) AND NOT EXISTS
 			        (SELECT 1 FROM projects p WHERE p.id=j.project_id AND p.stopped=1) AND
-			        (j.kind!='` + runtimeapi.LocalHoldAnswerAssessmentKind + `' OR NOT EXISTS(SELECT 1 FROM jobs u WHERE u.agent_id=j.agent_id AND u.status='uncertain'
-			          AND NOT EXISTS(SELECT 1 FROM local_hold_answer_assessments a WHERE a.job_id=u.id AND u.kind='` + runtimeapi.LocalHoldAnswerAssessmentKind + `'))) AND
 			        COALESCE(j.diagnostic,'') NOT IN ('Persistent workspace requires inspection before launch.','Clean workspace requires inspection before launch.','Independent review requires inspection before launch.','Isolated assignment requires inspection before launch.') AND
 			        NOT EXISTS (SELECT 1 FROM persistent_workspace_jobs pw WHERE pw.job_id=j.id AND (EXISTS(SELECT 1 FROM persistent_workspace_faults f WHERE f.project_id=pw.project_id AND f.agent_id=pw.agent_id) OR EXISTS(SELECT 1 FROM persistent_workspace_jobs other JOIN jobs x ON x.id=other.job_id WHERE other.project_id=pw.project_id AND other.agent_id=pw.agent_id AND x.id!=j.id AND x.status IN ('submitted','running','uncertain')))) AND
 			        NOT EXISTS (SELECT 1 FROM clean_workspace_jobs cw WHERE cw.job_id=j.id AND cw.blocked=1) AND
@@ -260,6 +258,16 @@ func (s *Service) claimLockedMode(active map[string]bool, controlOnly bool) (*jo
 			}
 		}
 		if candidate.Status == "pending" && candidate.Kind == runtimeapi.LocalHoldAnswerAssessmentKind {
+			fenced, err := localHoldAnswerAssessmentFenced(tx, candidate.Agent)
+			if err != nil {
+				return err
+			}
+			if fenced {
+				if err = settleFencedLocalHoldAnswer(tx, candidate.job); err != nil {
+					return err
+				}
+				return s.reconcileAfterCompletion(tx, candidate.Project)
+			}
 			current, err := s.localHoldAnswerAssessmentCurrent(tx, candidate.job)
 			if err != nil {
 				return err

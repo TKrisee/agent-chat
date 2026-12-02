@@ -192,6 +192,53 @@ func TestOperatorTaskRetirementKeepsExactUncertainReviewAvailable(t *testing.T) 
 	}
 }
 
+func TestOperatorTaskRetirementSettlesPendingInformationalReview(t *testing.T) {
+	f := newUncertainPOFixture(t, independentPreapplyRoleDiagnostic)
+	defer f.s.Close()
+	review, source, progress := newID(), newID(), newID()
+	if err := f.s.write(func(tx *sql.Tx) error {
+		if _, err := tx.Exec(`UPDATE tasks SET status='blocked' WHERE id=?`, f.parentA); err != nil {
+			return err
+		}
+		var formerHold string
+		if err := tx.QueryRow(`SELECT id FROM jobs WHERE task_id=? AND kind='assignment'`, f.parentA).Scan(&formerHold); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(`INSERT INTO task_holds(job_id,task_id,project_id,po_id,phase,assignment_id,root_source_id,status)
+		 SELECT id,task_id,project_id,agent_id,'assigned',source_id,source_id,'resolved' FROM jobs WHERE id=?`, formerHold); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(`INSERT INTO task_local_holds VALUES(?)`, formerHold); err != nil {
+			return err
+		}
+		if err := addMessage(tx, progress, f.po, root, "po", "Earlier progress on the former hold.", "alpha", f.parentA); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(`INSERT INTO po_progress_notes VALUES(?); INSERT INTO po_explicit_progress VALUES(?)`, progress, progress); err != nil {
+			return err
+		}
+		if err := addMessage(tx, source, "service", root, "system", "Informational review of the former hold.", "alpha", f.parentA); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(`INSERT INTO jobs(id,agent_id,project_id,task_id,source_id,kind,status,request,next_at)
+		 VALUES(?,'root','alpha',?,?,'root_hold_decision_review','pending',X'7B7D',0)`, review, f.parentA, source); err != nil {
+			return err
+		}
+		_, err := tx.Exec(`INSERT INTO local_hold_decision_reviews VALUES(?,?,?,?,?)`, newID(), formerHold, formerHold, progress, review)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if code := postTaskRetirement(f.s, f.parentA, "alpha", f.uncertain, newID(), "Retire while preserving the substantive fence.", true); code != http.StatusOK {
+		t.Fatalf("obsolete informational job prevented retirement: %d", code)
+	}
+	var infoStatus, fenceStatus string
+	if err := f.s.db.QueryRow(`SELECT (SELECT status FROM jobs WHERE id=?),(SELECT status FROM jobs WHERE id=?)`,
+		review, f.uncertain).Scan(&infoStatus, &fenceStatus); err != nil || infoStatus != "completed" || fenceStatus != "uncertain" {
+		t.Fatalf("informational job=%s fence=%s err=%v", infoStatus, fenceStatus, err)
+	}
+}
+
 func TestOperatorTaskRetirementRejectsOutOfScopeTasks(t *testing.T) {
 	for _, scenario := range []string{"not blocked", "unclassified diagnostic", "approval", "hold", "open child", "child task", "prerequisite"} {
 		t.Run(scenario, func(t *testing.T) {

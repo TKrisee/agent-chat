@@ -152,8 +152,10 @@ func (s *Service) currentCustodyContinuation(tx *sql.Tx, j job) (bound, current 
 }
 
 // Only one never-attempted, independently authorized continuation may be rebuilt.
+// A project-level job (NULL task) in the same workspace is never a supported
+// successor; it is still counted, so the route refuses rather than failing.
 func (s *Service) uncertainPOSuccessor(tx *sql.Tx, old string, u uncertainPOJob) (out uncertainPOSuccessor, ok bool, err error) {
-	rows, err := querySlice(tx, `SELECT j.id,j.task_id,j.source_id,j.request FROM jobs j JOIN persistent_workspace_jobs pw ON pw.job_id=j.id WHERE j.agent_id=? AND j.project_id=? AND pw.path=? AND j.id<>? AND j.status IN ('pending','submitted','running','uncertain')`, func(r *sql.Rows) (struct {
+	rows, err := querySlice(tx, `SELECT j.id,COALESCE(j.task_id,''),j.source_id,j.request FROM jobs j JOIN persistent_workspace_jobs pw ON pw.job_id=j.id WHERE j.agent_id=? AND j.project_id=? AND pw.path=? AND j.id<>? AND j.status IN ('pending','submitted','running','uncertain')`, func(r *sql.Rows) (struct {
 		id, task, source string
 		request          []byte
 	}, error) {

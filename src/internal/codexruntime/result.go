@@ -210,6 +210,9 @@ func newJobSchema(req runtimeapi.Request) string {
 		return backlogPlanSelectorSchema(req)
 	}
 	schema, oldEnum := outputSchema, `"enum":["create_project","delegate","stop_project","resume_project","set_project_goal","set_project_goal_status","queue_worker","accept_result","report","report_progress","request_approval","post_group","hold_task","resolve_hold","create_worker","queue_work_item"]`
+	if req.Kind == runtimeapi.LocalHoldAnswerAssessmentKind {
+		schema = strings.Replace(schema, `"text":{"type":"string"}`, `"text":{"type":"string","minLength":1}`, 1)
+	}
 	if req.Kind == runtimeapi.LocalHoldDecisionReviewKind {
 		for _, field := range []string{"text", "task"} {
 			schema = strings.Replace(schema, `"`+field+`":{"type":"string"}`, `"`+field+`":{"type":"string","enum":[""]}`, 1)
