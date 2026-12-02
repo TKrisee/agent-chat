@@ -89,6 +89,33 @@ func (s *Service) startGateForAttempt(ctx context.Context, j job, start func() e
 	}
 	s.startMu.Lock()
 	defer s.startMu.Unlock()
+	if j.Kind == "po_hold_investigation" {
+		var bound, valid bool
+		err := s.write(func(tx *sql.Tx) error { var e error; bound, valid, e = s.fallbackAssessmentCurrent(tx, j); return e })
+		if err != nil {
+			return errors.Join(runtimeapi.ErrStartWithheld, err)
+		}
+		if bound && !valid {
+			return runtimeapi.ErrStartWithheld
+		}
+	}
+	if j.Kind == "po_followup" {
+		var bound, current bool
+		err := s.write(func(tx *sql.Tx) error {
+			var err error
+			bound, current, err = planRetirementCorrectionCurrent(tx, j)
+			return err
+		})
+		if err != nil {
+			return errors.Join(runtimeapi.ErrStartWithheld, err)
+		}
+		if bound && (!current || !j.Request.PlanRetirementOnly) {
+			return runtimeapi.ErrStartWithheld
+		}
+		if j.Request.PlanRetirementOnly && !bound {
+			return runtimeapi.ErrStartWithheld
+		}
+	}
 	if j.Request.AllowTechnicalHoldResolution {
 		if j.Kind != "po_hold_investigation" || j.Request.Role != "po" {
 			return runtimeapi.ErrStartWithheld

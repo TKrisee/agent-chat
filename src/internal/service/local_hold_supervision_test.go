@@ -9,6 +9,29 @@ import (
 	"agentchat/src/internal/runtimeapi"
 )
 
+func TestUnclassifiedHoldNoopDoesNotCreateAssessment(t *testing.T) {
+	s, task, po, _ := continuationFixture(t)
+	defer s.Close()
+	assignment := activeAssignment(t, s, task, po)
+	if err := s.complete(assignment, runtimeapi.Result{Actions: []runtimeapi.Action{{Type: "hold_task", Body: "Waiting for input."}}}, nil, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	supervisor, err := s.claim(nil)
+	if err != nil || supervisor == nil || !supervisor.Request.LocalHoldSupervisor {
+		t.Fatalf("supervisor=%v err=%v", supervisor, err)
+	}
+	if err = s.complete(*supervisor, runtimeapi.Result{Text: "No action selected."}, nil, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err = s.reconcileFencedParentOutcomes(); err != nil {
+		t.Fatal(err)
+	}
+	var count int
+	if err = s.db.QueryRow(`SELECT count(*) FROM local_hold_investigations`).Scan(&count); err != nil || count != 0 {
+		t.Fatalf("investigations=%d err=%v", count, err)
+	}
+}
+
 func TestLocalHoldSupervisionWaitsForIdleAndPreservesHold(t *testing.T) {
 	for _, otherWork := range []bool{false, true} {
 		t.Run(map[bool]string{false: "idle", true: "after independent work"}[otherWork], func(t *testing.T) {

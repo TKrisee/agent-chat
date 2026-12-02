@@ -187,7 +187,7 @@ func isolatedReadyPlanRow(tx *sql.Tx, j job, action runtimeapi.Action) (string, 
 		ordinal, index int
 		result         []byte
 	}
-	rows, err := querySlice(tx, `SELECT j.id,p.parent_task_id,r.ordinal,r.source_index,j.result FROM po_assignment_plan_rows r JOIN po_assignment_plans p ON p.job_id=r.plan_job_id JOIN jobs j ON j.id=p.job_id JOIN direct_root_assignments d ON d.task_id=p.parent_task_id AND d.project_id=p.project_id AND d.po_id=j.agent_id JOIN direct_root_assignments current ON current.task_id=? AND current.project_id=d.project_id AND current.po_id=d.po_id AND current.goal_revision=d.goal_revision AND current.goal_status=d.goal_status WHERE p.project_id=? AND j.id<>? AND j.status='completed' AND `+admittedPlanDiagnostic+` AND r.item_key=? AND r.action_sha256=? AND r.status='pending' AND r.child_task_id IS NULL AND r.reason=''`, func(r *sql.Rows) (candidate, error) {
+	rows, err := querySlice(tx, `SELECT j.id,p.parent_task_id,r.ordinal,r.source_index,j.result FROM po_assignment_plan_rows r JOIN po_assignment_plans p ON p.job_id=r.plan_job_id JOIN jobs j ON j.id=p.job_id JOIN direct_root_assignments d ON d.task_id=p.parent_task_id AND d.project_id=p.project_id AND d.po_id=j.agent_id JOIN direct_root_assignments current ON current.task_id=? AND current.project_id=d.project_id AND current.po_id=d.po_id AND current.goal_revision=d.goal_revision AND current.goal_status=d.goal_status WHERE p.project_id=? AND j.id<>? AND j.status='completed' AND `+admittedPlanDiagnostic+` AND r.item_key=? AND r.action_sha256=? AND r.status='pending' AND r.child_task_id IS NULL AND r.reason='' AND NOT EXISTS(SELECT 1 FROM po_plan_row_retirements retired WHERE retired.plan_job_id=r.plan_job_id AND retired.ordinal=r.ordinal AND retired.action_sha256=r.action_sha256)`, func(r *sql.Rows) (candidate, error) {
 		var c candidate
 		e := r.Scan(&c.job, &c.parent, &c.ordinal, &c.index, &c.result)
 		return c, e
@@ -228,7 +228,7 @@ func isolatedReadyActions(tx *sql.Tx, j job) ([]runtimeapi.Action, error) {
 		index  int
 		result []byte
 	}
-	rows, err := querySlice(tx, `SELECT r.source_index,prior.result FROM po_assignment_plan_rows r JOIN po_assignment_plans p ON p.job_id=r.plan_job_id JOIN jobs prior ON prior.id=p.job_id WHERE p.project_id=? AND prior.id<>? AND prior.status='completed' AND r.status='pending' AND r.child_task_id IS NULL AND r.reason='' ORDER BY r.rowid LIMIT 64`, func(r *sql.Rows) (saved, error) { var v saved; e := r.Scan(&v.index, &v.result); return v, e }, j.Project, j.ID)
+	rows, err := querySlice(tx, `SELECT r.source_index,prior.result FROM po_assignment_plan_rows r JOIN po_assignment_plans p ON p.job_id=r.plan_job_id JOIN jobs prior ON prior.id=p.job_id WHERE p.project_id=? AND prior.id<>? AND prior.status='completed' AND r.status='pending' AND r.child_task_id IS NULL AND r.reason='' AND NOT EXISTS(SELECT 1 FROM po_plan_row_retirements retired WHERE retired.plan_job_id=r.plan_job_id AND retired.ordinal=r.ordinal AND retired.action_sha256=r.action_sha256) ORDER BY r.rowid LIMIT 64`, func(r *sql.Rows) (saved, error) { var v saved; e := r.Scan(&v.index, &v.result); return v, e }, j.Project, j.ID)
 	if err != nil {
 		return nil, err
 	}

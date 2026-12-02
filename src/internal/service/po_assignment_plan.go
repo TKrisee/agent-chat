@@ -24,7 +24,7 @@ const admittedPlanDiagnostic = `(COALESCE(j.diagnostic,'')='' OR EXISTS(
 	AND EXISTS(SELECT 1 FROM po_assignment_plan_row_retries retry WHERE retry.job_id=r.job_id AND retry.first_reason=r.reason AND retry.outcome='admitted')))))`
 
 func hasPlanMetadata(action runtimeapi.Action) bool {
-	return action.PlanKey != "" || action.PlanBlockedReason != "" || action.ExternalIssueSource != "" || action.ExternalIssueID != "" || action.ExternalIssueRole != "" || action.PlanPredecessor != ""
+	return action.PlanKey != "" || action.PlanBlockedReason != "" || action.ExternalIssueSource != "" || action.ExternalIssueID != "" || action.ExternalIssueRole != "" || (action.Type == "queue_work_item" && action.PlanPredecessor != "")
 }
 
 func isPlanWorkAction(action runtimeapi.Action) bool {
@@ -48,7 +48,7 @@ func isPlanAncillaryAction(action runtimeapi.Action) bool {
 	case "create_worker", "create_one_shot_worker", "queue_work_item", "request_artifact",
 		"create_project", "delegate", "fast_delegate", "stop_project", "resume_project", "set_project_goal", "set_project_goal_status",
 		"request_approval", "resolve_hold", "hold_task", "handoff_evidence", "investigate_hold", "answer_po_decision", "propose_work",
-		"queue_worker", "accept_result", "report", "request_root_decision":
+		"queue_worker", "accept_result", "report", "request_root_decision", "retire_plan_row":
 		return false
 	default:
 		return true
@@ -343,7 +343,7 @@ func (s *Service) saveProjectPlan(tx *sql.Tx, j job, po agent, actions []runtime
 		case entry.reason != "":
 			err = recordPlanCommunication(tx, j.ID, entry, "rejected", entry.reason)
 		case entry.action.Type == "request_artifact":
-			err = s.applyPlanArtifactRequest(tx, j, po, entry.action)
+			err = s.applyPlanArtifactRequest(tx, j, po, entry)
 		default:
 			err = s.applyPlanAncillaryAction(tx, j, po, entry)
 		}
@@ -424,10 +424,12 @@ func (s *Service) applyPlanCommunication(tx *sql.Tx, j job, po agent, action run
 	return s.applyAction(tx, po, j, action)
 }
 
-func (s *Service) applyPlanArtifactRequest(tx *sql.Tx, j job, po agent, action runtimeapi.Action) error {
+func (s *Service) applyPlanArtifactRequest(tx *sql.Tx, j job, po agent, entry indexedPlanAction) error {
+	action := entry.action
 	if _, err := tx.Exec(`SAVEPOINT assignment_plan_artifact`); err != nil {
 		return err
 	}
+	status, reason := "applied", ""
 	if err := s.applyAssignmentArtifactRequest(tx, j, po, action); err != nil {
 		if !errors.Is(err, errWorkflow) {
 			return err
@@ -438,14 +440,18 @@ func (s *Service) applyPlanArtifactRequest(tx *sql.Tx, j job, po agent, action r
 		if _, updateErr := tx.Exec(`UPDATE po_assignment_plan_rows SET reason=? WHERE plan_job_id=? AND item_key=? AND status='blocked'`, err.Error(), j.ID, action.PlanKey); updateErr != nil {
 			return updateErr
 		}
+		status, reason = "rejected", err.Error()
 	}
-	_, err := tx.Exec(`RELEASE assignment_plan_artifact`)
-	return err
+	if _, err := tx.Exec(`RELEASE assignment_plan_artifact`); err != nil {
+		return err
+	}
+	return recordPlanCommunication(tx, j.ID, entry, status, reason)
 }
 
 const unsettledProjectPlanRow = `(r.status='pending' OR (r.status='blocked' AND r.artifact_attempted=0 AND EXISTS(
 	SELECT 1 FROM po_artifact_requests a WHERE a.plan_job_id=r.plan_job_id AND a.item_key=r.item_key AND a.replacement_attachment_id IS NOT NULL)))
-	AND NOT EXISTS(SELECT 1 FROM po_plan_supersessions x WHERE x.prior_plan_id=r.plan_job_id AND x.prior_ordinal=r.ordinal)`
+	AND NOT EXISTS(SELECT 1 FROM po_plan_supersessions x WHERE x.prior_plan_id=r.plan_job_id AND x.prior_ordinal=r.ordinal)
+	AND NOT EXISTS(SELECT 1 FROM po_plan_row_retirements retired WHERE retired.plan_job_id=r.plan_job_id AND retired.ordinal=r.ordinal AND retired.action_sha256=r.action_sha256)`
 
 func (s *Service) admitProjectPlan(tx *sql.Tx, j job, po agent, actions []runtimeapi.Action) error {
 	type item struct {
@@ -593,7 +599,7 @@ func (s *Service) admitProjectPlanRow(tx *sql.Tx, j job, po agent, ordinal int, 
 		return "", "", "", err
 	}
 	if priorJob != "" {
-		res, e := tx.Exec(`UPDATE po_assignment_plan_rows SET status='applied',child_task_id=?,reason='Transferred to the current authorized assignment.' WHERE plan_job_id=? AND ordinal=? AND status='pending' AND child_task_id IS NULL AND reason=''`, child, priorJob, priorOrdinal)
+		res, e := tx.Exec(`UPDATE po_assignment_plan_rows SET status='applied',child_task_id=?,reason='Transferred to the current authorized assignment.' WHERE plan_job_id=? AND ordinal=? AND status='pending' AND child_task_id IS NULL AND reason='' AND NOT EXISTS(SELECT 1 FROM po_plan_row_retirements retired WHERE retired.plan_job_id=po_assignment_plan_rows.plan_job_id AND retired.ordinal=po_assignment_plan_rows.ordinal AND retired.action_sha256=po_assignment_plan_rows.action_sha256)`, child, priorJob, priorOrdinal)
 		if e != nil {
 			return "", "", "", e
 		}

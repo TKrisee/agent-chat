@@ -9,15 +9,17 @@ import (
 	"strings"
 )
 
+var errPersistentReservation = errors.New("persistent workspace reservation unavailable")
+
 // Reservations are durable before filesystem creation; an existing unowned
 // directory is never adopted. A token marker permits recovery after a crash.
 func (s *Service) provisionPersistentAgent(tx *sql.Tx, project, agentID string) (string, error) {
 	if !projectID.MatchString(project) || !clientID.MatchString(agentID) {
-		return "", errors.New("invalid persistent workspace identity")
+		return "", fmt.Errorf("%w: invalid identity", errPersistentReservation)
 	}
 	switch project {
 	case "attachments", "codex", "scratch", "workspaces", "recovery", "managed", "versions", "_root":
-		return "", errors.New("reserved persistent workspace project")
+		return "", fmt.Errorf("%w: reserved project", errPersistentReservation)
 	}
 	base, err := filepath.EvalSymlinks(s.dir)
 	if err != nil {
@@ -44,7 +46,7 @@ func (s *Service) provisionPersistentAgent(tx *sql.Tx, project, agentID string) 
 		}
 	}
 	if gotRoot != root || gotPath != path {
-		return "", errors.New("persistent workspace reservation changed")
+		return "", fmt.Errorf("%w: reservation changed", errPersistentReservation)
 	}
 	return path, nil
 }
@@ -54,7 +56,7 @@ func (s *Service) provisionPersistentAgent(tx *sql.Tx, project, agentID string) 
 // and no existing job can still rely on a saved path.
 func (s *Service) relocatePersistentProject(tx *sql.Tx, project, oldRoot, newRoot string) error {
 	if _, err := os.Lstat(oldRoot); !errors.Is(err, os.ErrNotExist) {
-		return errors.New("previous persistent workspace remains present")
+		return fmt.Errorf("%w: previous workspace remains present", errPersistentReservation)
 	}
 	var identity string
 	if err := tx.QueryRow(`SELECT identity FROM persistent_project_workspaces WHERE project_id=? AND path=?`, project, oldRoot).Scan(&identity); err != nil {
@@ -62,14 +64,14 @@ func (s *Service) relocatePersistentProject(tx *sql.Tx, project, oldRoot, newRoo
 	}
 	actual, err := persistentDirectoryIdentity(newRoot)
 	if err != nil || actual != identity {
-		return errors.New("relocated project workspace identity changed")
+		return fmt.Errorf("%w: relocated project identity changed", errPersistentReservation)
 	}
 	var active int
 	if err = tx.QueryRow(`SELECT count(*) FROM jobs j WHERE j.status IN ('pending','submitted','running','uncertain') AND (EXISTS(SELECT 1 FROM persistent_workspace_jobs w WHERE w.job_id=j.id AND w.project_id=?) OR EXISTS(SELECT 1 FROM clean_workspace_jobs c WHERE c.job_id=j.id AND c.project_id=?))`, project, project).Scan(&active); err != nil {
 		return err
 	}
 	if active != 0 {
-		return errors.New("persistent workspace has unsettled jobs")
+		return fmt.Errorf("%w: unsettled jobs", errPersistentReservation)
 	}
 	type entry struct{ id, path, identity string }
 	var entries []entry
@@ -92,13 +94,13 @@ func (s *Service) relocatePersistentProject(tx *sql.Tx, project, oldRoot, newRoo
 	rows.Close()
 	for _, e := range entries {
 		if e.path != filepath.Join(oldRoot, "workspaces", e.id) {
-			return errors.New("previous agent workspace path changed")
+			return fmt.Errorf("%w: previous agent path changed", errPersistentReservation)
 		}
 		next := filepath.Join(newRoot, "workspaces", e.id)
 		if !strings.HasPrefix(e.identity, "pending:") {
 			actual, err = persistentDirectoryIdentity(next)
 			if err != nil || actual != e.identity {
-				return errors.New("relocated agent workspace identity changed")
+				return fmt.Errorf("%w: relocated agent identity changed", errPersistentReservation)
 			}
 		}
 		if _, err = tx.Exec(`UPDATE persistent_agent_workspaces SET path=? WHERE project_id=? AND agent_id=?`, next, project, e.id); err != nil {

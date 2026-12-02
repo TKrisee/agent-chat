@@ -12,6 +12,10 @@ import (
 // investigateLocalHold schedules one assessment of the existing held task;
 // it never resolves the hold or creates another assignment.
 func (s *Service) investigateLocalHold(tx *sql.Tx, a agent, j job, action runtimeapi.Action) error {
+	return s.createLocalHoldInvestigation(tx, a, j, action, false)
+}
+
+func (s *Service) createLocalHoldInvestigation(tx *sql.Tx, a agent, j job, action runtimeapi.Action, automatic bool) error {
 	if a.ID != root || !j.Request.LocalHoldSupervisor || j.Kind != "task_blocked" || action.Type != "investigate_hold" || action.Project != j.Project || action.Task != j.Task || action.Title != "" || action.Recipient != "" || action.ReplyTo != "" || len(action.DependsOn) != 0 || strings.TrimSpace(action.Body) == "" || len(action.Body) > 4096 {
 		return fmt.Errorf("%w: invalid local hold investigation", errWorkflow)
 	}
@@ -24,7 +28,11 @@ func (s *Service) investigateLocalHold(tx *sql.Tx, a agent, j job, action runtim
 		return err
 	}
 	source := newID()
-	if err = addMessage(tx, source, root, po, "root", action.Body, j.Project, j.Task); err != nil {
+	sender, role := root, "root"
+	if automatic {
+		sender, role = "service", "system"
+	}
+	if err = addMessage(tx, source, sender, po, role, action.Body, j.Project, j.Task); err != nil {
 		return err
 	}
 	if _, err = tx.Exec(`INSERT INTO local_hold_investigations(source_id,hold_job_id,supervisor_source_id) VALUES(?,?,?)`, source, hold, j.Source); err != nil {
@@ -38,6 +46,13 @@ func (s *Service) investigateLocalHold(tx *sql.Tx, a agent, j job, action runtim
 }
 
 func (s *Service) consumeLocalHoldInvestigation(tx *sql.Tx, a agent, j job, result runtimeapi.Result, files []attachmentData) error {
+	bound, valid, err := s.fallbackAssessmentCurrent(tx, j)
+	if err != nil {
+		return err
+	}
+	if bound && !valid {
+		return fmt.Errorf("%w: technical hold assessment authority changed", errWorkflow)
+	}
 	if j.Request.AllowTechnicalHoldResolution {
 		if a.Role != "po" || len(result.Attachments) != 0 || len(files) != 0 || len(result.Actions) > 1 || (len(result.Actions) == 0 && strings.TrimSpace(result.Text) == "") {
 			return fmt.Errorf("%w: technical hold review requires a decision or assessment", errWorkflow)
@@ -79,6 +94,6 @@ func (s *Service) consumeLocalHoldInvestigation(tx *sql.Tx, a agent, j job, resu
 	if err := addMessage(tx, id, a.ID, a.ID, "po", result.Text, j.Project, j.Task); err != nil {
 		return err
 	}
-	_, err := tx.Exec(`UPDATE local_hold_investigations SET assessment_id=? WHERE source_id=? AND assessment_id IS NULL`, id, j.Source)
+	_, err = tx.Exec(`UPDATE local_hold_investigations SET assessment_id=? WHERE source_id=? AND assessment_id IS NULL`, id, j.Source)
 	return err
 }

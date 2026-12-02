@@ -45,7 +45,7 @@ func TestTechnicalHoldClassificationRequiresEligibleUnprotectedPO(t *testing.T) 
 }
 
 func TestTechnicalHoldEvidenceReachesOwningPO(t *testing.T) {
-	for _, mode := range []string{"report", "assessment", "remain", "transient"} {
+	for _, mode := range []string{"report", "assessment", "remain", "transient", "noop", "reservation"} {
 		t.Run(mode, func(t *testing.T) {
 			s := openTest(t, t.TempDir())
 			var assignments, investigations atomic.Int32
@@ -71,6 +71,15 @@ func TestTechnicalHoldEvidenceReachesOwningPO(t *testing.T) {
 				case "po_followup":
 					return runtimeapi.Result{Actions: []runtimeapi.Action{{Type: "report", Body: "Linked technical evidence."}}}, nil
 				case "task_blocked":
+					if mode == "reservation" {
+						if _, err := s.db.Exec(`UPDATE persistent_agent_workspaces SET path=path||'-invalid' WHERE project_id=? AND agent_id=(SELECT po_id FROM projects WHERE id=?)`, req.ProjectID, req.ProjectID); err != nil {
+							t.Error(err)
+						}
+						return runtimeapi.Result{Text: "No action selected."}, nil
+					}
+					if mode == "noop" {
+						return runtimeapi.Result{Text: "No action selected."}, nil
+					}
 					if mode == "report" {
 						return runtimeapi.Result{Actions: []runtimeapi.Action{{Type: "delegate", Project: req.ProjectID, Title: "Distinct evidence", Body: "Gather independent evidence."}}}, nil
 					}
@@ -78,6 +87,85 @@ func TestTechnicalHoldEvidenceReachesOwningPO(t *testing.T) {
 				case "po_hold_investigation":
 					investigations.Add(1)
 					if !req.AllowTechnicalHoldResolution {
+						if mode == "noop" {
+							if err := s.write(func(tx *sql.Tx) error {
+								j := job{ID: req.ID, Task: req.TaskID, Project: req.ProjectID, Agent: req.AgentID}
+								if err := tx.QueryRow(`SELECT source_id FROM jobs WHERE id=?`, j.ID).Scan(&j.Source); err != nil {
+									return err
+								}
+								var sender, role string
+								if err := tx.QueryRow(`SELECT sender,role FROM messages WHERE id=?`, j.Source).Scan(&sender, &role); err != nil {
+									return err
+								}
+								if sender != "service" || role != "system" {
+									t.Fatalf("fallback attribution=%s/%s", sender, role)
+								}
+								bound, valid, err := s.fallbackAssessmentCurrent(tx, j)
+								if err != nil || !bound || !valid {
+									t.Fatalf("fallback bound=%v valid=%v err=%v", bound, valid, err)
+								}
+								if _, err = tx.Exec(`SAVEPOINT stale_fallback`); err != nil {
+									return err
+								}
+								if _, err = tx.Exec(`INSERT INTO project_goals(project_id,objective,status) VALUES(?, 'changed', 'active')`, req.ProjectID); err != nil {
+									return err
+								}
+								bound, valid, err = s.fallbackAssessmentCurrent(tx, j)
+								if err != nil || !bound || valid {
+									t.Fatalf("stale fallback bound=%v valid=%v err=%v", bound, valid, err)
+								}
+								_, err = tx.Exec(`ROLLBACK TO stale_fallback`)
+								if err != nil {
+									return err
+								}
+								if _, err = tx.Exec(`RELEASE stale_fallback`); err != nil {
+									return err
+								}
+								if _, err = tx.Exec(`SAVEPOINT private_note`); err != nil {
+									return err
+								}
+								if err = addMessage(tx, newID(), operator, j.Agent, "operator", "Private note", j.Project, j.Task); err != nil {
+									return err
+								}
+								bound, valid, err = s.fallbackAssessmentCurrent(tx, j)
+								if err != nil || !bound || valid {
+									t.Fatalf("private fallback bound=%v valid=%v err=%v", bound, valid, err)
+								}
+								if _, err = tx.Exec(`ROLLBACK TO private_note`); err != nil {
+									return err
+								}
+								if _, err = tx.Exec(`RELEASE private_note`); err != nil {
+									return err
+								}
+								if _, err = tx.Exec(`SAVEPOINT uncertain_fallback`); err != nil {
+									return err
+								}
+								other := newID()
+								if _, err = tx.Exec(`INSERT INTO jobs(id,agent_id,project_id,task_id,source_id,kind,status,request,next_at) SELECT ?,agent_id,project_id,task_id,source_id,'work','uncertain',request,next_at FROM jobs WHERE id=?`, other, j.ID); err != nil {
+									return err
+								}
+								if _, err = tx.Exec(`UPDATE jobs SET status='pending' WHERE id=?`, j.ID); err != nil {
+									return err
+								}
+								var runnable int
+								if err = tx.QueryRow(`SELECT count(*) FROM jobs j WHERE j.id=? AND (`+pendingClaimPredicate+`)`, j.ID, false).Scan(&runnable); err != nil || runnable != 0 {
+									t.Fatalf("uncertain runnable=%d err=%v", runnable, err)
+								}
+								if _, err = tx.Exec(`DELETE FROM jobs WHERE id=?`, other); err != nil {
+									return err
+								}
+								if err = tx.QueryRow(`SELECT count(*) FROM jobs j WHERE j.id=? AND (`+pendingClaimPredicate+`)`, j.ID, false).Scan(&runnable); err != nil || runnable != 1 {
+									t.Fatalf("cleared runnable=%d err=%v", runnable, err)
+								}
+								if _, err = tx.Exec(`ROLLBACK TO uncertain_fallback`); err != nil {
+									return err
+								}
+								_, err = tx.Exec(`RELEASE uncertain_fallback`)
+								return err
+							}); err != nil {
+								t.Fatal(err)
+							}
+						}
 						return runtimeapi.Result{Text: "The evidence is available."}, nil
 					}
 					if mode == "transient" && transientAttempt.CompareAndSwap(false, true) {
@@ -101,6 +189,17 @@ func TestTechnicalHoldEvidenceReachesOwningPO(t *testing.T) {
 			stop := runTest(t, s, runner)
 			defer stop()
 			sendProjectPlanRequest(t, s, "Create the technical project and execute the authorized scope.")
+			if mode == "reservation" {
+				waitProjectPlanCount(t, s, 1, `SELECT count(*) FROM jobs WHERE kind='task_blocked' AND status='completed'`)
+				var n int
+				if err := s.db.QueryRow(`SELECT count(*) FROM local_hold_investigations`).Scan(&n); err != nil || n != 0 {
+					t.Fatalf("isolated investigations=%d err=%v", n, err)
+				}
+				if err := s.write(func(tx *sql.Tx) error { return s.reconcileProjectWakes(tx, "technical") }); err != nil {
+					t.Fatalf("candidate stopped reconciliation: %v", err)
+				}
+				return
+			}
 			if mode == "transient" {
 				select {
 				case <-withheld:
@@ -173,6 +272,11 @@ func TestTechnicalHoldEvidenceReachesOwningPO(t *testing.T) {
 			}
 			if investigations.Load() < 1 {
 				t.Fatal("no PO review executed")
+			}
+			if mode == "noop" {
+				if err := s.db.QueryRow(`SELECT count(*) FROM local_hold_investigations`).Scan(&n); err != nil || n != 1 {
+					t.Fatalf("no-op investigations=%d: %v", n, err)
+				}
 			}
 		})
 	}
