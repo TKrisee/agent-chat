@@ -1151,6 +1151,11 @@ func (s *Service) complete(j job, result runtimeapi.Result, uploads []runtimeapi
 		if err != nil || j.Project == "" {
 			return err
 		}
+		if invalid == nil {
+			if err = deliverIsolatedIntakePreview(tx, j, result.Attachments); err != nil {
+				return err
+			}
+		}
 		if err = s.recordIndependentParentSource(tx, j.ID); err != nil {
 			return err
 		}
@@ -1187,6 +1192,9 @@ func (s *Service) reconcileAfterCompletion(tx *sql.Tx, project string) error {
 }
 
 func (s *Service) applyResult(tx *sql.Tx, j job, result runtimeapi.Result, files []attachmentData) error {
+	if j.Request.IsolatedOperatorIntake {
+		return s.applyIsolatedOperatorIntake(tx, j, result, files)
+	}
 	if j.Kind == runtimeapi.PlanRowDecisionKind {
 		return applyPlanRowDecision(tx, j, result, files)
 	}
@@ -1374,6 +1382,9 @@ func (s *Service) applyResult(tx *sql.Tx, j job, result runtimeapi.Result, files
 			return fmt.Errorf("%w: independent review authority changed", errWorkflow)
 		}
 		for _, action := range result.Actions {
+			if j.Request.BlockedParentReceiptReview && action.Type != "accept_result" && action.Type != "report" && action.Type != "report_progress" {
+				return fmt.Errorf("%w: fenced parent review permits exact receipt acceptance or progress only", errWorkflow)
+			}
 			switch action.Type {
 			case "accept_result", "report", "report_progress", "hold_task", "request_approval":
 			default:
@@ -1834,6 +1845,9 @@ func (s *Service) applyResult(tx *sql.Tx, j job, result runtimeapi.Result, files
 		if correction != 0 {
 			return nil
 		}
+	}
+	if j.Request.BlockedParentReceiptReview {
+		return nil
 	}
 	return s.poFollowThrough(tx, j, a, result)
 }

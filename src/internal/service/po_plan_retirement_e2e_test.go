@@ -19,6 +19,7 @@ func TestPlanRetirementCorrectionPreservesAcceptedEvidence(t *testing.T) {
 func testPlanRetirementWithEvidence(t *testing.T, ordinary bool) {
 	s := openTest(t, t.TempDir())
 	var workers, corrections atomic.Int32
+	var recordedInformationalTurn atomic.Bool
 	runner := fastHandoffTestRunner(func(ctx context.Context, req runtimeapi.Request) (runtimeapi.Result, error) {
 		switch req.Kind {
 		case "operator_message":
@@ -42,6 +43,29 @@ func testPlanRetirementWithEvidence(t *testing.T, ordinary bool) {
 			if ordinary && corrections.Load() > 0 {
 				return runtimeapi.Result{Actions: []runtimeapi.Action{{Type: "report", Body: "The authorized scope is complete with the accepted evidence."}}}, nil
 			}
+			if req.PlanRetirementOnly {
+				if err := s.write(func(tx *sql.Tx) error {
+					j := job{ID: req.ID, Project: req.ProjectID, Task: req.TaskID, Agent: req.AgentID}
+					if err := tx.QueryRow(`SELECT source_id FROM jobs WHERE id=?`, j.ID).Scan(&j.Source); err != nil {
+						return err
+					}
+					if _, err := tx.Exec(`SAVEPOINT unbound_informational`); err != nil {
+						return err
+					}
+					if _, err := tx.Exec(`INSERT INTO jobs(id,agent_id,project_id,source_id,kind,status,request,next_at)
+					 VALUES(?,?,?,?,'po_hold_answer_assessment','uncertain',X'7B7D',0)`, newID(), j.Agent, j.Project, j.Source); err != nil {
+						return err
+					}
+					bound, current, err := planRetirementCorrectionCurrent(tx, j)
+					if err != nil || !bound || current {
+						t.Errorf("unbound uncertainty: bound=%v current=%v err=%v", bound, current, err)
+					}
+					_, err = tx.Exec(`ROLLBACK TO unbound_informational; RELEASE unbound_informational`)
+					return err
+				}); err != nil {
+					return runtimeapi.Result{}, err
+				}
+			}
 			if req.PlanRetirementOnly || ordinary {
 				corrections.Add(1)
 				if len(req.PlanRetirementRows) != 1 {
@@ -53,6 +77,23 @@ func testPlanRetirementWithEvidence(t *testing.T, ordinary bool) {
 					actions = append(actions, runtimeapi.Action{Type: "report", Body: "The authorized scope is complete with the accepted evidence."})
 				}
 				return runtimeapi.Result{Actions: actions}, nil
+			}
+			if recordedInformationalTurn.CompareAndSwap(false, true) {
+				if err := s.write(func(tx *sql.Tx) error {
+					var hold string
+					if err := tx.QueryRow(`SELECT j.id FROM jobs j JOIN direct_root_assignments d ON d.assignment_id=j.source_id AND d.task_id=j.task_id
+					 WHERE j.task_id=? AND j.kind='assignment'`, req.TaskID).Scan(&hold); err != nil {
+						return err
+					}
+					if _, err := tx.Exec(`INSERT INTO task_holds(job_id,task_id,project_id,po_id,phase,assignment_id,root_source_id,status)
+					 SELECT j.id,j.task_id,j.project_id,j.agent_id,'assigned',j.source_id,j.source_id,'resolved' FROM jobs j WHERE j.id=?;
+					 INSERT INTO task_local_holds VALUES(?)`, hold, hold); err != nil {
+						return err
+					}
+					return seedUncertainInformationalAssessment(tx, hold)
+				}); err != nil {
+					return runtimeapi.Result{}, err
+				}
 			}
 			return runtimeapi.Result{Actions: []runtimeapi.Action{{Type: "report", Body: "The authorized scope is complete."}}}, nil
 		}
@@ -100,6 +141,10 @@ func testPlanRetirementWithEvidence(t *testing.T, ordinary bool) {
 		t.Fatalf("retired dependency incorrectly satisfied: %s %s %s", status, child, childStatus)
 	}
 	if !ordinary {
+		var informational int
+		if err := s.db.QueryRow(`SELECT count(*) FROM jobs j JOIN local_hold_answer_assessments a ON a.job_id=j.id WHERE j.task_id=? AND j.status='uncertain'`, task).Scan(&informational); err != nil || informational != 1 {
+			t.Fatalf("informational uncertainty changed: count=%d err=%v", informational, err)
+		}
 		if err := s.reconcileFencedParentOutcomes(); err != nil {
 			t.Fatal(err)
 		}

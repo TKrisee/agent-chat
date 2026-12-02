@@ -51,6 +51,7 @@ type DiagnosticReader interface {
 }
 
 type Request struct {
+	IsolatedOperatorIntake             bool                `json:"isolated_operator_intake,omitempty"`
 	PlanRowAnswerAuthorized            bool                `json:"plan_row_answer_authorized,omitempty"`
 	TechnicalHoldSelection             bool                `json:"technical_hold_selection,omitempty"`
 	AllowTechnicalHoldResolution       bool                `json:"allow_technical_hold_resolution,omitempty"`
@@ -80,6 +81,7 @@ type Request struct {
 	CorrectionPreapplyReport           bool                `json:"correction_preapply_report,omitempty"`
 	ChildReceiptOnly                   bool                `json:"child_receipt_only,omitempty"`
 	IndependentReviewIsolation         bool                `json:"independent_review_isolation,omitempty"`
+	BlockedParentReceiptReview         bool                `json:"blocked_parent_receipt_review,omitempty"`
 	IndependentPOContinuationIsolation bool                `json:"independent_po_continuation_isolation,omitempty"`
 	IndependentParentOutcome           bool                `json:"independent_parent_outcome,omitempty"`
 	IsolatedDirectAssignment           bool                `json:"isolated_direct_assignment,omitempty"`

@@ -17,6 +17,11 @@ const localHoldReadOnlyJob = `(
 		WHERE a.job_id=other.id AND h.task_id=other.task_id AND h.project_id=other.project_id
 		AND h.po_id=other.agent_id AND other.kind='` + runtimeapi.LocalHoldAnswerAssessmentKind + `'))`
 
+// localHoldReadOnlyUncertain uses the job alias other. An interrupted
+// informational job stays truthfully uncertain but never fences substantive
+// work; in-flight informational jobs still count where a fence counts them.
+const localHoldReadOnlyUncertain = `(other.status='uncertain' AND ` + localHoldReadOnlyJob + `)`
+
 func localHoldAnswerAssessmentFenced(tx *sql.Tx, po string) (bool, error) {
 	var fenced bool
 	err := tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM jobs other

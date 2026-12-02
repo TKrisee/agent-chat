@@ -78,6 +78,10 @@ func projectPlanOffered(tx *sql.Tx, req runtimeapi.Request) (bool, error) {
 // The plan inherits the original direct assignment rather than deriving new
 // authority from a title, a tracker tag, or a service-generated planning wake.
 func projectPlanCurrent(tx *sql.Tx, j job) (bool, error) {
+	return projectPlanCurrentAtStatus(tx, j, "assigned")
+}
+
+func projectPlanCurrentAtStatus(tx *sql.Tx, j job, taskStatus string) (bool, error) {
 	var assignment rawJob
 	err := tx.QueryRow(`SELECT j.id,j.agent_id,j.project_id,j.task_id,j.source_id,j.kind,j.request
 		FROM direct_root_assignments d JOIN jobs j ON j.source_id=d.assignment_id AND j.task_id=d.task_id AND j.agent_id=d.po_id AND j.kind='assignment'
@@ -85,6 +89,9 @@ func projectPlanCurrent(tx *sql.Tx, j job) (bool, error) {
 		AND (j.id=? OR (j.status='completed' AND `+admittedPlanDiagnostic+`))`, j.Task, j.Project, j.Agent, j.ID).
 		Scan(&assignment.ID, &assignment.Agent, &assignment.Project, &assignment.Task, &assignment.Source, &assignment.Kind, &assignment.request)
 	if errors.Is(err, sql.ErrNoRows) {
+		if taskStatus == "assigned" {
+			return isolatedIntakeReviewParent(tx, j)
+		}
 		return false, nil
 	}
 	if err != nil {
@@ -93,7 +100,7 @@ func projectPlanCurrent(tx *sql.Tx, j job) (bool, error) {
 	if err = assignment.decodeRequest(); err != nil {
 		return false, err
 	}
-	bound, current, err := directRootAssignmentValid(tx, assignment.job)
+	bound, current, err := directRootAssignmentValidAtStatus(tx, assignment.job, taskStatus)
 	return bound && current, err
 }
 

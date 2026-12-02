@@ -85,10 +85,10 @@ func planRetirementCorrectionCurrent(tx *sql.Tx, j job) (bool, bool, error) {
 	 AND d.goal_status=c.goal_status AND d.goal_revision=c.goal_revision
 	 AND NOT EXISTS(SELECT 1 FROM task_holds h WHERE h.task_id=t.id AND h.status='active')
 	 AND NOT EXISTS(SELECT 1 FROM approvals ap WHERE ap.task_id=t.id AND ap.status IN ('pending','denied'))
-	 AND NOT EXISTS(SELECT 1 FROM jobs other WHERE other.task_id=t.id AND other.id<>? AND other.status IN ('pending','submitted','running','uncertain'))
-	 AND NOT EXISTS(SELECT 1 FROM jobs other WHERE other.agent_id=a.id AND other.status='uncertain')
-	 AND NOT EXISTS(SELECT 1 FROM po_work_items i JOIN jobs other ON other.task_id=i.child_task_id WHERE i.parent_task_id=t.id AND other.status IN ('submitted','running','uncertain'))
-	 AND NOT EXISTS(SELECT 1 FROM jobs newer WHERE newer.task_id=t.id AND newer.id<>? AND newer.rowid>failed.rowid)
+	 AND NOT EXISTS(SELECT 1 FROM jobs other WHERE other.task_id=t.id AND other.id<>? AND other.status IN ('pending','submitted','running','uncertain') AND NOT `+localHoldReadOnlyUncertain+`)
+	 AND NOT EXISTS(SELECT 1 FROM jobs other WHERE other.agent_id=a.id AND other.status='uncertain' AND NOT `+localHoldReadOnlyJob+`)
+	 AND NOT EXISTS(SELECT 1 FROM po_work_items i JOIN jobs other ON other.task_id=i.child_task_id WHERE i.parent_task_id=t.id AND other.status IN ('submitted','running','uncertain') AND NOT `+localHoldReadOnlyUncertain+`)
+	 AND NOT EXISTS(SELECT 1 FROM jobs other WHERE other.task_id=t.id AND other.id<>? AND other.rowid>failed.rowid AND NOT `+localHoldReadOnlyUncertain+`)
 	 AND NOT EXISTS(SELECT 1 FROM accepted_task_reports r WHERE r.job_id=failed.id)
 	 AND NOT EXISTS(SELECT 1 FROM project_team_retired r WHERE (r.kind='task' AND r.id=t.id) OR (r.kind='agent' AND r.id=a.id) OR (r.kind='job' AND r.id IN (failed.id,d.root_job_id))))`, j.Task, j.Project, j.Agent, directRoom(operator, root), planReportRejection, j.Source, j.ID, j.ID).Scan(&current)
 	return true, current, err
@@ -335,7 +335,7 @@ func (s *Service) retirePlanRow(tx *sql.Tx, j job, a agent, action runtimeapi.Ac
 		AND NOT EXISTS(SELECT 1 FROM po_artifact_requests x WHERE x.plan_job_id=r.plan_job_id AND x.item_key=r.item_key)
 		AND NOT EXISTS(SELECT 1 FROM task_holds h WHERE h.task_id=parent.id AND h.status='active')
 		AND NOT EXISTS(SELECT 1 FROM approvals ap WHERE ap.task_id=parent.id AND ap.status='pending')
-		AND NOT EXISTS(SELECT 1 FROM jobs other WHERE other.task_id=parent.id AND other.id<>? AND other.status IN ('submitted','running','uncertain'))
+		AND NOT EXISTS(SELECT 1 FROM jobs other WHERE other.task_id=parent.id AND other.id<>? AND other.status IN ('submitted','running','uncertain') AND NOT `+localHoldReadOnlyUncertain+`)
 		AND NOT EXISTS(SELECT 1 FROM project_team_retired x WHERE (x.kind='task' AND x.id=parent.id) OR (x.kind='agent' AND x.id=project.po_id) OR (x.kind='job' AND x.id=j.id))`, j.Task, j.Project, a.ID, a.ID, plan, ordinal, j.ID).Scan(&index, &fingerprint, &payload, &key)
 	if errors.Is(err, sql.ErrNoRows) {
 		return fmt.Errorf("%w: plan row is no longer eligible", errWorkflow)

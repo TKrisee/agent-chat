@@ -354,6 +354,13 @@ func (s *Service) maybeFollowParent(tx *sql.Tx, j job) error {
 	if _, err = tx.Exec(`INSERT INTO po_parent_outcome_events(job_id,parent_task_id,child_task_id) VALUES(?,?,?) ON CONFLICT(job_id) DO NOTHING`, j.ID, parent, j.Task); err != nil {
 		return err
 	}
+	var blockedReviewFence bool
+	if err = tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM independent_blocked_parent_reviews pin
+	 JOIN independent_review_workspaces review ON review.job_id=pin.job_id
+	 JOIN jobs old ON old.id=review.uncertain_job_id AND old.task_id=review.parent_task_id AND old.status='uncertain'
+	 WHERE review.parent_task_id=? AND review.project_id=?)`, parent, j.Project).Scan(&blockedReviewFence); err != nil || blockedReviewFence {
+		return err
+	}
 	if childStatus == "completed" {
 		var finishingPlanReview bool
 		if err = tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM jobs review WHERE review.id=? AND review.kind IN ('review','po_followup') AND review.status<>'completed'

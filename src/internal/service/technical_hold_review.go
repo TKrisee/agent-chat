@@ -23,7 +23,7 @@ func (s *Service) technicalHoldReviewCurrent(tx *sql.Tx, source, task, project, 
 		AND COALESCE((SELECT status FROM project_goals WHERE project_id=p.id),'')=d.goal_status
 		AND COALESCE((SELECT revision FROM project_goal_revisions WHERE project_id=p.id),'')=d.goal_revision
 		AND NOT EXISTS(SELECT 1 FROM project_team_retired r WHERE (r.kind='task' AND r.id=t.id) OR (r.kind='agent' AND r.id=a.id) OR (r.kind='job' AND r.id IN (h.job_id,d.root_job_id)))
-		AND NOT EXISTS(SELECT 1 FROM jobs u WHERE u.agent_id=a.id AND u.status='uncertain')`, source, task, project, po).Scan(&hold)
+		AND NOT EXISTS(SELECT 1 FROM jobs other WHERE other.agent_id=a.id AND other.status='uncertain' AND NOT `+localHoldReadOnlyJob+`)`, source, task, project, po).Scan(&hold)
 	if errors.Is(err, sql.ErrNoRows) {
 		return false, nil
 	}

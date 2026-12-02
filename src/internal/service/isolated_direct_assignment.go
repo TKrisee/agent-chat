@@ -115,27 +115,42 @@ func validIsolatedDirectAssignment(tx *sql.Tx, j job) (bool, bool, error) {
 	if !j.Request.IsolatedDirectAssignment {
 		return true, false, nil
 	}
-	_, ok, err := directRootAssignmentValid(tx, j)
-	if err != nil || !ok {
+	intake, operatorBound, err := readIsolatedIntakeBinding(tx, j)
+	if err != nil || operatorBound != j.Request.IsolatedOperatorIntake {
 		return true, false, err
 	}
-	if len(j.Request.Context) != 1 || j.Request.Context[0].ID != j.Source || len(j.Request.Context[0].Attachments) != 0 {
-		return true, false, nil
+	if operatorBound {
+		proof, ok, err := readIsolatedIntakeProof(tx, j, intake)
+		if err != nil || !ok || !validIntakeContext(j, proof) {
+			return true, false, err
+		}
+	} else {
+		_, ok, err := directRootAssignmentValid(tx, j)
+		if err != nil || !ok {
+			return true, false, err
+		}
+		if len(j.Request.Context) != 1 || j.Request.Context[0].ID != j.Source || len(j.Request.Context[0].Attachments) != 0 {
+			return true, false, nil
+		}
+		var sender, role, body string
+		var attachments int
+		if err = tx.QueryRow(`SELECT sender,role,text,(SELECT count(*) FROM message_attachments WHERE message_id=messages.id) FROM messages WHERE id=?`, j.Source).Scan(&sender, &role, &body, &attachments); err != nil {
+			return true, false, err
+		}
+		m := j.Request.Context[0]
+		if sender != "root" || role != "root" || m.Sender != sender || m.Role != role || m.Text != body || m.GroupRecipient != "" || attachments != 0 {
+			return true, false, nil
+		}
 	}
-	var sender, role, body string
-	var attachments int
-	if err = tx.QueryRow(`SELECT sender,role,text,(SELECT count(*) FROM message_attachments WHERE message_id=messages.id) FROM messages WHERE id=?`, j.Source).Scan(&sender, &role, &body, &attachments); err != nil {
-		return true, false, err
-	}
-	m := j.Request.Context[0]
-	if sender != "root" || role != "root" || m.Sender != sender || m.Role != role || m.Text != body || m.GroupRecipient != "" || attachments != 0 {
-		return true, false, nil
-	}
+
 	err = tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM isolated_direct_assignments m JOIN jobs old ON old.id=m.uncertain_job_id JOIN persistent_workspace_jobs p ON p.job_id=old.id AND p.path=m.old_workspace_path JOIN clean_workspace_jobs c ON c.job_id=m.job_id AND c.path=? AND c.path<>p.path AND c.blocked=0 WHERE m.job_id=? AND m.project_id=? AND m.po_id=? AND m.task_id=? AND m.source_id=? AND m.blocked=0 AND old.agent_id=m.po_id AND old.project_id=m.project_id AND old.task_id<>m.task_id)`, j.Request.Workspace, j.ID, j.Project, j.Agent, j.Task, j.Source).Scan(&current)
 	return true, current, err
 }
 
 func isolatedChildAllowed(tx *sql.Tx, j job) (bool, bool, error) {
+	if bound, ready, err := isolatedOperatorIntakeChild(tx, j); bound || err != nil {
+		return bound, ready, err
+	}
 	var parent string
 	err := tx.QueryRow(`SELECT r.plan_job_id FROM po_assignment_plan_rows r JOIN isolated_direct_assignments m ON m.job_id=r.plan_job_id WHERE r.child_task_id=?`, j.Task).Scan(&parent)
 	if errors.Is(err, sql.ErrNoRows) {

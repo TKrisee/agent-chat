@@ -216,11 +216,17 @@ func fingerprint(req runtimeapi.Request) string {
 	if req.IndependentReviewIsolation {
 		add("independent-review-isolation")
 	}
+	if req.BlockedParentReceiptReview {
+		add("blocked-parent-receipt-review")
+	}
 	if req.IndependentPOContinuationIsolation {
 		add("independent-po-continuation-isolation")
 	}
 	if req.IndependentParentOutcome {
 		add("independent-parent-outcome")
+	}
+	if req.IsolatedOperatorIntake {
+		add("isolated-operator-intake")
 	}
 	if req.IsolatedDirectAssignment {
 		add("isolated-direct-assignment")
@@ -405,6 +411,9 @@ func validate(req runtimeapi.Request) error {
 	if len(req.IsolatedReadyActions) != 0 && (!req.IsolatedDirectAssignment || !req.InitialProjectPlan) {
 		return errors.New("ready plan rows require an isolated direct assignment with planning capability")
 	}
+	if req.IsolatedOperatorIntake && (!req.IsolatedDirectAssignment || req.InitialProjectPlan || len(req.Context) < 4 || len(req.Context) > 67 || len(req.IsolatedReadyActions) != 0) {
+		return errors.New("invalid isolated operator intake")
+	}
 	if req.IsolatedDirectAssignment {
 		if req.Role != "po" || req.Kind != "assignment" || strings.TrimSpace(req.ProjectID) == "" || strings.TrimSpace(req.TaskID) == "" ||
 			req.IndependentParentOutcome || req.IndependentReviewIsolation || req.IndependentPOContinuationIsolation ||
@@ -414,8 +423,8 @@ func validate(req runtimeapi.Request) error {
 			req.OperatorPreviews || req.AllowOperatorResolveHold || req.BacklogPlan != nil || len(req.ReviewBatch) != 0 {
 			return errors.New("invalid isolated direct assignment capability")
 		}
-		if len(req.Context) != 1 || req.Context[0].Role != "root" || req.Context[0].Sender != "root" || strings.TrimSpace(req.Context[0].ID) == "" ||
-			req.Context[0].GroupRecipient != "" || len(req.Context[0].Attachments) != 0 {
+		if !req.IsolatedOperatorIntake && (len(req.Context) != 1 || req.Context[0].Role != "root" || req.Context[0].Sender != "root" || strings.TrimSpace(req.Context[0].ID) == "" ||
+			req.Context[0].GroupRecipient != "" || len(req.Context[0].Attachments) != 0) {
 			return errors.New("isolated direct assignment requires one direct Root message without attachments")
 		}
 		for _, a := range req.IsolatedReadyActions {
@@ -451,6 +460,9 @@ func validate(req runtimeapi.Request) error {
 	}
 	if req.IndependentParentOutcome && (req.Role != "po" || req.Kind != "po_followup" || req.ProjectID == "" || req.TaskID == "" || req.IndependentReviewIsolation || req.IndependentPOContinuationIsolation || req.ModelSelection || req.ReferenceSelection || req.InitialProjectPlan || req.ArtifactRecovery || req.CleanWorkspaceSelection || req.FastHandoff || req.FastRouting || req.POIntake || req.POCoordination || req.LocalHoldSupervisor || req.ChildHoldReview || req.ChildReceiptOnly || req.ParentHoldProgressReview || req.ParentPlanning || req.ReportOnly || len(req.ReviewBatch) != 0) {
 		return errors.New("invalid independent parent outcome capability")
+	}
+	if req.BlockedParentReceiptReview && (!req.IndependentReviewIsolation || req.Kind != "review" || req.Role != "po" || req.Scratch != "") {
+		return errors.New("blocked parent receipt review requires isolated receipt-only scope")
 	}
 	if req.IndependentReviewIsolation && (req.IndependentPOContinuationIsolation || req.Role != "po" || req.ProjectID == "" || req.TaskID == "" || !((req.Kind == "review" && !req.ChildReceiptOnly) || (req.Kind == "po_followup" && req.ChildReceiptOnly)) || req.ModelSelection || req.ReferenceSelection || req.InitialProjectPlan || req.ArtifactRecovery || req.CleanWorkspaceSelection || req.FastHandoff || req.FastRouting || req.POIntake || req.POCoordination || req.LocalHoldSupervisor || req.ChildHoldReview || req.ParentHoldProgressReview || req.ParentPlanning || req.ReportOnly || len(req.ReviewBatch) != 0) {
 		return errors.New("invalid independent review isolation capability")
@@ -849,6 +861,19 @@ func ownerGuidance(req runtimeapi.Request) string {
 }
 
 func prompt(req runtimeapi.Request) string {
+	if req.IsolatedOperatorIntake {
+		var b strings.Builder
+		b.WriteString(req.Instructions)
+		for _, m := range req.Context[:3] {
+			fmt.Fprintf(&b, "\nPinned evidence id=%q sender=%q role=%q quoted=%q", m.ID, m.Sender, m.Role, m.Text)
+		}
+		b.WriteString("\nOnly choose an offered registered worker:")
+		for _, worker := range req.Context[3:] {
+			fmt.Fprintf(&b, "\nworker id=%q name=%q", worker.ID, worker.Text)
+		}
+		fmt.Fprintf(&b, "\nFor the one optional action set type=queue_work_item and project=%q, with recipient set to the exact worker UUID. Leave title, body, task, reply_to and depends_on empty.\n", req.ProjectID)
+		return b.String()
+	}
 	if runtimeapi.IsPlanRowDecisionJob(req.Kind) && len(req.Context) == 1 {
 		return fmt.Sprintf("%s\nPinned decision evidence, quoted: %q\n", req.Instructions, req.Context[0].Text)
 	}
@@ -1250,14 +1275,14 @@ func (r *Runner) Execute(ctx context.Context, req runtimeapi.Request) (runtimeap
 		}
 	}
 	args := []string{"exec", "--ephemeral", "--color", "never", "--skip-git-repo-check", "--cd", req.Workspace, "--output-schema", filepath.Join(dir, "schema.json"), "--output-last-message", filepath.Join(dir, "result.json")}
-	pinnedDecisionOrCorrectionTurn := req.CorrectionPreapplyReport || req.Kind == runtimeapi.LocalHoldDecisionReviewKind || req.Kind == runtimeapi.LocalHoldAnswerAssessmentKind || runtimeapi.IsPlanRowDecisionJob(req.Kind)
+	pinnedDecisionOrCorrectionTurn := req.BlockedParentReceiptReview || req.CorrectionPreapplyReport || req.Kind == runtimeapi.LocalHoldDecisionReviewKind || req.Kind == runtimeapi.LocalHoldAnswerAssessmentKind || runtimeapi.IsPlanRowDecisionJob(req.Kind)
 	if req.Kind == runtimeapi.BacklogPlanKind || pinnedDecisionOrCorrectionTurn || req.IndependentReviewIsolation || req.IndependentPOContinuationIsolation || req.IndependentParentOutcome || req.IsolatedDirectAssignment || req.PlanRetirementOnly {
 		args = append(args, "--sandbox", "read-only", "--ignore-user-config", "--disable", "apps", "--disable", "multi_agent", "--disable", "multi_agent_v2")
 	}
 	if req.IsolatedDirectAssignment || pinnedDecisionOrCorrectionTurn {
 		args = append(args, "-c", "project_doc_max_bytes=0")
 	}
-	if pinnedDecisionOrCorrectionTurn {
+	if pinnedDecisionOrCorrectionTurn || req.IsolatedOperatorIntake {
 		args = append(args, "--disable", "shell_tool", "-c", `web_search="disabled"`)
 	}
 	if source == "managed" && !req.FastHandoff && !req.IsolatedDirectAssignment && !pinnedDecisionOrCorrectionTurn && poNativeSubagentTurn(req) {

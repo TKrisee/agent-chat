@@ -224,6 +224,12 @@ func newJobSchema(req runtimeapi.Request) string {
 			schema = strings.Replace(schema, `"reply_to":{"type":"string"}`, `"reply_to":{"type":"string","enum":[`+strconv.Quote(req.LocalHoldDecisionRefs[0])+`]}`, 1)
 		}
 	}
+	if req.IsolatedOperatorIntake {
+		for _, field := range []string{"title", "body", "task", "reply_to"} {
+			schema = strings.Replace(schema, `"`+field+`":{"type":"string"}`, `"`+field+`":{"type":"string","enum":[""]}`, 1)
+		}
+		schema = strings.Replace(schema, `"depends_on":{"type":"array"`, `"depends_on":{"type":"array","maxItems":0`, 1)
+	}
 	if req.PlanRetirementOnly {
 		for _, field := range []string{"task", "reply_to"} {
 			schema = strings.Replace(schema, `"`+field+`":{"type":"string"}`, `"`+field+`":{"type":"string","enum":[""]}`, 1)
@@ -328,7 +334,7 @@ func newJobSchema(req runtimeapi.Request) string {
 		schema = strings.Replace(schema, `"actions":{"type":"array","items":`, `"actions":{"type":"array","maxItems":0,"items":`, 1)
 		return schema
 	}
-	if runtimeapi.IsPlanRowDecisionJob(req.Kind) || technicalHoldResolutionAllowed(req) || req.POIntake || req.FastHandoff || req.Kind == runtimeapi.LocalHoldDecisionReviewKind || req.Kind == "root_coordination" || req.Kind == "po_coordination" || (req.Role == "root" && (req.Kind == "task_blocked" || (req.Kind == "root_backlog" || req.Kind == "root_independent_backlog"))) || (req.Role == "worker" && req.Kind == "operator_message") {
+	if req.IsolatedOperatorIntake || runtimeapi.IsPlanRowDecisionJob(req.Kind) || technicalHoldResolutionAllowed(req) || req.POIntake || req.FastHandoff || req.Kind == runtimeapi.LocalHoldDecisionReviewKind || req.Kind == "root_coordination" || req.Kind == "po_coordination" || (req.Role == "root" && (req.Kind == "task_blocked" || (req.Kind == "root_backlog" || req.Kind == "root_independent_backlog"))) || (req.Role == "worker" && req.Kind == "operator_message") {
 		schema = strings.Replace(schema, `"actions":{"type":"array","items":`, `"actions":{"type":"array","maxItems":1,"items":`, 1)
 	}
 	return strings.Replace(schema, oldEnum, `"enum":[`+strings.Join(allowed, ",")+`]`, 1)
@@ -337,6 +343,9 @@ func newJobSchema(req runtimeapi.Request) string {
 // schemaActionOffered reports whether the action type enum of the job schema
 // includes action for this request.
 func schemaActionOffered(req runtimeapi.Request, action string) bool {
+	if req.IsolatedOperatorIntake {
+		return action == "queue_work_item"
+	}
 	if req.CorrectionPreapplyReport || req.Kind == runtimeapi.LocalHoldAnswerAssessmentKind {
 		return false
 	}
@@ -377,6 +386,8 @@ func schemaActionOffered(req runtimeapi.Request, action string) bool {
 		ok = artifactRecoveryAllowed(req)
 	case len(req.ReviewBatch) > 0:
 		ok = action == "accept_result" || action == "report" || action == "hold_task" || action == "request_approval"
+	case req.BlockedParentReceiptReview:
+		ok = action == "accept_result" || action == "report" || action == "report_progress"
 	case req.IndependentReviewIsolation && req.Kind == "review":
 		ok = action == "accept_result" || action == "report" || action == "report_progress" || action == "hold_task" || action == "request_approval"
 	case req.POIntake:
@@ -762,6 +773,9 @@ func (r *Runner) readResult(ctx context.Context, dir string, req runtimeapi.Requ
 				}
 				return result, errRoleAction
 			}
+			if req.BlockedParentReceiptReview && !schemaActionOffered(req, values[0]) {
+				return result, errRoleAction
+			}
 			if req.IndependentReviewIsolation && req.Kind == "review" && values[0] != "accept_result" && values[0] != "report" && values[0] != "report_progress" && values[0] != "hold_task" && values[0] != "request_approval" {
 				return result, errRoleAction
 			}
@@ -954,6 +968,9 @@ func (r *Runner) readResult(ctx context.Context, dir string, req runtimeapi.Requ
 		return result, errRoleAction
 	}
 	if req.Kind == runtimeapi.LocalHoldAnswerAssessmentKind && (len(result.Actions) != 0 || len(result.Attachments) != 0 || strings.TrimSpace(result.Text) == "") {
+		return result, errRoleAction
+	}
+	if req.IsolatedOperatorIntake && !runtimeapi.ValidIsolatedIntakeResult(req, result) {
 		return result, errRoleAction
 	}
 	if req.CorrectionPreapplyReport && (len(result.Actions) != 0 || len(result.Attachments) != 0) {

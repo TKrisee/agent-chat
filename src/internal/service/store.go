@@ -149,6 +149,9 @@ func (s *Service) initialize() error {
 		if err := migrateRooms(tx); err != nil {
 			return err
 		}
+		if _, err := tx.Exec(isolatedOperatorIntakeSchema); err != nil {
+			return err
+		}
 		if _, err := tx.Exec(planRowDecisionSchema); err != nil {
 			return err
 		}
