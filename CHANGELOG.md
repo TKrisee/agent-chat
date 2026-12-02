@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.31.24](https://github.com/TKrisee/agent-chat/compare/v0.31.23...v0.31.24) (2026-12-02)
+
+
+### Bug Fixes
+
+* deliver scoped project decisions and recover rejected handoffs ([#215](https://github.com/TKrisee/agent-chat/issues/215)) ([ce31618](https://github.com/TKrisee/agent-chat/commit/ce31618f72d8092d9aafd20e30a0e1345e0dc017))
+
 ## [0.31.23](https://github.com/TKrisee/agent-chat/compare/v0.31.22...v0.31.23) (2026-12-02)
 
 
