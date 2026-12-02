@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -108,7 +109,8 @@ func TestRootCleanHandoffKeepsOperatorProseAndRootBriefSeparate(t *testing.T) {
 				for _, ref := range m.Attachments {
 					if ref.ID == reference {
 						data, err := os.ReadFile(ref.Path)
-						found = err == nil && string(data) == source && strings.Contains(ref.Path, "/scratch/")
+						wantPath := filepath.Join(s.dir, "scratch", req.ID, "references", reference)
+						found = err == nil && string(data) == source && ref.Path == wantPath
 					}
 				}
 			}
