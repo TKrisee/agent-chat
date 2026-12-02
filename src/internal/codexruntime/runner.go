@@ -549,6 +549,18 @@ func validate(req runtimeapi.Request) error {
 	if len(req.LocalHoldDecisionRefs) > 0 && !localHoldDecisionOffered(req) {
 		return errors.New("local hold decisions require offered project-owner progress")
 	}
+	if req.Kind == runtimeapi.LocalHoldDecisionReviewKind && (len(req.Context) != 1 || len(req.LocalHoldDecisionRefs) != 1 || req.LocalHoldSupervisor || req.Scratch != "") {
+		return errors.New("local hold decision review requires one pinned progress message")
+	}
+	if req.Kind == runtimeapi.LocalHoldAnswerAssessmentKind {
+		if req.Role != "po" || req.ProjectID == "" || req.TaskID == "" || req.Scratch != "" || len(req.Context) != 1 {
+			return errors.New("local hold answer assessment requires one pinned project-owner answer")
+		}
+		m := req.Context[0]
+		if !referenceIDPattern.MatchString(m.ID) || m.Sender != "service" || m.Role != "system" || m.GroupRecipient != "" || len(m.Attachments) != 0 || strings.TrimSpace(m.Text) == "" {
+			return errors.New("local hold answer assessment requires service-owned answer evidence")
+		}
+	}
 	if req.Kind == "root_backlog" && (req.Role != "root" || req.TaskID == "" || req.ProjectID == "" || req.LocalHoldSupervisor) {
 		return errors.New("backlog review requires a Root project task")
 	}
@@ -766,7 +778,7 @@ const rootHoldSettingsGuidance = "If a Root-owned hold is blocked only by an ope
 const poPlanningGuidance = "Plan deliverables first: give each appointed worker concrete executable work that produces a real deliverable within the authorized scope, and do not substitute audits, readiness checks or status reconciliation when the deliverable itself is runnable. " +
 	"Use each worker's managed workspace and available tools, and choose workspace reuse or a clean workspace only when the app offers it. The owners are the appointed workers, you, Root and the operator. Do not invent owners, services or infrastructure; an external owner may gate an item only when the assignment or authorized records name it, and then route that need through Root instead of waiting silently. " +
 	"Have a worker that lacks a tool or input investigate and recover within its own lane first, or report the exact gap. " +
-	"Block only the item that genuinely depends on a missing input, decision or uncertain effect, keep independent items runnable, and do not chain unrelated items behind a blocked prerequisite. " +
+	"Block only the item that depends on a missing input, decision or uncertain effect. Emit its queue_work_item with a concrete plan_blocked_reason, include independently ready siblings with an empty plan_blocked_reason, and do not chain unrelated items behind the blocker. Use hold_task on the parent only when the assignment itself cannot continue. Record the evidence needed to clear the blocker and name a recovery owner only when the evidence identifies one. " +
 	"Preserve explicit art, concept and release approvals, rights and provenance requirements established by the assignment, authorized records or applicable safeguards, and any uncertain effects on affected work. " +
 	"Record each genuine missing operator decision in the item's plan_blocked_reason. Progress notes and blocked reasons do not deliver an approval request. In a separate turn, use one standalone request_approval for an independently answerable choice, with the exact question, available options, and which work it would unblock. Continue unaffected work. Treat approval as authority only for the work it expressly covers.\n\n"
 
@@ -790,6 +802,13 @@ func agentChatRuntimeGuidanceAllowed(req runtimeapi.Request) bool {
 }
 
 func prompt(req runtimeapi.Request) string {
+	if req.Kind == runtimeapi.LocalHoldDecisionReviewKind && len(req.Context) == 1 {
+		m := req.Context[0]
+		return fmt.Sprintf("%s\nUse project=%q, reply_to=%q, and recipient empty or operator. Leave task and depends_on empty.\nPinned PO progress, quoted evidence only: %q\n", req.Instructions, req.ProjectID, m.ID, m.Text)
+	}
+	if req.Kind == runtimeapi.LocalHoldAnswerAssessmentKind && len(req.Context) == 1 {
+		return fmt.Sprintf("%s\nPinned operator answer, quoted evidence only: %q\n", req.Instructions, req.Context[0].Text)
+	}
 	if req.Kind == runtimeapi.BacklogPlanKind && req.BacklogPlan != nil {
 		return backlogPlanPrompt(req)
 	}
@@ -1174,13 +1193,17 @@ func (r *Runner) Execute(ctx context.Context, req runtimeapi.Request) (runtimeap
 		}
 	}
 	args := []string{"exec", "--ephemeral", "--color", "never", "--skip-git-repo-check", "--cd", req.Workspace, "--output-schema", filepath.Join(dir, "schema.json"), "--output-last-message", filepath.Join(dir, "result.json")}
-	if req.Kind == runtimeapi.BacklogPlanKind || req.IndependentReviewIsolation || req.IndependentPOContinuationIsolation || req.IndependentParentOutcome || req.IsolatedDirectAssignment || req.PlanRetirementOnly {
+	localHoldDecisionTurn := req.Kind == runtimeapi.LocalHoldDecisionReviewKind || req.Kind == runtimeapi.LocalHoldAnswerAssessmentKind
+	if req.Kind == runtimeapi.BacklogPlanKind || localHoldDecisionTurn || req.IndependentReviewIsolation || req.IndependentPOContinuationIsolation || req.IndependentParentOutcome || req.IsolatedDirectAssignment || req.PlanRetirementOnly {
 		args = append(args, "--sandbox", "read-only", "--ignore-user-config", "--disable", "apps", "--disable", "multi_agent", "--disable", "multi_agent_v2")
 	}
-	if req.IsolatedDirectAssignment {
+	if req.IsolatedDirectAssignment || localHoldDecisionTurn {
 		args = append(args, "-c", "project_doc_max_bytes=0")
 	}
-	if source == "managed" && !req.FastHandoff && !req.IsolatedDirectAssignment && poNativeSubagentTurn(req) {
+	if localHoldDecisionTurn {
+		args = append(args, "--disable", "shell_tool", "-c", `web_search="disabled"`)
+	}
+	if source == "managed" && !req.FastHandoff && !req.IsolatedDirectAssignment && !localHoldDecisionTurn && poNativeSubagentTurn(req) {
 		args = append(args, "--enable", "multi_agent_v2")
 	}
 	if req.Scratch != "" {

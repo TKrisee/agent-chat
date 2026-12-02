@@ -143,7 +143,7 @@ func (s *Service) initialize() error {
 		}
 	}
 	return s.write(func(tx *sql.Tx) error {
-		if _, err := tx.Exec(schema); err != nil {
+		if err := initializeTaskRetirementSchema(tx); err != nil {
 			return err
 		}
 		if err := migrateRooms(tx); err != nil {

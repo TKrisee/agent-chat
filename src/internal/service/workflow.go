@@ -925,6 +925,31 @@ func (s *Service) complete(j job, result runtimeapi.Result, uploads []runtimeapi
 				return err
 			}
 		}
+		if j.Kind == runtimeapi.LocalHoldDecisionReviewKind || j.Kind == runtimeapi.LocalHoldAnswerAssessmentKind {
+			if invalid != nil {
+				diagnostic = invalid.Error()
+			}
+			if _, err := tx.Exec("UPDATE jobs SET status='completed',result=?,diagnostic=? WHERE id=?", payload, nullIfEmpty(diagnostic), j.ID); err != nil {
+				return err
+			}
+			if j.Kind == runtimeapi.LocalHoldAnswerAssessmentKind {
+				if invalid != nil {
+					text := "The project owner's answer assessment could not apply a result. Your recorded answer remains available and the assessment did not change the hold."
+					if err := operatorRootNotice(tx, j.Project, j.Task, text); err != nil {
+						return err
+					}
+				}
+			} else if invalid != nil || len(result.Actions) == 0 {
+				text := "Root finished reviewing the held task and raised no operator question. The hold was unchanged by this review."
+				if invalid != nil {
+					text = "Root's decision review could not apply a result. It raised no operator question and left the hold unchanged."
+				}
+				if err := operatorRootNotice(tx, j.Project, j.Task, text); err != nil {
+					return err
+				}
+			}
+			return s.reconcileAfterCompletion(tx, j.Project)
+		}
 		if invalid != nil {
 			diagnostic = invalid.Error()
 			var independent int
@@ -1102,17 +1127,7 @@ func (s *Service) complete(j job, result runtimeapi.Result, uploads []runtimeapi
 				return err
 			}
 		}
-		if _, err = tx.Exec("SAVEPOINT local_supervision"); err != nil {
-			return err
-		}
-		if wakeErr := s.reconcileProjectWakes(tx, j.Project); wakeErr != nil {
-			if _, err = tx.Exec("ROLLBACK TO local_supervision"); err != nil {
-				return err
-			}
-			log.Printf("local hold supervision deferred: %v", wakeErr)
-		}
-		_, err = tx.Exec("RELEASE local_supervision")
-		return err
+		return s.reconcileAfterCompletion(tx, j.Project)
 	})
 	if err == nil {
 		s.cancelStoppedRuns()
@@ -1121,7 +1136,31 @@ func (s *Service) complete(j job, result runtimeapi.Result, uploads []runtimeapi
 	return err
 }
 
+// Preserve the job disposition when a separate project wake must be deferred.
+func (s *Service) reconcileAfterCompletion(tx *sql.Tx, project string) error {
+	if project == "" {
+		return nil
+	}
+	if _, err := tx.Exec("SAVEPOINT local_supervision"); err != nil {
+		return err
+	}
+	if wakeErr := s.reconcileProjectWakes(tx, project); wakeErr != nil {
+		if _, err := tx.Exec("ROLLBACK TO local_supervision"); err != nil {
+			return err
+		}
+		log.Printf("local hold supervision deferred: %v", wakeErr)
+	}
+	_, err := tx.Exec("RELEASE local_supervision")
+	return err
+}
+
 func (s *Service) applyResult(tx *sql.Tx, j job, result runtimeapi.Result, files []attachmentData) error {
+	if j.Kind == runtimeapi.LocalHoldDecisionReviewKind {
+		return s.applyLocalHoldDecisionReview(tx, j, result, files)
+	}
+	if j.Kind == runtimeapi.LocalHoldAnswerAssessmentKind {
+		return s.applyLocalHoldAnswerAssessment(tx, j, result, files)
+	}
 	if j.Request.LocalHoldSupervisor && len(result.Actions) == 1 && result.Actions[0].Type == "request_approval" && (len(result.Attachments) != 0 || len(files) != 0) {
 		return fmt.Errorf("%w: local hold decision must be a standalone question", errWorkflow)
 	}

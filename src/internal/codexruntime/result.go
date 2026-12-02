@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 
 	"agentchat/src/internal/runtimeapi"
@@ -51,7 +52,7 @@ func actionAllowed(role, action string) bool {
 
 // The service supplies deliberately shared PO progress for the exact held task.
 func localHoldDecisionOffered(req runtimeapi.Request) bool {
-	if !req.LocalHoldSupervisor || req.Role != "root" || req.AgentID != "root" || req.Kind != "task_blocked" || req.ProjectID == "" || req.TaskID == "" || len(req.LocalHoldDecisionRefs) == 0 {
+	if !(req.LocalHoldSupervisor && req.Kind == "task_blocked" || req.Kind == runtimeapi.LocalHoldDecisionReviewKind) || req.Role != "root" || req.AgentID != "root" || req.ProjectID == "" || req.TaskID == "" || len(req.LocalHoldDecisionRefs) == 0 {
 		return false
 	}
 	offered := make(map[string]bool, len(req.LocalHoldDecisionRefs))
@@ -209,6 +210,20 @@ func newJobSchema(req runtimeapi.Request) string {
 		return backlogPlanSelectorSchema(req)
 	}
 	schema, oldEnum := outputSchema, `"enum":["create_project","delegate","stop_project","resume_project","set_project_goal","set_project_goal_status","queue_worker","accept_result","report","report_progress","request_approval","post_group","hold_task","resolve_hold","create_worker","queue_work_item"]`
+	if req.Kind == runtimeapi.LocalHoldAnswerAssessmentKind {
+		schema = strings.Replace(schema, `"text":{"type":"string"}`, `"text":{"type":"string","minLength":1}`, 1)
+	}
+	if req.Kind == runtimeapi.LocalHoldDecisionReviewKind {
+		for _, field := range []string{"text", "task"} {
+			schema = strings.Replace(schema, `"`+field+`":{"type":"string"}`, `"`+field+`":{"type":"string","enum":[""]}`, 1)
+		}
+		schema = strings.Replace(schema, `"project":{"type":"string"}`, `"project":{"type":"string","enum":[`+strconv.Quote(req.ProjectID)+`]}`, 1)
+		schema = strings.Replace(schema, `"recipient":{"type":"string",`, `"recipient":{"type":"string","enum":["","operator"],`, 1)
+		schema = strings.Replace(schema, `"depends_on":{"type":"array"`, `"depends_on":{"type":"array","maxItems":0`, 1)
+		if len(req.LocalHoldDecisionRefs) == 1 {
+			schema = strings.Replace(schema, `"reply_to":{"type":"string"}`, `"reply_to":{"type":"string","enum":[`+strconv.Quote(req.LocalHoldDecisionRefs[0])+`]}`, 1)
+		}
+	}
 	if req.PlanRetirementOnly {
 		for _, field := range []string{"task", "reply_to"} {
 			schema = strings.Replace(schema, `"`+field+`":{"type":"string"}`, `"`+field+`":{"type":"string","enum":[""]}`, 1)
@@ -284,7 +299,7 @@ func newJobSchema(req runtimeapi.Request) string {
 	if technicalHoldResolutionAllowed(req) {
 		allowed = append(allowed, `"resolve_hold"`)
 	}
-	if len(req.ReviewBatch) > 0 || req.FastHandoff || req.IndependentParentOutcome || req.IsolatedDirectAssignment || req.PlanRetirementOnly {
+	if len(req.ReviewBatch) > 0 || req.FastHandoff || req.IndependentParentOutcome || req.IsolatedDirectAssignment || req.PlanRetirementOnly || req.Kind == runtimeapi.LocalHoldDecisionReviewKind || req.Kind == runtimeapi.LocalHoldAnswerAssessmentKind {
 		schema = strings.Replace(schema, `"attachments":{"type":"array","items":`, `"attachments":{"type":"array","maxItems":0,"items":`, 1)
 	}
 	if (req.Kind == "root_backlog" || req.Kind == "root_independent_backlog") || req.Kind == "root_coordination" || req.Kind == "po_coordination" || req.Kind == "po_hold_investigation" || req.Kind == "po_uncertain_evidence" {
@@ -294,7 +309,7 @@ func newJobSchema(req runtimeapi.Request) string {
 		schema = strings.Replace(schema, `"actions":{"type":"array","items":`, `"actions":{"type":"array","maxItems":0,"items":`, 1)
 		return schema
 	}
-	if technicalHoldResolutionAllowed(req) || req.POIntake || req.FastHandoff || req.Kind == "root_coordination" || req.Kind == "po_coordination" || (req.Role == "root" && (req.Kind == "task_blocked" || (req.Kind == "root_backlog" || req.Kind == "root_independent_backlog"))) || (req.Role == "worker" && req.Kind == "operator_message") {
+	if technicalHoldResolutionAllowed(req) || req.POIntake || req.FastHandoff || req.Kind == runtimeapi.LocalHoldDecisionReviewKind || req.Kind == "root_coordination" || req.Kind == "po_coordination" || (req.Role == "root" && (req.Kind == "task_blocked" || (req.Kind == "root_backlog" || req.Kind == "root_independent_backlog"))) || (req.Role == "worker" && req.Kind == "operator_message") {
 		schema = strings.Replace(schema, `"actions":{"type":"array","items":`, `"actions":{"type":"array","maxItems":1,"items":`, 1)
 	}
 	return strings.Replace(schema, oldEnum, `"enum":[`+strings.Join(allowed, ",")+`]`, 1)
@@ -303,6 +318,12 @@ func newJobSchema(req runtimeapi.Request) string {
 // schemaActionOffered reports whether the action type enum of the job schema
 // includes action for this request.
 func schemaActionOffered(req runtimeapi.Request, action string) bool {
+	if req.Kind == runtimeapi.LocalHoldAnswerAssessmentKind {
+		return false
+	}
+	if req.Kind == runtimeapi.LocalHoldDecisionReviewKind {
+		return action == "request_approval" && localHoldDecisionOffered(req)
+	}
 	ok := true
 	switch {
 	case req.PlanRetirementOnly:
@@ -682,6 +703,9 @@ func (r *Runner) readResult(ctx context.Context, dir string, req runtimeapi.Requ
 			if req.FastHandoff && values[0] != "queue_work_item" {
 				return result, errRoleAction
 			}
+			if req.Kind == runtimeapi.LocalHoldDecisionReviewKind && (values[0] != "request_approval" || values[5] != "" || values[7] != "") {
+				return result, errRoleAction
+			}
 			if !actionAllowed(req.Role, values[0]) && !(technicalHoldResolutionAllowed(req) && values[0] == "resolve_hold") {
 				if req.Role == "worker" {
 					return result, errWorkerAction
@@ -717,7 +741,7 @@ func (r *Runner) readResult(ctx context.Context, dir string, req runtimeapi.Requ
 			if values[0] == "answer_po_decision" && (req.Role != "root" || req.Kind != "root_coordination" || req.ProjectID == "" || req.TaskID == "" || values[1] != req.ProjectID || values[5] != req.TaskID || values[2] != "" || (values[3] != "fresh_allocation" && values[3] != "defer") || values[4] != "" || values[6] != "") {
 				return result, errRoleAction
 			}
-			localDecision := req.LocalHoldSupervisor && values[0] == "request_approval"
+			localDecision := (req.LocalHoldSupervisor || req.Kind == runtimeapi.LocalHoldDecisionReviewKind) && values[0] == "request_approval"
 			if localDecision && (!localHoldDecisionOffered(req) || values[1] != req.ProjectID || !slices.Contains(req.LocalHoldDecisionRefs, values[6]) ||
 				strings.TrimSpace(values[2]) == "" || len(values[2]) > 250 || strings.TrimSpace(values[3]) == "" || len(values[3]) > 4096 ||
 				(values[4] != "" && values[4] != "operator")) {
@@ -872,6 +896,12 @@ func (r *Runner) readResult(ctx context.Context, dir string, req runtimeapi.Requ
 			return result, errRoleAction
 		}
 		result.Text = ""
+	}
+	if req.Kind == runtimeapi.LocalHoldDecisionReviewKind && (len(result.Actions) > 1 || len(result.Attachments) != 0 || strings.TrimSpace(result.Text) != "") {
+		return result, errRoleAction
+	}
+	if req.Kind == runtimeapi.LocalHoldAnswerAssessmentKind && (len(result.Actions) != 0 || len(result.Attachments) != 0 || strings.TrimSpace(result.Text) == "") {
+		return result, errRoleAction
 	}
 	if req.PlanRetirementOnly && !planRetirementOnlyResult(result) {
 		return result, errRoleAction

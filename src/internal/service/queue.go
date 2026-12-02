@@ -241,6 +241,48 @@ func (s *Service) claimLockedMode(active map[string]bool, controlOnly bool) (*jo
 				return err
 			}
 		}
+		if candidate.Status == "pending" && candidate.Kind == runtimeapi.LocalHoldDecisionReviewKind {
+			_, current, err := s.localHoldDecisionReviewCurrent(tx, candidate.job)
+			if err != nil {
+				return err
+			}
+			if !current {
+				if _, err = tx.Exec(`UPDATE jobs SET status='completed',diagnostic='Local hold decision review authority changed; no action was taken.' WHERE id=? AND status='pending'`, candidate.ID); err != nil {
+					return err
+				}
+				if err = operatorRootNotice(tx, candidate.Project, candidate.Task,
+					"Root's decision review could not start because its pinned decision was unavailable. The review did not change the hold."); err != nil {
+					return err
+				}
+				return s.reconcileAfterCompletion(tx, candidate.Project)
+			}
+		}
+		if candidate.Status == "pending" && candidate.Kind == runtimeapi.LocalHoldAnswerAssessmentKind {
+			fenced, err := localHoldAnswerAssessmentFenced(tx, candidate.Agent)
+			if err != nil {
+				return err
+			}
+			if fenced {
+				if err = settleFencedLocalHoldAnswer(tx, candidate.job); err != nil {
+					return err
+				}
+				return s.reconcileAfterCompletion(tx, candidate.Project)
+			}
+			current, err := s.localHoldAnswerAssessmentCurrent(tx, candidate.job)
+			if err != nil {
+				return err
+			}
+			if !current {
+				if _, err = tx.Exec(`UPDATE jobs SET status='completed',diagnostic='Local hold answer authority changed; no action was taken.' WHERE id=? AND status='pending'`, candidate.ID); err != nil {
+					return err
+				}
+				if err = operatorRootNotice(tx, candidate.Project, candidate.Task,
+					"The project owner could not start the answer assessment because its pinned decision was unavailable. The assessment did not change the hold."); err != nil {
+					return err
+				}
+				return s.reconcileAfterCompletion(tx, candidate.Project)
+			}
+		}
 		if candidate.Status == "pending" && candidate.Request.AllowTechnicalHoldResolution {
 			current, err := s.technicalHoldReviewCurrent(tx, candidate.Source, candidate.Task, candidate.Project, candidate.Agent, candidate.ID)
 			if err != nil {
@@ -1151,7 +1193,7 @@ func capacityDelay(err error) (time.Duration, bool) {
 
 func (s *Service) disposition(id, status, diagnostic string, delay time.Duration) error {
 	return s.write(func(tx *sql.Tx) error {
-		_, err := tx.Exec("UPDATE jobs SET status=?,diagnostic=?,next_at=? WHERE id=? AND status IN ('submitted','running')",
+		updated, err := tx.Exec("UPDATE jobs SET status=?,diagnostic=?,next_at=? WHERE id=? AND status IN ('submitted','running')",
 			status, nullIfEmpty(diagnostic), now()+delay.Milliseconds(), id)
 		if err != nil || status != "uncertain" {
 			return err
@@ -1179,6 +1221,19 @@ func (s *Service) disposition(id, status, diagnostic string, delay time.Duration
 				message := fmt.Sprintf("Independent parent planning job %s has an uncertain outcome. Its %d delivered child events and %d issue–worker pairs remain reserved. Further planning for this parent is fenced while effects are unresolved.", id, events, pairs)
 				return workflowNotice(tx, project.String, "independent-outcome-uncertain:"+id, message)
 			}
+		}
+		if kind == runtimeapi.LocalHoldDecisionReviewKind || kind == runtimeapi.LocalHoldAnswerAssessmentKind {
+			if n, err := updated.RowsAffected(); err != nil || n == 0 {
+				return err
+			}
+			text := "Root's decision review ended without a verified result. No operator question was applied. The separate hold decision remains available when its prerequisites are met."
+			if kind == runtimeapi.LocalHoldAnswerAssessmentKind {
+				text = "The project owner's answer assessment ended without a verified result. Your recorded answer remains available. The separate hold decision remains available when its prerequisites are met."
+			}
+			if err = operatorRootNotice(tx, project.String, task.String, text); err != nil {
+				return err
+			}
+			return s.reconcileAfterCompletion(tx, project.String)
 		}
 		if kind == "po_review_batch" {
 			_, err = tx.Exec(`UPDATE jobs SET diagnostic='Batched review outcome uncertain; ask Root for reconciliation before retrying.' WHERE id IN (SELECT member_id FROM po_review_batch_members WHERE leader_id=?) AND status='pending'`, id)

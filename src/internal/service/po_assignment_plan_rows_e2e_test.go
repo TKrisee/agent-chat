@@ -18,6 +18,8 @@ func TestOrdinaryPlanUsesExactKeysAndIsolatesMalformedRows(t *testing.T) {
 	newWork := func(key, recipient string, dependencies ...string) runtimeapi.Action {
 		return runtimeapi.Action{Type: "queue_work_item", PlanKey: key, Recipient: recipient, Title: "Same display title", Body: "Return task-scoped evidence.", DependsOn: dependencies}
 	}
+	prerequisite := newWork("Needs retained reference", f.worker)
+	prerequisite.PlanBlockedReason = "Await the approved source revision."
 	foreign := newWork("foreign scope", f.worker)
 	foreign.Project = "foreign"
 	badField := newWork("invalid staffing field", f.worker)
@@ -45,7 +47,7 @@ func TestOrdinaryPlanUsesExactKeysAndIsolatesMalformedRows(t *testing.T) {
 				newWork("Ambiguous prerequisite", f.worker, "Shared Key"),
 				newWork("Cycle A", f.worker, "Cycle B"), newWork("Cycle B", f.worker, "Cycle A"),
 				newWork("Ambiguous worker", workerName), newWork("Blocked after ambiguity", f.worker, "Ambiguous worker"),
-				foreign, badField,
+				foreign, badField, prerequisite,
 			}}, nil
 		case "work":
 			if err := runtimeapi.StartThroughGate(ctx, func() error { return nil }); err != nil {
@@ -66,8 +68,8 @@ func TestOrdinaryPlanUsesExactKeysAndIsolatesMalformedRows(t *testing.T) {
 	stop := runTest(t, f.s, runner)
 	defer stop()
 	_ = sendProjectPlanRequest(t, f.s, "Please deliver the fixture under the current authorization.")
-	waitProjectPlanCount(t, f.s, 19, `SELECT count(*) FROM po_assignment_plan_rows`)
-	waitProjectPlanCount(t, f.s, 17, `SELECT count(*) FROM po_assignment_plan_rows WHERE status='blocked' AND reason<>''`)
+	waitProjectPlanCount(t, f.s, 20, `SELECT count(*) FROM po_assignment_plan_rows`)
+	waitProjectPlanCount(t, f.s, 18, `SELECT count(*) FROM po_assignment_plan_rows WHERE status='blocked' AND reason<>''`)
 	waitProjectPlanCount(t, f.s, 1, `SELECT count(*) FROM po_assignment_plan_rows WHERE item_key='Deferred Stage' AND status='pending' AND reason='Awaiting required work: First  Stage'`)
 	waitProjectPlanCount(t, f.s, 5, `SELECT count(*) FROM po_assignment_plan_rows WHERE item_key LIKE '#row-%' AND status='blocked'`)
 	waitProjectPlanCount(t, f.s, 2, `SELECT count(*) FROM po_assignment_plan_rows WHERE item_key IN ('Wrong case','Wrong spaces') AND reason LIKE '%does not exist in this plan%'`)
@@ -75,6 +77,9 @@ func TestOrdinaryPlanUsesExactKeysAndIsolatesMalformedRows(t *testing.T) {
 	waitProjectPlanCount(t, f.s, 1, `SELECT count(*) FROM po_assignment_plan_rows WHERE item_key='Ambiguous worker' AND reason LIKE 'Worker name is ambiguous%'`)
 	waitProjectPlanCount(t, f.s, 1, `SELECT count(*) FROM po_assignment_plan_rows WHERE item_key='Blocked after ambiguity' AND reason LIKE '%cannot be scheduled%'`)
 	waitProjectPlanCount(t, f.s, 2, `SELECT count(*) FROM po_assignment_plan_rows WHERE item_key IN ('Cycle A','Cycle B') AND status='blocked'`)
+	waitProjectPlanCount(t, f.s, 1, `SELECT count(*) FROM po_assignment_plan_rows r JOIN jobs j ON j.id=r.plan_job_id
+        JOIN tasks t ON t.id=j.task_id WHERE r.item_key='Needs retained reference' AND r.status='blocked'
+        AND r.reason='Await the approved source revision.' AND r.child_task_id IS NULL AND t.status='assigned'`)
 	waitProjectPlanCount(t, f.s, 1, `SELECT count(*) FROM jobs WHERE kind='work'`)
 	close(release)
 	waitProjectPlanCount(t, f.s, 2, `SELECT count(*) FROM po_assignment_plan_rows r JOIN jobs w ON w.task_id=r.child_task_id AND w.kind='work' JOIN workflow_notices n ON n.event_key='start:'||w.id WHERE r.item_key IN ('First  Stage','Deferred Stage')`)

@@ -12,7 +12,28 @@ import (
 )
 
 func TestIndependentParentWakeStartsWorkerWithoutChangingSourceHold(t *testing.T) {
+	t.Run("active-project-goal", func(t *testing.T) {
+		independentParentWakeStartsWorker(t, true, false)
+	})
+	t.Run("authorized-assignment-without-project-goal", func(t *testing.T) {
+		independentParentWakeStartsWorker(t, false, false)
+	})
+	t.Run("exhausted-assignment-without-project-goal", func(t *testing.T) {
+		independentParentWakeStartsWorker(t, false, true)
+	})
+}
+
+func independentParentWakeStartsWorker(t *testing.T, goal, exhausted bool) {
+	t.Helper()
 	f := newFastHandoffE2E(t)
+	if exhausted {
+		// This case never starts the runner, so runTest does not close the store.
+		t.Cleanup(func() {
+			if err := f.s.Close(); err != nil {
+				t.Error(err)
+			}
+		})
+	}
 	source := addFastHandoffAssignment(t, f, "Held source", "assigned")
 	rootPath, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil {
@@ -23,6 +44,27 @@ func TestIndependentParentWakeStartsWorkerWithoutChangingSourceHold(t *testing.T
 		t.Fatal(err)
 	}
 	err = f.s.write(func(tx *sql.Tx) error {
+		if !goal {
+			if _, err := tx.Exec(`DELETE FROM project_goal_revisions WHERE project_id='alpha'`); err != nil {
+				return err
+			}
+			if _, err := tx.Exec(`DELETE FROM project_goals WHERE project_id='alpha'`); err != nil {
+				return err
+			}
+		}
+		if exhausted {
+			var assignmentJob string
+			if err := tx.QueryRow(`SELECT id FROM jobs WHERE task_id=? AND kind='assignment'`, f.task).Scan(&assignmentJob); err != nil {
+				return err
+			}
+			if _, err := tx.Exec(`INSERT INTO po_assignment_plans(job_id,parent_task_id,project_id) VALUES(?,?,'alpha')`, assignmentJob, f.task); err != nil {
+				return err
+			}
+			if _, err := tx.Exec(`INSERT INTO po_assignment_plan_rows(plan_job_id,ordinal,item_key,source_index,action_sha256,status,reason)
+                VALUES(?,0,'blocked item',0,'fixture','blocked','Await the original approved revision.')`, assignmentJob); err != nil {
+				return err
+			}
+		}
 		if _, e := tx.Exec(`INSERT INTO project_workspace_roots VALUES('alpha',?)`, rootPath); e != nil {
 			return e
 		}
@@ -36,6 +78,16 @@ func TestIndependentParentWakeStartsWorkerWithoutChangingSourceHold(t *testing.T
 		t.Fatal(err)
 	}
 	var target, outcome string
+	if exhausted {
+		var requests int
+		if err := f.s.db.QueryRow(`SELECT count(*) FROM jobs WHERE kind IN ('po_followup','root_independent_backlog')`).Scan(&requests); err != nil {
+			t.Fatal(err)
+		}
+		if err := f.s.db.QueryRow(`SELECT outcome FROM independent_parent_wakes WHERE source_job_id=?`, sourceJob).Scan(&outcome); err != nil || outcome != "unavailable" || requests != 0 {
+			t.Fatalf("exhausted destination outcome=%s retry jobs=%d: %v", outcome, requests, err)
+		}
+		return
+	}
 	if err = f.s.db.QueryRow(`SELECT COALESCE(target_task_id,''),outcome FROM independent_parent_wakes WHERE source_job_id=?`, sourceJob).Scan(&target, &outcome); err != nil || target != f.task || outcome != "po" {
 		t.Fatalf("target=%s outcome=%s: %v", target, outcome, err)
 	}
@@ -78,6 +130,24 @@ func TestIndependentParentWakeStartsWorkerWithoutChangingSourceHold(t *testing.T
 		}
 		time.Sleep(20 * time.Millisecond)
 	}
+	var held, planningQueued, planningInvoked, workerQueued, launched int64
+	if err := f.s.db.QueryRow(`SELECT held_message.at, planning_time.enqueued_at, attempt.invoked_at, worker_time.enqueued_at, m.at
+        FROM independent_parent_wakes wake
+        JOIN task_holds source_hold ON source_hold.job_id=wake.source_job_id
+        JOIN messages held_message ON held_message.id=source_hold.root_source_id
+        JOIN jobs planning ON planning.source_id=wake.wake_source_id AND planning.kind='po_followup'
+        JOIN job_timing planning_time ON planning_time.job_id=planning.id
+        JOIN job_attempt_timing attempt ON attempt.job_id=planning.id
+        JOIN po_work_items item ON item.parent_task_id=wake.target_task_id
+        JOIN jobs worker ON worker.task_id=item.child_task_id AND worker.kind='work'
+        JOIN job_timing worker_time ON worker_time.job_id=worker.id
+        JOIN workflow_notices notice ON notice.event_key='start:'||worker.id
+        JOIN messages m ON m.id=notice.message_id
+        WHERE wake.source_job_id=?`, sourceJob).Scan(&held, &planningQueued, &planningInvoked, &workerQueued, &launched); err != nil {
+		t.Fatal(err)
+	}
+	t.Logf("Hold receipt to worker launch %d ms (planning enqueue +%d ms, planning invoke +%d ms, worker enqueue +%d ms)",
+		launched-held, planningQueued-held, planningInvoked-held, workerQueued-held)
 	var hold, markers int
 	if err = f.s.db.QueryRow(`SELECT (SELECT count(*) FROM task_holds WHERE task_id=? AND status='active'),(SELECT count(*) FROM independent_parent_wakes WHERE source_job_id=?)`, source, sourceJob).Scan(&hold, &markers); err != nil || hold != 1 || markers != 1 {
 		var sourceStatus string

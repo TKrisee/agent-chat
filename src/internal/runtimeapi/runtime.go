@@ -135,6 +135,8 @@ type PlanRetirementRow struct {
 }
 
 const BacklogPlanKind = "po_backlog_plan"
+const LocalHoldDecisionReviewKind = "root_hold_decision_review"
+const LocalHoldAnswerAssessmentKind = "po_hold_answer_assessment"
 const BacklogPlanIssueAction = "plan_backlog_issue"
 const MaxBacklogPlanChunk = 24
 

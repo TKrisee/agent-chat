@@ -74,24 +74,28 @@ func (s *Service) requestLocalHoldOperatorDecision(tx *sql.Tx, j job, a runtimea
 	if !recent {
 		return fmt.Errorf("%w: local hold decision source predates a resolved hold", errWorkflow)
 	}
+	return recordLocalHoldApproval(tx, j, h.job, a)
+}
+
+func recordLocalHoldApproval(tx *sql.Tx, j job, hold string, a runtimeapi.Action) error {
 	id := newID()
-	if _, err = tx.Exec(`INSERT INTO approvals VALUES(?,?,?,?,?,?,'pending')`, id, j.Project, j.Task, root, a.Title, a.Body); err != nil {
+	if _, err := tx.Exec(`INSERT INTO approvals VALUES(?,?,?,?,?,?,'pending')`, id, j.Project, j.Task, root, a.Title, a.Body); err != nil {
 		return err
 	}
-	if _, err = tx.Exec(`INSERT INTO local_hold_operator_approvals(approval_id,hold_job_id,progress_id) VALUES(?,?,?)`, id, h.job, a.ReplyTo); err != nil {
+	if _, err := tx.Exec(`INSERT INTO local_hold_operator_approvals(approval_id,hold_job_id,progress_id) VALUES(?,?,?)`, id, hold, a.ReplyTo); err != nil {
 		return err
 	}
 	messageID := newID()
-	if err = addMessage(tx, messageID, root, operator, "root", fmt.Sprintf("Root requests your decision: %s\n\n%s", a.Title, a.Body), j.Project, j.Task); err != nil {
+	if err := addMessage(tx, messageID, root, operator, "root", fmt.Sprintf("Root requests your decision: %s\n\n%s", a.Title, a.Body), j.Project, j.Task); err != nil {
 		return err
 	}
-	_, err = tx.Exec(`INSERT INTO approval_deliveries(approval_id,message_id) VALUES(?,?)`, id, messageID)
+	_, err := tx.Exec(`INSERT INTO approval_deliveries(approval_id,message_id) VALUES(?,?)`, id, messageID)
 	return err
 }
 
 // Record a decision without treating it as permission to resume the hold or
 // launching an unrestricted approval turn.
-func recordLocalHoldOperatorDecision(tx *sql.Tx, id, decision, note string) (bool, error) {
+func (s *Service) recordLocalHoldOperatorDecision(tx *sql.Tx, id, decision, note string) (bool, error) {
 	var project, task, title, body string
 	err := tx.QueryRow(`SELECT COALESCE(a.project_id,''),COALESCE(a.task_id,''),a.title,a.body FROM local_hold_operator_approvals x JOIN approvals a ON a.id=x.approval_id WHERE x.approval_id=?`, id).Scan(&project, &task, &title, &body)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -115,5 +119,10 @@ func recordLocalHoldOperatorDecision(tx *sql.Tx, id, decision, note string) (boo
 	if err != nil {
 		return true, err
 	}
-	return true, addMessage(tx, newID(), "service", po, "system", "Informational operator decision; this does not release the hold or grant authority.\n\n"+text, project, task)
+	source := newID()
+	text = "Informational operator decision; this does not release the hold or grant authority.\n\n" + text
+	if err = addMessage(tx, source, "service", po, "system", text, project, task); err != nil {
+		return true, err
+	}
+	return true, s.enqueueLocalHoldAnswerAssessment(tx, id, source, po, project, task, text)
 }
