@@ -100,6 +100,7 @@ func (s *Service) parentReportStoredAttachments(db attachmentQuerier, j job, res
 				continue
 			}
 			for _, input := range message.Attachments {
+				input.InlineText = nil
 				if input == ref {
 					allowed[runtimeapi.Attachment{Path: ref.Path, Name: ref.Name, MediaType: ref.MediaType}] = struct{}{}
 				}

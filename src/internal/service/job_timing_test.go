@@ -108,7 +108,13 @@ func TestJobTimingRecordsRunnerCall(t *testing.T) {
 	}
 	started := make(chan struct{}, 1)
 	finish := make(chan struct{})
-	runner := runnerFuncs{execute: func(context.Context, runtimeapi.Request) (runtimeapi.Result, error) {
+	runner := runnerFuncs{execute: func(ctx context.Context, _ runtimeapi.Request) (runtimeapi.Result, error) {
+		if !runtimeapi.HasCommandObserver(ctx) {
+			t.Error("runner received no command observer")
+		}
+		_ = runtimeapi.ObserveCommand(ctx, runtimeapi.CommandEvent{
+			ID: "item_0", Command: "go version", Status: "completed", At: time.Now(),
+		})
 		started <- struct{}{}
 		<-finish
 		return runtimeapi.Result{Text: "done"}, nil
@@ -130,6 +136,11 @@ func TestJobTimingRecordsRunnerCall(t *testing.T) {
 		t.Fatalf("initial timestamps %d %d %d %v %v", enqueued, claimed, invoked, returned, err)
 	}
 	close(finish)
+	history := httptest.NewRecorder()
+	s.Handler(nil).ServeHTTP(history, httptest.NewRequest(http.MethodGet, "/api/jobs/"+jobID+"/timing", nil))
+	if history.Code != http.StatusOK || !strings.Contains(history.Body.String(), `"agent_id":"root"`) || !strings.Contains(history.Body.String(), `"command":"go version"`) {
+		t.Fatalf("runner observation: %d %s", history.Code, history.Body)
+	}
 	deadline := time.Now().Add(5 * time.Second)
 	for {
 		var settled sql.NullInt64

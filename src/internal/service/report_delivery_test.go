@@ -4,7 +4,6 @@ import (
 	"context"
 	"database/sql"
 	"errors"
-	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -19,45 +18,45 @@ func reportWithArtifacts(t *testing.T) (*Service, job, []string) {
 	t.Helper()
 	s, review, parent, worker, _ := childReviewFixture(t)
 	t.Cleanup(func() { s.Close() })
-	workerFile := newID()
+	names := []string{"worker-proof.txt", "worker-source.txt", "worker-verification.txt"}
+	var refs []runtimeapi.Attachment
 	if err := s.write(func(tx *sql.Tx) error {
-		if _, err := tx.Exec(`INSERT INTO attachments VALUES (?,?,?,'text/plain',?)`, workerFile, review.Source, "worker-proof.txt", []byte("worker file")); err != nil {
-			return err
+		for _, name := range names {
+			id := newID()
+			if _, err := tx.Exec(`INSERT INTO attachments VALUES (?,?,?,'text/plain',?)`, id, review.Source, name, []byte(name)); err != nil {
+				return err
+			}
+			refs = append(refs, runtimeapi.Attachment{Path: filepath.Join(s.dir, "attachments", id), Name: name, MediaType: "text/plain"})
 		}
 		return addMessage(tx, newID(), operator, review.Agent, "operator", "Private operator input", review.Project, parent)
 	}); err != nil {
 		t.Fatal(err)
 	}
 
-	submit := func(j job, name, report string, actions ...runtimeapi.Action) {
+	submit := func(j job, report string, refs []runtimeapi.Attachment, actions ...runtimeapi.Action) {
 		t.Helper()
-		j.Request.Workspace = t.TempDir()
-		file := filepath.Join(j.Request.Workspace, name)
-		if err := os.WriteFile(file, []byte(name), 0600); err != nil {
-			t.Fatal(err)
-		}
 		actions = append(actions, runtimeapi.Action{Type: "report", Body: report})
 		result := runtimeapi.Result{
 			Text:        "Unrelated private commentary",
 			Actions:     actions,
-			Attachments: []runtimeapi.Attachment{{Path: file, Name: name, MediaType: "text/plain"}},
+			Attachments: refs,
 		}
 		if err := s.finish(j, result); err != nil {
 			t.Fatal(err)
 		}
 	}
 
-	submit(review, "po-child.txt", "Accepted child", runtimeapi.Action{Type: "accept_result", Recipient: worker})
+	submit(review, "Accepted child", refs, runtimeapi.Action{Type: "accept_result", Recipient: worker})
 	planning, err := s.claim(map[string]bool{root: true})
 	if err != nil || planning == nil || planning.Task != parent {
 		t.Fatalf("parent planning job: %+v, %v", planning, err)
 	}
-	submit(*planning, "po-parent.txt", privateReport)
+	submit(*planning, privateReport, refs)
 	relay, err := s.claim(nil)
 	if err != nil || relay == nil || relay.Kind != "project_report" {
 		t.Fatalf("report relay: %+v, %v", relay, err)
 	}
-	return s, *relay, []string{"po-child.txt", "po-parent.txt", "worker-proof.txt"}
+	return s, *relay, names
 }
 
 func attachmentNames(t *testing.T, s *Service, message string) []string {

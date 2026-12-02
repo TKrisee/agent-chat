@@ -181,6 +181,15 @@ func (s *Service) validIndependentReview(tx *sql.Tx, j job) (bool, error) {
 			if count < 1 {
 				return false, nil
 			}
+			if ref.InlineText != nil {
+				expected, err := poAttachmentText(tx, m.ID, ref.ID, poAttachmentTextFileLimit)
+				if err != nil {
+					return false, err
+				}
+				if expected == nil || *expected != *ref.InlineText {
+					return false, nil
+				}
+			}
 		}
 	}
 	return seen[receipt] && seen[input], nil
@@ -236,6 +245,9 @@ func (s *Service) rehomeIndependentReviews(tx *sql.Tx, project string) error {
 			return err
 		}
 		path := filepath.Join(root, "clean", j.ID)
+		if err := pinPOAttachmentText(tx, filtered); err != nil {
+			return err
+		}
 		j.Request.Context = filtered
 		j.Request.Workspace = path
 		j.Request.Instructions = "Review only the supplied authorized worker assignment and its exact receipt. Preserve existing stops, holds, approval and uncertainty boundaries; do not dispatch, create staff or replay previous work."

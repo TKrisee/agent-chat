@@ -1101,6 +1101,7 @@ func (s *Service) runJob(ctx context.Context, runner runtimeapi.Runner, j job) e
 			monitorDone <- ""
 		}
 		attempt := s.timingInvoke(j.ID)
+		runCtx = s.observeJobCommands(runCtx, j.ID, attempt)
 		result, err := runner.Execute(runCtx, j.Request)
 		s.timingReturn(j.ID, attempt)
 		close(stopMonitor)

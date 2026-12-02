@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"syscall"
 	"testing"
@@ -52,6 +53,9 @@ func TestMain(m *testing.M) {
 	_ = f.Close()
 	if err != nil {
 		os.Exit(3)
+	}
+	if stream := os.Getenv("FAKE_EVENTS"); stream != "" {
+		_, _ = io.WriteString(os.Stdout, stream)
 	}
 	switch os.Getenv("FAKE_MODE") {
 	case "fail":
@@ -111,31 +115,57 @@ func TestWorkerExecutionHandoffGuidance(t *testing.T) {
 	}
 }
 
-func TestManagedPOSubagentOptIn(t *testing.T) {
+func TestProjectOwnerNativeCapabilityBoundary(t *testing.T) {
 	for _, tc := range []struct {
 		source, role, kind string
-		enabled            bool
 	}{
-		{"managed", "po", "assignment", true},
-		{"managed", "po", "review", true}, {"managed", "po", "operator_message", false},
-		{"managed", "worker", "work", false}, {"override", "po", "assignment", false},
+		{"managed", "po", "assignment"}, {"managed", "po", "review"},
+		{"managed", "po", "operator_message"}, {"managed", "po", "approval_approved"},
+		{"override", "po", "po_followup"}, {"override", "po", "approval_denied"},
+		{"managed", "worker", "work"},
 	} {
 		t.Run(tc.source+"/"+tc.role+"/"+tc.kind, func(t *testing.T) {
 			r, req, dir := setup(t)
 			r.setupState.Source = tc.source
 			req.Role, req.Kind = tc.role, tc.kind
+			if tc.role == "worker" {
+				req.Scratch = filepath.Join(dir, "scratch")
+				if err := os.Mkdir(req.Scratch, 0700); err != nil {
+					t.Fatal(err)
+				}
+			}
 			argsPath := filepath.Join(dir, "args")
 			t.Setenv("FAKE_ARGS", argsPath)
 			t.Setenv("FAKE_RESULT", `{"text":"done","actions":[],"attachments":[]}`)
 			if _, err := r.Execute(context.Background(), req); err != nil {
 				t.Fatal(err)
 			}
-			args, err := os.ReadFile(argsPath)
+			data, err := os.ReadFile(argsPath)
 			if err != nil {
 				t.Fatal(err)
 			}
-			if got := strings.Contains("\n"+string(args)+"\n", "\n--enable\nmulti_agent_v2\n"); got != tc.enabled {
-				t.Fatalf("opt-in = %v, want %v", got, tc.enabled)
+			args := "\n" + string(data) + "\n"
+			if tc.role == "worker" {
+				if !strings.Contains(args, "\n--add-dir\n"+req.Scratch+"\n") ||
+					!strings.Contains(args, "\n--cd\n"+req.Workspace+"\n") {
+					t.Fatal("worker lost its authorized execution workspace")
+				}
+				return
+			}
+			for _, want := range []string{"\n--sandbox\nread-only\n", "\n--ignore-user-config\n", "\n--ignore-rules\n",
+				"\n--disable\napps\n", "\n--disable\nimage_generation\n", "\n--disable\nskill_mcp_dependency_install\n",
+				"\n--disable\nmulti_agent\n", "\n--disable\nmulti_agent_v2\n", "\napproval_policy=\"never\"\n",
+				"\nweb_search=\"cached\"\n"} {
+				if !strings.Contains(args, want) {
+					t.Errorf("missing PO capability option %q", want)
+				}
+			}
+			if strings.Contains(args, "\n--enable\nmulti_agent_v2\n") || strings.Contains(args, "\n--add-dir\n") ||
+				strings.Contains(args, "\n--cd\n"+req.Workspace+"\n") {
+				t.Fatal("PO inherited project configuration or a write capability")
+			}
+			if got := strings.Contains(args, "\n--disable\nshell_tool\n"); got != (runtime.GOOS == "windows") {
+				t.Errorf("unexpected shell restriction: %v", got)
 			}
 		})
 	}

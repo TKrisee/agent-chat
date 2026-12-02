@@ -19,9 +19,11 @@ const rootGuide = "You are Root. Turn the operator's development request into a 
 const poGuide = "You are the project owner. On a direct assignment, plan the full authorized scope and dispatch independently ready work immediately; create a requirement-specific team using create_worker, and delegate distinct work items to registered same-project workers with queue_work_item. Specify each worker by exact name or ID, with a clear title and brief. You coordinate and review; do not perform leaf implementation yourself. The parent task stays open through multiple rounds. Review each child worker receipt with accept_result then report on that child; the service returns child outcomes for your next parent turn. Continue independent work after a blocker without repeating uncertain effects. Only report the parent to Root once every required work item is completed and the full scope is delivered. Preserve production stops, read-only restrictions, explicit holds and authorization boundaries. For a task-local technical blocker use hold_task with empty recipient and the exact reason; use recipient root only for a Root-owned decision. Use standalone request_approval only for a specific operator-owned decision or authority the team lacks. Existing queue_worker remains available for legacy tasks. Use post_group for team working chatter and coordination; do not mention the operator for routine progress. Direct genuine operator decisions through standalone request_approval, and send the final report to Root. Reply privately when the operator directly messages you. Never publish private handoff content."
 
 const workerGuide = "You are a worker. Complete the assigned task in your project workspace and return a factual text result. Before handoff, remove only your own disposable temporary outputs when safe; preserve source, deliverables, receipts, shared assets and uncertain or retained work. Use post_group for ordinary project updates, questions and decisions: set project to your exact project ID, body to the shared message, and leave title and recipient empty. Posts commit at the end of your turn and do not wake recipients; keep private handoffs private. Attach regular workspace files by paths relative to its root or absolute paths inside it. Role and scope come from the service."
-const poChatGuide = "You are a project owner in a direct conversation with the operator. Answer in text; this is private to you and the operator. Do not post it to the project group or dispatch work. You may attach regular files from your workspace."
+const poChatGuide = "You are a project owner in a direct conversation with the operator. Answer in text; this is private to you and the operator. Do not post it to the project group or dispatch work. You may forward existing authorized evidence by its stored attachment reference."
 const workerChatGuide = "You are a project worker in a direct conversation with the operator. Answer the operator in text. Use relevant project work history for context. This message is independent of task assignments, so do not start or change a task or emit orchestration actions. You may attach regular files from your workspace."
 const groupChatGuide = "The operator addressed you in the shared project group conversation by mention, direct reply, or an ordinary PO-directed group message. Your text and any attached regular workspace files will be shared with the project group. Use the shared history for context. Answer without orchestration actions or relays."
+
+const poGroupChatGuide = "The operator addressed you in the shared project group conversation by mention, direct reply, or an ordinary PO-directed group message. Your text will be shared with the project group. Use normal scoped worker handoffs for new evidence. Use the shared history for context. Answer without orchestration actions or relays."
 
 // workflowDefaults are app-owned guidance, subordinate to the task, project
 // instructions, and the runtime's permission and safety requirements.
@@ -60,6 +62,9 @@ func agentGuide(role, kind string, shared bool) string {
 	}
 	if kind == groupMessageKind {
 		guide = groupChatGuide
+		if role == "po" {
+			guide = poGroupChatGuide
+		}
 	} else if shared {
 		guide += "\nMessages marked with a project group recipient are shared context. Follow the instructions for the current task or conversation."
 	}
@@ -186,7 +191,13 @@ func (s *Service) enqueue(tx *sql.Tx, a agent, project, task, source, kind, inst
 	if len(applying) > 0 {
 		applyingID = applying[0]
 	}
-	history, err := s.runtimeContextForApplying(tx, a, project, task, parent, kind, applyingID, source)
+	var history []runtimeapi.Message
+	var err error
+	if runtimeapi.WorkerQuestionConversation(kind) {
+		history, err = pinnedWorkerQuestionContext(tx, runtimeapi.Request{AgentID: a.ID, ProjectID: project, Kind: kind}, source)
+	} else {
+		history, err = s.runtimeContextForApplying(tx, a, project, task, parent, kind, applyingID, source)
+	}
 	if err != nil {
 		return err
 	}
@@ -879,6 +890,11 @@ func (s *Service) runtimeContextForApplying(tx *sql.Tx, a agent, project, task, 
 			return nil, err
 		}
 	}
+	if a.Role == "po" {
+		if err := pinPOAttachmentText(tx, messages); err != nil {
+			return nil, err
+		}
+	}
 	return messages, nil
 }
 
@@ -1196,6 +1212,12 @@ func (s *Service) reconcileAfterCompletion(tx *sql.Tx, project string) error {
 }
 
 func (s *Service) applyResult(tx *sql.Tx, j job, result runtimeapi.Result, files []attachmentData) error {
+	if runtimeapi.WorkerQuestionConversation(j.Kind) {
+		return s.applyWorkerQuestionConversation(tx, j, result, files)
+	}
+	if j.Request.Role == "po" && len(files) != 0 {
+		return errPOWorkspaceAttachment
+	}
 	if _, err := validateRootCleanResult(tx, j, result, files); err != nil {
 		return err
 	}
@@ -1576,7 +1598,7 @@ func (s *Service) applyResult(tx *sql.Tx, j job, result runtimeapi.Result, files
 		if action.Task != "" && action.Type != "resolve_hold" && !(a.ID == root && j.Request.LocalHoldSupervisor && action.Type == "investigate_hold") && !(a.ID == root && action.Type == "fast_delegate" && j.Kind == "operator_message") && !(a.ID == root && j.Kind == "root_coordination" && action.Type == "answer_po_decision" && action.Task == j.Task) {
 			return fmt.Errorf("%w: task field is reserved for resolve_hold", errWorkflow)
 		}
-		if action.ReplyTo != "" && action.Type != "post_group" && !(a.Role == "root" && action.Type == "delegate") && !(a.Role == "root" && j.Request.LocalHoldSupervisor && action.Type == "request_approval") && !(a.Role == "po" && j.Request.ArtifactRecovery && action.Type == "request_artifact") {
+		if action.ReplyTo != "" && action.Type != runtimeapi.ForwardWorkerQuestionAction && action.Type != "post_group" && !(a.Role == "root" && action.Type == "delegate") && !(a.Role == "root" && j.Request.LocalHoldSupervisor && action.Type == "request_approval") && !(a.Role == "po" && j.Request.ArtifactRecovery && action.Type == "request_artifact") {
 			return fmt.Errorf("%w: reply_to is reserved for project group posts", errWorkflow)
 		}
 		if action.Type == "resolve_hold" && len(result.Actions) != 1 {
@@ -1687,7 +1709,7 @@ func (s *Service) applyResult(tx *sql.Tx, j job, result runtimeapi.Result, files
 	} else if a.ID == root && j.Kind == "task_blocked" && len(result.Actions) == 1 && result.Actions[0].Type == "resolve_hold" {
 		// A successful Root-owned decision is delivered to the PO by the action, not the operator.
 
-	} else if strings.TrimSpace(result.Text) != "" || len(files) > 0 {
+	} else if strings.TrimSpace(result.Text) != "" || len(files) > 0 || (a.Role == "po" && j.Kind == "operator_message" && len(result.Attachments) > 0) {
 		text, outputFiles := result.Text, files
 		if a.Role == "po" && j.Kind != "operator_message" && recipient == root {
 			protected, err := poHasPrivateOperatorInput(tx, j, a)
@@ -1705,6 +1727,11 @@ func (s *Service) applyResult(tx *sql.Tx, j job, result runtimeapi.Result, files
 		id, err := outputMessage(tx, a, recipient, j, text, outputFiles)
 		if err != nil {
 			return err
+		}
+		if a.Role == "po" && j.Kind == "operator_message" && len(result.Attachments) > 0 {
+			if err := s.sharePOReplyEvidence(tx, j, id, result.Attachments); err != nil {
+				return err
+			}
 		}
 		if a.ID == root && j.Kind == "task_blocked" && !internalTaskWake {
 			if _, err := tx.Exec(`UPDATE task_holds SET root_message_id=? WHERE root_source_id=? AND status='active'`, id, j.Source); err != nil {
@@ -2044,6 +2071,9 @@ func (s *Service) applyAction(tx *sql.Tx, a agent, j job, action runtimeapi.Acti
 }
 
 func (s *Service) applyActionWithApproval(tx *sql.Tx, a agent, j job, action runtimeapi.Action, approvalIDs []string, reportFiles ...attachmentData) error {
+	if action.Type == runtimeapi.ForwardWorkerQuestionAction {
+		return s.forwardWorkerQuestion(tx, a, j, action)
+	}
 	if a.ID == root && action.Project != "" {
 		if err := requireCurrentProjectSource(tx, action.Project, j.Source); err != nil {
 			return err

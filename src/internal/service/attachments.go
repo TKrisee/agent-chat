@@ -34,7 +34,44 @@ type attachmentQuerier interface {
 	Query(string, ...any) (*sql.Rows, error)
 }
 
+var errPOWorkspaceAttachment = fmt.Errorf("%w: project owners must forward stored evidence or delegate file creation to a worker", errWorkflow)
+
 func (s *Service) uploadAttachments(db attachmentQuerier, j job, result runtimeapi.Result) ([]runtimeapi.Attachment, error) {
+	if j.Request.Role == "po" && j.Kind == "operator_message" && len(result.Attachments) > 0 {
+		_, err := s.poReplyEvidenceIDs(db, j, result.Attachments)
+		return nil, err
+	}
+	uploads, err := s.runtimeAttachmentUploads(db, j, result)
+	if err != nil || j.Request.Role != "po" {
+		return uploads, err
+	}
+	if len(uploads) != 0 {
+		return nil, errPOWorkspaceAttachment
+	}
+	for _, ref := range result.Attachments {
+		id := filepath.Base(ref.Path)
+		if !clientID.MatchString(id) || ref.Path != filepath.Join(s.dir, "attachments", id) {
+			return nil, errPOWorkspaceAttachment
+		}
+		rows, err := db.Query(`SELECT a.id FROM attachments a JOIN messages m ON m.id=a.message_id
+			WHERE a.id=? AND a.media_type=? AND m.role IN ('worker','root','operator')`, id, ref.MediaType)
+		if err != nil {
+			return nil, err
+		}
+		allowed := rows.Next()
+		err = rows.Err()
+		rows.Close()
+		if err != nil {
+			return nil, err
+		}
+		if !allowed {
+			return nil, errPOWorkspaceAttachment
+		}
+	}
+	return nil, nil
+}
+
+func (s *Service) runtimeAttachmentUploads(db attachmentQuerier, j job, result runtimeapi.Result) ([]runtimeapi.Attachment, error) {
 	// Recovery may nominate stored report attachments only. Its delivery
 	// transaction verifies exact paths and shares the stored blobs.
 	if j.Request.Role == "root" && j.Kind == projectReportRecovery {
@@ -345,6 +382,66 @@ func (s *Service) shareNominatedReportAttachments(tx *sql.Tx, source, delivery s
 			return fmt.Errorf("%w: recovery attachment is outside the exact accepted report", errWorkflow)
 		}
 		if _, err := tx.Exec(`INSERT INTO attachment_shares(message_id,attachment_id) VALUES(?,?) ON CONFLICT DO NOTHING`, delivery, id); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// A direct reply may forward exact stored attachments already visible in this
+// same operator conversation. Their source bytes must have entered from a
+// worker, Root or the operator.
+func (s *Service) poReplyEvidenceIDs(db attachmentQuerier, j job, refs []runtimeapi.Attachment) ([]string, error) {
+	offered := make(map[runtimeapi.Attachment][]string)
+	for _, message := range j.Request.Context {
+		for _, ref := range message.Attachments {
+			if clientID.MatchString(ref.ID) && ref.Path == filepath.Join(s.dir, "attachments", ref.ID) {
+				key := runtimeapi.Attachment{Path: ref.Path, Name: ref.Name, MediaType: ref.MediaType}
+				offered[key] = append(offered[key], message.ID)
+			}
+		}
+	}
+	ids := make([]string, 0, len(refs))
+	for _, ref := range refs {
+		id := filepath.Base(ref.Path)
+		allowed := false
+		for _, source := range offered[ref] {
+			rows, err := db.Query(`SELECT a.id FROM message_attachments link
+				JOIN messages m ON m.id=link.message_id
+				JOIN attachments a ON a.id=link.attachment_id
+				JOIN messages original ON original.id=a.message_id
+				WHERE m.id=? AND a.id=? AND a.name=? AND a.media_type=?
+				AND m.room_id=? AND ((m.sender='operator' AND m.recipient=?) OR (m.sender=? AND m.recipient='operator'))
+				AND COALESCE(m.project_id,'') IN ('',?) AND original.role IN ('worker','root','operator')`,
+				source, id, ref.Name, ref.MediaType, directRoom(operator, j.Agent), j.Agent, j.Agent, j.Project)
+			if err != nil {
+				return nil, err
+			}
+			allowed = rows.Next()
+			err = rows.Err()
+			rows.Close()
+			if err != nil {
+				return nil, err
+			}
+			if allowed {
+				break
+			}
+		}
+		if !allowed {
+			return nil, errPOWorkspaceAttachment
+		}
+		ids = append(ids, id)
+	}
+	return ids, nil
+}
+
+func (s *Service) sharePOReplyEvidence(tx *sql.Tx, j job, destination string, refs []runtimeapi.Attachment) error {
+	ids, err := s.poReplyEvidenceIDs(tx, j, refs)
+	if err != nil {
+		return err
+	}
+	for _, id := range ids {
+		if _, err := tx.Exec(`INSERT INTO attachment_shares(message_id,attachment_id) VALUES(?,?) ON CONFLICT DO NOTHING`, destination, id); err != nil {
 			return err
 		}
 	}

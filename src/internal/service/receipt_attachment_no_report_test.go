@@ -16,18 +16,15 @@ func TestReviewCanReferencePinnedAttachmentWithoutReport(t *testing.T) {
 	}
 	pinned := runtimeapi.Attachment{Path: filepath.Join(s.dir, "attachments", id), Name: "evidence", MediaType: "text/markdown"}
 	unrelated, err := s.uploadAttachments(s.db, j, runtimeapi.Result{Attachments: []runtimeapi.Attachment{pinned}})
-	if err != nil || len(unrelated) != 1 {
+	if err != errPOWorkspaceAttachment || len(unrelated) != 0 {
 		t.Fatalf("unrelated no-report result was exempted: %v %v", unrelated, err)
 	}
 	result := runtimeapi.Result{Actions: []runtimeapi.Action{{Type: "accept_result", Recipient: worker}, {Type: "report_progress", Recipient: root, Body: "Receipt accepted."}}, Attachments: []runtimeapi.Attachment{pinned}}
 	foreign := result
 	foreign.Attachments = []runtimeapi.Attachment{{Path: filepath.Join(s.dir, "attachments", newID()), Name: "evidence", MediaType: "text/markdown"}}
 	refs, err := s.uploadAttachments(s.db, j, foreign)
-	if err != nil || len(refs) != 1 {
+	if err != errPOWorkspaceAttachment || len(refs) != 0 {
 		t.Fatalf("foreign ref was exempted: %v %v", refs, err)
-	}
-	if _, err := readAttachments(j.Request.Workspace, refs); err == nil {
-		t.Fatal("foreign managed path escaped workspace validation")
 	}
 	if err := s.complete(j, result, nil, nil, nil); err != nil {
 		t.Fatal(err)
