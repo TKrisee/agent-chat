@@ -30,7 +30,7 @@ func TestIndependentReviewIsolationNativeProfile(t *testing.T) {
 		t.Fatal(err)
 	}
 	args := "\n" + string(data) + "\n"
-	for _, want := range []string{"\n--sandbox\nread-only\n", "\n--ignore-user-config\n", "\n--disable\napps\n", "\n--disable\nmulti_agent\n", "\n--disable\nmulti_agent_v2\n", "\n--cd\n" + req.Workspace + "\n"} {
+	for _, want := range []string{"\n--sandbox\nread-only\n", "\n--ignore-user-config\n", "\n--disable\napps\n", "\n--disable\nmulti_agent\n", "\n--disable\nmulti_agent_v2\n"} {
 		if !strings.Contains(args, want) {
 			t.Fatalf("missing native option %q", want)
 		}

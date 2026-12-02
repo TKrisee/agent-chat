@@ -17,12 +17,15 @@ type jobAttemptTiming struct {
 	Outcome    *string `json:"outcome"`
 }
 type jobTimingView struct {
-	JobID         string             `json:"job_id"`
-	Status        string             `json:"status"`
-	BatchLeaderID string             `json:"batch_leader_id,omitempty"`
-	EnqueuedAt    *int64             `json:"enqueued_at"`
-	SettledAt     *int64             `json:"settled_at"`
-	Attempts      []jobAttemptTiming `json:"attempts"`
+	AgentID               string             `json:"agent_id"`
+	JobID                 string             `json:"job_id"`
+	Status                string             `json:"status"`
+	BatchLeaderID         string             `json:"batch_leader_id,omitempty"`
+	EnqueuedAt            *int64             `json:"enqueued_at"`
+	SettledAt             *int64             `json:"settled_at"`
+	Attempts              []jobAttemptTiming `json:"attempts"`
+	CommandHistoryLimited bool               `json:"command_history_limited,omitempty"`
+	Commands              []jobCommand       `json:"commands"`
 }
 
 // timingClaim is transactional with the pending-to-submitted claim.
@@ -77,7 +80,7 @@ func (s *Service) jobTiming(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer tx.Rollback()
-	err = tx.QueryRow(`SELECT j.status,t.enqueued_at,t.settled_at,COALESCE((SELECT h.leader_id FROM po_review_batch_history h JOIN jobs leader ON leader.id=h.leader_id WHERE h.member_id=j.id ORDER BY leader.rowid DESC LIMIT 1),'') FROM jobs j LEFT JOIN job_timing t ON t.job_id=j.id WHERE j.id=? AND NOT EXISTS(SELECT 1 FROM project_team_retired r WHERE r.kind='job' AND r.id=j.id)`, id).Scan(&v.Status, &v.EnqueuedAt, &v.SettledAt, &v.BatchLeaderID)
+	err = tx.QueryRow(`SELECT j.agent_id,j.status,t.enqueued_at,t.settled_at,COALESCE((SELECT h.leader_id FROM po_review_batch_history h JOIN jobs leader ON leader.id=h.leader_id WHERE h.member_id=j.id ORDER BY leader.rowid DESC LIMIT 1),'') FROM jobs j LEFT JOIN job_timing t ON t.job_id=j.id WHERE j.id=? AND NOT EXISTS(SELECT 1 FROM project_team_retired r WHERE r.kind='job' AND r.id=j.id)`, id).Scan(&v.AgentID, &v.Status, &v.EnqueuedAt, &v.SettledAt, &v.BatchLeaderID)
 	if errors.Is(err, sql.ErrNoRows) {
 		http.Error(w, "job unavailable", http.StatusNotFound)
 		return
@@ -105,6 +108,14 @@ func (s *Service) jobTiming(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err = rows.Close(); err != nil {
+		http.Error(w, "timing unavailable", http.StatusInternalServerError)
+		return
+	}
+	if v.Commands, err = readJobCommands(tx, id); err != nil {
+		http.Error(w, "timing unavailable", http.StatusInternalServerError)
+		return
+	}
+	if err = tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM job_commands WHERE job_id=? GROUP BY attempt_ordinal HAVING count(*)>=?)`, id, maxCommandsPerAttempt).Scan(&v.CommandHistoryLimited); err != nil {
 		http.Error(w, "timing unavailable", http.StatusInternalServerError)
 		return
 	}

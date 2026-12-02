@@ -745,15 +745,16 @@ func TestSlateSmokeCreatesServiceOwnedPOAndDeliversChecklist(t *testing.T) {
 		tx.Rollback()
 		t.Fatal(err)
 	}
-	changed, err := s.uploadAttachments(tx, workerReview, validResult)
-	if err != nil || len(changed) != 1 {
-		tx.Rollback()
-		t.Fatalf("stale source remained authorized: %v %v", changed, err)
-	}
-	changed, err = s.uploadAttachments(tx, approved, validResult)
-	if err != nil || len(changed) != 1 {
-		tx.Rollback()
-		t.Fatalf("approval of stale source remained authorized: %v %v", changed, err)
+	for _, stale := range []job{workerReview, approved} {
+		candidates, err := s.runtimeAttachmentUploads(tx, stale, validResult)
+		if err != nil || len(candidates) != 1 || candidates[0] != valid {
+			tx.Rollback()
+			t.Fatalf("%s stale source was incorrectly recognized as inherited: %v %v", stale.Kind, candidates, err)
+		}
+		if uploads, err := s.uploadAttachments(tx, stale, validResult); !errors.Is(err, errPOWorkspaceAttachment) || len(uploads) != 0 {
+			tx.Rollback()
+			t.Fatalf("%s permitted an unauthorized PO upload: %v %v", stale.Kind, uploads, err)
+		}
 	}
 	if err = tx.Rollback(); err != nil {
 		t.Fatal(err)
@@ -775,9 +776,19 @@ func TestSlateSmokeCreatesServiceOwnedPOAndDeliversChecklist(t *testing.T) {
 			if scenario.reports {
 				result.Actions = []runtimeapi.Action{{Type: "report"}}
 			}
+			candidates, err := s.runtimeAttachmentUploads(s.db, scenario.job, result)
+			if err != nil || len(candidates) != 1 || candidates[0] != scenario.ref {
+				t.Fatalf("unauthorized source was incorrectly recognized as inherited: %v %v", candidates, err)
+			}
 			uploads, err := s.uploadAttachments(s.db, scenario.job, result)
-			if err != nil || len(uploads) != 1 {
-				t.Fatalf("unauthorized source was stripped: %v %v", uploads, err)
+			if scenario.job.Request.Role == "po" {
+				if !errors.Is(err, errPOWorkspaceAttachment) || len(uploads) != 0 {
+					t.Fatalf("unauthorized PO upload was accepted: %v %v", uploads, err)
+				}
+				return
+			}
+			if err != nil || len(uploads) != 1 || uploads[0] != scenario.ref {
+				t.Fatalf("worker workspace upload validation candidate changed: %v %v", uploads, err)
 			}
 			if _, err := readAttachments(scenario.job.Request.Workspace, uploads); !errors.Is(err, errWorkflow) {
 				t.Fatalf("outside path accepted: %v", err)

@@ -31,7 +31,15 @@ func (s *Service) projectState(tx *sql.Tx, selected stateSelection, view *State)
 	view.Messages, err = queryStateRows(tx, selected, "message", " AND m.id", "m.seq", `SELECT m.seq,m.id,m.sender,m.recipient,m.role,m.text,m.at,
 		COALESCE(m.task_id,''),COALESCE(m.project_id,''),COALESCE(reply.parent_id,''),receipt.read_at,m.room_id,COALESCE(delivery.approval_id,''),
 		CASE WHEN backlog.origin_id IS NOT NULL THEN 'backlog' WHEN recovery.request_message_id IS NOT NULL THEN 'recover_report' ELSE '' END,
-		COALESCE(backlog.project_id,relay.project_id,''),COALESCE(relay.task_id,'')
+		COALESCE(backlog.project_id,relay.project_id,''),COALESCE(relay.task_id,''),
+		COALESCE(question.worker_id,''),
+		CASE WHEN answer.source_id IS NULL THEN ''
+		     WHEN answer.delivery_id IS NOT NULL THEN 'delivered'
+		     WHEN answer.unavailable<>'' OR answer_job.status IN ('completed','uncertain') THEN 'unavailable'
+		     ELSE 'pending' END,
+		CASE WHEN answer.unavailable<>'' THEN answer.unavailable
+		     WHEN answer.delivery_id IS NULL AND answer_job.status IN ('completed','uncertain') THEN 'relay'
+		     ELSE '' END
 		FROM messages m
 		LEFT JOIN approval_deliveries delivery ON delivery.message_id=m.id
 		LEFT JOIN message_replies reply ON reply.message_id=m.id
@@ -41,6 +49,10 @@ func (s *Service) projectState(tx *sql.Tx, selected stateSelection, view *State)
 		LEFT JOIN project_report_review_attempts recovery ON recovery.request_message_id=m.id
 			AND m.sender='operator' AND m.recipient='root' AND m.role='operator' AND m.room_id='dm:operator:root'
 		LEFT JOIN jobs relay ON relay.id=recovery.relay_job_id
+		LEFT JOIN worker_question_forwards question ON question.message_id=m.id AND m.recipient='operator'
+		LEFT JOIN worker_question_answers answer ON answer.source_id=m.id AND m.sender='operator'
+		LEFT JOIN jobs answer_job ON answer_job.source_id=answer.source_id AND answer_job.agent_id=answer.po_id
+			AND answer_job.kind='po_worker_answer_relay'
             WHERE m.room_id IS NOT NULL AND ((m.room_id LIKE 'dm:%' AND (m.sender='operator' OR m.recipient='operator'))
               OR (m.room_id='group:'||m.project_id AND EXISTS (SELECT 1 FROM projects p WHERE p.id=m.project_id)))`, func(rows *sql.Rows) (Message, error) {
 		var m Message
@@ -48,7 +60,7 @@ func (s *Service) projectState(tx *sql.Tx, selected stateSelection, view *State)
 		var millis int64
 		var readMillis sql.NullInt64
 		err := rows.Scan(&m.Position, &m.ID, &m.Sender, &m.Recipient, &m.Role, &m.Text, &millis,
-			&m.Task, &m.Project, &m.ReplyTo, &readMillis, &m.RoomID, &m.ApprovalID, &command.Kind, &command.Project, &command.Task)
+			&m.Task, &m.Project, &m.ReplyTo, &readMillis, &m.RoomID, &m.ApprovalID, &command.Kind, &command.Project, &command.Task, &m.ForwardedWorker, &m.ForwardReplyStatus, &m.ForwardReplyReason)
 		if command.Kind != "" {
 			m.Command = &command
 		}

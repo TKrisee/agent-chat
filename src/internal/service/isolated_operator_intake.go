@@ -53,108 +53,7 @@ func (s *Service) isolateOperatorIntake(w http.ResponseWriter, r *http.Request) 
 	s.startMu.Lock()
 	defer s.startMu.Unlock()
 	err := s.writeCurrentRow("task", task, func(tx *sql.Tx) error {
-		var prior isolateIntakeRequest
-		var priorTask string
-		err := tx.QueryRow(`SELECT m.task_id,b.request_id,b.job_id,m.uncertain_job_id,b.denial_id,b.denial_source_id,b.origin_id,b.deliver_preview
-   FROM isolated_operator_intakes b JOIN isolated_direct_assignments m ON m.job_id=b.job_id WHERE b.request_id=? OR b.job_id=?`,
-			request.ID, request.Job).Scan(&priorTask, &prior.ID, &prior.Job, &prior.Uncertain, &prior.Denial, &prior.DenialSource, &prior.Origin, &prior.DeliverPreview)
-		if err == nil {
-			if priorTask == task && prior == request {
-				return nil
-			}
-			return errConflict
-		}
-		if !errors.Is(err, sql.ErrNoRows) {
-			return err
-		}
-		raw, err := scanJob(tx.QueryRow(`SELECT `+jobColumns+` FROM jobs WHERE id=? AND task_id=? AND status='pending'`, request.Job, task))
-		if errors.Is(err, sql.ErrNoRows) {
-			return errConflict
-		}
-		if err != nil {
-			return err
-		}
-		if err = raw.decodeRequest(); err != nil {
-			return err
-		}
-		j := raw.job
-		proof, current, err := readIsolatedIntakeProof(tx, j, request)
-		if err != nil {
-			return err
-		}
-		if !current || j.Request.IsolatedDirectAssignment {
-			return errConflict
-		}
-		var priorPath, rootPath string
-		err = tx.QueryRow(`SELECT own.path,p.path FROM persistent_workspace_jobs own JOIN persistent_workspace_jobs old ON old.job_id=?
-   AND old.path=own.path AND old.project_id=own.project_id AND old.agent_id=own.agent_id
-   JOIN persistent_project_workspaces p ON p.project_id=own.project_id
-   WHERE own.job_id=? AND own.project_id=? AND own.agent_id=?
-   AND NOT EXISTS(SELECT 1 FROM job_attempt_timing a WHERE a.job_id=own.job_id)
-   AND NOT EXISTS(SELECT 1 FROM jobs live WHERE live.agent_id=own.agent_id AND live.status IN ('submitted','running'))
-   AND NOT EXISTS(SELECT 1 FROM jobs other JOIN persistent_workspace_jobs lane ON lane.job_id=other.id
-    WHERE lane.project_id=own.project_id AND lane.agent_id=own.agent_id AND other.status='uncertain' AND other.id<>?)`,
-			request.Uncertain, j.ID, j.Project, j.Agent, request.Uncertain).Scan(&priorPath, &rootPath)
-		if errors.Is(err, sql.ErrNoRows) {
-			return errConflict
-		}
-		if err != nil {
-			return err
-		}
-		digest := sha256.Sum256([]byte(j.ID))
-		if _, err = os.Lstat(filepath.Join(s.dir, "codex", hex.EncodeToString(digest[:]))); !errors.Is(err, os.ErrNotExist) {
-			if err != nil {
-				return err
-			}
-			return errConflict
-		}
-		req := runtimeapi.Request{ID: j.ID, AgentID: j.Agent, Role: "po", Kind: "assignment", ProjectID: j.Project, TaskID: j.Task,
-			Workspace: filepath.Join(rootPath, "clean", j.ID), Model: j.Request.Model, Effort: j.Request.Effort,
-			Provider: j.Request.Provider, ProviderID: j.Request.ProviderID, ProviderPort: j.Request.ProviderPort,
-			IsolatedDirectAssignment: true, IsolatedOperatorIntake: true,
-			Context:      proof.context,
-			Instructions: "Assess only the pinned operator intake and the separate denied approval. The previous native result is unavailable and its effects remain unknown. Preserve that fence, the old workspace and the denial. If this exact intake can be carried out independently in a new workspace without conflicting or repeating earlier work, select one existing registered same-project worker. Return one queue_work_item with only type, exact project and worker ID populated. The app supplies the original unchanged approved brief. If independence or required inputs cannot be established, leave actions empty and report the exact blocker. Do not use tools, create workers, contact external services, apply extra changes or revisit the denied work.",
-		}
-		workers, err := querySlice(tx, `SELECT id,name FROM agents a WHERE project_id=? AND role='worker'
-   AND NOT EXISTS(SELECT 1 FROM project_team_retired r WHERE r.kind='agent' AND r.id=a.id)
-   AND NOT EXISTS(SELECT 1 FROM jobs u WHERE u.agent_id=a.id AND u.status='uncertain')
-   ORDER BY id LIMIT 65`, func(r *sql.Rows) (runtimeapi.Message, error) {
-			var m runtimeapi.Message
-			err := r.Scan(&m.ID, &m.Text)
-			m.Sender, m.Role = "service", "system"
-			return m, err
-		}, j.Project)
-		if err != nil {
-			return err
-		}
-		if len(workers) == 0 || len(workers) > 64 {
-			return errConflict
-		}
-		req.Context = append(req.Context, workers...)
-		data, err := json.Marshal(req)
-		if err != nil {
-			return err
-		}
-		if _, err = tx.Exec(`INSERT INTO isolated_direct_assignments(job_id,uncertain_job_id,old_workspace_path,project_id,po_id,task_id,source_id) VALUES(?,?,?,?,?,?,?)`,
-			j.ID, request.Uncertain, priorPath, j.Project, j.Agent, j.Task, j.Source); err != nil {
-			return err
-		}
-		if _, err = tx.Exec(`INSERT INTO isolated_operator_intakes(job_id,request_id,origin_id,denial_id,denial_source_id,deliver_preview) VALUES(?,?,?,?,?,?)`,
-			j.ID, request.ID, request.Origin, request.Denial, request.DenialSource, request.DeliverPreview); err != nil {
-			return err
-		}
-		if _, err = tx.Exec(`DELETE FROM attachment_alias_first_claim WHERE job_id=?`, j.ID); err != nil {
-			return err
-		}
-		if _, err = tx.Exec(`DELETE FROM persistent_workspace_jobs WHERE job_id=?`, j.ID); err != nil {
-			return err
-		}
-		if _, err = tx.Exec(`INSERT INTO clean_workspace_jobs(job_id,project_id,agent_id,path,identity) VALUES(?,?,?,?,?)`,
-			j.ID, j.Project, j.Agent, req.Workspace, "pending:"+newID()); err != nil {
-			return err
-		}
-		_, err = tx.Exec(`UPDATE jobs SET request=? WHERE id=? AND status='pending'`, data, j.ID)
-		return err
+		return s.rehomeOperatorIntake(tx, task, request)
 	})
 	if err != nil {
 		httpFailure(w, err)
@@ -164,25 +63,176 @@ func (s *Service) isolateOperatorIntake(w http.ResponseWriter, r *http.Request) 
 	respond(w, http.StatusAccepted, map[string]string{"job_id": request.Job})
 }
 
+func (s *Service) rehomeOperatorIntake(tx *sql.Tx, task string, request isolateIntakeRequest) error {
+	var prior isolateIntakeRequest
+	var priorTask string
+	err := tx.QueryRow(`SELECT m.task_id,b.request_id,b.job_id,m.uncertain_job_id,b.denial_id,b.denial_source_id,b.origin_id,b.deliver_preview
+   FROM isolated_operator_intakes b JOIN isolated_direct_assignments m ON m.job_id=b.job_id WHERE b.request_id=? OR b.job_id=?`,
+		request.ID, request.Job).Scan(&priorTask, &prior.ID, &prior.Job, &prior.Uncertain, &prior.Denial, &prior.DenialSource, &prior.Origin, &prior.DeliverPreview)
+	if err == nil {
+		if priorTask == task && prior == request {
+			return nil
+		}
+		return errConflict
+	}
+	if !errors.Is(err, sql.ErrNoRows) {
+		return err
+	}
+	raw, err := scanJob(tx.QueryRow(`SELECT `+jobColumns+` FROM jobs WHERE id=? AND task_id=? AND status='pending'`, request.Job, task))
+	if errors.Is(err, sql.ErrNoRows) {
+		return errConflict
+	}
+	if err != nil {
+		return err
+	}
+	if err = raw.decodeRequest(); err != nil {
+		return err
+	}
+	j := raw.job
+	proof, current, err := readIsolatedIntakeProof(tx, j, request)
+	if err != nil {
+		return err
+	}
+	if !current || j.Request.IsolatedDirectAssignment {
+		return errConflict
+	}
+	if len(proof.references) != 0 {
+		po, err := getAgent(tx, j.Agent)
+		if err != nil {
+			return err
+		}
+		check := j
+		check.Request.ReferenceSelection = true
+		if err = s.shareWorkerReferences(tx, check, po, "", proof.references, false); err != nil {
+			if errors.Is(err, errWorkflow) {
+				return fmt.Errorf("%w: one or more exact input references are not currently authorized", errConflict)
+			}
+			return err
+		}
+	}
+	var priorPath, rootPath string
+	err = tx.QueryRow(`SELECT own.path,p.path FROM persistent_workspace_jobs own JOIN persistent_workspace_jobs old ON old.job_id=?
+   AND old.path=own.path AND old.project_id=own.project_id AND old.agent_id=own.agent_id
+   JOIN persistent_project_workspaces p ON p.project_id=own.project_id
+   WHERE own.job_id=? AND own.project_id=? AND own.agent_id=?
+   AND NOT EXISTS(SELECT 1 FROM job_attempt_timing a WHERE a.job_id=own.job_id)
+   AND NOT EXISTS(SELECT 1 FROM jobs live WHERE live.agent_id=own.agent_id AND live.status IN ('submitted','running'))
+   AND NOT EXISTS(SELECT 1 FROM jobs other JOIN persistent_workspace_jobs lane ON lane.job_id=other.id
+    WHERE lane.project_id=own.project_id AND lane.agent_id=own.agent_id AND other.status='uncertain' AND other.id<>?)`,
+		request.Uncertain, j.ID, j.Project, j.Agent, request.Uncertain).Scan(&priorPath, &rootPath)
+	if errors.Is(err, sql.ErrNoRows) {
+		return errConflict
+	}
+	if err != nil {
+		return err
+	}
+	digest := sha256.Sum256([]byte(j.ID))
+	if _, err = os.Lstat(filepath.Join(s.dir, "codex", hex.EncodeToString(digest[:]))); !errors.Is(err, os.ErrNotExist) {
+		if err != nil {
+			return err
+		}
+		return errConflict
+	}
+	req := runtimeapi.Request{ID: j.ID, AgentID: j.Agent, Role: "po", Kind: "assignment", ProjectID: j.Project, TaskID: j.Task,
+		Workspace: filepath.Join(rootPath, "clean", j.ID), Model: j.Request.Model, Effort: j.Request.Effort,
+		Provider: j.Request.Provider, ProviderID: j.Request.ProviderID, ProviderPort: j.Request.ProviderPort,
+		IsolatedDirectAssignment: true, IsolatedOperatorIntake: true,
+		Context:      proof.context,
+		Instructions: "Assess only the pinned operator intake and the separate denied approval. The previous native result is unavailable and its effects remain unknown. Preserve that fence, the old workspace and the denial. If this exact intake can be carried out independently in a new workspace without conflicting or repeating earlier work, select one existing registered same-project worker. Return one queue_work_item with only type, exact project and worker ID populated. The app supplies the original unchanged approved brief. If independence or required inputs cannot be established, leave actions empty and report the exact blocker. Do not use tools, create workers, contact external services, apply extra changes or revisit the denied work.",
+	}
+	if len(proof.references) != 0 {
+		req.Instructions += " The app verified these source references and will stage them unchanged for the selected worker:"
+		for _, id := range proof.references {
+			var name string
+			if err := tx.QueryRow(`SELECT name FROM attachments WHERE id=?`, id).Scan(&name); err != nil {
+				return err
+			}
+			req.Instructions += fmt.Sprintf(" %q", name)
+		}
+	}
+	workers, err := querySlice(tx, `SELECT id,name FROM agents a WHERE project_id=? AND role='worker'
+   AND NOT EXISTS(SELECT 1 FROM project_team_retired r WHERE r.kind='agent' AND r.id=a.id)
+   AND NOT EXISTS(SELECT 1 FROM jobs u WHERE u.agent_id=a.id AND u.status='uncertain')
+   ORDER BY id LIMIT 65`, func(r *sql.Rows) (runtimeapi.Message, error) {
+		var m runtimeapi.Message
+		err := r.Scan(&m.ID, &m.Text)
+		m.Sender, m.Role = "service", "system"
+		return m, err
+	}, j.Project)
+	if err != nil {
+		return err
+	}
+	if len(workers) == 0 || len(workers) > 64 {
+		return errConflict
+	}
+	req.Context = append(req.Context, workers...)
+	data, err := json.Marshal(req)
+	if err != nil {
+		return err
+	}
+	if _, err = tx.Exec(`INSERT INTO isolated_direct_assignments(job_id,uncertain_job_id,old_workspace_path,project_id,po_id,task_id,source_id) VALUES(?,?,?,?,?,?,?)`,
+		j.ID, request.Uncertain, priorPath, j.Project, j.Agent, j.Task, j.Source); err != nil {
+		return err
+	}
+	if _, err = tx.Exec(`INSERT INTO isolated_operator_intakes(job_id,request_id,origin_id,denial_id,denial_source_id,deliver_preview) VALUES(?,?,?,?,?,?)`,
+		j.ID, request.ID, request.Origin, request.Denial, request.DenialSource, request.DeliverPreview); err != nil {
+		return err
+	}
+	if _, err = tx.Exec(`DELETE FROM attachment_alias_first_claim WHERE job_id=?`, j.ID); err != nil {
+		return err
+	}
+	if _, err = tx.Exec(`DELETE FROM persistent_workspace_jobs WHERE job_id=?`, j.ID); err != nil {
+		return err
+	}
+	if _, err = tx.Exec(`INSERT INTO clean_workspace_jobs(job_id,project_id,agent_id,path,identity) VALUES(?,?,?,?,?)`,
+		j.ID, j.Project, j.Agent, req.Workspace, "pending:"+newID()); err != nil {
+		return err
+	}
+	_, err = tx.Exec(`UPDATE jobs SET request=? WHERE id=? AND status='pending'`, data, j.ID)
+	return err
+}
+
 type isolatedIntakeProof struct {
 	title, brief string
 	context      []runtimeapi.Message
+	references   []string
 }
 
 func readIsolatedIntakeProof(tx *sql.Tx, j job, in isolateIntakeRequest) (proof isolatedIntakeProof, current bool, err error) {
 	var origin, denial, title, body, note string
+	var originRecipient, briefSender, briefRole, briefRoom string
 	if j.Kind != "assignment" || j.Request.ID != j.ID || j.Request.Kind != j.Kind || j.Request.Role != "po" ||
 		j.Request.AgentID != j.Agent || j.Request.TaskID != j.Task || j.Request.ProjectID != j.Project {
 		return proof, false, nil
 	}
-	err = tx.QueryRow(`SELECT t.title,m.text,o.text,d.text,a.title,a.body,n.note
- FROM po_operator_intakes i
+	grant, rootBound, err := readRootCleanHandoff(tx, in.Origin)
+	if err != nil {
+		return proof, false, err
+	}
+	originRecipient, briefSender, briefRole = j.Agent, "service", "system"
+	briefRoom = directRoom("service", j.Agent)
+	if rootBound {
+		if grant.Project != j.Project || grant.Uncertain != in.Uncertain || grant.Denial != in.Denial || grant.DenialSource != in.DenialSource {
+			return proof, false, nil
+		}
+		if bound, current, err := directRootAssignmentValid(tx, j); err != nil || !bound || !current {
+			return proof, false, err
+		}
+		originRecipient, briefSender, briefRole, briefRoom = root, root, "root", directRoom(root, j.Agent)
+		proof.references = grant.References
+	}
+	err = tx.QueryRow(`WITH provenance AS (
+	  SELECT task_id,project_id,po_id,source_id,assignment_id FROM po_operator_intakes WHERE ?=0
+	  UNION ALL SELECT task_id,project_id,po_id,origin_id,assignment_id FROM direct_root_assignments WHERE ?=1
+	 )
+	 SELECT t.title,m.text,o.text,d.text,a.title,a.body,n.note
+ FROM provenance i
  JOIN projects p ON p.id=i.project_id AND p.po_id=i.po_id AND p.stopped=0
  JOIN agents po ON po.id=p.po_id AND po.project_id=p.id AND po.role='po'
  JOIN tasks t ON t.id=i.task_id AND t.project_id=p.id AND t.owner_id=po.id AND t.status='assigned'
  JOIN task_origins origin ON origin.task_id=t.id AND origin.message_id=i.source_id
- JOIN messages o ON o.id=origin.message_id AND o.sender='operator' AND o.recipient=po.id AND o.role='operator' AND o.room_id=? AND o.project_id=p.id
- JOIN messages m ON m.id=i.assignment_id AND m.sender='service' AND m.recipient=po.id AND m.role='system' AND m.room_id=? AND m.project_id=p.id AND m.task_id=t.id
+ JOIN messages o ON o.id=origin.message_id AND o.sender='operator' AND o.recipient=? AND o.role='operator' AND o.room_id=? AND (?=1 OR o.project_id=p.id)
+ JOIN messages m ON m.id=i.assignment_id AND m.sender=? AND m.recipient=po.id AND m.role=? AND m.room_id=? AND m.project_id=p.id AND m.task_id=t.id
  JOIN jobs old ON old.id=? AND old.task_id<>t.id AND old.project_id=p.id AND old.agent_id=po.id AND old.kind='approval_denied' AND old.status='uncertain'
  JOIN messages d ON d.id=old.source_id AND d.id=? AND d.sender='operator' AND d.recipient=po.id AND d.role='operator' AND d.room_id=? AND d.task_id=old.task_id AND d.project_id=p.id
  JOIN approvals a ON a.id=? AND a.requested_by=po.id AND a.task_id=old.task_id AND a.project_id=p.id AND a.status='denied'
@@ -199,7 +249,7 @@ func readIsolatedIntakeProof(tx *sql.Tx, j job, in isolateIntakeRequest) (proof 
  AND NOT EXISTS(SELECT 1 FROM project_team_retired retired WHERE (retired.kind='agent' AND retired.id=po.id)
   OR (retired.kind='task' AND retired.id=t.id) OR (retired.kind='job' AND retired.id IN (old.id,?))
   OR (retired.kind='approval' AND retired.id=a.id))`,
-		directRoom(operator, j.Agent), directRoom("service", j.Agent), in.Uncertain, in.DenialSource, directRoom(operator, j.Agent), in.Denial,
+		rootBound, rootBound, originRecipient, directRoom(operator, originRecipient), rootBound, briefSender, briefRole, briefRoom, in.Uncertain, in.DenialSource, directRoom(operator, j.Agent), in.Denial,
 		j.Task, j.Source, in.Origin, j.Project, j.Agent, j.ID).Scan(&proof.title, &proof.brief, &origin, &denial, &title, &body, &note)
 	if errors.Is(err, sql.ErrNoRows) {
 		return proof, false, nil
@@ -212,7 +262,7 @@ func readIsolatedIntakeProof(tx *sql.Tx, j job, in isolateIntakeRequest) (proof 
 	}
 	proof.context = []runtimeapi.Message{
 		{ID: in.Origin, Sender: operator, Role: "operator", Text: origin},
-		{ID: j.Source, Sender: "service", Role: "system", Text: proof.brief},
+		{ID: j.Source, Sender: briefSender, Role: briefRole, Text: proof.brief},
 		{ID: in.DenialSource, Sender: operator, Role: "operator", Text: denial},
 	}
 	return proof, true, nil
@@ -287,7 +337,7 @@ func (s *Service) applyIsolatedOperatorIntake(tx *sql.Tx, j job, result runtimea
 	child := newID()
 	// Only the service fills the original immutable scope and selects a clean
 	// workspace. The recovered PO chooses the worker, never modifies that scope.
-	action := runtimeapi.Action{Type: "queue_work_item", Project: j.Project, Recipient: recipient, Title: proof.title, Body: proof.brief, CleanWorkspace: true}
+	action := runtimeapi.Action{Type: "queue_work_item", Project: j.Project, Recipient: recipient, Title: proof.title, Body: proof.brief, CleanWorkspace: true, ReferenceIDs: proof.references}
 	j.Request.CleanWorkspaceSelection = true
 	if err = s.queuePOWorkItem(tx, j, po, action, plannedWorkItem{child: child}); err != nil {
 		return err

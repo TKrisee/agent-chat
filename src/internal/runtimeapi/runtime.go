@@ -78,6 +78,7 @@ type Request struct {
 	Workspace                          string              `json:"workspace"`
 	Scratch                            string              `json:"scratch,omitempty"`
 	ReportOnly                         bool                `json:"report_only,omitempty"`
+	POApprovalDenialAck                bool                `json:"po_approval_denial_ack,omitempty"`
 	CorrectionPreapplyReport           bool                `json:"correction_preapply_report,omitempty"`
 	ChildReceiptOnly                   bool                `json:"child_receipt_only,omitempty"`
 	IndependentReviewIsolation         bool                `json:"independent_review_isolation,omitempty"`
@@ -198,11 +199,18 @@ type Message struct {
 }
 
 type AttachmentRef struct {
-	ID         string `json:"id"`
-	Name       string `json:"name"`
-	MediaType  string `json:"media_type"`
-	Path       string `json:"path"`
-	SourcePath string `json:"source_path,omitempty"`
+	ID         string          `json:"id"`
+	Name       string          `json:"name"`
+	MediaType  string          `json:"media_type"`
+	Path       string          `json:"path"`
+	SourcePath string          `json:"source_path,omitempty"`
+	InlineText *AttachmentText `json:"inline_text,omitempty"`
+}
+
+// AttachmentText is a bounded copy of an authorized stored text attachment.
+type AttachmentText struct {
+	SHA256 string `json:"sha256"`
+	Text   string `json:"text"`
 }
 
 type LegacyAttachmentDeclarationInspector interface {

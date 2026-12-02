@@ -83,7 +83,7 @@ func TestFollowupRecognizesOnlyPinnedManagedAttachment(t *testing.T) {
 	}
 	result.Attachments[0].Path = filepath.Join(s.dir, "attachments", newID())
 	uploads, err = s.uploadAttachments(s.db, j, result)
-	if err != nil || len(uploads) != 1 {
+	if err != errPOWorkspaceAttachment || len(uploads) != 0 {
 		t.Fatalf("foreign upload=%v err=%v", uploads, err)
 	}
 }

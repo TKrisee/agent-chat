@@ -29,23 +29,26 @@ type MessageCommand struct {
 }
 
 type Message struct {
-	Position       int64           `json:"position"`
-	ApprovalID     string          `json:"approval_id,omitempty"`
-	NoticeDetail   string          `json:"notice_detail,omitempty"`
-	Command        *MessageCommand `json:"command,omitempty"`
-	RoomID         string          `json:"room_id"`
-	ID             string          `json:"id"`
-	Sender         string          `json:"sender"`
-	Recipient      string          `json:"recipient"`
-	Role           string          `json:"role"`
-	Text           string          `json:"text"`
-	At             time.Time       `json:"at"`
-	Task           string          `json:"task_id"`
-	Project        string          `json:"project_id"`
-	Attachments    []AttachmentRef `json:"attachments"`
-	MentionIDs     []string        `json:"mention_ids,omitempty"`
-	ReplyTo        string          `json:"reply_to,omitempty"`
-	OperatorReadAt *time.Time      `json:"operator_read_at,omitempty"`
+	ForwardedWorker    string          `json:"forwarded_worker,omitempty"`
+	ForwardReplyStatus string          `json:"forward_reply_status,omitempty"`
+	ForwardReplyReason string          `json:"forward_reply_reason,omitempty"`
+	Position           int64           `json:"position"`
+	ApprovalID         string          `json:"approval_id,omitempty"`
+	NoticeDetail       string          `json:"notice_detail,omitempty"`
+	Command            *MessageCommand `json:"command,omitempty"`
+	RoomID             string          `json:"room_id"`
+	ID                 string          `json:"id"`
+	Sender             string          `json:"sender"`
+	Recipient          string          `json:"recipient"`
+	Role               string          `json:"role"`
+	Text               string          `json:"text"`
+	At                 time.Time       `json:"at"`
+	Task               string          `json:"task_id"`
+	Project            string          `json:"project_id"`
+	Attachments        []AttachmentRef `json:"attachments"`
+	MentionIDs         []string        `json:"mention_ids,omitempty"`
+	ReplyTo            string          `json:"reply_to,omitempty"`
+	OperatorReadAt     *time.Time      `json:"operator_read_at,omitempty"`
 }
 
 type Project struct {
@@ -234,12 +237,13 @@ func (s *Service) Handler(static http.Handler) http.Handler {
 
 func (s *Service) postMessage(w http.ResponseWriter, r *http.Request) {
 	var body struct {
-		ID         string          `json:"id"`
-		Recipient  *string         `json:"recipient"`
-		Project    *string         `json:"project_id"`
-		Text       string          `json:"text"`
-		ReplyTo    string          `json:"reply_to"`
-		MentionIDs json.RawMessage `json:"mention_ids"`
+		ID           string            `json:"id"`
+		Recipient    *string           `json:"recipient"`
+		Project      *string           `json:"project_id"`
+		Text         string            `json:"text"`
+		ReplyTo      string            `json:"reply_to"`
+		MentionIDs   json.RawMessage   `json:"mention_ids"`
+		CleanHandoff *rootCleanHandoff `json:"clean_handoff"`
 	}
 	if err := requestJSON(w, r, &body); err != nil {
 		httpFailure(w, err)
@@ -288,7 +292,11 @@ func (s *Service) postMessage(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
-	created, err := s.userMessage(r.Context(), body.ID, to, project, body.Text, body.ReplyTo, mentions)
+	if body.CleanHandoff != nil && (to != root || project != "" || !body.CleanHandoff.validate()) {
+		httpFailure(w, fmt.Errorf("%w: clean handoff requires Root and exact scope IDs", errInvalid))
+		return
+	}
+	created, err := s.userMessageWithCleanHandoff(r.Context(), body.ID, to, project, body.Text, body.ReplyTo, mentions, nil, body.CleanHandoff)
 	if err != nil {
 		httpFailure(w, err)
 		return

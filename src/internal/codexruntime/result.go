@@ -36,8 +36,8 @@ var errValidationUnavailable = errors.New("native output validator was unavailab
 
 // actionTypes is the single role allowlist used for new schemas and decoding.
 var actionTypes = map[string][]string{
-	"root":   {"create_project", "delegate", "fast_delegate", "stop_project", "resume_project", "set_project_goal", "set_project_goal_status", "request_approval", "resolve_hold", "handoff_evidence", "investigate_hold", "answer_po_decision"},
-	"po":     {"queue_worker", "create_worker", "create_one_shot_worker", "queue_work_item", "accept_result", "report", "report_progress", "request_approval", "post_group", "hold_task", "propose_work", "request_root_decision", "request_artifact", "retire_plan_row", runtimeapi.PlanDecisionAction},
+	"root":   {"create_project", "delegate", "fast_delegate", "stop_project", "resume_project", "set_project_goal", "set_project_goal_status", "request_approval", "resolve_hold", "handoff_evidence", "investigate_hold", "answer_po_decision", runtimeapi.ForwardWorkerQuestionAction},
+	"po":     {"queue_worker", "create_worker", "create_one_shot_worker", "queue_work_item", "accept_result", "report", "report_progress", "request_approval", "post_group", "hold_task", "propose_work", "request_root_decision", "request_artifact", "retire_plan_row", runtimeapi.PlanDecisionAction, runtimeapi.ForwardWorkerQuestionAction, runtimeapi.RelayWorkerAnswerAction},
 	"worker": {"post_group", "send_operator_previews", "share_with_po"},
 }
 
@@ -343,6 +343,9 @@ func newJobSchema(req runtimeapi.Request) string {
 // schemaActionOffered reports whether the action type enum of the job schema
 // includes action for this request.
 func schemaActionOffered(req runtimeapi.Request, action string) bool {
+	if runtimeapi.WorkerQuestionConversation(req.Kind) || action == runtimeapi.ForwardWorkerQuestionAction || action == runtimeapi.RelayWorkerAnswerAction {
+		return runtimeapi.WorkerQuestionActionAllowed(req, action)
+	}
 	if req.IsolatedOperatorIntake {
 		return action == "queue_work_item"
 	}
@@ -678,6 +681,9 @@ func (r *Runner) readResult(ctx context.Context, dir string, req runtimeapi.Requ
 			}
 			result.Actions = append(result.Actions, action)
 		case "action":
+			if req.POApprovalDenialAck {
+				return result, errRoleAction
+			}
 			if req.IndependentParentOutcome && (req.Role != "po" || req.Kind != "po_followup" || req.ProjectID == "" || req.TaskID == "" || len(values) == 0 || !isolatedPlanningAction(values[0])) {
 				return result, errRoleAction
 			}
@@ -773,6 +779,9 @@ func (r *Runner) readResult(ctx context.Context, dir string, req runtimeapi.Requ
 				}
 				return result, errRoleAction
 			}
+			if (values[0] == runtimeapi.ForwardWorkerQuestionAction || values[0] == runtimeapi.RelayWorkerAnswerAction) && !schemaActionOffered(req, values[0]) {
+				return result, errRoleAction
+			}
 			if req.BlockedParentReceiptReview && !schemaActionOffered(req, values[0]) {
 				return result, errRoleAction
 			}
@@ -811,7 +820,7 @@ func (r *Runner) readResult(ctx context.Context, dir string, req runtimeapi.Requ
 				(values[4] != "" && values[4] != "operator")) {
 				return result, errRoleAction
 			}
-			if values[6] != "" && values[0] != "post_group" && values[0] != "request_artifact" && !localDecision {
+			if values[6] != "" && values[0] != runtimeapi.ForwardWorkerQuestionAction && values[0] != runtimeapi.RelayWorkerAnswerAction && values[0] != "post_group" && values[0] != "request_artifact" && !localDecision {
 				if req.Role != "root" || values[0] != "delegate" {
 					return result, errRoleAction
 				}
@@ -971,6 +980,10 @@ func (r *Runner) readResult(ctx context.Context, dir string, req runtimeapi.Requ
 		return result, errRoleAction
 	}
 	if req.IsolatedOperatorIntake && !runtimeapi.ValidIsolatedIntakeResult(req, result) {
+		return result, errRoleAction
+	}
+	if runtimeapi.WorkerQuestionConversation(req.Kind) && (len(result.Attachments) != 0 || len(result.Actions) > 1 ||
+		(len(result.Actions) == 1 && !schemaActionOffered(req, result.Actions[0].Type))) {
 		return result, errRoleAction
 	}
 	if req.CorrectionPreapplyReport && (len(result.Actions) != 0 || len(result.Attachments) != 0) {

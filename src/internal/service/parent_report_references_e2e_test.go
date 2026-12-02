@@ -123,7 +123,7 @@ func TestParentReportForwardsAcceptedChildArtifactsWithoutWorkerReplay(t *testin
 			if foreign {
 				await(t, server.URL, func(view State) bool {
 					for _, job := range view.Jobs {
-						if job.Kind == "po_followup" && job.Task == f.task && job.Status == "completed" && strings.Contains(job.Diagnostic, "attachment") {
+						if job.Kind == "po_followup" && job.Task == f.task && job.Status == "completed" && job.Diagnostic == errPOWorkspaceAttachment.Error() {
 							return true
 						}
 					}

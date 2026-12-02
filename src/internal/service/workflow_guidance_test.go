@@ -16,7 +16,7 @@ func TestWorkflowDefaultsReachEveryAgentDelivery(t *testing.T) {
 		{"worker", "assignment", workerGuide, true},
 		{"worker", "operator_message", workerChatGuide, true},
 		{"root", groupMessageKind, groupChatGuide, false},
-		{"po", groupMessageKind, groupChatGuide, true},
+		{"po", groupMessageKind, poGroupChatGuide, true},
 		{"worker", groupMessageKind, groupChatGuide, true},
 	}
 	for _, tc := range cases {

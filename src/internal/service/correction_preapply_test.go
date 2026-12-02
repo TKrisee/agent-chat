@@ -265,7 +265,7 @@ func repeatPreapplyPasses(t *testing.T, s *Service, jobID, reason string) {
 		t.Fatal(err)
 	}
 	if err := s.write(func(tx *sql.Tx) error {
-		if err := s.escalatePreapplyCorrectionIfOneShot(tx, jobID); err != nil {
+		if err := s.escalatePreapplyPORejection(tx, jobID); err != nil {
 			return err
 		}
 		var rootJob string
@@ -587,5 +587,110 @@ func TestNonCorrectionFollowupPreapplyKeepsExistingHandling(t *testing.T) {
 	}
 	if diagnostic != correctionPreapplyRoleReason || blocked != 1 || notices != 1 || escalations != 0 || operatorDMs != 0 || rootWakes != 0 {
 		t.Fatalf("diagnostic=%q blocked=%d notices=%d escalations=%d operator=%d root=%d", diagnostic, blocked, notices, escalations, operatorDMs, rootWakes)
+	}
+}
+
+func TestApprovalDenialPreapplyReportsOnlyWhenSeparateWorkIsFenced(t *testing.T) {
+	for _, withPeer := range []bool{false, true} {
+		t.Run(map[bool]string{false: "no-waiting-work", true: "separate-waiting-assignment"}[withPeer], func(t *testing.T) {
+			s, task, po, _ := continuationFixture(t)
+			defer s.Close()
+			approval := newID()
+			if _, err := s.db.Exec(`INSERT INTO approvals VALUES(?,'alpha',?,?,'Choose a direction','Review the scoped options.','pending')`, approval, task, po); err != nil {
+				t.Fatal(err)
+			}
+			req := httptest.NewRequest("POST", "/api/approvals/"+approval, strings.NewReader(`{"decision":"denied","note":"Use independently reviewable evidence first."}`))
+			req.Header.Set("Content-Type", "application/json")
+			resp := httptest.NewRecorder()
+			s.Handler(nil).ServeHTTP(resp, req)
+			if resp.Code != 200 {
+				t.Fatalf("approval status %d %s", resp.Code, resp.Body.String())
+			}
+			callback, err := s.claim(nil)
+			if err != nil || callback == nil || callback.Kind != "approval_denied" || callback.Task != task {
+				t.Fatalf("denial callback claim=%+v err=%v", callback, err)
+			}
+			var waiting string
+			if withPeer {
+				peer, source := newID(), newID()
+				if err = s.write(func(tx *sql.Tx) error {
+					if _, err := tx.Exec(`INSERT INTO tasks VALUES(?,'alpha','Distinct assignment','assigned',?)`, peer, po); err != nil {
+						return err
+					}
+					if err := addMessage(tx, source, root, po, "root", "Work on the distinct assignment.", "alpha", peer); err != nil {
+						return err
+					}
+					owner, err := getAgent(tx, po)
+					if err != nil {
+						return err
+					}
+					if err = s.enqueue(tx, owner, "alpha", peer, source, "assignment", "Use this existing authorization."); err != nil {
+						return err
+					}
+					return tx.QueryRow(`SELECT id FROM jobs WHERE source_id=? AND kind='assignment'`, source).Scan(&waiting)
+				}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			dir := t.TempDir()
+			output := filepath.Join(dir, "result-fixture.json")
+			if err = os.WriteFile(output, []byte(`{"text":"An unfinished assessment.","actions":[],"attachments":[{"path":"missing.png","name":"missing.png","media_type":"image/png"}]}`), 0600); err != nil {
+				t.Fatal(err)
+			}
+			native := nativeFixtureRunner(t, dir, output)
+			if err = s.runJob(context.Background(), native, *callback); err != nil {
+				t.Fatal(err)
+			}
+			if _, err = s.db.Exec(`UPDATE jobs SET next_at=0 WHERE id=?`, callback.ID); err != nil {
+				t.Fatal(err)
+			}
+			recovered, err := s.claim(nil)
+			if err != nil || recovered == nil || recovered.ID != callback.ID {
+				t.Fatalf("recover callback=%+v err=%v", recovered, err)
+			}
+			if err = s.runJob(context.Background(), native, *recovered); err != nil {
+				t.Fatal(err)
+			}
+			var status, diagnostic string
+			var hasResult bool
+			var notices int
+			if err = s.db.QueryRow(`SELECT status,diagnostic,result IS NOT NULL,
+                (SELECT count(*) FROM workflow_notices WHERE event_key=?)
+                FROM jobs WHERE id=?`, correctionPreapplyKey(callback.ID), callback.ID).Scan(&status, &diagnostic, &hasResult, &notices); err != nil {
+				t.Fatal(err)
+			}
+			if status != "uncertain" || preApplyRejections[diagnostic] != "invalid_attachment" || hasResult ||
+				(notices == 1) != withPeer {
+				t.Fatalf("callback status=%s diagnostic=%q result=%t notices=%d", status, diagnostic, hasResult, notices)
+			}
+			if !withPeer {
+				return
+			}
+			wake, err := s.claim(nil)
+			if err != nil || wake == nil || !wake.Request.CorrectionPreapplyReport {
+				t.Fatalf("Root correction report claim=%+v err=%v", wake, err)
+			}
+			writeRootFixture(t, output, rootReportText)
+			if err = s.runJob(context.Background(), native, *wake); err != nil {
+				t.Fatal(err)
+			}
+			repeatPreapplyPasses(t, s, callback.ID, diagnostic)
+			var operatorNotice, delivered string
+			var waitingAttempts, receiptCount int
+			if err = s.db.QueryRow(`SELECT
+                (SELECT text FROM messages WHERE sender='service' AND recipient='operator' AND text LIKE ?),
+                (SELECT m.text FROM workflow_notices n JOIN messages m ON m.id=n.message_id WHERE n.event_key=? AND m.sender='root' AND m.recipient='operator'),
+                (SELECT count(*) FROM job_attempt_timing WHERE job_id=?),
+                (SELECT count(*) FROM workflow_notices WHERE event_key=?)`,
+				"%approval denial callback (job "+callback.ID+")%", correctionPreapplyReportKey(callback.ID), waiting, correctionPreapplyKey(callback.ID)).
+				Scan(&operatorNotice, &delivered, &waitingAttempts, &receiptCount); err != nil {
+				t.Fatal(err)
+			}
+			if !strings.Contains(operatorNotice, "unavailable or out-of-workspace attachment") ||
+				!strings.Contains(delivered, "approval denial callback job "+callback.ID+" is uncertain; uncertain-work review available now: no;") ||
+				strings.Contains(delivered, "Option:") || waitingAttempts != 0 || receiptCount != 1 {
+				t.Fatalf("notice=%q report=%q waiting attempts=%d receipts=%d", operatorNotice, delivered, waitingAttempts, receiptCount)
+			}
+		})
 	}
 }

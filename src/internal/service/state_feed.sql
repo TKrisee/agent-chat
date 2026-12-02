@@ -275,3 +275,18 @@ BEGIN
   UNION ALL SELECT 'task',parent_task_id FROM po_work_items WHERE child_task_id=NEW.task_id
   ON CONFLICT(kind,entity) DO UPDATE SET version=excluded.version;
 END;
+
+CREATE TRIGGER IF NOT EXISTS state_feed_worker_question_answer_update
+AFTER UPDATE ON worker_question_answers
+BEGIN
+ INSERT INTO state_feed(kind,entity) VALUES('message',NEW.source_id)
+ ON CONFLICT(kind,entity) DO UPDATE SET version=excluded.version;
+END;
+
+CREATE TRIGGER IF NOT EXISTS state_feed_worker_question_relay_job_update
+AFTER UPDATE OF status ON jobs
+WHEN NEW.kind='po_worker_answer_relay' AND OLD.status<>NEW.status
+BEGIN
+ INSERT INTO state_feed(kind,entity) VALUES('message',NEW.source_id)
+ ON CONFLICT(kind,entity) DO UPDATE SET version=excluded.version;
+END;

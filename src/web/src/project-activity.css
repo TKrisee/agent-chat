@@ -28,3 +28,11 @@
 .pa-storage-files li { display:flex; justify-content:space-between; gap:8px; padding:4px 0; }
 .pa-storage-files code { overflow-wrap:anywhere; }
 .pa-storage-files span { flex:none; }
+
+.job-command-history { margin-block: .75rem; }
+.job-command-history details { margin: .5rem 0 .75rem .75rem; }
+.job-command-history ol { padding-inline-start: 1.25rem; }
+.job-command-history li { margin-block: .5rem; }
+.job-command-history code { white-space: pre-wrap; overflow-wrap: anywhere; }
+.job-command-history small { display: block; overflow-wrap: anywhere; }
+.forwarded-message-status { margin-block: .25rem; font-size: .85em; }

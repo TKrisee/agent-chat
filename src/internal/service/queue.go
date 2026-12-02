@@ -1101,6 +1101,7 @@ func (s *Service) runJob(ctx context.Context, runner runtimeapi.Runner, j job) e
 			monitorDone <- ""
 		}
 		attempt := s.timingInvoke(j.ID)
+		runCtx = s.observeJobCommands(runCtx, j.ID, attempt)
 		result, err := runner.Execute(runCtx, j.Request)
 		s.timingReturn(j.ID, attempt)
 		close(stopMonitor)
@@ -1323,7 +1324,7 @@ func (s *Service) disposition(id, status, diagnostic string, delay time.Duration
 				return err
 			}
 			// Pinned review and fence facts are read after every wake above.
-			return s.escalatePreapplyCorrectionIfOneShot(tx, id)
+			return s.escalatePreapplyPORejection(tx, id)
 		}
 		return nil
 	})

@@ -2,8 +2,14 @@ package service
 
 import (
 	"agentchat/src/internal/runtimeapi"
+	"bytes"
+	"context"
 	"database/sql"
+	"image"
+	"image/png"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -66,13 +72,15 @@ func TestApprovalDecisionNoteIsDurableAndPrivate(t *testing.T) {
 }
 
 func TestDeniedDecisionSchedulesIndependentPlanning(t *testing.T) {
-	s, task, po, _ := continuationFixture(t)
+	s, task, po, worker := continuationFixture(t)
 	defer s.Close()
 	id := newID()
-	if _, err := s.db.Exec(`INSERT INTO approvals VALUES(?,'alpha',?,?,'Decision','Do not deploy.','pending')`, id, task, po); err != nil {
+	const note = "Please provide a Settings concept image first. I cannot decide from prose."
+	const brief = "Produce a Settings concept image for evidence only. Leave the application and deployment unchanged."
+	if _, err := s.db.Exec(`INSERT INTO approvals VALUES(?,'alpha',?,?,'Decision','Adopt the proposed Settings UI.','pending')`, id, task, po); err != nil {
 		t.Fatal(err)
 	}
-	r := httptest.NewRequest("POST", "/api/approvals/"+id, strings.NewReader(`{"decision":"denied","note":"Keep review independent."}`))
+	r := httptest.NewRequest("POST", "/api/approvals/"+id, strings.NewReader(`{"decision":"denied","note":"`+note+`"}`))
 	r.Header.Set("Content-Type", "application/json")
 	r.SetPathValue("id", id)
 	w := httptest.NewRecorder()
@@ -80,29 +88,133 @@ func TestDeniedDecisionSchedulesIndependentPlanning(t *testing.T) {
 	if w.Code != 200 {
 		t.Fatalf("decision: %d", w.Code)
 	}
-	j, err := s.claim(nil)
-	if err != nil || j == nil || j.Kind != "approval_denied" {
-		t.Fatalf("claim: %+v %v", j, err)
+	denial, err := s.claim(nil)
+	if err != nil || denial == nil || denial.Kind != "approval_denied" {
+		t.Fatalf("claim: %+v %v", denial, err)
 	}
-	if err := s.complete(*j, runtimeapi.Result{Text: "Understood."}, nil, nil, nil); err != nil {
-		t.Fatal(err)
-	}
-	follow := followupClaim(t, s)
-	found := false
-	for _, m := range follow.Request.Context {
-		if strings.Contains(m.Text, "Keep review independent.") && strings.Contains(m.Text, "denied") {
-			found = true
+	run := func(j job, execute func(runtimeapi.Request) runtimeapi.Result) {
+		t.Helper()
+		runner := runnerFuncs{execute: func(ctx context.Context, req runtimeapi.Request) (runtimeapi.Result, error) {
+			if err := runtimeapi.StartThroughGate(ctx, func() error { return nil }); err != nil {
+				return runtimeapi.Result{}, err
+			}
+			runtimeapi.NotifyStart(ctx)
+			return execute(req), nil
+		}}
+		if err := s.runJob(context.Background(), runner, j); err != nil {
+			t.Fatal(err)
 		}
 	}
-	if !found {
-		t.Fatal("exact denial missing from follow-up context")
+	run(*denial, func(req runtimeapi.Request) runtimeapi.Result {
+		if !req.POApprovalDenialAck || !strings.Contains(req.Instructions, "do not create or revise project evidence yourself") {
+			t.Fatal("denial did not get acknowledgment scope")
+		}
+		return runtimeapi.Result{Text: "Understood."}
+	})
+	follow := followupClaim(t, s)
+	run(follow, func(req runtimeapi.Request) runtimeapi.Result {
+		var found bool
+		for _, m := range req.Context {
+			if m.ID == denial.Source && m.Sender == operator && m.Role == "operator" && strings.Contains(m.Text, note) {
+				found = true
+			}
+		}
+		if !found || !strings.Contains(req.Instructions, "delegate the missing evidence") {
+			t.Fatal("exact operator denial and evidence delegation guidance missing")
+		}
+		return runtimeapi.Result{Actions: []runtimeapi.Action{{Type: "queue_work_item", Project: "alpha", Recipient: worker, Title: "Settings concept image", Body: brief}}}
+	})
+	child, err := s.claim(nil)
+	if err != nil || child == nil || child.Agent != worker || child.Task == task || child.Project != "alpha" {
+		t.Fatalf("worker claim: %+v %v", child, err)
 	}
-	if err := s.complete(follow, runtimeapi.Result{Actions: []runtimeapi.Action{{Type: "queue_work_item", Project: "alpha", Recipient: "Worker", Title: "Independent review", Body: "Review independently."}}}, nil, nil, nil); err != nil {
+	var concept bytes.Buffer
+	if err := png.Encode(&concept, image.NewRGBA(image.Rect(0, 0, 4, 4))); err != nil {
 		t.Fatal(err)
 	}
-	var n int
-	if err := s.db.QueryRow(`SELECT count(*) FROM po_work_items WHERE parent_task_id=?`, task).Scan(&n); err != nil || n != 1 {
-		t.Fatalf("independent work=%d: %v", n, err)
+	run(*child, func(req runtimeapi.Request) runtimeapi.Result {
+		if req.Role != "worker" || !strings.Contains(req.Instructions, brief) {
+			t.Fatalf("worker did not receive the scoped assignment: %+v", req)
+		}
+		path := filepath.Join(req.Workspace, "settings-concept.png")
+		if err := os.WriteFile(path, concept.Bytes(), 0600); err != nil {
+			t.Fatal(err)
+		}
+		return runtimeapi.Result{Text: "Concept evidence prepared for review.", Attachments: []runtimeapi.Attachment{{Path: path, Name: "settings-concept.png", MediaType: "image/png"}}}
+	})
+	var received []byte
+	if err := s.db.QueryRow(`SELECT a.content FROM attachments a JOIN messages m ON m.id=a.message_id WHERE a.name='settings-concept.png' AND a.media_type='image/png' AND m.sender=? AND m.recipient=? AND m.task_id=?`, worker, po, child.Task).Scan(&received); err != nil || !bytes.Equal(received, concept.Bytes()) {
+		t.Fatalf("worker image did not reach the PO intact: %v", err)
+	}
+	var status string
+	var parent, approvals, rootJobs int
+	if err := s.db.QueryRow(`SELECT status, (SELECT count(*) FROM po_work_items WHERE parent_task_id=? AND child_task_id=?), (SELECT count(*) FROM approvals WHERE task_id=?), (SELECT count(*) FROM jobs WHERE agent_id=? AND task_id IN (?,?)) FROM approvals WHERE id=?`, task, child.Task, task, root, task, child.Task, id).Scan(&status, &parent, &approvals, &rootJobs); err != nil || status != "denied" || parent != 1 || approvals != 1 || rootJobs != 0 {
+		t.Fatalf("decision=%q child links=%d approvals=%d Root jobs=%d: %v", status, parent, approvals, rootJobs, err)
+	}
+}
+
+func TestDeniedPlanningWaitsForOrdinaryChildOutcome(t *testing.T) {
+	s, task, po, worker := continuationFixture(t)
+	defer s.Close()
+	assignment, err := scanJob(s.db.QueryRow(`SELECT `+jobColumns+` FROM jobs WHERE task_id=? AND kind='assignment'`, task))
+	if err != nil {
+		t.Fatal(err)
+	}
+	assignment.Request.Role = "po"
+	if err = s.write(func(tx *sql.Tx) error {
+		return s.applyResult(tx, assignment.job, runtimeapi.Result{Actions: []runtimeapi.Action{{Type: "queue_work_item", Project: "alpha", Recipient: worker, Title: "Existing visual research", Body: "Independent research."}}}, nil)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	runNext := func(kind string, excluded map[string]bool, result runtimeapi.Result) job {
+		t.Helper()
+		j, err := s.claim(excluded)
+		if err != nil || j == nil || j.Kind != kind {
+			t.Fatalf("want %s, got %+v: %v", kind, j, err)
+		}
+		if err = s.runJob(context.Background(), fastHandoffTestRunner(func(ctx context.Context, req runtimeapi.Request) (runtimeapi.Result, error) {
+			if err := runtimeapi.StartThroughGate(ctx, func() error { return nil }); err != nil {
+				return runtimeapi.Result{}, err
+			}
+			runtimeapi.NotifyStart(ctx)
+			return result, nil
+		}), *j); err != nil {
+			t.Fatal(err)
+		}
+		return *j
+	}
+	runNext("po_followup", map[string]bool{worker: true}, runtimeapi.Result{Text: "Awaiting independent research."})
+	id := newID()
+	const note = "Please provide a concept image before I decide."
+	if _, err := s.db.Exec(`INSERT INTO approvals VALUES(?,'alpha',?,?,'Decision','Adopt the proposed Settings UI.','pending')`, id, task, po); err != nil {
+		t.Fatal(err)
+	}
+	r := httptest.NewRequest("POST", "/api/approvals/"+id, strings.NewReader(`{"decision":"denied","note":"`+note+`"}`))
+	r.Header.Set("Content-Type", "application/json")
+	r.SetPathValue("id", id)
+	w := httptest.NewRecorder()
+	s.decideApproval(w, r)
+	if w.Code != 200 {
+		t.Fatalf("decision: %d", w.Code)
+	}
+	denial := runNext("approval_denied", map[string]bool{worker: true}, runtimeapi.Result{Text: "Acknowledged."})
+	var queued int
+	if err := s.db.QueryRow(`SELECT count(*) FROM jobs WHERE task_id=? AND agent_id=? AND status='pending'`, task, po).Scan(&queued); err != nil || queued != 0 {
+		t.Fatalf("extra planning while child still active: %d %v", queued, err)
+	}
+	runNext("work", nil, runtimeapi.Result{Text: "Independent research complete."})
+	runNext("review", nil, runtimeapi.Result{Actions: []runtimeapi.Action{{Type: "accept_result"}, {Type: "report", Body: "Accepted original research."}}})
+	follow := runNext("po_followup", nil, runtimeapi.Result{Text: "The decision remains denied."})
+	found := false
+	for _, m := range follow.Request.Context {
+		found = found || m.ID == denial.Source && m.Sender == operator && m.Role == "operator" && strings.Contains(m.Text, note)
+	}
+	if !found || !strings.Contains(follow.Request.Instructions, "delegate the missing evidence") {
+		t.Fatal("ordinary planning wake lost the exact deferred denial note")
+	}
+	var deliveries int
+	if err := s.db.QueryRow(`SELECT count(*) FROM po_denial_followthrough d JOIN jobs j ON j.source_id=d.followup_source_id WHERE d.denial_job_id=? AND j.id=?`, denial.ID, follow.ID).Scan(&deliveries); err != nil || deliveries != 1 {
+		t.Fatalf("deferred note delivery: %d %v", deliveries, err)
 	}
 }
 
@@ -136,6 +248,24 @@ func TestDeniedTurnCannotDispatch(t *testing.T) {
 	var n int
 	if err := s.db.QueryRow(`SELECT count(*) FROM po_work_items WHERE parent_task_id=?`, task).Scan(&n); err != nil || n != 0 {
 		t.Fatalf("work=%d: %v", n, err)
+	}
+}
+
+func TestPOApprovalDenialAckCannotAskAgainOrHold(t *testing.T) {
+	s, task, po, _ := continuationFixture(t)
+	defer s.Close()
+	j := job{Task: task, Project: "alpha", Agent: po, Kind: "approval_denied", Request: runtimeapi.Request{Role: "po", POApprovalDenialAck: true}}
+	for _, action := range []string{"request_approval", "hold_task"} {
+		err := s.write(func(tx *sql.Tx) error {
+			return s.applyResult(tx, j, runtimeapi.Result{Actions: []runtimeapi.Action{{Type: action, Title: "Settings", Body: "Reopen the denied choice."}}}, nil)
+		})
+		if err == nil || !strings.Contains(err.Error(), "denial acknowledgment cannot contain actions") {
+			t.Errorf("%s acknowledgment error: %v", action, err)
+		}
+	}
+	var approvals, holds int
+	if err := s.db.QueryRow(`SELECT (SELECT count(*) FROM approvals WHERE task_id=?), (SELECT count(*) FROM task_holds WHERE task_id=?)`, task, task).Scan(&approvals, &holds); err != nil || approvals != 0 || holds != 0 {
+		t.Fatalf("unexpected acknowledgment effects: approvals=%d holds=%d err=%v", approvals, holds, err)
 	}
 }
 

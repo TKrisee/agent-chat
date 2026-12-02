@@ -1,6 +1,7 @@
 package service
 
 import (
+	"encoding/json"
 	"fmt"
 	"strings"
 	"testing"
@@ -16,8 +17,16 @@ func TestChildReuseReviewRecoveryUnderParentHold(t *testing.T) {
 			installReviewInspector(t, s)
 			actions := []runtimeapi.Action{{Type: "accept_result", Project: "alpha", Title: "Review", Body: "Accept"}, {Type: "report", Project: "alpha", Title: "Report", Body: "Reviewed"}, {Type: "queue_work_item", Project: "alpha", Title: "World", Body: "Continue", Recipient: other, Category: "routine_checks", ReuseWorkspaceJob: newID()}}
 			refs := []runtimeapi.Attachment{{Path: "/old/a", Name: "A", MediaType: "text/html"}, {Path: "/old/b", Name: "B", MediaType: "text/markdown"}, {Path: "/old/c", Name: "C", MediaType: "text/markdown"}}
-			files := []attachmentData{{ID: newID(), Name: "A", MediaType: "text/html", Content: []byte("a")}, {ID: newID(), Name: "B", MediaType: "text/markdown", Content: []byte("b")}, {ID: newID(), Name: "C", MediaType: "text/markdown", Content: []byte("c")}}
-			if err := s.complete(j, runtimeapi.Result{Actions: actions, Attachments: refs}, refs, files, nil); err != nil {
+			// This is an already-settled legacy result. Its attachment
+			// declarations are historical input, not a new PO upload.
+			legacy, err := json.Marshal(runtimeapi.Result{Actions: actions, Attachments: refs})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := s.db.Exec(`UPDATE jobs SET status='completed',result=?,diagnostic=? WHERE id=?`, legacy, legacyChildReusePlanningDiagnostic, j.ID); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := s.db.Exec(`UPDATE tasks SET status='blocked' WHERE id=?`, j.Task); err != nil {
 				t.Fatal(err)
 			}
 			var diagnostic, status string
