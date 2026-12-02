@@ -173,6 +173,11 @@ CREATE TABLE IF NOT EXISTS po_followups (
  UNIQUE(trigger_id,phase,ordinal)
 );
 
+CREATE TABLE IF NOT EXISTS po_denial_followthrough (
+ denial_job_id TEXT PRIMARY KEY REFERENCES jobs(id),
+ followup_source_id TEXT UNIQUE REFERENCES po_followups(source_id)
+);
+
 CREATE TABLE IF NOT EXISTS po_assignment_corrections (
  source_id TEXT PRIMARY KEY REFERENCES po_followups(source_id)
 );

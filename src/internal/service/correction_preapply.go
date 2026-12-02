@@ -38,10 +38,9 @@ func oneShotCorrectionSource(tx *sql.Tx, j job) (string, bool, error) {
 	return "", false, nil
 }
 
-// escalatePreapplyCorrectionIfOneShot escalates an uncertain one-shot
-// correction whose stored diagnostic is a fixed native pre-apply rejection.
-// Other uncertain follow-ups keep their existing handling.
-func (s *Service) escalatePreapplyCorrectionIfOneShot(tx *sql.Tx, id string) error {
+// Escalate known pre-apply failures of marked one-shot corrections, and the
+// narrow denial callback failure that leaves separate PO work waiting.
+func (s *Service) escalatePreapplyPORejection(tx *sql.Tx, id string) error {
 	var diagnostic string
 	raw, err := scanJob(tx.QueryRow(`SELECT `+jobColumns+` FROM jobs WHERE id=?`, id))
 	if err != nil {
@@ -50,21 +49,71 @@ func (s *Service) escalatePreapplyCorrectionIfOneShot(tx *sql.Tx, id string) err
 	if err = tx.QueryRow(`SELECT COALESCE(diagnostic,'') FROM jobs WHERE id=?`, id).Scan(&diagnostic); err != nil {
 		return err
 	}
-	if raw.Kind != "po_followup" || raw.Status != "uncertain" || raw.Project == "" || raw.Task == "" {
+	if (raw.Kind != "po_followup" && raw.Kind != "approval_denied") || raw.Status != "uncertain" || raw.Project == "" || raw.Task == "" {
 		return nil
 	}
 	class, rejected := preApplyRejections[diagnostic]
 	if !rejected {
 		return nil
 	}
-	table, ok, err := oneShotCorrectionSource(tx, raw.job)
-	if err != nil || !ok {
-		return err
+	var label string
+	if raw.Kind == "approval_denied" {
+		if class != "invalid_attachment" {
+			return nil
+		}
+		eligible, err := fencedDeniedCallback(tx, raw.job)
+		if err != nil || !eligible {
+			return err
+		}
+		label = "approval denial callback"
+	} else {
+		table, ok, err := oneShotCorrectionSource(tx, raw.job)
+		if err != nil || !ok {
+			return err
+		}
+		for _, correction := range oneShotCorrectionTables {
+			if correction.table == table {
+				label = correction.label
+				break
+			}
+		}
 	}
 	// The privacy check reads the durable request context; an undecodable
 	// request is treated as carrying private operator input.
 	undecodable := raw.decodeRequest() != nil
-	return s.escalatePreapplyCorrection(tx, raw.job, table, class, undecodable)
+	return s.escalatePreapplyCorrection(tx, raw.job, label, class, undecodable)
+}
+
+// The exact recorded denial, returned native attempt, and separate waiting
+// workspace job distinguish this from a general approval or result failure.
+func fencedDeniedCallback(tx *sql.Tx, j job) (bool, error) {
+	var eligible bool
+	err := tx.QueryRow(`SELECT count(*)=1 FROM jobs failed
+        JOIN projects p ON p.id=failed.project_id AND p.po_id=failed.agent_id
+        JOIN agents po ON po.id=p.po_id AND po.project_id=p.id AND po.role='po'
+        JOIN tasks held ON held.id=failed.task_id AND held.project_id=p.id AND held.owner_id=po.id AND held.status='blocked'
+        JOIN persistent_workspace_jobs custody ON custody.job_id=failed.id AND custody.project_id=p.id AND custody.agent_id=po.id
+        JOIN job_attempt_timing attempt ON attempt.job_id=failed.id
+            AND attempt.ordinal=(SELECT max(a.ordinal) FROM job_attempt_timing a WHERE a.job_id=failed.id)
+        JOIN messages m ON m.id=failed.source_id AND m.sender='operator' AND m.recipient=po.id
+            AND m.role='operator' AND m.room_id=? AND m.task_id=held.id AND m.project_id=p.id
+        JOIN approvals a ON a.task_id=held.id AND a.project_id=p.id AND a.requested_by=po.id AND a.status='denied'
+        LEFT JOIN approval_decision_notes n ON n.approval_id=a.id
+        WHERE failed.id=? AND failed.kind='approval_denied' AND failed.status='uncertain' AND failed.result IS NULL
+        AND attempt.invoked_at IS NOT NULL AND attempt.returned_at>=attempt.invoked_at
+        AND attempt.settled_at>=attempt.returned_at AND attempt.outcome='uncertain'
+        AND m.text=('Operator denied “'||a.title||'”.'||char(10)||a.body||
+            CASE WHEN COALESCE(n.note,'')<>'' THEN char(10)||char(10)||'Operator decision note: '||n.note ELSE '' END)
+        AND NOT EXISTS(SELECT 1 FROM project_team_retired r WHERE (r.kind='job' AND r.id=failed.id)
+            OR (r.kind='agent' AND r.id=po.id) OR (r.kind='task' AND r.id=held.id) OR (r.kind='approval' AND r.id=a.id))
+        AND EXISTS(SELECT 1 FROM jobs pending
+            JOIN persistent_workspace_jobs lane ON lane.job_id=pending.id AND lane.project_id=p.id AND lane.agent_id=po.id AND lane.path=custody.path
+            JOIN tasks target ON target.id=pending.task_id AND target.project_id=p.id AND target.status<>'completed'
+            WHERE pending.project_id=p.id AND pending.agent_id=po.id AND pending.task_id<>held.id
+            AND pending.kind IN ('assignment','review','po_followup','po_continue') AND pending.status='pending'
+            AND NOT EXISTS(SELECT 1 FROM project_team_retired r WHERE (r.kind='task' AND r.id=target.id)
+                OR (r.kind='job' AND r.id=pending.id)))`, directRoom(operator, j.Agent), j.ID).Scan(&eligible)
+	return eligible, err
 }
 
 // Keys in workflow_notices. The first is the project-room facts notice and the
@@ -79,16 +128,10 @@ const correctionPreapplyRootPrefix = "correction-preapply-root:"
 // escalatePreapplyCorrection tells Root and the operator once that a one-shot
 // correction was rejected before apply. It leaves the correction marker, the
 // job's uncertain status and every hold untouched; nothing is re-armed.
-func (s *Service) escalatePreapplyCorrection(tx *sql.Tx, j job, table, class string, assumePrivate bool) error {
+func (s *Service) escalatePreapplyCorrection(tx *sql.Tx, j job, label, class string, assumePrivate bool) error {
 	var done int
 	if err := tx.QueryRow(`SELECT count(*) FROM workflow_notices WHERE event_key=?`, correctionPreapplyKey(j.ID)).Scan(&done); err != nil || done != 0 {
 		return err
-	}
-	label := table
-	for _, c := range oneShotCorrectionTables {
-		if c.table == table {
-			label = c.label
-		}
 	}
 	po, err := getAgent(tx, j.Agent)
 	if err != nil {
@@ -117,10 +160,10 @@ func (s *Service) escalatePreapplyCorrection(tx *sql.Tx, j job, table, class str
 // preapplyFacts are computed from durable state so neither Root nor the
 // operator has to infer route applicability or the workspace fence.
 type preapplyFacts struct {
-	job, class, status string
-	reviewAvailable    bool
-	fenced             bool
-	held               int
+	job, kind, class, status string
+	reviewAvailable          bool
+	fenced                   bool
+	held                     int
 }
 
 // preapplyCorrectionFacts pins (a) whether the operator uncertain-PO review
@@ -130,7 +173,7 @@ type preapplyFacts struct {
 // Any refusal or error from the route's checks means the route would not
 // accept the job now, so it pins "not available" rather than failing.
 func (s *Service) preapplyCorrectionFacts(tx *sql.Tx, j job, class string) (preapplyFacts, error) {
-	f := preapplyFacts{job: j.ID, class: class}
+	f := preapplyFacts{job: j.ID, kind: j.Kind, class: class}
 	if _, err := tx.Exec(`SAVEPOINT correction_preapply_facts`); err != nil {
 		return f, err
 	}
@@ -173,14 +216,28 @@ func (f preapplyFacts) fenceFact() string {
 }
 
 // noticeText is the project-room technical notice.
+func (f preapplyFacts) subject() string {
+	if f.kind == "approval_denied" {
+		return "approval denial callback"
+	}
+	return "correction"
+}
+
+func (f preapplyFacts) rejectionCause() string {
+	if f.class == "invalid_attachment" {
+		return " The native result named an unavailable or out-of-workspace attachment."
+	}
+	return ""
+}
+
 func (f preapplyFacts) noticeText(label string) string {
-	return fmt.Sprintf("The app rejected the native result of a one-time PO %s (job %s) before apply (class %s). Nothing was applied or replayed, and the correction will not run again automatically. The native effects remain uncertain. %s %s", label, f.job, f.class, f.fenceSentence(), f.reviewSentence())
+	return fmt.Sprintf("The app rejected the native result of a one-time PO %s (job %s) before apply (class %s). Nothing was applied or replayed, and the correction will not run again automatically. The native effects remain uncertain.%s %s %s", label, f.job, f.class, f.rejectionCause(), f.fenceSentence(), f.reviewSentence())
 }
 
 // operatorText is the short factual DM. When Root was woken, Root's report
 // follows in the Root conversation, so the DM does not restate the options.
 func (f preapplyFacts) operatorText(label string, rootWoken bool) string {
-	text := fmt.Sprintf("The app rejected the native result of a one-time PO %s (job %s) for this task before apply; nothing was applied or replayed, and the native effects remain uncertain. The technical facts are posted in the project room.", label, f.job)
+	text := fmt.Sprintf("The app rejected the native result of a one-time PO %s (job %s) for this task before apply; nothing was applied or replayed, and the native effects remain uncertain.%s The technical facts are posted in the project room.", label, f.job, f.rejectionCause())
 	if rootWoken {
 		return text + " Root was asked to assess this in your Root conversation."
 	}
@@ -195,13 +252,13 @@ func yesNo(v bool) string {
 }
 
 func (f preapplyFacts) rootText() string {
-	return fmt.Sprintf("A one-time PO correction for this task (job %s) was rejected by the app before apply (class %s). Nothing was applied or replayed and it will not run again automatically; native effects remain uncertain. Uncertain-work review available now: %s. PO workspace fenced by this job: %s. Do not dispatch replacement work for this item.", f.job, f.class, yesNo(f.reviewAvailable), yesNo(f.fenced))
+	return fmt.Sprintf("A one-time PO %s for this task (job %s) was rejected by the app before apply (class %s). Nothing was applied or replayed and it will not run again automatically; native effects remain uncertain. Uncertain-work review available now: %s. PO workspace fenced by this job: %s. Do not dispatch replacement work for this item.%s", f.subject(), f.job, f.class, yesNo(f.reviewAvailable), yesNo(f.fenced), f.rejectionCause())
 }
 
 // deliveryLine is appended by the service to Root's delivered report. It is
 // recomputed at apply and names an option only when that option is real then.
 func (f preapplyFacts) deliveryLine() string {
-	line := fmt.Sprintf("Service facts at delivery (recorded by the app, not by Root): correction job %s is %s; uncertain-work review available now: %s; PO workspace fenced by this job: %s.", f.job, f.status, yesNo(f.reviewAvailable), f.fenceFact())
+	line := fmt.Sprintf("Service facts at delivery (recorded by the app, not by Root): %s job %s is %s; uncertain-work review available now: %s; PO workspace fenced by this job: %s.", f.subject(), f.job, f.status, yesNo(f.reviewAvailable), f.fenceFact())
 	if f.reviewAvailable {
 		line += " Option: you can release or deny it in the uncertain-work review."
 	}
@@ -212,7 +269,7 @@ func (f preapplyFacts) deliveryLine() string {
 // internal wake and no Root-owned hold, request_approval and resolve_hold are
 // rejected at apply; the service delivers the text to the operator.
 func (f preapplyFacts) rootInstruction(protected bool) string {
-	text := fmt.Sprintf("Pinned facts at escalation: the app rejected the native result of a one-time PO correction for this task (job %s, class %s) before apply; nothing was applied or replayed and the correction will not run again automatically; native effects remain uncertain. Uncertain-work review available now: %s. PO workspace fenced by this job: %s. The operator has a short factual notice and the facts are in the project room. ", f.job, f.class, yesNo(f.reviewAvailable), f.fenceFact())
+	text := fmt.Sprintf("Pinned facts at escalation: the app rejected the native result of a one-time PO %s for this task (job %s, class %s) before apply; nothing was applied or replayed and the correction will not run again automatically; native effects remain uncertain. Uncertain-work review available now: %s. PO workspace fenced by this job: %s. The operator has a short factual notice and the facts are in the project room.%s ", f.subject(), f.job, f.class, yesNo(f.reviewAvailable), f.fenceFact(), f.rejectionCause())
 	text += "Write a short operator-facing report as text. The app delivers your text to the operator as your message and appends the facts it recomputes at delivery. Cover: what happened; which existing agents could collect any missing evidence about the uncertain effects (the appointed PO, or its registered workers through the PO); and which disjoint work outside this uncertain item can continue given the fence. Ask no question and leave review availability and options to the service facts at delivery. You have no authority to replay the rejected result or to release or deny the uncertain item. Return text only, with no actions or attachments: no Root-owned hold exists for this item, so request_approval and resolve_hold are rejected here. Do not dispatch or plan replacement work for this item."
 	if protected {
 		text += " The operator has any private task details; do not infer, reconstruct or disclose them."

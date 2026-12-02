@@ -226,6 +226,10 @@ func (s *Service) enqueue(tx *sql.Tx, a agent, project, task, source, kind, inst
 	req := runtimeapi.Request{ID: id, AgentID: a.ID, Role: a.Role, ProjectID: project, TaskID: task, Kind: kind,
 		Workspace: workspace, Model: a.Model, Effort: a.Effort, Context: history, ModelSelection: modelSelection,
 		Instructions: guide + "\n\nEvent: " + kind + "\n" + instructions}
+	if a.Role == "po" && kind == "approval_denied" {
+		req.POApprovalDenialAck = true
+		req.Instructions += "\nAcknowledge this exact operator denial and note. The denial remains in force. Return no actions and do not create or revise project evidence yourself. Any missing evidence can be delegated by the next normally authorized PO task turn. Do not ask for the denied decision again in this reply."
+	}
 	if a.Role == "po" && kind == "po_followup" {
 		if err := tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM po_plan_retirement_corrections WHERE source_id=? AND task_id=?)`, source, task).Scan(&req.PlanRetirementOnly); err != nil {
 			return err
@@ -1192,6 +1196,12 @@ func (s *Service) reconcileAfterCompletion(tx *sql.Tx, project string) error {
 }
 
 func (s *Service) applyResult(tx *sql.Tx, j job, result runtimeapi.Result, files []attachmentData) error {
+	if _, err := validateRootCleanResult(tx, j, result, files); err != nil {
+		return err
+	}
+	if j.Request.POApprovalDenialAck && len(result.Actions) != 0 {
+		return fmt.Errorf("%w: PO denial acknowledgment cannot contain actions", errWorkflow)
+	}
 	if j.Request.IsolatedOperatorIntake {
 		return s.applyIsolatedOperatorIntake(tx, j, result, files)
 	}
@@ -2421,6 +2431,13 @@ func (s *Service) rootAssignment(tx *sql.Tx, a agent, j job, action runtimeapi.A
 	}
 	if err = s.enqueue(tx, po, action.Project, task, id, "assignment", action.Body); err != nil {
 		return err
+	}
+	grant, bound, err := readRootCleanHandoff(tx, j.Source)
+	if err != nil {
+		return err
+	}
+	if bound {
+		return s.bindRootCleanHandoff(tx, j.Source, task, id, grant)
 	}
 	return s.rehomeIsolatedDirectAssignments(tx, action.Project)
 }

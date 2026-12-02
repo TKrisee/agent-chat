@@ -10,6 +10,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"agentchat/src/internal/runtimeapi"
@@ -127,6 +128,25 @@ func (s *Service) shareWorkerReferences(tx *sql.Tx, j job, po agent, childSource
 	}
 	if len(ids) > 32 {
 		return workItemPlanning("at most 32 worker references")
+	}
+	if j.Request.IsolatedOperatorIntake {
+		grant, bound, err := readIsolatedIntakeBinding(tx, j)
+		if err != nil {
+			return err
+		}
+		rootGrant, active, err := readRootCleanHandoff(tx, grant.Origin)
+		if err != nil {
+			return err
+		}
+		if !bound || !active || !slices.Equal(ids, rootGrant.References) {
+			return workItemPlanning("reference IDs exceed the exact clean handoff grant")
+		}
+		if _, current, err := validIsolatedDirectAssignment(tx, j); err != nil {
+			return err
+		} else if !current {
+			return workItemPlanning("the clean handoff reference authority changed")
+		}
+		j.Request.ReferenceSelection = true
 	}
 	if !j.Request.ReferenceSelection || j.Request.FastHandoff || j.Kind == "po_coordination" || j.Request.ReportOnly || j.Request.ChildReceiptOnly || j.Request.ChildHoldReview || j.Request.ParentHoldProgressReview || j.Request.POIntake || j.Request.LocalHoldSupervisor || len(j.Request.ReviewBatch) != 0 {
 		return workItemPlanning("references unavailable for this restricted turn")

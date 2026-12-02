@@ -149,6 +149,9 @@ func (s *Service) initialize() error {
 		if err := migrateRooms(tx); err != nil {
 			return err
 		}
+		if _, err := tx.Exec(rootCleanHandoffSchema); err != nil {
+			return err
+		}
 		if _, err := tx.Exec(isolatedOperatorIntakeSchema); err != nil {
 			return err
 		}
@@ -281,6 +284,10 @@ func (s *Service) userMessage(ctx context.Context, id, to, project, text, parent
 }
 
 func (s *Service) userMessageWithFiles(ctx context.Context, id, to, project, text, parent string, mentions []string, files []operatorFile) (bool, error) {
+	return s.userMessageWithCleanHandoff(ctx, id, to, project, text, parent, mentions, files, nil)
+}
+
+func (s *Service) userMessageWithCleanHandoff(ctx context.Context, id, to, project, text, parent string, mentions []string, files []operatorFile, grant *rootCleanHandoff) (bool, error) {
 	if err := ctx.Err(); err != nil {
 		return false, err
 	}
@@ -313,6 +320,13 @@ func (s *Service) userMessageWithFiles(ctx context.Context, id, to, project, tex
 			}
 			if !slices.Equal(oldMentions, mentions) {
 				return fmt.Errorf("%w: message ID already used", errConflict)
+			}
+			oldGrant, bound, err := readRootCleanHandoff(tx, id)
+			if err != nil {
+				return err
+			}
+			if bound != (grant != nil) || grant != nil && !grant.equal(oldGrant) {
+				return errConflict
 			}
 			return compareOperatorFiles(tx, id, files)
 		}
@@ -371,6 +385,11 @@ func (s *Service) userMessageWithFiles(ctx context.Context, id, to, project, tex
 		if err := addMessage(tx, id, operator, to, "operator", text, messageProject, ""); err != nil {
 			return err
 		}
+		if grant != nil {
+			if err := storeRootCleanHandoff(tx, id, grant); err != nil {
+				return err
+			}
+		}
 		for _, file := range files {
 			if _, err := tx.Exec("INSERT INTO attachments VALUES(?,?,?,?,?)", newID(), id, file.Name, file.MediaType, file.Content); err != nil {
 				return err
@@ -426,7 +445,11 @@ func (s *Service) userMessageWithFiles(ctx context.Context, id, to, project, tex
 					return err
 				}
 			}
-			if err := s.enqueue(tx, a, messageProject, "", id, kind, text); err != nil {
+			instructions := text
+			if grant != nil {
+				instructions = fmt.Sprintf("Prepare one bounded, executable PO brief for project %s from the current authenticated operator message. Use exactly one delegate, no other action or tool. The app binds the earlier denied decision and authorized reference IDs; do not broaden the request, guess references, or revive the denied work. If the new deliverable is not independently actionable, explain why without actions. Operator request follows:\n%s", grant.Project, text)
+			}
+			if err := s.enqueue(tx, a, messageProject, "", id, kind, instructions); err != nil {
 				return err
 			}
 		}

@@ -678,6 +678,9 @@ func (r *Runner) readResult(ctx context.Context, dir string, req runtimeapi.Requ
 			}
 			result.Actions = append(result.Actions, action)
 		case "action":
+			if req.POApprovalDenialAck {
+				return result, errRoleAction
+			}
 			if req.IndependentParentOutcome && (req.Role != "po" || req.Kind != "po_followup" || req.ProjectID == "" || req.TaskID == "" || len(values) == 0 || !isolatedPlanningAction(values[0])) {
 				return result, errRoleAction
 			}

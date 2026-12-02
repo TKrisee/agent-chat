@@ -94,6 +94,11 @@ func (s *Service) poFollowThroughFeedback(tx *sql.Tx, j job, a agent, result run
 	if owner != a.ID || stopped != 0 || (phase != "assigned" && phase != "review" && phase != "accepted") {
 		return nil
 	}
+	if j.Request.POApprovalDenialAck && phase == "assigned" {
+		if _, err := tx.Exec(`INSERT INTO po_denial_followthrough(denial_job_id) VALUES(?) ON CONFLICT(denial_job_id) DO NOTHING`, j.ID); err != nil {
+			return err
+		}
+	}
 	var other, approvals int
 	if err = tx.QueryRow(`SELECT (SELECT count(*) FROM jobs WHERE task_id=? AND id<>? AND status IN ('pending','submitted','running','uncertain') AND NOT EXISTS(SELECT 1 FROM scope_draft_confirmations c WHERE c.task_id=jobs.task_id AND c.review_job_id=jobs.id AND jobs.status='uncertain')),(SELECT count(*) FROM approvals WHERE task_id=? AND status='pending')`, j.Task, j.ID, j.Task).Scan(&other, &approvals); err != nil {
 		return err
@@ -207,8 +212,42 @@ func (s *Service) poFollowThroughFeedback(tx *sql.Tx, j job, a agent, result run
 	case "accepted":
 		instruction += " The worker result is already accepted: report to Root; do not call accept_result again or dispatch more work."
 	}
+	if phase == "assigned" && len(correction) == 0 {
+		instruction, err = bindDenialFollowThrough(tx, j.Project, j.Task, a.ID, id, instruction)
+		if err != nil {
+			return err
+		}
+	}
 	return s.enqueue(tx, a, j.Project, j.Task, id, "po_followup", instruction, j.ID)
 }
+
+// A clean acknowledgment can finish before the parent is eligible to plan.
+// Bind its authenticated note when ordinary parent planning next becomes eligible.
+func bindDenialFollowThrough(tx *sql.Tx, project, task, po, source, instruction string) (string, error) {
+	var jobID, note string
+	err := tx.QueryRow(`SELECT j.id,m.id FROM po_denial_followthrough d
+		JOIN jobs j ON j.id=d.denial_job_id AND j.kind='approval_denied'
+		JOIN messages m ON m.id=j.source_id AND m.task_id=j.task_id AND m.project_id=j.project_id
+		JOIN po_followups f ON f.source_id=? AND f.phase='assigned' AND (f.note_id IS NULL OR f.note_id=m.id)
+		WHERE d.followup_source_id IS NULL AND j.task_id=? AND j.project_id=? AND j.agent_id=?
+		AND m.sender='operator' AND m.role='operator' AND m.recipient=j.agent_id AND m.room_id=?
+		AND NOT EXISTS(SELECT 1 FROM backlog_snapshots b WHERE b.parent_id=j.task_id AND b.assignment_id=f.assignment_id)
+		ORDER BY m.seq LIMIT 1`, source, task, project, po, directRoom(operator, po)).Scan(&jobID, &note)
+	if errors.Is(err, sql.ErrNoRows) {
+		return instruction, nil
+	}
+	if err != nil {
+		return "", err
+	}
+	if _, err = tx.Exec(`UPDATE po_followups SET note_id=? WHERE source_id=?`, note, source); err != nil {
+		return "", err
+	}
+	if _, err = tx.Exec(`UPDATE po_denial_followthrough SET followup_source_id=? WHERE denial_job_id=?`, source, jobID); err != nil {
+		return "", err
+	}
+	return instruction + " The pinned operator note accompanies a denial and leaves the original proposal denied. If the note asks for evidence before making that decision, use relevant evidence already offered or delegate the missing evidence to an appropriate registered worker using the ordinary scoped work action. Keep that brief limited to the requested evidence and preserve existing authorization and review gates. Do not produce the missing evidence yourself, start the denied work, or re-ask for the decision before the requested evidence is available.", nil
+}
+
 func (s *Service) escalatePOHold(tx *sql.Tx, j job, a agent, phase, reason string, explicit, rootOwned bool) error {
 	if err := moveTask(tx, j, phase, "blocked", a.ID, a.ID); err != nil {
 		return err

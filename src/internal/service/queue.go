@@ -1323,7 +1323,7 @@ func (s *Service) disposition(id, status, diagnostic string, delay time.Duration
 				return err
 			}
 			// Pinned review and fence facts are read after every wake above.
-			return s.escalatePreapplyCorrectionIfOneShot(tx, id)
+			return s.escalatePreapplyPORejection(tx, id)
 		}
 		return nil
 	})

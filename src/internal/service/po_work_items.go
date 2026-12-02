@@ -485,6 +485,12 @@ func (s *Service) enqueueParentOutcomeFollowup(tx *sql.Tx, j job, parent, poID s
 			return err
 		}
 	}
+	if !reconsidered {
+		instructions, err = bindDenialFollowThrough(tx, j.Project, parent, poID, source, instructions)
+		if err != nil {
+			return err
+		}
+	}
 	if err := s.enqueue(tx, po, j.Project, parent, source, "po_followup", instructions, j.ID); err != nil {
 		return err
 	}
@@ -519,5 +525,9 @@ func (s *Service) followWorkPlanning(tx *sql.Tx, j job, po agent) error {
 	if _, err = tx.Exec(`INSERT INTO po_planning_wakes(source_id) VALUES(?)`, source); err != nil {
 		return err
 	}
-	return s.enqueue(tx, po, j.Project, j.Task, source, "po_followup", "Continue planning the original parent assignment. Queue other independent work items if ready; otherwise wait for current child outcomes. Never repeat uncertain effects or bypass stops.")
+	instructions, err := bindDenialFollowThrough(tx, j.Project, j.Task, po.ID, source, "Continue planning the original parent assignment. Queue other independent work items if ready; otherwise wait for current child outcomes. Never repeat uncertain effects or bypass stops.")
+	if err != nil {
+		return err
+	}
+	return s.enqueue(tx, po, j.Project, j.Task, source, "po_followup", instructions)
 }

@@ -216,6 +216,9 @@ func fingerprint(req runtimeapi.Request) string {
 	if req.IndependentReviewIsolation {
 		add("independent-review-isolation")
 	}
+	if req.POApprovalDenialAck {
+		add("po-approval-denial-ack")
+	}
 	if req.BlockedParentReceiptReview {
 		add("blocked-parent-receipt-review")
 	}
@@ -460,6 +463,9 @@ func validate(req runtimeapi.Request) error {
 	}
 	if req.IndependentParentOutcome && (req.Role != "po" || req.Kind != "po_followup" || req.ProjectID == "" || req.TaskID == "" || req.IndependentReviewIsolation || req.IndependentPOContinuationIsolation || req.ModelSelection || req.ReferenceSelection || req.InitialProjectPlan || req.ArtifactRecovery || req.CleanWorkspaceSelection || req.FastHandoff || req.FastRouting || req.POIntake || req.POCoordination || req.LocalHoldSupervisor || req.ChildHoldReview || req.ChildReceiptOnly || req.ParentHoldProgressReview || req.ParentPlanning || req.ReportOnly || len(req.ReviewBatch) != 0) {
 		return errors.New("invalid independent parent outcome capability")
+	}
+	if req.POApprovalDenialAck && (req.Role != "po" || req.Kind != "approval_denied" || req.Scratch != "") {
+		return fmt.Errorf("invalid PO approval denial acknowledgment request")
 	}
 	if req.BlockedParentReceiptReview && (!req.IndependentReviewIsolation || req.Kind != "review" || req.Role != "po" || req.Scratch != "") {
 		return errors.New("blocked parent receipt review requires isolated receipt-only scope")
@@ -1275,7 +1281,7 @@ func (r *Runner) Execute(ctx context.Context, req runtimeapi.Request) (runtimeap
 		}
 	}
 	args := []string{"exec", "--ephemeral", "--color", "never", "--skip-git-repo-check", "--cd", req.Workspace, "--output-schema", filepath.Join(dir, "schema.json"), "--output-last-message", filepath.Join(dir, "result.json")}
-	pinnedDecisionOrCorrectionTurn := req.BlockedParentReceiptReview || req.CorrectionPreapplyReport || req.Kind == runtimeapi.LocalHoldDecisionReviewKind || req.Kind == runtimeapi.LocalHoldAnswerAssessmentKind || runtimeapi.IsPlanRowDecisionJob(req.Kind)
+	pinnedDecisionOrCorrectionTurn := req.POApprovalDenialAck || req.BlockedParentReceiptReview || req.CorrectionPreapplyReport || req.Kind == runtimeapi.LocalHoldDecisionReviewKind || req.Kind == runtimeapi.LocalHoldAnswerAssessmentKind || runtimeapi.IsPlanRowDecisionJob(req.Kind)
 	if req.Kind == runtimeapi.BacklogPlanKind || pinnedDecisionOrCorrectionTurn || req.IndependentReviewIsolation || req.IndependentPOContinuationIsolation || req.IndependentParentOutcome || req.IsolatedDirectAssignment || req.PlanRetirementOnly {
 		args = append(args, "--sandbox", "read-only", "--ignore-user-config", "--disable", "apps", "--disable", "multi_agent", "--disable", "multi_agent_v2")
 	}

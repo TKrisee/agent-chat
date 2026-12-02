@@ -234,12 +234,13 @@ func (s *Service) Handler(static http.Handler) http.Handler {
 
 func (s *Service) postMessage(w http.ResponseWriter, r *http.Request) {
 	var body struct {
-		ID         string          `json:"id"`
-		Recipient  *string         `json:"recipient"`
-		Project    *string         `json:"project_id"`
-		Text       string          `json:"text"`
-		ReplyTo    string          `json:"reply_to"`
-		MentionIDs json.RawMessage `json:"mention_ids"`
+		ID           string            `json:"id"`
+		Recipient    *string           `json:"recipient"`
+		Project      *string           `json:"project_id"`
+		Text         string            `json:"text"`
+		ReplyTo      string            `json:"reply_to"`
+		MentionIDs   json.RawMessage   `json:"mention_ids"`
+		CleanHandoff *rootCleanHandoff `json:"clean_handoff"`
 	}
 	if err := requestJSON(w, r, &body); err != nil {
 		httpFailure(w, err)
@@ -288,7 +289,11 @@ func (s *Service) postMessage(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
-	created, err := s.userMessage(r.Context(), body.ID, to, project, body.Text, body.ReplyTo, mentions)
+	if body.CleanHandoff != nil && (to != root || project != "" || !body.CleanHandoff.validate()) {
+		httpFailure(w, fmt.Errorf("%w: clean handoff requires Root and exact scope IDs", errInvalid))
+		return
+	}
+	created, err := s.userMessageWithCleanHandoff(r.Context(), body.ID, to, project, body.Text, body.ReplyTo, mentions, nil, body.CleanHandoff)
 	if err != nil {
 		httpFailure(w, err)
 		return
