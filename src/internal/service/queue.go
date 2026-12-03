@@ -795,7 +795,7 @@ func (s *Service) claimLockedMode(active map[string]bool, controlOnly bool) (*jo
 				return err
 			}
 		}
-		if candidate.Status == "pending" && candidate.Request.Role == "root" && candidate.Kind == "operator_message" && !strings.HasPrefix(candidate.Request.Instructions, "App-owned status snapshot v1 at ") {
+		if candidate.Status == "pending" && candidate.Kind == "operator_message" && ordinaryRootContextRefresh(candidate.Request) {
 			a, err := getAgent(tx, root)
 			if err != nil {
 				return err

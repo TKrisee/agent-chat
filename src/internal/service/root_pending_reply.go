@@ -4,7 +4,13 @@ import (
 	"database/sql"
 	"errors"
 	"strings"
+
+	"agentchat/src/internal/runtimeapi"
 )
+
+func ordinaryRootContextRefresh(req runtimeapi.Request) bool {
+	return req.Role == "root" && !strings.HasPrefix(req.Instructions, "App-owned status snapshot v1 at ")
+}
 
 func ordinaryRootReplyText(text string) bool {
 	if strings.HasPrefix(strings.TrimSpace(text), "/") {
@@ -20,8 +26,9 @@ func recordPendingRootReply(tx *sql.Tx, id, quoted, text string) (bool, error) {
 	if quoted == "" || !ordinaryRootReplyText(text) {
 		return false, nil
 	}
-	var jobID, originalText string
-	err := tx.QueryRow(`SELECT j.id,original.text
+	var originalText string
+	var anchor rawJob
+	err := tx.QueryRow(`SELECT j.id,original.text,j.request
 		FROM messages parent
 		JOIN jobs j ON j.source_id=parent.id OR j.id=(SELECT r.job_id FROM root_pending_reply_inputs r WHERE r.message_id=parent.id)
 		JOIN messages original ON original.id=j.source_id
@@ -39,7 +46,7 @@ func recordPendingRootReply(tx *sql.Tx, id, quoted, text string) (bool, error) {
 		AND NOT EXISTS(SELECT 1 FROM task_origins o WHERE o.message_id=original.id)
 		AND NOT EXISTS(SELECT 1 FROM project_workspace_jobs w WHERE w.job_id=j.id)
 		AND NOT EXISTS(SELECT 1 FROM persistent_workspace_jobs w WHERE w.job_id=j.id)
-		AND NOT EXISTS(SELECT 1 FROM clean_workspace_jobs w WHERE w.job_id=j.id)`, quoted).Scan(&jobID, &originalText)
+		AND NOT EXISTS(SELECT 1 FROM clean_workspace_jobs w WHERE w.job_id=j.id)`, quoted).Scan(&anchor.ID, &originalText, &anchor.request)
 	if errors.Is(err, sql.ErrNoRows) {
 		return false, nil
 	}
@@ -49,7 +56,13 @@ func recordPendingRootReply(tx *sql.Tx, id, quoted, text string) (bool, error) {
 	if !ordinaryRootReplyText(originalText) {
 		return false, nil
 	}
-	_, err = tx.Exec(`INSERT INTO root_pending_reply_inputs(message_id,job_id) VALUES(?,?)`, id, jobID)
+	if err = anchor.decodeRequest(); err != nil {
+		return false, err
+	}
+	if !ordinaryRootContextRefresh(anchor.Request) {
+		return false, nil
+	}
+	_, err = tx.Exec(`INSERT INTO root_pending_reply_inputs(message_id,job_id) VALUES(?,?)`, id, anchor.ID)
 	return err == nil, err
 }
 

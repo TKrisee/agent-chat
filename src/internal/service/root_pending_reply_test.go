@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"database/sql"
+	"encoding/json"
 	"fmt"
 	"io"
 	"mime/multipart"
@@ -249,5 +250,55 @@ func TestPendingRootReplyAfterProviderStart(t *testing.T) {
 	next := claimBacklogStep(t, f.s, "operator_message")
 	if next.Source != added || next.ID == rootJob.ID {
 		t.Fatalf("post-start message did not remain a distinct turn: %s %s", next.Source, next.ID)
+	}
+}
+
+func TestPendingRootReplyKeepsSeparateTurnForPrefilledStatusSnapshot(t *testing.T) {
+	f := newFastHandoffE2E(t)
+	defer f.s.Close()
+	h := f.s.Handler(nil)
+	original, added := newID(), newID()
+	const base = "What is the current project status?"
+	if err := f.s.write(func(tx *sql.Tx) error {
+		if err := addMessage(tx, original, operator, root, "operator", base, "", ""); err != nil {
+			return err
+		}
+		snapshot, err := f.s.statusSnapshot(tx)
+		if err != nil {
+			return err
+		}
+		actor, err := getAgent(tx, root)
+		if err != nil {
+			return err
+		}
+		if err = f.s.enqueue(tx, actor, "", "", original, "operator_message", base); err != nil {
+			return err
+		}
+		saved, err := scanJob(tx.QueryRow(`SELECT `+jobColumns+` FROM jobs j WHERE j.source_id=?`, original))
+		if err != nil {
+			return err
+		}
+		if err = saved.decodeRequest(); err != nil {
+			return err
+		}
+		saved.Request.Instructions = snapshot + saved.Request.Instructions
+		payload, err := json.Marshal(saved.Request)
+		if err != nil {
+			return err
+		}
+		_, err = tx.Exec("UPDATE jobs SET request=? WHERE id=?", payload, saved.ID)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	rootReplyPost(t, h, rootReplyRequest(added, original, "Please also tell me which workers are available."), 201)
+	before := claimBacklogStep(t, f.s, "operator_message")
+	if before.Source != original || ordinaryRootContextRefresh(before.Request) {
+		t.Fatalf("status snapshot did not retain its separate claim branch: %s", before.Source)
+	}
+	completeBacklogStep(t, f.s, before, runtimeapi.Result{Text: "Recorded status reported."})
+	after := claimBacklogStep(t, f.s, "operator_message")
+	if after.Source != added || after.ID == before.ID {
+		t.Fatalf("linked operator reply was not claimable as its own turn: %s", after.Source)
 	}
 }
