@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.31.44](https://github.com/TKrisee/agent-chat/compare/v0.31.43...v0.31.44) (2026-12-03)
+
+
+### Bug Fixes
+
+* hand workers verified local files from LFS and pinned modules ([#255](https://github.com/TKrisee/agent-chat/issues/255)) ([93d23a5](https://github.com/TKrisee/agent-chat/commit/93d23a56715d94d7aed2117b452ba677300e24cc))
+
 ## [0.31.43](https://github.com/TKrisee/agent-chat/compare/v0.31.42...v0.31.43) (2026-12-03)
 
 
