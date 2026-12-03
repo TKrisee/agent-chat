@@ -1064,6 +1064,11 @@ func (s *Service) complete(j job, result runtimeapi.Result, uploads []runtimeapi
 				return err
 			}
 			if j.Kind == runtimeapi.LocalHoldAnswerAssessmentKind {
+				if invalid == nil {
+					if err := s.wakeAssessedProductPlanning(tx, j); err != nil {
+						return err
+					}
+				}
 				if invalid != nil {
 					text, err := rootHoldAssessmentNotice(tx, j.ID,
 						"The project owner's answer assessment could not apply a result. Your recorded answer remains available and the assessment did not change the hold.",
@@ -1575,6 +1580,9 @@ func (s *Service) applyResult(tx *sql.Tx, j job, result runtimeapi.Result, files
 		return fmt.Errorf("%w: local hold decision must be a standalone question", errWorkflow)
 	}
 	if j.Kind == "po_followup" {
+		if err := validateAssessedProductPlanning(tx, j, result, files); err != nil {
+			return err
+		}
 		current, err := replanParentWakeCurrent(tx, j)
 		if err != nil {
 			return err

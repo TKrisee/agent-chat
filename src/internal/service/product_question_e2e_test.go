@@ -1,10 +1,13 @@
 package service
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"database/sql"
 	"fmt"
+	"image"
+	"image/png"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -17,7 +20,7 @@ import (
 )
 
 func TestProductQuestionRoutesAcceptedEvidenceWithoutBlockingIndependentWork(t *testing.T) {
-	for _, scenario := range []string{"after_idle_followups", "while_child_running", "root_relay_delayed", "root_relay_failed", "root_relay_uncertain", "structured_multiple", "same_issue_independent", "same_issue_unattested", "same_issue_artifact", "same_issue_reuse"} {
+	for _, scenario := range []string{"after_idle_followups", "while_child_running", "root_relay_delayed", "root_relay_failed", "root_relay_uncertain", "structured_multiple", "same_issue_independent", "same_issue_unattested", "same_issue_artifact", "same_issue_reuse", "same_issue_auto_assessed", "same_issue_auto_unrelated", "same_issue_auto_stale"} {
 		t.Run(scenario, func(t *testing.T) { exerciseProductQuestion(t, scenario) })
 	}
 }
@@ -25,6 +28,7 @@ func TestProductQuestionRoutesAcceptedEvidenceWithoutBlockingIndependentWork(t *
 func exerciseProductQuestion(t *testing.T, scenario string) {
 	t.Helper()
 	sameIssue := strings.HasPrefix(scenario, "same_issue_")
+	autoAfterAnswer := strings.HasPrefix(scenario, "same_issue_auto_")
 	duringWork := scenario == "while_child_running"
 	delayed := strings.HasPrefix(scenario, "root_relay_")
 	f := newFastHandoffE2E(t)
@@ -46,17 +50,21 @@ func exerciseProductQuestion(t *testing.T, scenario string) {
 	if err != nil || work == nil || work.Kind != "work" {
 		t.Fatalf("candidate work: %v", err)
 	}
-	const content = "immutable product candidate evidence"
+	var candidateImage bytes.Buffer
+	if err := png.Encode(&candidateImage, image.NewRGBA(image.Rect(0, 0, 2, 2))); err != nil {
+		t.Fatal(err)
+	}
+	content := candidateImage.String()
 	runner := fastHandoffTestRunner(func(ctx context.Context, req runtimeapi.Request) (runtimeapi.Result, error) {
 		if err := runtimeapi.StartThroughGate(ctx, func() error { return nil }); err != nil {
 			return runtimeapi.Result{}, err
 		}
 		runtimeapi.NotifyStart(ctx)
-		path := filepath.Join(req.Workspace, "candidate.txt")
+		path := filepath.Join(req.Workspace, "candidate.png")
 		if err := os.WriteFile(path, []byte(content), 0600); err != nil {
 			return runtimeapi.Result{}, err
 		}
-		return runtimeapi.Result{Text: "Prepared a candidate for product selection.", Attachments: []runtimeapi.Attachment{{Path: path, Name: "candidate.txt", MediaType: "text/plain"}}}, nil
+		return runtimeapi.Result{Text: "Prepared a candidate for product selection.", Attachments: []runtimeapi.Attachment{{Path: path, Name: "candidate.png", MediaType: "image/png"}}}, nil
 	})
 	if err = f.s.runJob(context.Background(), runner, *work); err != nil {
 		t.Fatal(err)
@@ -113,7 +121,7 @@ func exerciseProductQuestion(t *testing.T, scenario string) {
 	independent := runtimeapi.Action{Type: "queue_work_item", Project: "alpha", Recipient: f.worker, Title: "Independent inventory", Body: "Read the separately authorized inventory without using the candidate."}
 	if sameIssue {
 		independent.PlanKey, independent.ExternalIssueSource, independent.ExternalIssueID, independent.ExternalIssueRole = "inventory", "tracker", "FIX-1", "inventory"
-		if scenario != "same_issue_unattested" {
+		if scenario != "same_issue_unattested" && !autoAfterAnswer {
 			independent.IndependentProductReportID = report
 		}
 		if scenario == "same_issue_artifact" {
@@ -205,7 +213,11 @@ func exerciseProductQuestion(t *testing.T, scenario string) {
 			}
 			return
 		}
-		if status != "applied" {
+		if autoAfterAnswer {
+			if status != "blocked" || reason != pendingTrackedProductReason {
+				t.Fatalf("unanswered question must gate exact work: %s %s", status, reason)
+			}
+		} else if status != "applied" {
 			t.Fatalf("attested independent tracked work was not admitted: %s %s", status, reason)
 		}
 	}
@@ -267,8 +279,8 @@ func exerciseProductQuestion(t *testing.T, scenario string) {
 			t.Fatalf("operator state question copy or privacy changed: %v %s", err, data)
 		}
 		dl := httptest.NewRecorder()
-		f.s.Handler(nil).ServeHTTP(dl, httptest.NewRequest(http.MethodGet, "/api/attachments/"+file, nil))
-		if dl.Code != 200 || dl.Body.String() != content {
+		f.s.Handler(nil).ServeHTTP(dl, httptest.NewRequest(http.MethodGet, "/api/attachments/"+file+"/preview", nil))
+		if dl.Code != 200 || dl.Header().Get("Content-Type") != "image/png" || dl.Body.String() != content {
 			t.Fatalf("operator cannot read exact attachment: HTTP %d", dl.Code)
 		}
 	}
@@ -298,6 +310,61 @@ func exerciseProductQuestion(t *testing.T, scenario string) {
 		return
 	}
 
+	if autoAfterAnswer {
+		answer := newID()
+		req := httptest.NewRequest(http.MethodPost, "/api/messages", strings.NewReader(fmt.Sprintf(`{"id":%q,"recipient":"root","reply_to":%q,"text":"Select B for the existing concept only."}`, answer, shown)))
+		req.Header.Set("Content-Type", "application/json")
+		reply := httptest.NewRecorder()
+		f.s.Handler(nil).ServeHTTP(reply, req)
+		if reply.Code != http.StatusCreated {
+			t.Fatalf("exact operator answer HTTP %d: %s", reply.Code, reply.Body)
+		}
+		assessment := claimBacklogStep(t, f.s, runtimeapi.LocalHoldAnswerAssessmentKind)
+		completeBacklogStep(t, f.s, assessment, runtimeapi.Result{Text: "The answer selects B for this candidate only."})
+		waitProjectPlanCount(t, f.s, 1, "SELECT count(*) FROM po_followups WHERE trigger_id=? AND phase='assigned' AND ordinal=2", assessment.ID)
+		if scenario == "same_issue_auto_stale" {
+			if err := f.s.write(func(tx *sql.Tx) error {
+				_, err := tx.Exec("UPDATE po_assignment_plan_rows SET status='pending' WHERE plan_job_id=? AND item_key='inventory'", ask.ID)
+				return err
+			}); err != nil {
+				t.Fatal(err)
+			}
+			if next, err := f.s.claim(map[string]bool{root: true, f.worker: true}); err != nil || next != nil {
+				t.Fatalf("stale planned wake reached a runner: %v %v", next, err)
+			}
+			waitProjectPlanCount(t, f.s, 1, `SELECT count(*) FROM po_followups f JOIN jobs j ON j.source_id=f.source_id
+				WHERE f.trigger_id=? AND j.status='completed' AND j.diagnostic LIKE 'The saved work or its authority changed%'`, assessment.ID)
+			return
+		}
+		wake := claimBacklogStep(t, f.s, "po_followup")
+		if wake.Agent != f.po || wake.Task != ask.Task || !strings.Contains(wake.Request.Instructions, independent.Body) {
+			t.Fatal("automatic wake missed its exact PO, parent or saved action")
+		}
+		independent.PlanPredecessor = ask.ID + "/inventory"
+		if scenario == "same_issue_auto_unrelated" {
+			independent.Body = "Work outside the saved scope."
+		}
+		completeBacklogStep(t, f.s, wake, runtimeapi.Result{Actions: []runtimeapi.Action{independent}})
+		if scenario == "same_issue_auto_unrelated" {
+			waitProjectPlanCount(t, f.s, 0, "SELECT count(*) FROM tasks WHERE title='Independent inventory'")
+		} else {
+			waitProjectPlanCount(t, f.s, 1, "SELECT count(*) FROM jobs j JOIN tasks t ON t.id=j.task_id WHERE j.kind='work' AND j.status='pending' AND t.title='Independent inventory'")
+			worker := claimBacklogStep(t, f.s, "work")
+			started := false
+			runner := fastHandoffTestRunner(func(ctx context.Context, req runtimeapi.Request) (runtimeapi.Result, error) {
+				if err := runtimeapi.StartThroughGate(ctx, func() error { started = true; return nil }); err != nil {
+					return runtimeapi.Result{}, err
+				}
+				runtimeapi.NotifyStart(ctx)
+				return runtimeapi.Result{Text: "Completed exact assessed work."}, nil
+			})
+			if err := f.s.runJob(context.Background(), runner, worker); err != nil || !started {
+				t.Fatalf("exact work did not pass the normal worker start gate: %v", err)
+			}
+		}
+		waitProjectPlanCount(t, f.s, 1, "SELECT count(*) FROM po_followups WHERE trigger_id=?", assessment.ID)
+		return
+	}
 	separate, err := f.s.claim(map[string]bool{f.po: true})
 	if err != nil || separate == nil || separate.Kind != "work" || separate.Task == work.Task {
 		t.Fatalf("independent child could not claim: %v", err)
@@ -310,8 +377,9 @@ func exerciseProductQuestion(t *testing.T, scenario string) {
 			if list.Code != 200 || !strings.Contains(list.Body.String(), shown) || !strings.Contains(list.Body.String(), "Softer light") {
 				t.Fatalf("forwarded choice missing in public list: %d %s", list.Code, list.Body)
 			}
-			projection := exec.Command("jq", "-e", "--arg", "id", shown, "--arg", "plain", visible,
-				`any(.[]; .message_id==$id and .title=="Project decision" and .body==$plain)`)
+			projection := exec.Command("jq", "-e", "--arg", "id", shown, "--arg", "plain", visible, "--arg", "file", file,
+				`any(.[]; .message_id==$id and .room_id=="dm:operator:root" and .title=="Project decision" and .body==$plain and
+				.attachments==[{id:$file,name:"candidate.png",media_type:"image/png",url:("/api/attachments/"+$file)}])`)
 			projection.Stdin = strings.NewReader(list.Body.String())
 			if out, err := projection.CombinedOutput(); err != nil {
 				t.Fatalf("structured sidebar did not use visible plain copy: %v %s", err, out)

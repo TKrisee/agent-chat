@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"slices"
 	"strings"
 	"time"
 )
@@ -57,8 +58,7 @@ func (s *Service) projectState(tx *sql.Tx, selected stateSelection, view *State)
 		LEFT JOIN worker_question_answers answer ON answer.source_id=m.id AND m.sender='operator'
 		LEFT JOIN jobs answer_job ON answer_job.source_id=answer.source_id AND answer_job.agent_id=answer.po_id
 			AND answer_job.kind='po_worker_answer_relay'
-            WHERE m.room_id IS NOT NULL AND ((m.room_id LIKE 'dm:%' AND (m.sender='operator' OR m.recipient='operator'))
-              OR (m.room_id='group:'||m.project_id AND EXISTS (SELECT 1 FROM projects p WHERE p.id=m.project_id)))`, func(rows *sql.Rows) (Message, error) {
+            WHERE `+operatorMessageRoomSQL, func(rows *sql.Rows) (Message, error) {
 		var m Message
 		var command MessageCommand
 		var millis int64
@@ -205,17 +205,44 @@ func (s *Service) projectState(tx *sql.Tx, selected stateSelection, view *State)
 	if err != nil {
 		return err
 	}
+	// A delivery or attachment can arrive after the initial approval row.
+	// Its message revision also refreshes that exact pending sidebar model.
+	if selected != nil {
+		for _, message := range view.Messages {
+			if message.ApprovalID != "" && !slices.Contains(selected["approval"], message.ApprovalID) {
+				selected["approval"] = append(selected["approval"], message.ApprovalID)
+			}
+		}
+	}
 	view.Approvals, err = queryStateRows(tx, selected, "approval", " WHERE a.id", "a.rowid", `SELECT a.rowid,a.id,COALESCE(a.project_id,''),COALESCE(a.task_id,''),
 		a.requested_by,a.title,a.body,a.status,COALESCE(n.note,''),
-		EXISTS(SELECT 1 FROM project_team_retired x WHERE x.kind='approval' AND x.id=a.id)
-		FROM approvals a LEFT JOIN approval_decision_notes n ON n.approval_id=a.id`, func(rows *sql.Rows) (Approval, error) {
+		EXISTS(SELECT 1 FROM project_team_retired x WHERE x.kind='approval' AND x.id=a.id),
+		COALESCE(m.id,''),COALESCE(m.room_id,CASE WHEN d.message_id IS NULL AND a.requested_by='root' AND a.status='pending' THEN 'dm:operator:root' ELSE '' END)
+		FROM approvals a LEFT JOIN approval_decision_notes n ON n.approval_id=a.id
+		LEFT JOIN approval_deliveries d ON d.approval_id=a.id AND a.status='pending'
+		LEFT JOIN messages m ON m.id=d.message_id AND m.project_id IS a.project_id AND m.task_id IS a.task_id
+		  AND `+operatorMessageRoomSQL+``, func(rows *sql.Rows) (Approval, error) {
 		var a Approval
-		err := rows.Scan(&a.Position, &a.ID, &a.Project, &a.Task, &a.RequestedBy, &a.Title, &a.Body, &a.Status, &a.DecisionNote, &a.Retired)
+		err := rows.Scan(&a.Position, &a.ID, &a.Project, &a.Task, &a.RequestedBy, &a.Title, &a.Body, &a.Status, &a.DecisionNote, &a.Retired, &a.MessageID, &a.RoomID)
 		return a, err
 	})
 	if err != nil {
 		return err
 	}
+	for i := range view.Approvals {
+		approval := &view.Approvals[i]
+		if approval.Retired {
+			approval.MessageID, approval.RoomID = "", ""
+		}
+		if approval.MessageID == "" {
+			continue
+		}
+		approval.Attachments, err = operatorVisibleMessageAttachments(tx, approval.MessageID)
+		if err != nil {
+			return err
+		}
+	}
+
 	view.Jobs, err = queryStateRows(tx, selected, "job", " WHERE j.id", "j.rowid", `SELECT j.rowid,j.id,j.agent_id,COALESCE(j.project_id,''),COALESCE(j.task_id,''),
 		COALESCE(transfer.old_kind,j.kind),j.source_id,CASE WHEN transfer.child_id IS NOT NULL THEN 'superseded' WHEN EXISTS(SELECT 1 FROM po_uncertain_job_releases release WHERE release.uncertain_job_id=j.id) THEN 'uncertain' ELSE j.status END,COALESCE(j.diagnostic,''),
 		(transfer.child_id IS NOT NULL OR EXISTS(SELECT 1 FROM po_uncertain_job_releases release WHERE release.uncertain_job_id=j.id) OR EXISTS(SELECT 1 FROM scope_draft_confirmations c WHERE c.review_job_id=j.id AND c.task_id=j.task_id AND c.confirmed_by='operator' AND c.effects_unknown_ack=1 AND j.kind='scope_review' AND j.status='uncertain') OR EXISTS(SELECT 1 FROM po_assignment_plan_recoveries r JOIN po_assignment_plans p ON p.job_id=r.job_id WHERE r.job_id=j.id AND (r.outcome='admitted' OR (r.outcome='rejected' AND r.reason='invalid runtime result: assignment plan requires unique work row keys' AND EXISTS(SELECT 1 FROM po_assignment_plan_row_retries retry WHERE retry.job_id=r.job_id AND retry.first_reason=r.reason AND retry.outcome='admitted'))) AND r.original_diagnostic=j.diagnostic AND p.parent_task_id=j.task_id AND p.project_id=j.project_id)),

@@ -88,7 +88,7 @@ test('background usage refresh preserves both live panel animations and the deci
     }});
   });
   await page.route('**/api/product-questions',route=>route.fulfill({json:[
-    {message_id:'11111111-1111-4111-8111-111111111111',sender:'root',title:'Fixture question'},
+    {message_id:'11111111-1111-4111-8111-111111111111',sender:'root',room_id:'dm:operator:root',title:'Fixture question'},
   ]}));
   try {
     await page.goto(serviceURL+'/root');
