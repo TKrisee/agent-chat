@@ -13,7 +13,7 @@ import (
 	"agentchat/src/internal/runtimeapi"
 )
 
-func exerciseLocalCandidateLifecycle(t *testing.T, f fastHandoffE2E, report, attachment, wanted string) {
+func exerciseLocalCandidateLifecycle(t *testing.T, f fastHandoffE2E, report, attachment, wanted string, produceFile bool) {
 	t.Helper()
 	var oldID, oldPath string
 	if err := f.s.write(func(tx *sql.Tx) error {
@@ -74,6 +74,7 @@ func exerciseLocalCandidateLifecycle(t *testing.T, f fastHandoffE2E, report, att
 		{Type: "queue_work_item", Project: "alpha", Recipient: f.worker, ReferenceIDs: []string{attachment}},
 	}})
 	work := claimBacklogStep(t, f.s, "work")
+	const blocked = "The licensed Editor was unavailable, so no build ran."
 	const output = "New candidate output from the selected input."
 	runner := fastHandoffTestRunner(func(ctx context.Context, req runtimeapi.Request) (runtimeapi.Result, error) {
 		if !req.LocalCandidateWork || req.Workspace == oldPath || len(req.Context) != 1 {
@@ -90,6 +91,9 @@ func exerciseLocalCandidateLifecycle(t *testing.T, f fastHandoffE2E, report, att
 			return runtimeapi.Result{}, err
 		}
 		runtimeapi.NotifyStart(ctx)
+		if !produceFile {
+			return runtimeapi.Result{Text: blocked}, nil
+		}
 		path := filepath.Join(req.Workspace, "candidate.txt")
 		if err = os.WriteFile(path, []byte(output), 0600); err != nil {
 			return runtimeapi.Result{}, err
@@ -103,18 +107,33 @@ func exerciseLocalCandidateLifecycle(t *testing.T, f fastHandoffE2E, report, att
 	if !review.Request.IndependentReviewIsolation || review.Task != work.Task || review.Request.Workspace == oldPath {
 		t.Fatal("candidate receipt did not get its clean scoped review")
 	}
+	reviewText := "Accepted the actual local candidate for review."
+	rootText := "The project owner accepted the local candidate for review."
+	if !produceFile {
+		reviewText = blocked
+		rootText = "A playable build was produced and delivered."
+	}
 	completeBacklogStep(t, f.s, review, runtimeapi.Result{Actions: []runtimeapi.Action{
-		{Type: "accept_result", Recipient: f.worker}, {Type: "report", Body: "Accepted the actual local candidate for review."},
+		{Type: "accept_result", Recipient: f.worker}, {Type: "report", Body: reviewText},
 	}})
 	reportJob := claimBacklogStep(t, f.s, "project_report")
-	completeBacklogStep(t, f.s, reportJob, runtimeapi.Result{Text: "The project owner accepted the local candidate for review."})
+	completeBacklogStep(t, f.s, reportJob, runtimeapi.Result{Text: rootText})
 	waitProjectPlanCount(t, f.s, 1, `SELECT count(*) FROM jobs j JOIN persistent_workspace_jobs w ON w.job_id=j.id
 		WHERE j.id=? AND j.status='uncertain' AND w.path=?`, oldID, oldPath)
 	waitProjectPlanCount(t, f.s, 1, `SELECT count(*) FROM local_candidate_intents i JOIN jobs j ON j.id=i.assignment_job_id JOIN tasks t ON t.id=j.task_id
 		WHERE i.origin_id=? AND t.status='completed' AND i.worker_job_id=?`, origin, work.ID)
-	waitProjectPlanCount(t, f.s, 1, `SELECT count(*) FROM messages m JOIN message_attachments ma ON ma.message_id=m.id
+	if produceFile {
+		waitProjectPlanCount(t, f.s, 1, `SELECT count(*) FROM messages m JOIN message_attachments ma ON ma.message_id=m.id
 		JOIN attachments a ON a.id=ma.attachment_id WHERE m.sender='root' AND m.recipient='operator' AND m.task_id=?
 		AND a.name='candidate.txt' AND a.content=?`, po.Task, []byte(output))
+	} else {
+		waitProjectPlanCount(t, f.s, 1, `SELECT count(*) FROM messages m
+			WHERE m.sender='root' AND m.recipient='operator' AND m.task_id=?
+			AND instr(m.text,'No candidate files were delivered.')=1 AND instr(m.text,?)>0
+			AND instr(m.text,?)=0 AND NOT EXISTS(SELECT 1 FROM message_attachments a WHERE a.message_id=m.id)`,
+			po.Task, blocked, rootText)
+		waitProjectPlanCount(t, f.s, 1, "SELECT count(*) FROM jobs WHERE task_id=? AND kind='work'", work.Task)
+	}
 	waitProjectPlanCount(t, f.s, 0, `SELECT count(*) FROM messages m JOIN message_attachments ma ON ma.message_id=m.id
 		WHERE m.sender='root' AND m.recipient='operator' AND m.task_id=? AND ma.attachment_id=?`, po.Task, attachment)
 }

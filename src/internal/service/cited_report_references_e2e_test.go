@@ -14,14 +14,18 @@ import (
 )
 
 func TestCitedAcceptedReportOffersOnlyEligibleMetadataAndStagesSelection(t *testing.T) {
-	exerciseCitedAcceptedReport(t, false)
+	exerciseCitedAcceptedReport(t, "")
 }
 
 func TestLocalCandidateStartsAndDeliversWhileOldPOWorkspaceRemainsFenced(t *testing.T) {
-	exerciseCitedAcceptedReport(t, true)
+	exerciseCitedAcceptedReport(t, "files")
 }
 
-func exerciseCitedAcceptedReport(t *testing.T, localCandidate bool) {
+func TestLocalCandidateWithoutFilesPreservesBlockedOutcome(t *testing.T) {
+	exerciseCitedAcceptedReport(t, "no-files")
+}
+
+func exerciseCitedAcceptedReport(t *testing.T, localCandidate string) {
 	t.Helper()
 	f := newFastHandoffE2E(t)
 	defer f.s.Close()
@@ -115,8 +119,8 @@ func exerciseCitedAcceptedReport(t *testing.T, localCandidate bool) {
 	const historicalSummary = "private historical acceptance prose outside the new assignment"
 	selectedReport, file, receipt, oldChild := accepted("evidence.txt", proof, historicalSummary)
 	unmentioned, unrelatedFile, _, _ := accepted("unrelated.txt", "unrelated file bytes", "Unrelated acceptance.")
-	if localCandidate {
-		exerciseLocalCandidateLifecycle(t, f, selectedReport, file, proof)
+	if localCandidate != "" {
+		exerciseLocalCandidateLifecycle(t, f, selectedReport, file, proof, localCandidate == "files")
 		return
 	}
 	reportOnlyFile := newID()

@@ -162,9 +162,17 @@ func unpackLocalCandidateSource(output string, archive *tar.Reader) error {
 			return err
 		}
 		entries++
+		if entries > 20000 {
+			return errors.New("oversized source export")
+		}
+		// Git records the commit identity in a global PAX metadata header.
+		// It is not a source file and must never be materialized.
+		if header.Typeflag == tar.TypeXGlobalHeader {
+			continue
+		}
 		name := strings.TrimSuffix(header.Name, "/")
-		if entries > 20000 || !candidateSourcePath(name) {
-			return errors.New("invalid or oversized source export")
+		if !candidateSourcePath(name) {
+			return errors.New("invalid source path")
 		}
 		target := filepath.Join(output, filepath.FromSlash(name))
 		if header.Typeflag == tar.TypeDir {

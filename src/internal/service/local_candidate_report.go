@@ -65,7 +65,16 @@ func (s *Service) publishAcceptedLocalCandidate(tx *sql.Tx, review job) error {
 	if err = moveTask(tx, scope, "assigned", "completed", review.Agent, review.Agent); err != nil {
 		return err
 	}
+	var hasOutput bool
+	if err = tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM attachments file
+		JOIN message_attachments link ON link.message_id=? AND link.attachment_id=file.id
+		WHERE file.message_id=?)`, childReport, review.Source).Scan(&hasOutput); err != nil {
+		return err
+	}
 	text := fmt.Sprintf("The project owner accepted the result of the scoped local candidate review. This receipt does not approve release, publication, or integration into a canonical workspace. Accepted child report %s:\n\n%s", childReport, body)
+	if !hasOutput {
+		text = localCandidateNoFileReport(childReport, body)
+	}
 	report, err := recordAcceptedTaskReport(tx, po, scope, root, text, nil)
 	if err != nil {
 		return err
@@ -80,4 +89,31 @@ func (s *Service) publishAcceptedLocalCandidate(tx *sql.Tx, review job) error {
 		return err
 	}
 	return s.enqueue(tx, manager, review.Project, parent, report, "project_report", "Summarize what the accepted local candidate actually produced and verified. Keep any open criteria explicit. Preserve the limits on release, publication and canonical integration.")
+}
+
+// A completed review can truthfully document a failure or blocked attempt.
+// A Root summary must not turn a text-only receipt into a delivered build.
+func localCandidateNoFileReport(report, body string) string {
+	return fmt.Sprintf("No candidate files were delivered. The project owner recorded this outcome in report %s:\n\n%s", report, body)
+}
+
+func localCandidateReportWithoutFiles(tx *sql.Tx, relay job) (string, bool, error) {
+	var report, body string
+	err := tx.QueryRow(`SELECT accepted.message_id,child.text FROM local_candidate_intents intent
+		JOIN jobs assignment ON assignment.id=intent.assignment_job_id AND assignment.task_id=?
+		JOIN jobs work ON work.id=intent.worker_job_id
+		JOIN po_work_items item ON item.child_task_id=work.task_id AND item.parent_task_id=assignment.task_id
+		JOIN accepted_task_reports accepted ON accepted.task_id=work.task_id
+		JOIN accepted_task_reports parent ON parent.task_id=assignment.task_id AND parent.message_id=? AND parent.job_id=accepted.job_id
+		JOIN messages child ON child.id=accepted.message_id AND child.sender=intent.po_id AND child.recipient=intent.po_id
+		 AND child.role='po' AND child.task_id=work.task_id AND child.project_id=intent.project_id
+		WHERE intent.project_id=? AND NOT EXISTS(SELECT 1 FROM message_attachments file WHERE file.message_id=parent.message_id)`,
+		relay.Task, relay.Source, relay.Project).Scan(&report, &body)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", false, nil
+	}
+	if err != nil {
+		return "", false, err
+	}
+	return localCandidateNoFileReport(report, body), true, nil
 }
