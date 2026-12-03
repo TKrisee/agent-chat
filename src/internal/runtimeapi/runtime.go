@@ -98,6 +98,7 @@ type Request struct {
 	IndependentParentOutcome           bool                `json:"independent_parent_outcome,omitempty"`
 	IsolatedDirectAssignment           bool                `json:"isolated_direct_assignment,omitempty"`
 	LocalCandidateReportIDs            []string            `json:"local_candidate_report_ids,omitempty"`
+	LocalCandidateIssueKeys            []string            `json:"local_candidate_issue_keys,omitempty"`
 	IsolatedReadyActions               []Action            `json:"isolated_ready_actions,omitempty"`
 	ChildHoldReview                    bool                `json:"child_hold_review,omitempty"`
 	ParentHoldProgressReview           bool                `json:"parent_hold_progress_review,omitempty"`

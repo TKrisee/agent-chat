@@ -70,3 +70,59 @@ test('Root composer selects accepted reports and sends a standalone candidate re
  await later;
  expect(submissions).toHaveLength(2);
 });
+
+test('imports tracker issues for one candidate brief and allows corrections before retrying', async ({page, serviceURL})=>{
+ const submissions=[];
+ const header='tracker_source\tissue_id\tissue_revision\ttitle\tbrief';
+ const first='support-export\tHELP-10\trev-a\t<Check routing>\tSummarize routing evidence.';
+ const second='support-export\tHELP-11\trev-b\tCheck intake\tVerify intake behavior.';
+ const brief='Review the selected issues together and use the accepted evidence where applicable.';
+ await page.route('**/api/local-candidate/reports?*',route=>
+  route.fulfill({contentType:'text/tab-separated-values; charset=utf-8',body:''}));
+ await page.route('**/api/messages',async route=>{
+  if(route.request().method()!=='POST')return route.continue();
+  submissions.push(route.request().postData());
+  await route.fulfill({status:submissions.length===1 ? 409 : 201,body:''});
+ });
+ await page.goto(serviceURL);
+ const composer=page.getByLabel('Message Root');
+ const ordinary=page.waitForRequest(request=>request.url().endsWith('/api/messages/upload'));
+ await composer.fill('Start project tracker-fixture: Compare completed work');
+ await composer.press('Enter');
+ await ordinary;
+ await expect(page.locator('[data-project="tracker-fixture"]')).toBeVisible({timeout:20000});
+ await page.getByText('Local candidate',{exact:true}).click();
+ await page.getByLabel('Candidate project').selectOption('tracker-fixture');
+ await page.getByText('Import tracker issues (optional)',{exact:true}).click();
+ const paste=page.getByLabel('Paste tracker export');
+ await composer.fill(brief);
+ await paste.fill(header+'\n'+first+'\n'+first.replace('HELP-10','help-10'));
+ await composer.press('Enter');
+ await expect(page.getByText('Issue 2 duplicates help-10.',{exact:true}).first()).toBeVisible();
+ expect(submissions).toHaveLength(0);
+
+ const upload=page.getByLabel('Upload tracker export');
+ await upload.setInputFiles({
+  name:'issues.tsv',
+  mimeType:'text/tab-separated-values',
+  buffer:Buffer.from('\uFEFF'+header+'\r\n\r\n'+first+'\r\n'+second+'\r\n'),
+ });
+ const preview=page.getByRole('list',{name:'Imported issues'});
+ await expect(preview.getByRole('listitem')).toHaveText(['HELP-10 · <Check routing>','HELP-11 · Check intake']);
+ await composer.press('Enter');
+ await expect(page.getByText('The candidate scope changed. Review the project and imported issues before sending again.')).toBeVisible();
+ await expect(composer).toHaveValue(brief);
+ await expect(preview.getByRole('listitem')).toHaveCount(2);
+ expect(submissions).toHaveLength(1);
+ await paste.fill(header+'\n'+first+'\n'+second.replace('rev-b','rev-c'));
+ await composer.press('Enter');
+ await expect(composer).toHaveValue('');
+ expect(submissions).toHaveLength(2);
+ for(const [index,body] of submissions.entries()){
+  const checked=spawnSync('jq',['-e','--arg','brief',brief,'--arg','revision',index===0 ? 'rev-b' : 'rev-c',
+   '.recipient=="root" and (.id|type=="string") and .text==$brief and .local_candidate.project_id=="tracker-fixture" and .local_candidate.report_ids==[] and .local_candidate.issue_rows==[{tracker_source:"support-export",issue_id:"HELP-10",issue_revision:"rev-a",title:"<Check routing>",brief:"Summarize routing evidence."},{tracker_source:"support-export",issue_id:"HELP-11",issue_revision:$revision,title:"Check intake",brief:"Verify intake behavior."}]'],
+   {input:body,encoding:'utf8'});
+  expect(checked.stderr).toBe('');
+  expect(checked.status).toBe(0);
+ }
+});

@@ -393,6 +393,8 @@ func isolatedIntakeReviewParent(tx *sql.Tx, review job) (bool, error) {
 	err := tx.QueryRow(`SELECT b.job_id FROM (
    SELECT job_id,worker_job_id FROM isolated_operator_intakes
    UNION ALL SELECT assignment_job_id,worker_job_id FROM local_candidate_intents
+   UNION ALL SELECT intent.assignment_job_id, row.worker_job_id FROM local_candidate_issue_rows row
+     JOIN local_candidate_intents intent ON intent.origin_id=row.origin_id WHERE row.disposition='assigned'
   ) b JOIN isolated_direct_assignments m ON m.job_id=b.job_id AND m.task_id=? AND m.project_id=? AND m.po_id=?
   JOIN jobs work ON work.id=b.worker_job_id AND work.status='completed' AND COALESCE(work.diagnostic,'')=''
   JOIN jobs r ON r.id=? AND r.kind='review' AND r.task_id=work.task_id AND r.source_id=? AND r.agent_id=m.po_id AND r.project_id=m.project_id

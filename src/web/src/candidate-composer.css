@@ -30,3 +30,8 @@
 .candidate-composer input[type="checkbox"] {
  margin-inline-end: 0.5rem;
 }
+.candidate-issue-preview {
+ max-block-size: 8rem;
+ overflow: auto;
+ overflow-wrap: anywhere;
+}

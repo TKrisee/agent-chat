@@ -80,7 +80,10 @@ func verifyProjectReportSource(tx *sql.Tx, j job) error {
 		WHERE m.id=? AND m.task_id=? AND p.id=? AND m.sender=owner.id AND m.recipient=? AND m.role='po'
 		AND m.room_id='dm:'||CASE WHEN m.sender<m.recipient THEN m.sender||':'||m.recipient ELSE m.recipient||':'||m.sender END
 		AND length(trim(m.text))>0
-		AND NOT EXISTS(SELECT 1 FROM accepted_task_reports r WHERE r.task_id=t.id AND r.message_id<>m.id)`, j.Source, j.Task, j.Project, root).Scan(&id)
+		AND (NOT EXISTS(SELECT 1 FROM accepted_task_reports r WHERE r.task_id=t.id AND r.message_id<>m.id)
+		 OR EXISTS(SELECT 1 FROM local_candidate_issue_rows row JOIN jobs work ON work.id=row.worker_job_id
+			JOIN local_candidate_intents intent ON intent.origin_id=row.origin_id AND intent.project_id=p.id AND intent.po_id=owner.id
+			WHERE row.published_id=m.id AND row.disposition='reviewed' AND work.task_id=t.id))`, j.Source, j.Task, j.Project, root).Scan(&id)
 	if errors.Is(err, sql.ErrNoRows) {
 		return fmt.Errorf("%w: exact accepted PO report unavailable", errWorkflow)
 	}

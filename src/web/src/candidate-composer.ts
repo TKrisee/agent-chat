@@ -10,7 +10,47 @@ type CandidateSource = {
  hydrate_lfs?:true;
  submodules?:PinnedModule[];
 };
-export type LocalCandidate = {project_id:string; report_ids:string[]; source?:CandidateSource};
+const issueColumns = ['tracker_source','issue_id','issue_revision','title','brief'] as const;
+type IssueColumn = typeof issueColumns[number];
+type IssueRow = Record<IssueColumn,string>;
+export type LocalCandidate = {project_id:string; report_ids:string[]; source?:CandidateSource; issue_rows?:IssueRow[]};
+
+const issueExportLimit = 64 * 1024;
+const issueLimits = [128,128,128,250,4096];
+const trackerSourcePattern = /^[a-z0-9][a-z0-9_.:/-]{0,127}$/;
+const issueIDPattern = /^[a-zA-Z0-9][a-zA-Z0-9_.:/-]{0,127}$/;
+
+function parseIssueRows(text:string):IssueRow[] | string {
+ const lines=text.replace(/^\uFEFF/,'').split(/\r\n|\n|\r/).filter(line=>line.trim());
+ if (!lines.length) return [];
+ const encoder=new TextEncoder();
+ if (encoder.encode(text).length>issueExportLimit) return 'Use a tracker export of 64 KB or less.';
+ const header=lines.shift()!.split('\t').map(cell=>cell.trim());
+ const indices=issueColumns.map(column=>header.indexOf(column));
+ if (header.length!==issueColumns.length || indices.includes(-1)) {
+  return 'Use the five tab-separated column names shown above.';
+ }
+ if (lines.length<2 || lines.length>12) return 'Include 2 to 12 issues.';
+ const rows:IssueRow[]=[];
+ const seen=new Set<string>();
+ for (const [index,line] of lines.entries()) {
+  const values=line.split('\t').map(cell=>cell.trim());
+  if (values.length!==header.length || values.some(value=>!value)) return 'Issue '+(index+1)+' needs all five fields on one line.';
+  const ordered=indices.map(i=>values[i]!);
+  for (const [field,value] of ordered.entries()) {
+   const limit=issueLimits[field]!;
+   if (encoder.encode(value).length>limit) return 'Issue '+(index+1)+' has a '+issueColumns[field]+' longer than '+limit+' bytes.';
+  }
+  const [tracker_source,issue_id,issue_revision,title,brief]=ordered;
+  if (!trackerSourcePattern.test(tracker_source!)) return 'Issue '+(index+1)+' has an invalid tracker source. Use lowercase letters, digits or . _ : / -.';
+  if (!issueIDPattern.test(issue_id!)) return 'Issue '+(index+1)+' has an invalid issue ID. Use letters, digits or . _ : / -.';
+  const key=issue_id!.toLowerCase();
+  if (seen.has(key)) return 'Issue '+(index+1)+' duplicates '+issue_id+'.';
+  seen.add(key);
+  rows.push({tracker_source:tracker_source!,issue_id:issue_id!,issue_revision:issue_revision!,title:title!,brief:brief!});
+ }
+ return rows;
+}
 
 const reportLimit = 8;
 const pickerMedia = 'text/tab-separated-values';
@@ -21,6 +61,14 @@ export class CandidateComposer {
  private readonly project = document.createElement('select');
  private readonly reports = document.createElement('div');
  private readonly status = document.createElement('div');
+ private readonly issueImport = document.createElement('details');
+ private readonly issueExport = document.createElement('textarea');
+ private readonly issueFile = document.createElement('input');
+ private readonly issueStatus = document.createElement('div');
+ private readonly issuePreview = document.createElement('ul');
+ private issueFileRequest = 0;
+ private issueFileLoading = false;
+ private issueFileError = '';
  private readonly root = document.createElement('input');
  private readonly revision = document.createElement('input');
  private readonly paths = document.createElement('textarea');
@@ -38,13 +86,37 @@ export class CandidateComposer {
   title.textContent = 'Local candidate';
   this.element.className = 'candidate-composer';
   const legend = document.createElement('legend');
-  legend.textContent = 'Build from accepted reports';
+  legend.textContent = 'Candidate scope';
   this.body.append(legend);
   this.project.append(new Option('Choose a project', ''));
   this.body.append(this.label('Candidate project',this.project));
   this.project.addEventListener('change',()=>void this.load());
   this.status.setAttribute('role','status');
   this.body.append(this.status, this.reports);
+
+  const issueLabel=document.createElement('summary');
+  issueLabel.textContent='Import tracker issues (optional)';
+  const format=document.createElement('p');
+  format.textContent='Paste or upload a tab-separated export with the header tracker_source, issue_id, issue_revision, title, brief. Include 2 to 12 issues, one per line.';
+  format.id='candidate-issue-format';
+  this.issueExport.rows=4;
+  this.issueExport.setAttribute('aria-describedby',format.id);
+  this.issueFile.type='file';
+  this.issueFile.accept='.tsv,.txt,text/tab-separated-values,text/plain';
+  this.issueStatus.setAttribute('role','status');
+  this.issuePreview.className='candidate-issue-preview';
+  this.issuePreview.setAttribute('aria-label','Imported issues');
+  this.issuePreview.hidden=true;
+  this.issueExport.addEventListener('input',()=>{
+   ++this.issueFileRequest;
+   this.issueFileLoading=false;
+   this.issueFileError='';
+   this.updateIssuePreview();
+  });
+  this.issueFile.addEventListener('change',()=>void this.loadIssueFile());
+  this.issueImport.append(issueLabel,format,this.label('Paste tracker export',this.issueExport),
+   this.label('Upload tracker export',this.issueFile),this.issueStatus,this.issuePreview);
+  this.body.append(this.issueImport);
 
   const source = document.createElement('details');
   const sourceLabel = document.createElement('summary');
@@ -68,6 +140,48 @@ export class CandidateComposer {
   const label = document.createElement('label');
   label.append(text,input);
   return label;
+ }
+
+ private async loadIssueFile():Promise<void> {
+  const file=this.issueFile.files?.[0];
+  if (!file) return;
+  this.issueFile.value='';
+  const request=++this.issueFileRequest;
+  this.issueFileError='';
+  this.issueFileLoading=true;
+  this.updateIssuePreview();
+  try {
+   if (file.size>issueExportLimit) {
+    this.issueFileError='Use a tracker export of 64 KB or less.';
+    return;
+   }
+   const text=new TextDecoder('utf-8',{fatal:true}).decode(await file.arrayBuffer());
+   if (request===this.issueFileRequest) this.issueExport.value=text;
+  } catch {
+   if (request===this.issueFileRequest) this.issueFileError='Could not read the tracker export as UTF-8. Upload a UTF-8 file or paste the export.';
+  } finally {
+   if (request===this.issueFileRequest) {
+    this.issueFileLoading=false;
+    this.updateIssuePreview();
+   }
+  }
+ }
+
+ private issueRows():IssueRow[] | string {
+  if (this.issueFileLoading) return 'Wait for the tracker export to finish loading.';
+  return this.issueFileError || parseIssueRows(this.issueExport.value);
+ }
+
+ private updateIssuePreview():void {
+  const rows=this.issueRows();
+  const items=typeof rows==='string' ? [] : rows.map(row=>{
+   const item=document.createElement('li');
+   item.textContent=row.issue_id+' · '+row.title;
+   return item;
+  });
+  this.issueStatus.textContent=typeof rows==='string' ? rows : rows.length ? rows.length+' issues ready to send together.' : '';
+  this.issuePreview.replaceChildren(...items);
+  this.issuePreview.hidden=!items.length;
  }
 
  focusedControl():HTMLElement|undefined {
@@ -156,8 +270,10 @@ export class CandidateComposer {
  value():LocalCandidate | string | undefined {
   if (!this.element.open || this.element.hidden) return;
   if (!this.project.value) return 'Choose a project or close Local candidate to send a regular message.';
-  if (this.loading) return 'Wait for the accepted reports to load.';
-  if (!this.selected.size) return 'Choose at least one accepted report.';
+  const issueRows=this.issueRows();
+  if (typeof issueRows==='string') return issueRows;
+  if (!issueRows.length && this.loading) return 'Wait for the accepted reports to load.';
+  if (!issueRows.length && !this.selected.size) return 'Choose at least one accepted report.';
   const source_root=this.root.value.trim();
   const source_revision=this.revision.value.trim();
   const source_paths=this.paths.value.split('\n').map(line=>line.trim()).filter(Boolean);
@@ -165,6 +281,7 @@ export class CandidateComposer {
    return 'Enter the source repository, revision and paths, or leave all three blank.';
   }
   const value:LocalCandidate={project_id:this.project.value,report_ids:[...this.selected]};
+  if (issueRows.length) value.issue_rows=issueRows;
   if (source_root) {
    value.source={source_root,source_revision,source_paths};
    if (this.hydrateLFS.checked) {
@@ -186,6 +303,13 @@ export class CandidateComposer {
   ++this.request;
   this.element.open=false;
   this.project.value='';
+  ++this.issueFileRequest;
+  this.issueFileLoading=false;
+  this.issueFileError='';
+  this.issueImport.open=false;
+  this.issueFile.value='';
+  this.issueExport.value='';
+  this.updateIssuePreview();
   this.root.value='';
   this.revision.value='';
   this.paths.value='';
@@ -208,6 +332,9 @@ export function storePendingCandidate(target:string, value?:LocalCandidate):void
  }
  const data = new URLSearchParams({project:value.project_id});
  for (const id of value.report_ids) data.append('report',id);
+ for (const row of value.issue_rows || []) {
+  for (const column of issueColumns) data.append(column,row[column]);
+ }
  if (value.source) {
   data.set('root',value.source.source_root);
   data.set('revision',value.source.source_revision);
@@ -226,6 +353,14 @@ export function readPendingCandidate(target:string):LocalCandidate|undefined {
  if (!raw) return;
  const data=new URLSearchParams(raw);
  const value:LocalCandidate={project_id:data.get('project')||'',report_ids:data.getAll('report')};
+ const issueValues=issueColumns.map(column=>data.getAll(column));
+ const issueCount=issueValues[0]!.length;
+ if (issueCount && issueValues.every(values=>values.length===issueCount)) {
+  value.issue_rows=Array.from({length:issueCount},(_,index)=>{
+   const [tracker_source,issue_id,issue_revision,title,brief]=issueValues.map(values=>values[index]!);
+   return {tracker_source:tracker_source!,issue_id:issue_id!,issue_revision:issue_revision!,title:title!,brief:brief!};
+  });
+ }
  const root=data.get('root');
  const revision=data.get('revision');
  if (root && revision) {

@@ -88,8 +88,16 @@ func (s *Service) publishAcceptedLocalCandidate(tx *sql.Tx, review job) error {
 	if err != nil {
 		return err
 	}
-	// The native report turn reads only the pinned event body. Its general
-	// context is intentionally excluded from the operator summary prompt.
+	event, err := localCandidatePublicationEvent(tx, report, text)
+	if err != nil {
+		return err
+	}
+	return s.enqueue(tx, manager, review.Project, parent, report, "project_report", event)
+}
+
+func localCandidatePublicationEvent(tx *sql.Tx, report, text string) (string, error) {
+	// Native publication consumes the exact event body and intentionally omits
+	// general conversation context.
 	names, err := querySlice(tx, `SELECT a.name FROM message_attachments link
 		JOIN attachments a ON a.id=link.attachment_id WHERE link.message_id=? ORDER BY a.rowid`,
 		func(row *sql.Rows) (string, error) {
@@ -98,12 +106,12 @@ func (s *Service) publishAcceptedLocalCandidate(tx *sql.Tx, review job) error {
 			return snapshotQuote(name, 180), err
 		}, report)
 	if err != nil {
-		return err
+		return "", err
 	}
 	if len(names) != 0 {
 		text += "\n\nFiles attached to the operator update: " + strings.Join(names, ", ") + "."
 	}
-	return s.enqueue(tx, manager, review.Project, parent, report, "project_report", text)
+	return text, nil
 }
 
 // A completed review can truthfully document a failure or blocked attempt.
@@ -113,7 +121,7 @@ func localCandidateNoFileReport(report, body string) string {
 }
 
 func localCandidateReportWithoutFiles(tx *sql.Tx, relay job) (string, bool, error) {
-	var report, body string
+	var report, body, issue string
 	err := tx.QueryRow(`SELECT accepted.message_id,child.text FROM local_candidate_intents intent
 		JOIN jobs assignment ON assignment.id=intent.assignment_job_id AND assignment.task_id=?
 		JOIN jobs work ON work.id=intent.worker_job_id
@@ -125,10 +133,24 @@ func localCandidateReportWithoutFiles(tx *sql.Tx, relay job) (string, bool, erro
 		WHERE intent.project_id=? AND NOT EXISTS(SELECT 1 FROM message_attachments file WHERE file.message_id=parent.message_id)`,
 		relay.Task, relay.Source, relay.Project).Scan(&report, &body)
 	if errors.Is(err, sql.ErrNoRows) {
+		err = tx.QueryRow(`SELECT accepted.message_id, child.text,row.issue_id FROM local_candidate_issue_rows row
+		 JOIN local_candidate_intents intent ON intent.origin_id=row.origin_id
+		 JOIN jobs work ON work.id=row.worker_job_id AND work.task_id=?
+		 JOIN accepted_task_reports accepted ON accepted.task_id=work.task_id
+		 JOIN messages child ON child.id=accepted.message_id AND child.sender=intent.po_id AND child.recipient=intent.po_id
+		 WHERE row.published_id=? AND intent.project_id=? AND row.disposition='reviewed'
+		  AND NOT EXISTS(SELECT 1 FROM message_attachments file WHERE file.message_id=row.published_id)`,
+			relay.Task, relay.Source, relay.Project).Scan(&report, &body, &issue)
+	}
+
+	if errors.Is(err, sql.ErrNoRows) {
 		return "", false, nil
 	}
 	if err != nil {
 		return "", false, err
+	}
+	if issue != "" {
+		return issue + " local result. " + localCandidateNoFileReport(report, body), true, nil
 	}
 	return localCandidateNoFileReport(report, body), true, nil
 }
