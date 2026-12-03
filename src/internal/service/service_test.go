@@ -119,8 +119,13 @@ func post(t *testing.T, base, id, recipient, text string, status int) {
 
 func await(t *testing.T, base string, ready func(State) bool) State {
 	t.Helper()
+	return awaitFor(t, base, 6*time.Second, ready)
+}
+
+func awaitFor(t *testing.T, base string, timeout time.Duration, ready func(State) bool) State {
+	t.Helper()
 	var state State
-	deadline := time.Now().Add(6 * time.Second)
+	deadline := time.Now().Add(timeout)
 	for time.Now().Before(deadline) {
 		body := call(t, base+"/api/state", "GET", nil, 200)
 		if err := json.Unmarshal(body, &state); err != nil {
@@ -367,7 +372,8 @@ func TestCapacityRetryAndProjectStopKeepOtherProjectMoving(t *testing.T) {
 		return completedTasks(s) == 2 && hasMessage(s, "root", "operator", "PO reviewed: Completed: wait for provider")
 	})
 	post(t, server.URL, newID(), "root", "Start project retry: automatic capacity retry", 201)
-	await(t, server.URL, func(s State) bool {
+	// The accepted worker retry still needs its separate PO planning and Root report turns.
+	awaitFor(t, server.URL, 20*time.Second, func(s State) bool {
 		return completedTasks(s) == 3 && hasMessage(s, "root", "operator", "PO reviewed: Completed: automatic capacity retry")
 	})
 	if autoCapacity.Load() != 2 {
@@ -566,7 +572,12 @@ func TestPOReviewAcceptsOnlyTheCurrentWorkerReference(t *testing.T) {
 			title := "desk review " + tc.mode
 			post(t, server.URL, newID(), "root", "For project pebble: "+title, 201)
 			var taskID string
-			state := await(t, server.URL, func(s State) bool {
+			timeout := 6 * time.Second
+			if tc.diagnostic != "" {
+				// Rejecting the child review and blocking its parent are separate turns.
+				timeout = 20 * time.Second
+			}
+			state := awaitFor(t, server.URL, timeout, func(s State) bool {
 				for _, task := range s.Tasks {
 					if task.Title == title && task.Status == tc.status {
 						taskID = task.ID
