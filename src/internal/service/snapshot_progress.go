@@ -266,3 +266,72 @@ func (st *snapshotStall) notify(tx *sql.Tx) (bool, error) {
 	}
 	return true, operatorRootNotice(tx, st.project, st.parent, st.text)
 }
+
+const exhaustedSnapshotRootText = "Saved backlog work for a task stopped: no child work remains pending or running and no saved backlog work remains to admit. The project owner's follow-up ended without a next action, and the task is blocked for a decision."
+
+// escalateExhaustedSnapshot runs the restored escalation and makes sure Root
+// gets exactly one task_blocked wake, even without prior PO progress for Root.
+func (s *Service) escalateExhaustedSnapshot(tx *sql.Tx, j job, po agent, phase, reason string) error {
+	const wakes = `SELECT count(*) FROM jobs WHERE agent_id=? AND task_id=? AND kind='task_blocked'`
+	var before, after int
+	if err := tx.QueryRow(wakes, root, j.Task).Scan(&before); err != nil {
+		return err
+	}
+	if err := s.escalatePOHold(tx, j, po, phase, reason, false, false); err != nil {
+		return err
+	}
+	if err := tx.QueryRow(wakes, root, j.Task).Scan(&after); err != nil || after > before {
+		return err
+	}
+	return s.wakeRootForExhaustedSnapshot(tx, j)
+}
+
+// wakeRootForExhaustedSnapshot follows escalatePOHold's Root task_blocked
+// mechanics with a service-authored source, as wakeRootForPreapplyCorrection
+// does. Callers reach it once per exhausted stall key.
+func (s *Service) wakeRootForExhaustedSnapshot(tx *sql.Tx, j job) error {
+	source := newID()
+	if err := addMessage(tx, source, "service", root, "system", exhaustedSnapshotRootText, j.Project, j.Task); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`INSERT INTO task_internal_wakes(source_id) VALUES(?)`, source); err != nil {
+		return err
+	}
+	manager, err := getAgent(tx, root)
+	if err != nil {
+		return err
+	}
+	return s.enqueue(tx, manager, j.Project, j.Task, source, "task_blocked", "A saved backlog task is blocked because its child work is finished or no longer actionable and the project owner chose no next action. The source is a service record, not a PO request. Summarize the recorded outcome from accepted task reports and ask only a decision the records actually require; do not invent details, replay work or ask a generic question.")
+}
+
+// backlogReviewFollowupCurrent authenticates a saved-backlog follow-up whose
+// trigger is the PO's accepted review of a child of the parent. That trigger
+// replaces a rejected or ended follow-up (enqueueParentOutcomeFollowup), so
+// the next round never replays the rejected proposal or reuses an old round.
+func backlogReviewFollowupCurrent(tx *sql.Tx, a agent, project, task, source, applyingID string, f poFollowup) (bool, error) {
+	var snapshot string
+	err := tx.QueryRow(`SELECT b.id FROM backlog_snapshots b
+		JOIN task_origins origin ON origin.task_id=b.parent_id AND origin.message_id=b.id
+		JOIN messages intake ON intake.id=b.id AND intake.project_id=b.project_id AND intake.task_id IS NULL
+			AND intake.sender='operator' AND intake.recipient=b.po_id AND intake.role='operator' AND intake.room_id=?
+		JOIN messages assignment ON assignment.id=b.assignment_id AND assignment.project_id=b.project_id
+			AND assignment.task_id=b.parent_id AND assignment.sender='service' AND assignment.recipient=b.po_id
+			AND assignment.role='system' AND assignment.room_id=?
+		JOIN messages wake ON wake.id=? AND wake.project_id=b.project_id AND wake.task_id=b.parent_id
+			AND wake.sender='service' AND wake.recipient=b.po_id AND wake.role='system' AND wake.room_id=assignment.room_id
+		JOIN jobs trigger ON trigger.id=? AND trigger.kind='review' AND trigger.project_id=b.project_id AND trigger.agent_id=b.po_id
+			AND COALESCE(trigger.diagnostic,'')=''
+			AND ((trigger.status='completed' AND trigger.result IS NOT NULL) OR (trigger.id=? AND trigger.status IN ('submitted','running')))
+		JOIN po_work_items child ON child.parent_task_id=b.parent_id AND child.child_task_id=trigger.task_id
+		JOIN accepted_task_reports accepted ON accepted.task_id=trigger.task_id AND accepted.job_id=trigger.id
+		WHERE b.parent_id=? AND b.project_id=? AND b.po_id=? AND b.assignment_id=? AND b.status='planning'
+		AND NOT EXISTS(SELECT 1 FROM project_team_retired r WHERE r.kind='job' AND r.id=trigger.id)`,
+		directRoom(operator, a.ID), directRoom("service", a.ID), source, f.trigger, applyingID, task, project, a.ID, f.assignment).Scan(&snapshot)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return backlogSnapshotCurrent(tx, snapshot)
+}

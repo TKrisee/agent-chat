@@ -353,18 +353,40 @@ func TestSnapshotFinalItemStallKeepsClaimableChildRunning(t *testing.T) {
 	}
 	f.work(t, "INL-7002")
 	f.requireDelivered(t, "INL-7002")
+	f.acceptAfterRejection(t, "INL-7002", followup)
 }
 
 // requireDelivered checks that the child's work completed with its result and
-// its review is queued for the project owner. Accepting that review is not
-// asserted: it builds the parent follow-up through the planner lookup, which
-// is outside this change.
+// its review is queued for the project owner.
 func (f stallFixture) requireDelivered(t *testing.T, issue string) {
 	t.Helper()
 	if n := stallCount(t, f.s, `SELECT count(*) FROM jobs w JOIN tasks c ON c.id=w.task_id AND c.status='review'
 		JOIN jobs r ON r.task_id=c.id AND r.kind='review' AND r.agent_id=? AND r.status='pending'
 		WHERE w.id=? AND w.status='completed' AND w.result IS NOT NULL AND COALESCE(w.diagnostic,'')=''`, f.po, f.childJob(t, issue)); n != 1 {
 		t.Fatalf("%s did not run to a delivered result", issue)
+	}
+}
+
+// acceptAfterRejection has the PO accept the child after a rejected parent
+// follow-up. The next parent round is triggered by that accepted review, never
+// by the rejected follow-up, and the rejected proposal is not replayed.
+func (f stallFixture) acceptAfterRejection(t *testing.T, issue string, rejected job) {
+	t.Helper()
+	var task string
+	if err := f.s.db.QueryRow(`SELECT task_id FROM jobs WHERE id=?`, f.childJob(t, issue)).Scan(&task); err != nil {
+		t.Fatal(err)
+	}
+	f.accept(t)
+	if n := stallCount(t, f.s, `SELECT count(*) FROM tasks c JOIN accepted_task_reports a ON a.task_id=c.id WHERE c.id=? AND c.status='completed'`, task); n != 1 {
+		t.Fatalf("%s was not accepted to a completed outcome", issue)
+	}
+	if n := stallCount(t, f.s, `SELECT count(*) FROM po_followups f JOIN jobs next ON next.source_id=f.source_id AND next.task_id=? AND next.kind='po_followup' AND next.status='pending'
+		JOIN accepted_task_reports a ON a.job_id=f.trigger_id AND a.task_id=?`, f.parent, task); n != 1 {
+		t.Fatal("the next parent round is not triggered by the accepted review")
+	}
+	if n := stallCount(t, f.s, `SELECT count(*) FROM po_followups WHERE trigger_id=?`, rejected.ID) +
+		stallCount(t, f.s, `SELECT count(*) FROM tasks WHERE title='Unapplied work'`); n != 0 {
+		t.Fatal("the rejected follow-up authenticated or replayed later work")
 	}
 }
 
@@ -429,6 +451,7 @@ func TestSnapshotFinalItemStallFencedChildRunsWhenFenceSettles(t *testing.T) {
 		t.Fatalf("the settled child needed %d new service prompts", n-messages)
 	}
 	f.requireDelivered(t, "INL-7002")
+	f.acceptAfterRejection(t, "INL-7002", followup)
 }
 
 // (F) Every child is done and the final follow-up is rejected: the
@@ -449,6 +472,9 @@ func TestSnapshotFinalItemStallExhaustedRejectionBlocksOnce(t *testing.T) {
 		stallCount(t, f.s, operatorWakes, operator, f.parent); a != 1 || b != 1 || c != 1 {
 		t.Fatalf("stall=%d blocked=%d operator=%d, want 1 each", a, b, c)
 	}
+	if n := f.rootWakes(t); n != 1 {
+		t.Fatalf("root wakes = %d, want 1", n)
+	}
 	if n := f.notices(t, "backlog-fenced") + f.scopedWakes(t); n != 0 {
 		t.Fatal("exhausted parent got a fenced wake")
 	}
@@ -459,7 +485,42 @@ func TestSnapshotFinalItemStallExhaustedRejectionBlocksOnce(t *testing.T) {
 	if a, b := f.notices(t, "backlog-stall"), stallCount(t, f.s, operatorWakes, operator, f.parent); a != 1 || b != 1 {
 		t.Fatalf("repeat escalated again: stall=%d operator=%d", a, b)
 	}
+	if n := f.rootWakes(t); n != 1 {
+		t.Fatalf("repeat woke Root again: %d", n)
+	}
 	if status := f.parentStatus(t); status != "assigned" {
 		t.Fatalf("repeat changed the parent to %s", status)
+	}
+}
+
+// rootWakes counts Root task_blocked wakes for the parent.
+func (f stallFixture) rootWakes(t *testing.T) int {
+	t.Helper()
+	return stallCount(t, f.s, `SELECT count(*) FROM jobs j JOIN task_internal_wakes w ON w.source_id=j.source_id
+		WHERE j.agent_id=? AND j.task_id=? AND j.kind='task_blocked'`, root, f.parent)
+}
+
+// (A2) As (A) without any earlier PO progress for Root: the exhausted parent
+// still wakes Root exactly once, and reconciliation adds no second wake.
+func TestSnapshotFinalItemStallWakesRootWithoutPriorProgress(t *testing.T) {
+	f := newStallFixture(t, 0)
+	defer f.s.Close()
+	f.work(t, "INL-7001")
+	f.accept(t)
+	f.exhaust(t, runtimeapi.Result{Text: "No further action."})
+	if n := stallCount(t, f.s, `SELECT count(*) FROM po_explicit_progress p JOIN messages m ON m.id=p.message_id WHERE m.task_id=?`, f.parent); n != 0 {
+		t.Fatal("fixture recorded PO progress for Root")
+	}
+	if status := f.parentStatus(t); status != "blocked" {
+		t.Fatalf("parent %s, want blocked", status)
+	}
+	if n := stallCount(t, f.s, `SELECT count(*) FROM jobs j JOIN task_internal_wakes w ON w.source_id=j.source_id
+		JOIN messages m ON m.id=j.source_id AND m.sender='service' AND m.recipient=?
+		WHERE j.agent_id=? AND j.task_id=? AND j.kind='task_blocked' AND j.status='pending'`, root, root, f.parent); n != 1 || f.rootWakes(t) != 1 {
+		t.Fatalf("service Root wakes = %d (all %d), want exactly 1", n, f.rootWakes(t))
+	}
+	f.reconcileTwiceUnchanged(t)
+	if n := f.rootWakes(t); n != 1 {
+		t.Fatalf("root wakes after reconcile = %d, want 1", n)
 	}
 }

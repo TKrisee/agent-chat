@@ -484,7 +484,7 @@ func backlogFollowupAssignmentCurrent(tx *sql.Tx, a agent, project, task, source
 		)`, directRoom(operator, a.ID), directRoom("service", a.ID), source, f.trigger, f.trigger, applyingID,
 		task, project, a.ID, f.assignment, runtimeapi.BacklogPlanKind).Scan(&snapshot)
 	if errors.Is(err, sql.ErrNoRows) {
-		return false, nil
+		return backlogReviewFollowupCurrent(tx, a, project, task, source, applyingID, f)
 	}
 	if err != nil {
 		return false, err
@@ -1065,7 +1065,7 @@ func (s *Service) complete(j job, result runtimeapi.Result, uploads []runtimeapi
 						if err != nil {
 							return err
 						}
-						if err := s.escalatePOHold(tx, j, po, "assigned", "The project owner did not choose a next task action after two follow-up turns. The task needs a decision; no further work was dispatched by the service.", false, false); err != nil {
+						if err := s.escalateExhaustedSnapshot(tx, j, po, "assigned", "The project owner did not choose a next task action after two follow-up turns. The task needs a decision; no further work was dispatched by the service."); err != nil {
 							return err
 						}
 					}
@@ -1233,6 +1233,7 @@ func (s *Service) complete(j job, result runtimeapi.Result, uploads []runtimeapi
 					}
 					return s.reconcileAfterCompletion(tx, j.Project)
 				}
+				snapshotStalled = outcome == snapshotEscalate
 			}
 			if j.Task != "" && j.Kind != "po_hold_investigation" {
 				text, err := blockedNoticeText(tx, j.Task)
@@ -1253,6 +1254,11 @@ func (s *Service) complete(j job, result runtimeapi.Result, uploads []runtimeapi
 					return err
 				}
 				if err := s.maybeFollowParent(tx, j); err != nil {
+					return err
+				}
+			}
+			if snapshotStalled {
+				if err := s.wakeRootForExhaustedSnapshot(tx, j); err != nil {
 					return err
 				}
 			}

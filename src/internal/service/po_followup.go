@@ -215,6 +215,7 @@ func (s *Service) poFollowThroughFeedback(tx *sql.Tx, j job, a agent, result run
 				return workflowNotice(tx, j.Project, "backlog-followup-ended:"+j.ID, message)
 			}
 			// Nothing is left under the parent: escalate once per plan.
+			return s.escalateExhaustedSnapshot(tx, j, a, phase, "The project owner did not choose a next task action after two follow-up turns. The task needs a decision; no further work was dispatched by the service.")
 		}
 		return s.escalatePOHold(tx, j, a, phase, "The project owner did not choose a next task action after two follow-up turns. The task needs a decision; no further work was dispatched by the service.", false, false)
 	}
