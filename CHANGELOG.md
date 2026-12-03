@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.31.33](https://github.com/TKrisee/agent-chat/compare/v0.31.32...v0.31.33) (2026-12-03)
+
+
+### Bug Fixes
+
+* keep independent work moving during reviewed product questions ([#233](https://github.com/TKrisee/agent-chat/issues/233)) ([77cb193](https://github.com/TKrisee/agent-chat/commit/77cb193bf8ca14add490cacc3de50142e528db95))
+
 ## [0.31.32](https://github.com/TKrisee/agent-chat/compare/v0.31.31...v0.31.32) (2026-12-03)
 
 
