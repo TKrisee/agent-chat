@@ -100,16 +100,19 @@ type Agent struct {
 }
 
 type Approval struct {
-	Retired      bool   `json:"retired,omitempty"`
-	Position     int64  `json:"position"`
-	DecisionNote string `json:"decision_note,omitempty"`
-	ID           string `json:"id"`
-	Project      string `json:"project_id"`
-	Task         string `json:"task_id"`
-	RequestedBy  string `json:"requested_by"`
-	Title        string `json:"title"`
-	Body         string `json:"body"`
-	Status       string `json:"status"`
+	MessageID    string          `json:"message_id,omitempty"`
+	RoomID       string          `json:"room_id,omitempty"`
+	Attachments  []AttachmentRef `json:"attachments,omitempty"`
+	Retired      bool            `json:"retired,omitempty"`
+	Position     int64           `json:"position"`
+	DecisionNote string          `json:"decision_note,omitempty"`
+	ID           string          `json:"id"`
+	Project      string          `json:"project_id"`
+	Task         string          `json:"task_id"`
+	RequestedBy  string          `json:"requested_by"`
+	Title        string          `json:"title"`
+	Body         string          `json:"body"`
+	Status       string          `json:"status"`
 }
 
 type Job struct {
@@ -365,8 +368,7 @@ func (s *Service) serveAttachment(w http.ResponseWriter, r *http.Request, previe
 	var content []byte
 	if err := s.db.QueryRow(`SELECT a.name,a.media_type,a.content FROM attachments a WHERE a.id=? AND EXISTS (
         SELECT 1 FROM message_attachments link JOIN messages m ON m.id=link.message_id
-        WHERE link.attachment_id=a.id AND m.room_id IS NOT NULL AND ((m.room_id LIKE 'dm:%' AND (m.sender='operator' OR m.recipient='operator'))
-          OR (m.room_id='group:'||m.project_id AND EXISTS (SELECT 1 FROM projects p WHERE p.id=m.project_id))))`, id).
+        WHERE link.attachment_id=a.id AND `+operatorMessageRoomSQL+`)`, id).
 		Scan(&name, &mediaType, &content); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			err = errAbsent

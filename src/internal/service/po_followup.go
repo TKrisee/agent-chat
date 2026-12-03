@@ -77,6 +77,11 @@ func (s *Service) poFollowThroughFeedback(tx *sql.Tx, j job, a agent, result run
 	if a.Role != "po" || j.Task == "" || (j.Kind != "assignment" && j.Kind != "po_continue" && j.Kind != "review" && j.Kind != "po_followup" && j.Kind != "approval_approved" && j.Kind != "approval_denied") {
 		return nil
 	}
+	if j.Kind == "po_followup" {
+		if assessment, err := productPlanningWakeAssessment(tx, j); err != nil || assessment != "" {
+			return err
+		}
+	}
 	for _, action := range result.Actions {
 		if action.Type != "post_group" && action.Type != "accept_result" && action.Type != "create_worker" && action.Type != "create_one_shot_worker" && action.Type != "report_progress" && action.Type != "retire_plan_row" {
 			return nil

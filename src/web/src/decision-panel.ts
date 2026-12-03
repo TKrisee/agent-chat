@@ -7,11 +7,16 @@ import './decision-panel.css';
 
 export type ChoiceOption = {id:string; label:string};
 export type Choice = {mode:'single'|'multiple'; options:ChoiceOption[]; min_selections:number; max_selections:number; selected_ids?:string[]};
-export type ProductQuestion = {message_id:string; project_id:string; task_id:string; sender:string; title:string; body:string; choice?:Choice; answerable:boolean; unavailable_reason:string};
-export type PanelApproval = {id:string; status:string; retired?:boolean; title?:string; body?:string; project_id?:string; position?:number};
+type DecisionAttachment = {id:string; name:string; media_type:string; url:string};
+type DecisionMessage = {id:string; room_id?:string; approval_id?:string; at?:string; attachments?:DecisionAttachment[]};
+export type ProductQuestion = {message_id:string; project_id:string; task_id:string; sender:string; room_id?:string; attachments?:DecisionAttachment[]; title:string; body:string; choice?:Choice; answerable:boolean; unavailable_reason:string};
+export type PanelApproval = {id:string; status:string; retired?:boolean; title?:string; body?:string; project_id?:string; position?:number; room_id?:string; message_id?:string; attachments?:DecisionAttachment[]};
 
 export type DecisionHost = {
- messages:()=>unknown;
+ messages:()=>DecisionMessage[];
+ activeRoom:()=>string;
+ renderAttachments:(files:DecisionAttachment[])=>string;
+ openAttachment:(file:DecisionAttachment,button:HTMLButtonElement,files:DecisionAttachment[])=>void;
  approvals:()=>PanelApproval[];
  projectName:(id:string)=>string;
  startReply:(messageId:string)=>boolean;
@@ -22,7 +27,7 @@ export type DecisionHost = {
 
 type ChoicePayload = {selected_ids:string[]; note?:string};
 type ChoiceDraft = {selected:string[]; note:string};
-type Notice = {kind:'answered'|'gone'; title:string; text:string; createdGen:number};
+type Notice = {kind:'answered'|'gone'; title:string; text:string; createdGen:number; room:string};
 
 const esc = (s:unknown) => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]!));
 const domId = (prefix:string, id:string) => prefix + '-' + id.replace(/[^A-Za-z0-9_-]/g, '_');
@@ -137,10 +142,12 @@ function normalizeQuestions(raw:unknown):ProductQuestion[] {
   const q = item as Record<string,unknown>|null;
   if(!q || typeof q.message_id!=='string' || !q.message_id || seen.has(q.message_id))return [];
   seen.add(q.message_id);
+  const attachments = Array.isArray(q.attachments) ? q.attachments.filter((a):a is DecisionAttachment =>
+   !!a && typeof a.id==='string' && typeof a.name==='string' && typeof a.media_type==='string' && typeof a.url==='string') : undefined;
   const str = (x:unknown) => typeof x==='string' ? x : '';
   const choice = normalizeChoice(q.choice);
   const answerable = q.answerable!==false;
-  return [{message_id:q.message_id, project_id:str(q.project_id), task_id:str(q.task_id), sender:str(q.sender), title:str(q.title), body:str(q.body), ...(choice?{choice}:{}), answerable, unavailable_reason:answerable ? '' : str(q.unavailable_reason).trim() || 'This question cannot be answered right now.'}];
+  return [{message_id:q.message_id, project_id:str(q.project_id), task_id:str(q.task_id), sender:str(q.sender), room_id:str(q.room_id), attachments, title:str(q.title), body:str(q.body), ...(choice?{choice}:{}), answerable, unavailable_reason:answerable ? '' : str(q.unavailable_reason).trim() || 'This question cannot be answered right now.'}];
  });
 }
 async function errorText(response:Response):Promise<string> {
@@ -166,8 +173,35 @@ function leadLine(text:string):string {
  const cut = chars.slice(0,120).join(''), space = cut.lastIndexOf(' ');
  return (space>60 ? cut.slice(0,space) : cut).trimEnd()+'…';
 }
-// The visible body leads; the upstream title is only a fallback for an empty body.
-const questionTitle = (q:ProductQuestion) => leadLine(q.body) || leadLine(q.title) || 'Open question';
+// The operator-facing rendition leads, except for the known historical transport header.
+const questionTitle = (q:ProductQuestion) => (q.body.startsWith('Product question from ') ? leadLine(q.title) : leadLine(q.body)) || leadLine(q.title) || 'Open question';
+
+function questionRoom(q:ProductQuestion):string {
+ return q.room_id || host?.messages().find(m=>m.id===q.message_id)?.room_id || '';
+}
+function approvalMessage(a:PanelApproval):DecisionMessage|undefined {
+ const messages = host?.messages() || [];
+ if(a.message_id)return messages.find(m=>m.id===a.message_id);
+ const linked = messages.filter(m=>m.approval_id===a.id);
+ return linked.length===1 ? linked[0] : undefined;
+}
+function approvalRoom(a:PanelApproval):string {
+ return a.room_id || approvalMessage(a)?.room_id || '';
+}
+const previousRooms = new Map<string,string>();
+function visibleQuestions(room:string):ProductQuestion[] {
+ return room ? questions.filter(q=>questionRoom(q)===room && !notices.has('question:'+q.message_id)) : [];
+}
+function visibleApprovals(room:string):PanelApproval[] {
+ return room ? loadApprovals().filter(a=>approvalRoom(a)===room && !notices.has('approval:'+a.id)) : [];
+}
+function questionFiles(q:ProductQuestion):DecisionAttachment[] {
+ return q.attachments || host?.messages().find(m=>m.id===q.message_id)?.attachments || [];
+}
+function approvalFiles(a:PanelApproval):DecisionAttachment[] {
+ return a.attachments || approvalMessage(a)?.attachments || [];
+}
+const collapsedDecisionRooms = new Set<string>();
 function messageAt(id:string):string {
  const list = host?.messages();
  const found = Array.isArray(list) ? (list as {id?:unknown; at?:unknown}[]).find(m=>m?.id===id) : undefined;
@@ -206,7 +240,10 @@ function distinguishHints(list:ProductQuestion[]):Map<string,string> {
 }
 let hints = new Map<string,string>();
 const pendingQuestion = (id:string) => questions.find(q=>q.message_id===id);
-export const decisionCount = () => loadApprovals().length + questions.filter(q=>!notices.has('question:'+q.message_id)).length;
+export function decisionCount():number {
+ const room = host?.activeRoom() || '';
+ return visibleApprovals(room).length + visibleQuestions(room).length;
+}
 export const decisionPanelBusy = () => choiceBusy.size>0;
 
 // ---- Question list -------------------------------------------------------------
@@ -231,10 +268,12 @@ async function loadQuestionsOnce():Promise<void> {
  }
  const changes:string[] = [];
  for(const q of next){
+  const room = questionRoom(q);
+  if(room)previousRooms.set('question:'+q.message_id, room);
   const previous = availability.get(q.message_id);
   const now = q.answerable ? '' : q.unavailable_reason;
-  if(now && previous!==now)changes.push(`${questionTitle(q)}: ${now}`);
-  else if(!now && previous)changes.push(`${questionTitle(q)} can be answered again.`);
+  if(room && room===host?.activeRoom() && now && previous!==now)changes.push(`${questionTitle(q)}: ${now}`);
+  else if(room && room===host?.activeRoom() && !now && previous)changes.push(`${questionTitle(q)} can be answered again.`);
   availability.set(q.message_id, now);
  }
  for(const id of [...availability.keys()])if(!next.some(q=>q.message_id===id))availability.delete(id);
@@ -260,9 +299,9 @@ async function loadQuestionsOnce():Promise<void> {
 }
 function noteGone(key:string, id:string, title?:string):void {
  const q = key.startsWith('question:') ? pendingQuestion(id) : undefined;
- notices.set(key,{kind:'gone', title:title || (q?questionTitle(q):previousTitles.get(key) || 'Decision'), text:key.startsWith('approval:')?'This approval is no longer pending.':'This question is no longer pending.', createdGen:completedGen});
+ notices.set(key,{kind:'gone', title:title || (q?questionTitle(q):previousTitles.get(key) || 'Decision'), text:key.startsWith('approval:')?'This approval is no longer pending.':'This question is no longer pending.', createdGen:completedGen, room:previousRooms.get(key)||''});
  if(key.startsWith('question:'))clearChoice(id);
- announce(key.startsWith('approval:')?'This approval is no longer pending.':'This question is no longer pending.');
+ if(previousRooms.get(key)===host?.activeRoom())announce(key.startsWith('approval:')?'This approval is no longer pending.':'This question is no longer pending.');
 }
 function expireNotices():void {
  for(const [key,notice] of notices)if(completedGen>=notice.createdGen+2)notices.delete(key);
@@ -347,8 +386,8 @@ function submitChoice(id:string):void {
    localChoices.set(id, choice);
    clearChoice(id);
    const labels = labelsFor(choice);
-   notices.set('question:'+id,{kind:'answered', title:questionTitle(q), text:`Answered: ${labels}`, createdGen:completedGen});
-   announce(`Answer recorded: ${labels}.`);
+   notices.set('question:'+id,{kind:'answered', title:questionTitle(q), text:`Answered: ${labels}`, createdGen:completedGen, room:questionRoom(q)});
+   if(questionRoom(q)===host?.activeRoom())announce(`Answer recorded: ${labels}.`);
    choiceBusy.delete(id);
    currentHost.rerender();
    await Promise.all([currentHost.refreshState().catch(()=>undefined), fetchQuestions()]);
@@ -409,7 +448,7 @@ function approvalCard(a:PanelApproval):string {
  const key = 'approval:'+a.id, base = domId('da', a.id), busy = approvalBusy.has(a.id), error = approvalErrors.get(a.id);
  const title = a.title?.trim() || 'Approval request';
  previousTitles.set(key, title);
- return `<li><article class="decision-card" data-card="${esc(key)}" tabindex="-1" aria-labelledby="${base}-legend" aria-busy="${busy}"><fieldset ${busy?'disabled':''}><legend id="${base}-legend"><span class="decision-kind">Approval</span>${esc(title)}</legend>${metaMarkup(a.project_id)}${bodyMarkup(key,title,a.body||'')}<label class="decision-note">Decision note (optional)<textarea data-panel-approval-note="${esc(a.id)}" data-fk="${esc(key)}|note" maxlength="4096" rows="2">${esc(approvalDrafts.get(a.id)||'')}</textarea></label></fieldset><div class="decision-actions"><button type="button" data-panel-approval="${esc(a.id)}" data-decision="approved" data-fk="${esc(key)}|approve" ${busy?'disabled':''} ${error?`aria-describedby="${base}-error"`:''}>Approve</button><button type="button" data-panel-approval="${esc(a.id)}" data-decision="denied" data-fk="${esc(key)}|deny" ${busy?'disabled':''} ${error?`aria-describedby="${base}-error"`:''}>Deny</button>${busy?'<span class="decision-progress">Submitting…</span>':''}</div>${error?`<p class="decision-error" id="${base}-error">${esc(error)}</p>`:''}</article></li>`;
+ return `<li><article class="decision-card" data-card="${esc(key)}" tabindex="-1" aria-labelledby="${base}-legend" aria-busy="${busy}"><fieldset ${busy?'disabled':''}><legend id="${base}-legend"><span class="decision-kind">Approval</span>${esc(title)}</legend>${metaMarkup(a.project_id)}${bodyMarkup(key,title,a.body||'')}<label class="decision-note">Decision note (optional)<textarea data-panel-approval-note="${esc(a.id)}" data-fk="${esc(key)}|note" maxlength="4096" rows="2">${esc(approvalDrafts.get(a.id)||'')}</textarea></label></fieldset>${host?.renderAttachments(approvalFiles(a))||''}<div class="decision-actions"><button type="button" data-panel-approval="${esc(a.id)}" data-decision="approved" data-fk="${esc(key)}|approve" ${busy?'disabled':''} ${error?`aria-describedby="${base}-error"`:''}>Approve</button><button type="button" data-panel-approval="${esc(a.id)}" data-decision="denied" data-fk="${esc(key)}|deny" ${busy?'disabled':''} ${error?`aria-describedby="${base}-error"`:''}>Deny</button>${busy?'<span class="decision-progress">Submitting…</span>':''}</div>${error?`<p class="decision-error" id="${base}-error">${esc(error)}</p>`:''}</article></li>`;
 }
 function questionCard(q:ProductQuestion):string {
  const key = 'question:'+q.message_id, base = domId('dq', q.message_id), title = questionTitle(q), at = messageAt(q.message_id);
@@ -417,7 +456,7 @@ function questionCard(q:ProductQuestion):string {
  const heading = `<span class="decision-kind">Question</span>${esc(title)}${hint?`<span class="decision-hint"> · ${esc(hint)}</span>`:''}`;
  previousTitles.set(key, hint ? `${title} · ${hint}` : title);
  if(!q.choice){
-  return `<li><article class="decision-card" data-card="${esc(key)}" tabindex="-1" aria-labelledby="${base}-title"><h3 id="${base}-title">${heading}</h3>${metaMarkup(q.project_id, at)}${bodyMarkup(key,title,q.body)}<div class="decision-actions"><button type="button" data-decision-reply="${esc(q.message_id)}" data-fk="${esc(key)}|reply" aria-label="Reply to ${esc(title)}" ${q.answerable?'':`disabled aria-describedby="${base}-unavailable"`}>Reply</button></div>${q.answerable?'':`<p class="decision-unavailable" id="${base}-unavailable">${esc(q.unavailable_reason)}</p>`}${choiceErrors.has(q.message_id)?`<p class="decision-error">${esc(choiceErrors.get(q.message_id))}</p>`:''}</article></li>`;
+  return `<li><article class="decision-card" data-card="${esc(key)}" tabindex="-1" aria-labelledby="${base}-title"><h3 id="${base}-title">${heading}</h3>${metaMarkup(q.project_id, at)}${bodyMarkup(key,title,q.body)}${host?.renderAttachments(questionFiles(q))||''}<div class="decision-actions"><button type="button" data-decision-reply="${esc(q.message_id)}" data-fk="${esc(key)}|reply" aria-label="Reply to ${esc(title)}" ${q.answerable?'':`disabled aria-describedby="${base}-unavailable"`}>Reply</button></div>${q.answerable?'':`<p class="decision-unavailable" id="${base}-unavailable">${esc(q.unavailable_reason)}</p>`}${choiceErrors.has(q.message_id)?`<p class="decision-error">${esc(choiceErrors.get(q.message_id))}</p>`:''}</article></li>`;
  }
  const choice = q.choice, busy = choiceBusy.has(q.message_id), frozen = frozenPayload(q.message_id), error = choiceErrors.get(q.message_id);
  const draft = choiceDraft(q.message_id);
@@ -428,22 +467,26 @@ function questionCard(q:ProductQuestion):string {
  const type = choice.mode==='single' ? 'radio' : 'checkbox';
  const describedBy = `${base}-rule${unavailable?` ${base}-unavailable`:''}${error?` ${base}-error`:''}`;
  const submitDescribedBy = [unavailable?`${base}-unavailable`:'', error?`${base}-error`:''].filter(Boolean).join(' ');
- return `<li><article class="decision-card" data-card="${esc(key)}" tabindex="-1" aria-labelledby="${base}-legend" aria-busy="${busy}"><form data-choice-form="${esc(q.message_id)}" novalidate><fieldset ${locked?'disabled':''} aria-describedby="${describedBy}"><legend id="${base}-legend">${heading}</legend>${metaMarkup(q.project_id, at)}${bodyMarkup(key,title,q.body)}<p class="decision-rule" id="${base}-rule">${esc(ruleText(choice))}</p><div class="decision-options">${choice.options.map(o=>`<label class="decision-option"><input type="${type}" name="${base}-choice" value="${esc(o.id)}" data-choice-option="${esc(q.message_id)}" data-fk="${esc(key)}|opt|${esc(o.id)}" ${selected.includes(o.id)?'checked':''}><span>${esc(o.label)}</span></label>`).join('')}</div><label class="decision-note">Comment (optional)<textarea data-choice-note="${esc(q.message_id)}" data-fk="${esc(key)}|note" maxlength="4096" rows="2">${esc(note)}</textarea></label></fieldset><div class="decision-actions"><button type="submit" data-fk="${esc(key)}|submit" ${busy || unavailable?'disabled':''} ${submitDescribedBy?`aria-describedby="${submitDescribedBy}"`:''}>${busy?'Submitting…':frozen?'Retry same answer':'Submit answer'}</button>${frozen && !busy && !unavailable?`<button type="button" data-choice-edit="${esc(q.message_id)}" data-fk="${esc(key)}|edit">Change answer</button>`:''}</div>${unavailable?`<p class="decision-unavailable" id="${base}-unavailable">${esc(q.unavailable_reason)}</p>`:''}${error?`<p class="decision-error" id="${base}-error">${esc(error)}</p>`:''}</form></article></li>`;
+ return `<li><article class="decision-card" data-card="${esc(key)}" tabindex="-1" aria-labelledby="${base}-legend" aria-busy="${busy}"><form data-choice-form="${esc(q.message_id)}" novalidate><fieldset ${locked?'disabled':''} aria-describedby="${describedBy}"><legend id="${base}-legend">${heading}</legend>${metaMarkup(q.project_id, at)}${bodyMarkup(key,title,q.body)}<p class="decision-rule" id="${base}-rule">${esc(ruleText(choice))}</p><div class="decision-options">${choice.options.map(o=>`<label class="decision-option"><input type="${type}" name="${base}-choice" value="${esc(o.id)}" data-choice-option="${esc(q.message_id)}" data-fk="${esc(key)}|opt|${esc(o.id)}" ${selected.includes(o.id)?'checked':''}><span>${esc(o.label)}</span></label>`).join('')}</div><label class="decision-note">Comment (optional)<textarea data-choice-note="${esc(q.message_id)}" data-fk="${esc(key)}|note" maxlength="4096" rows="2">${esc(note)}</textarea></label></fieldset><div class="decision-actions"><button type="submit" data-fk="${esc(key)}|submit" ${busy || unavailable?'disabled':''} ${submitDescribedBy?`aria-describedby="${submitDescribedBy}"`:''}>${busy?'Submitting…':frozen?'Retry same answer':'Submit answer'}</button>${frozen && !busy && !unavailable?`<button type="button" data-choice-edit="${esc(q.message_id)}" data-fk="${esc(key)}|edit">Change answer</button>`:''}</div>${unavailable?`<p class="decision-unavailable" id="${base}-unavailable">${esc(q.unavailable_reason)}</p>`:''}${error?`<p class="decision-error" id="${base}-error">${esc(error)}</p>`:''}</form>${host?.renderAttachments(questionFiles(q))||''}</article></li>`;
 }
 function noticeCard(key:string, notice:Notice):string {
  return `<li><article class="decision-card resolved ${notice.kind}" data-card="${esc(key)}" tabindex="-1" aria-label="${esc(notice.title)}"><p class="decision-resolved-title">${esc(notice.title)}</p><p class="decision-outcome">${esc(notice.text)}</p><div class="decision-actions"><button type="button" data-decision-dismiss="${esc(key)}" data-fk="${esc(key)}|dismiss" aria-label="Dismiss ${esc(notice.title)}">Dismiss</button></div></article></li>`;
 }
 function panelMarkup():string {
- const approvals = loadApprovals();
+ const room = host?.activeRoom() || '';
+ if(!room)return '';
+ const approvals = visibleApprovals(room);
+ const questions = visibleQuestions(room);
+ const count = approvals.length + questions.length;
+ const expanded = !collapsedDecisionRooms.has(room);
+ const heading = `<div class="decision-head"><h2><button type="button" id="decision-panel-heading" data-fk="decision-heading" aria-controls="decision-panel-items" aria-expanded="${expanded}">Waiting for you (${count})</button></h2></div>`;
+ if(!expanded)return heading+'<div id="decision-panel-items" hidden></div>';
  const cards:string[] = [];
- for(const [key,notice] of notices)cards.push(noticeCard(key,notice));
- for(const a of approvals)if(!notices.has('approval:'+a.id))cards.push(approvalCard(a));
- const visible = questions.filter(q=>!notices.has('question:'+q.message_id));
- hints = distinguishHints(visible);
- for(const q of visible)cards.push(questionCard(q));
- const count = approvals.filter(a=>!notices.has('approval:'+a.id)).length + questions.filter(q=>!notices.has('question:'+q.message_id)).length;
- // The section always renders so its place at the top of the panel stays stable.
- return `<div class="decision-head"><h2 id="decision-panel-heading" tabindex="-1">Waiting for you (${count})</h2></div>${!cards.length?'<p class="decision-empty">Nothing is waiting for you.</p>':''}${questionsError?`<p class="decision-load-error">${esc(questionsError)}</p>`:''}${cards.length?`<ul class="decision-list">${cards.join('')}</ul>`:''}`;
+ for(const [key,notice] of notices)if(notice.room===room)cards.push(noticeCard(key,notice));
+ for(const a of approvals)cards.push(approvalCard(a));
+ hints = distinguishHints(questions);
+ for(const q of questions)cards.push(questionCard(q));
+ return `${heading}<div id="decision-panel-items">${!cards.length?'<p class="decision-empty">Nothing is waiting for you.</p>':''}${questionsError?`<p class="decision-load-error">${esc(questionsError)}</p>`:''}${cards.length?`<ul class="decision-list">${cards.join('')}</ul>`:''}</div>`;
 }
 function renderPanel():void {
  if(!host)return;
@@ -484,6 +527,9 @@ function syncBadge():void {
 
 // ---- Events ----------------------------------------------------------------------
 function focusCard(key:string):void {
+ const room = host?.activeRoom();
+ if(!room)return;
+ collapsedDecisionRooms.delete(room);
  host?.openPanel();
  renderPanel();
  const card = Array.from(panel.querySelectorAll<HTMLElement>('[data-card]')).find(el=>el.dataset.card===key);
@@ -539,6 +585,23 @@ function bindPanel():void {
  panel.addEventListener('click', event=>{
   const button = (event.target as HTMLElement).closest<HTMLButtonElement>('button');
   if(!button || button.disabled)return;
+  if(button.id==='decision-panel-heading'){
+   const room = host?.activeRoom();
+   if(!room)return;
+   if(collapsedDecisionRooms.has(room))collapsedDecisionRooms.delete(room); else collapsedDecisionRooms.add(room);
+   renderPanel();
+   return;
+  }
+  if(button.dataset.attachmentPreview){
+   const room = host?.activeRoom() || '';
+   const card = button.closest<HTMLElement>('[data-card]')?.dataset.card;
+   const q = visibleQuestions(room).find(item=>'question:'+item.message_id===card);
+   const a = visibleApprovals(room).find(item=>'approval:'+item.id===card);
+   const files = q ? questionFiles(q) : a ? approvalFiles(a) : [];
+   const file = files.find(item=>item.id===button.dataset.attachmentPreview);
+   if(file)host?.openAttachment(file,button,files);
+   return;
+  }
   if(button.dataset.panelApproval){submitApproval(button.dataset.panelApproval, button.dataset.decision || '');return;}
   if(button.dataset.choiceEdit){const id = button.dataset.choiceEdit;if(choiceBusy.has(id))return;setFrozen(id, undefined);choiceErrors.delete(id);renderPanel();restoreFocus('question:'+id+'|submit');return;}
   if(button.dataset.decisionDismiss){
@@ -582,7 +645,11 @@ export function decisionStateRefreshed(ok:boolean):void {
  lastOk = ok;
  if(!ok)return;
  const messages = host.messages(), approvals = host.approvals();
- const pendingApprovals = new Map(loadApprovals().map(a=>[a.id, a.title || '']));
+ const pendingApprovals = new Map(loadApprovals().map(a=>{
+  const room = approvalRoom(a);
+  if(room)previousRooms.set('approval:'+a.id, room);
+  return [a.id, a.title || ''];
+ }));
  for(const [id] of knownApprovals){
   if(pendingApprovals.has(id) || approvalBusy.has(id) || notices.has('approval:'+id))continue;
   if(approvalDrafts.get(id) || approvalErrors.has(id)){approvalErrors.delete(id);approvalDrafts.delete(id);noteGone('approval:'+id, id);}

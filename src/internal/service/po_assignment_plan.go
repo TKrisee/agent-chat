@@ -650,7 +650,11 @@ func (s *Service) admitProjectPlanRow(tx *sql.Tx, j job, po agent, ordinal int, 
 	if artifact != "" && !slices.Contains(action.ReferenceIDs, artifact) {
 		action.ReferenceIDs = append(action.ReferenceIDs, artifact)
 	}
-	if err = s.queuePOWorkItem(tx, j, po, action, plannedWorkItem{child: child, prerequisites: prerequisites, artifact: artifact}); err != nil {
+	independentReport, err := productIndependenceForPlanRow(tx, j, action, predecessor)
+	if err != nil {
+		return "", "", "", err
+	}
+	if err = s.queuePOWorkItem(tx, j, po, action, plannedWorkItem{child: child, prerequisites: prerequisites, artifact: artifact, independentReport: independentReport}); err != nil {
 		return "", "", "", err
 	}
 	if priorJob != "" {
@@ -770,7 +774,7 @@ func (s *Service) reconcileProjectPlans(tx *sql.Tx, project string) error {
 		if e = tx.QueryRow(`SELECT j.result FROM jobs j WHERE j.id=? AND j.status='completed' AND `+admittedPlanDiagnostic, j.ID).Scan(&payload); e != nil {
 			return e
 		}
-		result, e := decodePersistedResult(payload)
+		result, e := decodePersistedProductPlanResult(payload)
 		if e != nil {
 			return e
 		}

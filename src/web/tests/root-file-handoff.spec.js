@@ -91,7 +91,7 @@ test('Root upload sends an exact opt-in project, recovers a stopped project, and
   expect(recovered).toMatchObject({recipient:'root', files:'retry.txt'});
   expect(recovered.id).not.toBe(stopped.id);
   expect(recovered).not.toHaveProperty('handoff_project');
-  await expect(page.getByRole('article').filter({hasText:'retry.txt'})).toBeVisible();
+  await expect(page.locator(`[data-message-id="${recovered.id}"]`).getByRole('button',{name:'Preview retry.txt',exact:true})).toBeVisible();
 
   await page.request.post(serviceURL+'/api/projects/artwork/resume');
   await expect(page.locator('[data-project="artwork"]').getByText('running')).toBeVisible();

@@ -8,12 +8,12 @@ const Q3 = '33333333-3333-4333-8333-333333333333';
 const single = {mode:'single',options:[{id:'pg',label:'Postgres'},{id:'sqlite',label:'SQLite'},{id:'none',label:'Keep files'}],min_selections:1,max_selections:1};
 const multiple = {mode:'multiple',options:[{id:'a',label:'Alpha'},{id:'b',label:'Beta'},{id:'c',label:'Gamma'},{id:'d',label:'Delta'}],min_selections:2,max_selections:3};
 const rootMessage = (id, text, extra={}) => ({id,room_id:'dm:operator:root',sender:'root',recipient:'operator',role:'root',text,at:'2026-01-01T00:00:01Z',...extra});
-const question = (id, title, choice, extra={}) => ({message_id:id,project_id:'atlas',task_id:'',sender:'root',title,body:'',...(choice?{choice}:{}),...extra});
+const question = (id, title, choice, extra={}) => ({message_id:id,room_id:'dm:operator:root',project_id:'atlas',task_id:'',sender:'root',title,body:'',...(choice?{choice}:{}),...extra});
 
 // Serves /api/state and /api/product-questions from mutable test data.
 async function stub(page, data) {
  const counts = {state:0, questions:0};
- await page.route('**/api/state', route => {counts.state++;return route.fulfill({json:{projects:[atlas],agents:[root],tasks:[],jobs:[],approvals:data.approvals||[],messages:data.messages||[]}});});
+ await page.route('**/api/state', route => {counts.state++;return route.fulfill({json:{projects:[atlas],agents:[root],tasks:[],jobs:[],approvals:(data.approvals||[]).map(approval=>({room_id:'dm:operator:root',...approval})),messages:data.messages||[]}});});
  await page.route('**/api/product-questions', route => {counts.questions++;return route.fulfill({json:data.questions||[]});});
  return counts;
 }
@@ -396,4 +396,119 @@ test('a chat reply rejected by a structured question preserves the draft and poi
  await expect(page.getByText('Choose an option in Decisions. You can add your message there as a comment.')).toBeVisible();
  await expect(page.locator('#message')).toHaveValue('Keep the migration small.');
  expect(await page.evaluate(() => sessionStorage.getItem('pending-id:root'))).toBeNull();
+ await page.getByRole('button',{name:'Cancel reply',exact:true}).click();
+ await expect(page.locator('.compose-reply')).toHaveCount(0);
+ await expect(page.locator('#message')).toHaveValue('Keep the migration small.');
+ await page.reload();
+ await expect(page.locator('.compose-reply')).toHaveCount(0);
+ await expect(page.locator('#message')).toHaveValue('Keep the migration small.');
 });
+
+const PENDING_REPLY = '44444444-4444-4444-8444-444444444444';
+const ANSWERED_REPLY = '55555555-5555-4555-8555-555555555555';
+const savedComment = 'Keep the migration small.';
+
+for(const scenario of [
+ {name:'× with an erased draft',draft:'',key:'click'},
+ {name:'Escape with an unrelated draft',draft:'An unrelated note for Root.',key:'Escape'},
+]) {
+ test(`a legacy structured reply can be removed with ${scenario.name} after a sidebar answer`,async ({page,serviceURL})=>{
+  const data = {
+   questions:[question(Q1,'Pick a database',single),question(Q2,'Reply to another question',null)],
+   messages:[rootMessage(Q1,'Which database should Atlas use?',{choice:single})],
+  };
+  await stub(page,data);
+  let uploads=0;
+  await page.route('**/api/messages/upload',route=>{uploads++;return route.fulfill({status:500});});
+  await page.route(`**/api/messages/${Q1}/choose`,async route=>{
+   await page.evaluate(({pending,quote,saved,draft})=>{
+    sessionStorage.setItem('pending-id:root',pending);
+    sessionStorage.setItem('pending-reply:root',quote);
+    sessionStorage.setItem('pending-text:root',saved);
+    sessionStorage.setItem('draft-reply:root',quote);
+    sessionStorage.setItem('draft-text:root',draft);
+   },{pending:PENDING_REPLY,quote:Q1,saved:savedComment,draft:scenario.draft});
+   const choice={...single,selected_ids:['sqlite']};
+   data.questions=data.questions.filter(item=>item.message_id!==Q1);
+   data.messages=[
+    rootMessage(Q1,'Which database should Atlas use?',{choice}),
+    {id:ANSWERED_REPLY,room_id:'dm:operator:root',sender:'operator',recipient:'root',role:'operator',
+     text:`Operator selected options for product question ${Q1}:\n- SQLite (sqlite)\n\nOperator note: ${savedComment}`,
+     at:'2026-01-01T00:00:02Z',reply_to:Q1},
+   ];
+   return route.fulfill({json:{id:Q1,answer_id:ANSWERED_REPLY,choice}});
+  });
+  await page.goto(serviceURL+'/root');
+  await card(page,Q1).getByRole('radio',{name:'SQLite'}).check();
+  await card(page,Q1).getByLabel('Comment (optional)').fill(savedComment);
+  await card(page,Q1).getByRole('button',{name:'Submit answer'}).click();
+  await expect(page.locator(`[data-message-id="${ANSWERED_REPLY}"]`)).toBeVisible();
+  await expect(page.locator('#message')).toHaveValue(scenario.draft);
+  expect(await page.evaluate(()=>sessionStorage.getItem('pending-id:root'))).toBeNull();
+  if(scenario.key==='click')await page.getByRole('button',{name:'Cancel reply',exact:true}).click();
+  else await page.locator('#message').press('Escape');
+  await expect(page.locator('.compose-reply')).toHaveCount(0);
+  await page.reload();
+  await expect(page.locator('#message')).toHaveValue(scenario.draft);
+  await expect(page.locator('.compose-reply')).toHaveCount(0);
+  await card(page,Q2).getByRole('button',{name:'Reply to Reply to another question'}).click();
+  await expect(page.locator('.compose-reply')).toContainText('Reply to another question');
+  expect(uploads).toBe(0);
+ });
+}
+
+for(const withFile of [false,true]) {
+ test(`dismissing an unconfirmed reply keeps new Enter separate and makes saved retry explicit (files=${withFile})`,async ({page,serviceURL})=>{
+  const data = {
+   messages:[rootMessage(Q1,'Ordinary Root message'),rootMessage(Q2,'A different Root question')],
+   questions:[question(Q2,'A different Root question',null)],
+  };
+  await stub(page,data);
+  await page.addInitScript(({pending,quote,withFile})=>{
+   if(sessionStorage.getItem('legacy-probe-seeded'))return;
+   sessionStorage.setItem('legacy-probe-seeded','1');
+   sessionStorage.setItem('pending-id:root',pending);
+   sessionStorage.setItem('pending-reply:root',quote);
+   sessionStorage.setItem('pending-text:root','Unconfirmed earlier message.');
+   sessionStorage.setItem('pending-files:root',withFile?'yes':'no');
+   sessionStorage.setItem('draft-reply:root',quote);
+   sessionStorage.setItem('draft-text:root','New unsent text.');
+  },{pending:PENDING_REPLY,quote:Q1,withFile});
+  const uploads=[];
+  await page.route('**/api/messages/upload',route=>{
+   const body=route.request().postData()||'';
+   const field=name=>body.match(new RegExp(`name="${name}"\\r\\n\\r\\n([^\\r\\n]*)`))?.[1];
+   uploads.push({id:field('id'),reply:field('reply_to'),text:field('text'),oldFile:body.includes('filename="original.txt"')});
+   return route.fulfill({status:201,json:{id:field('id')}});
+  });
+  await page.goto(serviceURL+'/root');
+  if(withFile)await page.locator('#file-input').setInputFiles({name:'original.txt',mimeType:'text/plain',buffer:Buffer.from('original bytes')});
+  await page.locator('#message').press('Enter');
+  await expect(page.getByText('Cancel the earlier reply to save it separately and send this draft.')).toBeVisible();
+  expect(uploads).toEqual([]);
+  await page.getByRole('button',{name:'Cancel reply',exact:true}).click();
+  await expect(page.locator('.compose-reply')).toHaveCount(0);
+  await expect(page.locator('#message')).toHaveValue('New unsent text.');
+  if(!withFile)await page.reload();
+  await expect(page.locator('#message')).toHaveValue('New unsent text.');
+  expect(await page.evaluate(()=>sessionStorage.getItem('pending-id:root'))).toBeNull();
+  const saved=page.locator('details').filter({has:page.getByText('Earlier saved message',{exact:true})});
+  await saved.locator('summary').click();
+  await saved.getByRole('button',{name:'Check delivery'}).click();
+  expect(uploads).toEqual([]);
+  await card(page,Q2).getByRole('button',{name:'Reply to A different Root question'}).click();
+  await expect(page.locator('.compose-reply')).toContainText('A different Root question');
+  await page.locator('#message').press('Enter');
+  await expect.poll(()=>uploads.length).toBe(1);
+  expect(uploads[0]).toMatchObject({reply:Q2,text:'New unsent text.',oldFile:false});
+  expect(uploads[0].id).toBeTruthy();
+  expect(uploads[0].id).not.toBe(PENDING_REPLY);
+  await expect(page.locator('#message')).toHaveValue('');
+  await page.locator('#message').fill('Still an unrelated draft.');
+  if(!await saved.getByRole('button',{name:'Retry saved message'}).isVisible())await saved.locator('summary').click();
+  await saved.getByRole('button',{name:'Retry saved message'}).click();
+  await expect.poll(()=>uploads.length).toBe(2);
+  expect(uploads[1]).toEqual({id:PENDING_REPLY,reply:Q1,text:'Unconfirmed earlier message.',oldFile:withFile});
+  await expect(page.locator('#message')).toHaveValue('Still an unrelated draft.');
+ });
+}

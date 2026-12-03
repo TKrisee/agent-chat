@@ -1064,6 +1064,11 @@ func (s *Service) complete(j job, result runtimeapi.Result, uploads []runtimeapi
 				return err
 			}
 			if j.Kind == runtimeapi.LocalHoldAnswerAssessmentKind {
+				if invalid == nil {
+					if err := s.wakeAssessedProductPlanning(tx, j); err != nil {
+						return err
+					}
+				}
 				if invalid != nil {
 					text, err := rootHoldAssessmentNotice(tx, j.ID,
 						"The project owner's answer assessment could not apply a result. Your recorded answer remains available and the assessment did not change the hold.",
@@ -1575,6 +1580,9 @@ func (s *Service) applyResult(tx *sql.Tx, j job, result runtimeapi.Result, files
 		return fmt.Errorf("%w: local hold decision must be a standalone question", errWorkflow)
 	}
 	if j.Kind == "po_followup" {
+		if err := validateAssessedProductPlanning(tx, j, result, files); err != nil {
+			return err
+		}
 		current, err := replanParentWakeCurrent(tx, j)
 		if err != nil {
 			return err
@@ -1595,6 +1603,9 @@ func (s *Service) applyResult(tx *sql.Tx, j job, result runtimeapi.Result, files
 		if (a.SavedSnapshotID != "" || a.SavedSnapshotRevision != "" || a.SavedSnapshotEvidence != "" || a.SavedSnapshotIdentity != "" || a.SavedSnapshotCriteria != "") &&
 			(a.Type != "queue_work_item" || !j.Request.InitialProjectPlan || j.Request.IsolatedDirectAssignment || j.Request.IndependentParentOutcome) {
 			return fmt.Errorf("%w: saved snapshot overlap requires ordinary tracked planning", errWorkflow)
+		}
+		if a.IndependentProductReportID != "" && (a.Type != "queue_work_item" || !runtimeapi.ProductQuestionAllowed(j.Request) || !clientID.MatchString(a.IndependentProductReportID)) {
+			return workItemPlanning("a product independence attestation requires ordinary tracked planning and an exact report")
 		}
 		if a.TechnicalHold && (a.Type != "hold_task" || !j.Request.TechnicalHoldSelection || j.Request.Role != "po") {
 			return fmt.Errorf("%w: technical hold classification unavailable", errWorkflow)

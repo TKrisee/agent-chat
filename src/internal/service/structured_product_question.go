@@ -88,6 +88,8 @@ func readProductChoice(tx *sql.Tx, message string) (origin, answer, note string,
 }
 
 type openProductQuestion struct {
+	RoomID            string                    `json:"room_id"`
+	Attachments       []AttachmentRef           `json:"attachments,omitempty"`
 	MessageID         string                    `json:"message_id"`
 	Project           string                    `json:"project_id"`
 	Task              string                    `json:"task_id"`
@@ -108,7 +110,7 @@ func (s *Service) listProductQuestions(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer tx.Rollback()
-	questions, err := querySlice(tx, `SELECT shown.id,COALESCE(shown.project_id,''),COALESCE(shown.task_id,''),original.sender,original.text,shown.text,COALESCE(q.report_id,''),
+	questions, err := querySlice(tx, `SELECT shown.id,shown.room_id,COALESCE(shown.project_id,''),COALESCE(shown.task_id,''),original.sender,original.text,shown.text,COALESCE(q.report_id,''),
 	shown.project_id IS NULL OR EXISTS(SELECT 1 FROM projects p WHERE p.id=shown.project_id AND p.stopped=0)
 	FROM messages shown
 	LEFT JOIN po_product_questions q ON q.root_message_id=shown.id
@@ -120,7 +122,7 @@ func (s *Service) listProductQuestions(w http.ResponseWriter, r *http.Request) {
 	ORDER BY shown.seq DESC`, func(rows *sql.Rows) (openProductQuestion, error) {
 		var v openProductQuestion
 		var original, visible string
-		err := rows.Scan(&v.MessageID, &v.Project, &v.Task, &v.Sender, &original, &visible, &v.reportID, &v.projectReady)
+		err := rows.Scan(&v.MessageID, &v.RoomID, &v.Project, &v.Task, &v.Sender, &original, &visible, &v.reportID, &v.projectReady)
 		v.Title, _, _ = strings.Cut(original, "\n\n")
 		if v.Sender != root && !strings.HasPrefix(visible, v.Title+"\n\n") {
 			v.Title, v.Body = "Project decision", visible
@@ -163,6 +165,11 @@ func (s *Service) listProductQuestions(w http.ResponseWriter, r *http.Request) {
 			question.UnavailableReason = reason
 		}
 		_, _, _, question.Choice, err = readProductChoice(tx, question.MessageID)
+		if err != nil {
+			httpFailure(w, err)
+			return
+		}
+		question.Attachments, err = operatorVisibleMessageAttachments(tx, question.MessageID)
 		if err != nil {
 			httpFailure(w, err)
 			return

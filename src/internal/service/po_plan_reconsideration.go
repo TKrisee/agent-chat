@@ -263,7 +263,7 @@ func reconsiderationRows(tx *sql.Tx, req runtimeapi.Request, exact string) ([]re
 				return nil, err
 			}
 			lastPlan = row.plan
-			result, err = decodePersistedResult(payload)
+			result, err = decodePersistedProductPlanResult(payload)
 			if err != nil {
 				result = runtimeapi.Result{}
 				continue
@@ -295,11 +295,15 @@ func reconsiderationRows(tx *sql.Tx, req runtimeapi.Request, exact string) ([]re
 			return nil, err
 		}
 		if available {
-			out = append(out, reconsiderationRow{ReplanPlanRow: runtimeapi.ReplanPlanRow{
+			view := runtimeapi.ReplanPlanRow{
 				Reference: row.plan + "/" + row.item, Title: a.Title,
 				ExternalIssueSource: issue.source, ExternalIssueID: issue.issue, ExternalIssueRole: issue.role,
 				UnresolvedPredecessors: unresolved,
-			}, plan: row.plan, ordinal: row.ordinal})
+			}
+			if err := offerProductIndependence(tx, req, &view, row.plan, row.ordinal, a, issue); err != nil {
+				return nil, err
+			}
+			out = append(out, reconsiderationRow{ReplanPlanRow: view, plan: row.plan, ordinal: row.ordinal})
 		}
 	}
 	return out, nil

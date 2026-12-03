@@ -177,6 +177,9 @@ func (s *Service) requestProductQuestion(tx *sql.Tx, j job, result runtimeapi.Re
 	if _, err = tx.Exec("INSERT INTO po_product_questions(po_message_id,parent_id,report_id) VALUES(?,?,?)", source, j.Task, receipt.report); err != nil {
 		return err
 	}
+	if _, err = tx.Exec("INSERT INTO po_product_question_origins(question_id,job_id) VALUES(?,?)", source, j.ID); err != nil {
+		return err
+	}
 	if action.ProductChoice != nil {
 		if err = persistProductChoice(tx, source, "", action.ProductChoice); err != nil {
 			return err
@@ -356,7 +359,7 @@ func recordProductQuestionAssessment(tx *sql.Tx, j job, text string) (bool, erro
 
 }
 
-func guardPendingProductDependency(tx *sql.Tx, parent string, action runtimeapi.Action, prerequisites []string) error {
+func guardPendingProductDependency(tx *sql.Tx, parent string, action runtimeapi.Action, prerequisites []string, independentReport ...string) error {
 	rows, err := querySlice(tx, `SELECT a.task_id,a.message_id,COALESCE(t.source,''),COALESCE(t.issue_id,'')
 		FROM po_product_questions q JOIN accepted_task_reports a ON a.message_id=q.report_id
 		LEFT JOIN project_tracked_issue_work t ON t.child_task_id=a.task_id
@@ -369,7 +372,8 @@ func guardPendingProductDependency(tx *sql.Tx, parent string, action runtimeapi.
 		return err
 	}
 	for _, v := range rows {
-		if v[2] != "" && action.ExternalIssueSource == v[2] && action.ExternalIssueID == v[3] {
+		if v[2] != "" && action.ExternalIssueSource == v[2] && action.ExternalIssueID == v[3] &&
+			(len(independentReport) == 0 || independentReport[0] != v[1]) {
 			return workItemPlanning("assess the product answer before dispatching work on its exact tracked issue")
 		}
 		for _, prerequisite := range prerequisites {

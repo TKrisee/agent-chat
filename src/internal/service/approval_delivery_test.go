@@ -43,6 +43,11 @@ func TestPOApprovalDeliveryIsDurableAndPrivate(t *testing.T) {
 	if !linked {
 		t.Fatal("approval ID absent from visible delivery")
 	}
+	for _, approval := range state.Approvals {
+		if approval.ID == id && (approval.MessageID != message || approval.RoomID != "dm:operator:root") {
+			t.Fatalf("approval did not retain its visible delivery: %+v", approval)
+		}
+	}
 	if err := s.write(deliverPendingApprovals); err != nil {
 		t.Fatal(err)
 	}
@@ -103,5 +108,39 @@ func TestPendingApprovalBackfillAndPriorDelivery(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestPendingApprovalMediaDoesNotBorrowPrivateDelivery(t *testing.T) {
+	s, task, po, _ := continuationFixture(t)
+	defer s.Close()
+	unlinked, privateApproval, privateMessage := newID(), newID(), newID()
+	if err := s.write(func(tx *sql.Tx) error {
+		for _, id := range []string{unlinked, privateApproval} {
+			if _, err := tx.Exec(`INSERT INTO approvals VALUES(?,'alpha',?,'root','Decision','Exact choices','pending')`, id, task); err != nil {
+				return err
+			}
+		}
+		if err := addMessage(tx, privateMessage, po, root, "agent", "Internal only", "alpha", task); err != nil {
+			return err
+		}
+		_, err := tx.Exec("INSERT INTO approval_deliveries(approval_id,message_id) VALUES(?,?)", privateApproval, privateMessage)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	state, err := s.state()
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := make(map[string]Approval)
+	for _, approval := range state.Approvals {
+		got[approval.ID] = approval
+	}
+	if a := got[unlinked]; a.ID != unlinked || a.RoomID != "dm:operator:root" || a.MessageID != "" || len(a.Attachments) != 0 {
+		t.Fatalf("wrong Root legacy fallback: %+v", a)
+	}
+	if a := got[privateApproval]; a.ID != privateApproval || a.RoomID != "" || a.MessageID != "" || len(a.Attachments) != 0 {
+		t.Fatalf("private delivery exposed or incorrectly replaced: %+v", a)
 	}
 }

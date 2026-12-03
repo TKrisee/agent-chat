@@ -237,6 +237,20 @@ func (s *Service) claimLockedMode(active map[string]bool, controlOnly bool) (*jo
 			return fmt.Errorf("decode durable job %s: %w", candidate.ID, err)
 		}
 		if candidate.Status == "pending" && candidate.Kind == "po_followup" {
+			assessment, err := productPlanningWakeAssessment(tx, candidate.job)
+			if err != nil {
+				return err
+			}
+			if assessment != "" {
+				rows, _, err := assessedProductWorkRows(tx, candidate.job, assessment)
+				if err != nil {
+					return err
+				}
+				if len(rows) == 0 {
+					_, err = tx.Exec(`UPDATE jobs SET status='completed',diagnostic='The saved work or its authority changed after the answer assessment. No action was taken.' WHERE id=? AND status='pending'`, candidate.ID)
+					return err
+				}
+			}
 			grouped, fresh, err := planRetirementGroupingCurrent(tx, candidate.job)
 			if err != nil {
 				return err
