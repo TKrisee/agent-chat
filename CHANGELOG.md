@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.31.40](https://github.com/TKrisee/agent-chat/compare/v0.31.39...v0.31.40) (2026-12-03)
+
+
+### Bug Fixes
+
+* deliver saved decision replies to the project owner ([#247](https://github.com/TKrisee/agent-chat/issues/247)) ([97e5039](https://github.com/TKrisee/agent-chat/commit/97e50395860fde7593ec3589457b15970a24a643))
+
 ## [0.31.39](https://github.com/TKrisee/agent-chat/compare/v0.31.38...v0.31.39) (2026-12-03)
 
 
