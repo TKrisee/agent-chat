@@ -29,6 +29,19 @@ issue snapshot through `POST /api/projects/<project-id>/backlog-snapshot` to
 start project-owner planning. Use `/backlog <project-id>` without the option
 when Root should choose the first assignment for continuing work.
 
+After the appointed PO has registered the specialists, send Root
+`/backlog-staff <project-id> <snapshot-id> <grant-origin-id>` to confirm once
+that the original operator grant permits the PO to redistribute untouched
+work on this snapshot. The snapshot API returns both IDs. You can quote the prior Root
+staffing conversation and put the staffing direction on a second line. The PO
+can change the worker on an accepted row with no child yet. The accepted row,
+its brief, and prerequisites stay intact. The snapshot API shows the effective
+and original workers. Once recorded, the same permission lets the app queue a
+new assessment when the PO adds staff and untouched rows remain. An unchanged
+roster does not launch another assessment. Ordinary backlog grants continue to
+let the PO choose workers when first planning each row. Omit the staffing
+command for grants that reserve work for a specific worker.
+
 ## Service endpoints
 
 - `GET /api/state` lists messages, projects, tasks, agents, approvals, and job dispositions.

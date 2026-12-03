@@ -366,16 +366,25 @@ func (s *Service) admitBacklogReady(tx *sql.Tx, snapshot string) error {
 	if err != nil {
 		return err
 	}
-	type item struct{ id, worker, title, brief string }
-	items, err := querySlice(tx, `SELECT i.issue_id,i.worker_id,i.work_title,i.brief FROM backlog_snapshot_issues i WHERE i.snapshot_id=? AND i.disposition='ready' AND i.child_id IS NULL AND NOT EXISTS(SELECT 1 FROM backlog_issue_dependencies d JOIN backlog_snapshot_issues p ON p.snapshot_id=d.snapshot_id AND p.issue_id=d.prerequisite_id LEFT JOIN tasks t ON t.id=p.child_id WHERE d.snapshot_id=i.snapshot_id AND d.issue_id=i.issue_id AND (NOT (p.disposition='no_action' AND p.state_type='completed') AND (p.disposition!='ready' OR t.status IS NULL OR t.status!='completed'))) ORDER BY i.ordinal LIMIT 512`, func(r *sql.Rows) (item, error) {
+	type item struct {
+		id, worker, title, brief string
+		changedWorkerBound       bool
+	}
+	items, err := querySlice(tx, `SELECT i.issue_id,COALESCE(staff.new_worker_id,i.worker_id),i.work_title,i.brief,EXISTS(SELECT 1 FROM backlog_distinct_scopes d WHERE d.snapshot_id=i.snapshot_id AND d.issue_id=i.issue_id AND d.worker_id<>COALESCE(staff.new_worker_id,i.worker_id)) FROM backlog_snapshot_issues i LEFT JOIN snapshot_staffing_current staff ON staff.snapshot_id=i.snapshot_id AND staff.issue_id=i.issue_id WHERE i.snapshot_id=? AND i.disposition='ready' AND i.child_id IS NULL AND NOT EXISTS(SELECT 1 FROM backlog_issue_dependencies d JOIN backlog_snapshot_issues p ON p.snapshot_id=d.snapshot_id AND p.issue_id=d.prerequisite_id LEFT JOIN tasks t ON t.id=p.child_id WHERE d.snapshot_id=i.snapshot_id AND d.issue_id=i.issue_id AND (NOT (p.disposition='no_action' AND p.state_type='completed') AND (p.disposition!='ready' OR t.status IS NULL OR t.status!='completed'))) ORDER BY i.ordinal LIMIT 512`, func(r *sql.Rows) (item, error) {
 		var v item
-		e := r.Scan(&v.id, &v.worker, &v.title, &v.brief)
+		e := r.Scan(&v.id, &v.worker, &v.title, &v.brief, &v.changedWorkerBound)
 		return v, e
 	}, snapshot)
 	if err != nil {
 		return err
 	}
 	for _, v := range items {
+		if v.changedWorkerBound {
+			if _, err = tx.Exec(`UPDATE backlog_snapshot_issues SET reason=? WHERE snapshot_id=? AND issue_id=?`, "The current worker differs from the worker reserved by a scope grant.", snapshot, v.id); err != nil {
+				return err
+			}
+			continue
+		}
 		overlaps, err := backlogIssueOverlaps(tx, snapshot, project, parent, v.id, "")
 		if err != nil {
 			return err
@@ -449,22 +458,24 @@ func backlogChildCurrent(tx *sql.Tx, task string) (bool, bool, error) {
 }
 
 type backlogPlanViewItem struct {
-	IssueID      string   `json:"issue_id"`
-	Revision     string   `json:"revision"`
-	Title        string   `json:"title"`
-	StateType    string   `json:"state_type"`
-	Disposition  string   `json:"disposition"`
-	Reason       string   `json:"reason,omitempty"`
-	WorkerID     string   `json:"worker_id,omitempty"`
-	ChildID      string   `json:"child_id,omitempty"`
-	ChildStatus  string   `json:"child_status,omitempty"`
-	Dependencies []string `json:"dependencies"`
+	IssueID          string   `json:"issue_id"`
+	Revision         string   `json:"revision"`
+	Title            string   `json:"title"`
+	StateType        string   `json:"state_type"`
+	Disposition      string   `json:"disposition"`
+	Reason           string   `json:"reason,omitempty"`
+	WorkerID         string   `json:"worker_id,omitempty"`
+	OriginalWorkerID string   `json:"original_worker_id,omitempty"`
+	ChildID          string   `json:"child_id,omitempty"`
+	ChildStatus      string   `json:"child_status,omitempty"`
+	Dependencies     []string `json:"dependencies"`
 }
 
 func (s *Service) getBacklogSnapshot(w http.ResponseWriter, r *http.Request) {
 	project := r.PathValue("id")
-	var id, parent, status string
-	err := s.db.QueryRow(`SELECT id,parent_id,status FROM backlog_snapshots WHERE project_id=? ORDER BY rowid DESC LIMIT 1`, project).Scan(&id, &parent, &status)
+	var id, parent, status, grant string
+	var staffingAuthorized bool
+	err := s.db.QueryRow(`SELECT b.id,b.parent_id,b.status,b.grant_origin,EXISTS(SELECT 1 FROM snapshot_staffing_authorizations a WHERE a.snapshot_id=b.id) FROM backlog_snapshots b WHERE b.project_id=? ORDER BY b.rowid DESC LIMIT 1`, project).Scan(&id, &parent, &status, &grant, &staffingAuthorized)
 	if errors.Is(err, sql.ErrNoRows) {
 		http.Error(w, "Snapshot unavailable", 404)
 		return
@@ -473,9 +484,9 @@ func (s *Service) getBacklogSnapshot(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Snapshot unavailable", 500)
 		return
 	}
-	items, err := querySlice(s.db, `SELECT i.issue_id,i.revision,i.title,i.state_type,i.disposition,i.reason,i.worker_id,COALESCE(i.child_id,''),COALESCE(t.status,'') FROM backlog_snapshot_issues i LEFT JOIN tasks t ON t.id=i.child_id WHERE i.snapshot_id=? ORDER BY i.ordinal`, func(rows *sql.Rows) (backlogPlanViewItem, error) {
+	items, err := querySlice(s.db, `SELECT i.issue_id,i.revision,i.title,i.state_type,i.disposition,i.reason,COALESCE(staff.new_worker_id,i.worker_id),i.worker_id,COALESCE(i.child_id,''),COALESCE(t.status,'') FROM backlog_snapshot_issues i LEFT JOIN snapshot_staffing_current staff ON staff.snapshot_id=i.snapshot_id AND staff.issue_id=i.issue_id LEFT JOIN tasks t ON t.id=i.child_id WHERE i.snapshot_id=? ORDER BY i.ordinal`, func(rows *sql.Rows) (backlogPlanViewItem, error) {
 		var v backlogPlanViewItem
-		e := rows.Scan(&v.IssueID, &v.Revision, &v.Title, &v.StateType, &v.Disposition, &v.Reason, &v.WorkerID, &v.ChildID, &v.ChildStatus)
+		e := rows.Scan(&v.IssueID, &v.Revision, &v.Title, &v.StateType, &v.Disposition, &v.Reason, &v.WorkerID, &v.OriginalWorkerID, &v.ChildID, &v.ChildStatus)
 		return v, e
 	}, id)
 	if err != nil {
@@ -492,5 +503,5 @@ func (s *Service) getBacklogSnapshot(w http.ResponseWriter, r *http.Request) {
 			items[i].Dependencies = []string{}
 		}
 	}
-	respond(w, http.StatusOK, map[string]any{"id": id, "parent_task_id": parent, "status": status, "items": items, "coverage": "operator-attested snapshot; no live Linear synchronization"})
+	respond(w, http.StatusOK, map[string]any{"id": id, "parent_task_id": parent, "grant_origin": grant, "staffing_authorized": staffingAuthorized, "status": status, "items": items, "coverage": "operator-attested snapshot; no live Linear synchronization"})
 }

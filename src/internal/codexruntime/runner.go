@@ -1332,7 +1332,7 @@ func (r *Runner) Execute(ctx context.Context, req runtimeapi.Request) (runtimeap
 		}
 	}
 	args := []string{"exec", "--ephemeral", "--color", "never", "--skip-git-repo-check", "--cd", launchDir, "--output-schema", filepath.Join(dir, "schema.json"), "--output-last-message", filepath.Join(dir, "result.json")}
-	pinnedDecisionOrCorrectionTurn := questionConversation || req.POApprovalDenialAck || req.BlockedParentReceiptReview || req.CorrectionPreapplyReport || req.Kind == runtimeapi.LocalHoldDecisionReviewKind || req.Kind == runtimeapi.LocalHoldAnswerAssessmentKind || runtimeapi.IsPlanRowDecisionJob(req.Kind)
+	pinnedDecisionOrCorrectionTurn := questionConversation || req.Kind == runtimeapi.SnapshotStaffingKind || req.POApprovalDenialAck || req.BlockedParentReceiptReview || req.CorrectionPreapplyReport || req.Kind == runtimeapi.LocalHoldDecisionReviewKind || req.Kind == runtimeapi.LocalHoldAnswerAssessmentKind || runtimeapi.IsPlanRowDecisionJob(req.Kind)
 	if po || req.Kind == runtimeapi.BacklogPlanKind || pinnedDecisionOrCorrectionTurn || req.IndependentReviewIsolation || req.IndependentPOContinuationIsolation || req.IndependentParentOutcome || req.IsolatedDirectAssignment || req.PlanRetirementOnly {
 		args = append(args, "--sandbox", "read-only", "--ignore-user-config", "--disable", "apps", "--disable", "multi_agent", "--disable", "multi_agent_v2")
 	}

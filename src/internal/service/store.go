@@ -478,6 +478,15 @@ func (s *Service) userMessageWithCleanHandoff(ctx context.Context, id, to, proje
 			created, hasJobs = true, true
 			return nil
 		}
+		if to == root && isSnapshotStaffingCommand(text) {
+			if len(files) != 0 || grant != nil {
+				return fmt.Errorf("%w: snapshot staffing does not accept attachments or clean handoffs", errInvalid)
+			}
+			var err error
+			hasJobs, err = s.authorizeSnapshotStaffing(tx, id, text)
+			created = err == nil
+			return err
+		}
 		if to == root && isRootBacklogIntake(text) {
 			if parent != "" || len(files) != 0 {
 				return fmt.Errorf("%w: send the backlog intake directly to Root without a reply or attachments", errInvalid)

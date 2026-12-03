@@ -170,8 +170,9 @@ func (s *Service) enqueue(tx *sql.Tx, a agent, project, task, source, kind, inst
 	}
 
 	questionConversation := runtimeapi.WorkerQuestionConversation(kind)
+	staffingAssessment := kind == runtimeapi.SnapshotStaffingKind
 	workspace := s.workspace("_root")
-	if project != "" && !questionConversation {
+	if project != "" && !questionConversation && !staffingAssessment {
 		workspace = s.workspace(project)
 	}
 	var parent string
@@ -196,7 +197,7 @@ func (s *Service) enqueue(tx *sql.Tx, a agent, project, task, source, kind, inst
 	var err error
 	if questionConversation {
 		history, err = pinnedWorkerQuestionContext(tx, runtimeapi.Request{AgentID: a.ID, ProjectID: project, Kind: kind}, source)
-	} else {
+	} else if !staffingAssessment {
 		history, err = s.runtimeContextForApplying(tx, a, project, task, parent, kind, applyingID, source)
 	}
 	if err != nil {
@@ -204,7 +205,7 @@ func (s *Service) enqueue(tx *sql.Tx, a agent, project, task, source, kind, inst
 	}
 	id := newID()
 	var persistent bool
-	if !questionConversation {
+	if !questionConversation && !staffingAssessment {
 		var resolvedWorkspace string
 		resolvedWorkspace, persistent, err = s.bindPersistentWorkspace(tx, a, project, id)
 		if err != nil {
@@ -957,6 +958,9 @@ func (s *Service) complete(j job, result runtimeapi.Result, uploads []runtimeapi
 				return err
 			}
 			invalid = s.applyResult(tx, j, result, files)
+			if invalid == nil {
+				invalid = s.scheduleSnapshotStaffingAfterHire(tx, j, result.Actions)
+			}
 			if invalid != nil && !errors.Is(invalid, errWorkflow) {
 				return invalid
 			}
@@ -1020,6 +1024,21 @@ func (s *Service) complete(j job, result runtimeapi.Result, uploads []runtimeapi
 		}
 		if invalid != nil {
 			diagnostic = invalid.Error()
+			if j.Kind == runtimeapi.SnapshotStaffingKind {
+				bound, err := snapshotStaffingJobBound(tx, j.ID)
+				if err != nil {
+					return err
+				}
+				if bound {
+					if err := workflowNotice(tx, j.Project, "snapshot-staffing-ended:"+j.ID, "The staffing result was rejected. No proposed reassignment was applied. Independently eligible work from the saved backlog can continue."); err != nil {
+						return err
+					}
+					if _, err := tx.Exec(`UPDATE jobs SET status='completed',result=?,diagnostic=? WHERE id=?`, payload, diagnostic, j.ID); err != nil {
+						return err
+					}
+					return s.reconcileAfterCompletion(tx, j.Project)
+				}
+			}
 			if j.Kind == "po_followup" {
 				bound, err := backlogTransferAssessmentBound(tx, j.Source)
 				if err != nil {
@@ -1271,6 +1290,9 @@ func (s *Service) reconcileAfterCompletion(tx *sql.Tx, project string) error {
 }
 
 func (s *Service) applyResult(tx *sql.Tx, j job, result runtimeapi.Result, files []attachmentData) error {
+	if j.Kind == runtimeapi.SnapshotStaffingKind {
+		return s.applySnapshotStaffing(tx, j, result, files)
+	}
 	if runtimeapi.WorkerQuestionConversation(j.Kind) {
 		return s.applyWorkerQuestionConversation(tx, j, result, files)
 	}

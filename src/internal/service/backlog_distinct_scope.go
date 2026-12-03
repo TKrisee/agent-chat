@@ -77,7 +77,7 @@ type distinctPlanBinding struct{ project, parent, po, revision, worker, title, b
 func backlogDistinctBinding(tx *sql.Tx, snapshot, issue string) (distinctPlanBinding, bool, error) {
 	var b distinctPlanBinding
 	var ordinal int
-	err := tx.QueryRow(`SELECT s.project_id,s.parent_id,s.po_id,i.revision,i.worker_id,i.work_title,i.brief,COALESCE(i.child_id,''),i.ordinal FROM backlog_snapshots s JOIN backlog_snapshot_issues i ON i.snapshot_id=s.id WHERE s.id=? AND i.issue_id=? AND i.disposition='ready'`, snapshot, issue).Scan(&b.project, &b.parent, &b.po, &b.revision, &b.worker, &b.title, &b.brief, &b.child, &ordinal)
+	err := tx.QueryRow(`SELECT s.project_id,s.parent_id,s.po_id,i.revision,COALESCE(staff.new_worker_id,i.worker_id),i.work_title,i.brief,COALESCE(i.child_id,''),i.ordinal FROM backlog_snapshots s JOIN backlog_snapshot_issues i ON i.snapshot_id=s.id LEFT JOIN snapshot_staffing_current staff ON staff.snapshot_id=i.snapshot_id AND staff.issue_id=i.issue_id WHERE s.id=? AND i.issue_id=? AND i.disposition='ready'`, snapshot, issue).Scan(&b.project, &b.parent, &b.po, &b.revision, &b.worker, &b.title, &b.brief, &b.child, &ordinal)
 	if errors.Is(err, sql.ErrNoRows) {
 		return b, false, nil
 	}

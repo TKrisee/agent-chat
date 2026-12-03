@@ -800,3 +800,24 @@ CREATE TABLE IF NOT EXISTS isolated_direct_assignments (
  po_id TEXT NOT NULL REFERENCES agents(id), task_id TEXT NOT NULL REFERENCES tasks(id),
  source_id TEXT NOT NULL REFERENCES messages(id), blocked INTEGER NOT NULL DEFAULT 0 CHECK(blocked IN (0,1))
 );
+
+CREATE TABLE IF NOT EXISTS snapshot_staffing_authorizations (
+ snapshot_id TEXT PRIMARY KEY REFERENCES backlog_snapshots(id),
+ source_id TEXT NOT NULL UNIQUE REFERENCES messages(id),
+ grant_origin TEXT NOT NULL REFERENCES root_backlog_grants(origin_id)
+);
+CREATE TABLE IF NOT EXISTS snapshot_staffing_turns (
+ source_id TEXT PRIMARY KEY REFERENCES messages(id), snapshot_id TEXT NOT NULL REFERENCES snapshot_staffing_authorizations(snapshot_id),
+ roster TEXT NOT NULL, UNIQUE(snapshot_id,roster)
+);
+CREATE TABLE IF NOT EXISTS snapshot_staffing_changes (
+ snapshot_id TEXT NOT NULL, issue_id TEXT NOT NULL, revision TEXT NOT NULL,
+ source_id TEXT NOT NULL REFERENCES snapshot_staffing_turns(source_id),
+ old_worker_id TEXT NOT NULL REFERENCES agents(id), new_worker_id TEXT NOT NULL REFERENCES agents(id),
+ PRIMARY KEY(source_id,issue_id),
+ FOREIGN KEY(snapshot_id,issue_id) REFERENCES backlog_snapshot_issues(snapshot_id,issue_id)
+);
+CREATE INDEX IF NOT EXISTS snapshot_staffing_changes_row ON snapshot_staffing_changes(snapshot_id,issue_id);
+CREATE VIEW IF NOT EXISTS snapshot_staffing_current AS
+ SELECT s.snapshot_id,s.issue_id,s.new_worker_id FROM snapshot_staffing_changes s
+ WHERE s.rowid=(SELECT max(p.rowid) FROM snapshot_staffing_changes p WHERE p.snapshot_id=s.snapshot_id AND p.issue_id=s.issue_id);

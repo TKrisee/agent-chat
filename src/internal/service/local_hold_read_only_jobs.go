@@ -22,7 +22,8 @@ const localHoldReadOnlyJob = `(
 	OR EXISTS(SELECT 1 FROM quoted_hold_answer_relays relay JOIN quoted_hold_answer_assessments a ON a.job_id=relay.assessment_job_id
 		JOIN task_holds h ON h.job_id=a.hold_job_id
 		WHERE relay.job_id=other.id AND relay.source_id=other.source_id AND h.task_id=other.task_id AND h.project_id=other.project_id
-		AND other.agent_id='root' AND other.kind='` + runtimeapi.LocalHoldAnswerAssessmentKind + `'))`
+		AND other.agent_id='root' AND other.kind='` + runtimeapi.LocalHoldAnswerAssessmentKind + `')
+	OR EXISTS(SELECT 1 ` + snapshotStaffingBinding + `))`
 
 // localHoldReadOnlyUncertain uses the job alias other. An interrupted
 // informational job stays truthfully uncertain but never fences substantive
