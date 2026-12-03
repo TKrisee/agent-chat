@@ -379,6 +379,9 @@ func newJobSchema(req runtimeapi.Request) string {
 // schemaActionOffered reports whether the action type enum of the job schema
 // includes action for this request.
 func schemaActionOffered(req runtimeapi.Request, action string) bool {
+	if rootReportPublication(req) {
+		return action == "request_approval"
+	}
 	if req.Kind == runtimeapi.RootProductChoiceAnswerKind {
 		return false
 	}
@@ -478,7 +481,7 @@ func schemaActionOffered(req runtimeapi.Request, action string) bool {
 		ok = action == "report"
 	case req.ParentPlanning:
 		ok = action != "accept_result"
-	case rootReportPublication(req) || req.Kind == "project_message" || req.Kind == "approval_denied" || req.Kind == "po_evidence" || req.Kind == "po_hold_investigation" || req.Kind == "po_uncertain_evidence" || req.Kind == "project_report_recovery":
+	case req.Kind == "project_message" || req.Kind == "approval_denied" || req.Kind == "po_evidence" || req.Kind == "po_hold_investigation" || req.Kind == "po_uncertain_evidence" || req.Kind == "project_report_recovery":
 		ok = false
 	case req.Role == "worker" && req.Kind == "operator_message":
 		ok = action == "share_with_po"
@@ -771,11 +774,14 @@ func (r *Runner) readResult(ctx context.Context, dir string, req runtimeapi.Requ
 			if req.Kind == "po_coordination" && (req.Role != "po" || len(values) == 0 || values[0] != "queue_work_item") {
 				return result, errRoleAction
 			}
-			if rootReportPublication(req) || req.Kind == "project_report_recovery" || (req.Kind == "po_hold_investigation" && !technicalHoldResolutionAllowed(req)) || req.Kind == "po_uncertain_evidence" {
+			if req.Kind == "project_report_recovery" || (req.Kind == "po_hold_investigation" && !technicalHoldResolutionAllowed(req)) || req.Kind == "po_uncertain_evidence" {
 				return result, errRoleAction
 			}
 			if len(values) != 34 {
 				return result, errors.New("malformed action")
+			}
+			if rootReportPublication(req) && !schemaActionOffered(req, values[0]) {
+				return result, errRoleAction
 			}
 			choice, err := extractedProductChoice(values)
 			if err != nil || (choice != nil && values[0] != runtimeapi.ProductQuestionAction && values[0] != runtimeapi.RequestProductChoiceAction) ||

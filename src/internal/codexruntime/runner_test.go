@@ -3,6 +3,8 @@ package codexruntime
 import (
 	"context"
 	"errors"
+	"fmt"
+
 	"io"
 	"os"
 	"os/exec"
@@ -796,7 +798,7 @@ func TestRootOperatorLanguageReachesNativeTurns(t *testing.T) {
 	}
 }
 
-func TestRootProjectReportUsesOnlyAcceptedReportAndTextSchema(t *testing.T) {
+func TestRootProjectReportUsesOnlyAcceptedReportAndApprovalSchema(t *testing.T) {
 	r, req, dir := setup(t)
 	req.AgentID, req.Kind = "root", "project_report"
 	req.Instructions = "Unrelated generic planning advice.\n\nEvent: project_report\n" +
@@ -820,15 +822,33 @@ func TestRootProjectReportUsesOnlyAcceptedReportAndTextSchema(t *testing.T) {
 	if strings.Count(prompt, report) != 1 || !strings.Contains(prompt, rootReportLanguage) {
 		t.Fatal("the sole accepted report or the operator writing contract is missing")
 	}
-	cmd := exec.Command(r.cfg.JQPath, "-e", `.properties | .actions.maxItems == 0 and .attachments.maxItems == 0`, filepath.Join(r.dir(req.ID), "schema.json"))
+	cmd := exec.Command(r.cfg.JQPath, "-e", `.properties | .actions.items.properties.type.enum == ["request_approval"] and .attachments.maxItems == 0`, filepath.Join(r.dir(req.ID), "schema.json"))
 	if output, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("report schema allowed actions or files: %v: %s", err, output)
-	}
-	if schemaActionOffered(req, "request_approval") {
-		t.Fatal("report relay offered a new approval")
+		t.Fatalf("expected only report approval and no files: %v: %s", err, output)
 	}
 	req.Kind = "operator_message"
 	if !schemaActionOffered(req, "request_approval") || !strings.Contains(string(taskPrompt(req)), "Unrelated prior conversation") {
 		t.Fatal("ordinary operator inquiry lost its existing route and context")
+	}
+}
+
+func TestRootProjectReportNativeApprovalCompatibility(t *testing.T) {
+	for _, action := range []string{"request_approval", "delegate"} {
+		t.Run(action, func(t *testing.T) {
+			r, req, _ := setup(t)
+			req.AgentID, req.Kind = "root", "project_report"
+			req.Instructions = "Event: project_report\nRelease has two possible dates and needs an operator choice."
+			t.Setenv("FAKE_RESULT", fmt.Sprintf(`{"text":"The review is complete. Which release date works for you?","actions":[{"type":%q,"project":"project","title":"Choose a release date","body":"Choose Tuesday for a shorter review or Friday for more review time.","recipient":"","task":"","reply_to":"","depends_on":[]}],"attachments":[]}`, action))
+			result, err := r.Execute(context.Background(), req)
+			if action == "delegate" {
+				if !errors.Is(err, ErrUnknown) {
+					t.Fatalf("unrelated action was not rejected: %v", err)
+				}
+				return
+			}
+			if err != nil || len(result.Actions) != 1 || result.Actions[0].Type != action {
+				t.Fatalf("existing approval must remain available: actions=%+v err=%v", result.Actions, err)
+			}
+		})
 	}
 }
