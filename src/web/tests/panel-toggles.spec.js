@@ -71,3 +71,59 @@ test('left panel mirrors the right transition in both directions and keeps drawe
   await expect(page.getByRole('heading',{name:'Root',exact:true})).toBeVisible();
   await expect(right.locator('.toggle-chevron')).toHaveCSS('transition-duration','0s');
 });
+
+test('background usage refresh preserves both live panel animations and the decision badge', async ({page,serviceURL}) => {
+  await page.emulateMedia({reducedMotion:'no-preference'});
+  await page.addInitScript(()=>localStorage.setItem('agent-chat.work-panel','hidden'));
+  let releaseUsage;
+  const usageGate=new Promise(resolve=>{releaseUsage=resolve;});
+  await page.route('**/api/usage',async route=>{
+    await usageGate;
+    await route.fulfill({status:200,headers:{
+      'X-AgentChat-Usage-State':'known',
+      'X-AgentChat-Weekly-Remaining':'68',
+      'X-AgentChat-Guard-Warn':'20',
+      'X-AgentChat-Guard-Reserve':'10',
+      'X-AgentChat-Guard-Enabled':'true',
+    }});
+  });
+  await page.route('**/api/product-questions',route=>route.fulfill({json:[
+    {message_id:'11111111-1111-4111-8111-111111111111',sender:'root',title:'Fixture question'},
+  ]}));
+  try {
+    await page.goto(serviceURL+'/root');
+    await expect(page.locator('#work-toggle .decision-badge')).toHaveText(/1 decision waiting/);
+    await page.addStyleTag({content:'.channel-header .toggle-chevron { transition-duration: 2s !important; }'});
+    const starts=await page.evaluate(()=>{
+      const badge=document.querySelector('#work-toggle .decision-badge');
+      const controls=['rail-toggle','work-toggle'].map(id=>{
+        const button=document.getElementById(id);
+        const icon=button.querySelector('.toggle-chevron');
+        const before=getComputedStyle(icon).transform;
+        const expanded=button.getAttribute('aria-expanded');
+        button.click();
+        const animation=icon.getAnimations().find(item=>item.transitionProperty==='transform');
+        return {id,button,icon,before,expanded,animation,finished:animation?.finished.then(()=>true,()=>false)};
+      });
+      window.panelRefreshProbe={controls,badge};
+      return controls.map(control=>Boolean(control.animation));
+    });
+    expect(starts).toEqual([true,true]);
+    releaseUsage();
+    await expect(page.locator('#weekly-control')).toHaveAttribute('aria-label',/68% left/);
+    const results=await page.evaluate(async ()=>{
+      const {controls,badge}=window.panelRefreshProbe;
+      return Promise.all(controls.map(async ({id,button,icon,before,expanded,finished})=>({
+        finished:await finished,
+        sameButton:document.getElementById(id)===button,
+        sameIcon:document.querySelector(`#${id} .toggle-chevron`)===icon,
+        sameBadge:document.querySelector('#work-toggle .decision-badge')===badge,
+        changedTransform:getComputedStyle(icon).transform!==before,
+        changedExpanded:button.getAttribute('aria-expanded')!==expanded,
+      })));
+    });
+    for(const result of results){
+      expect(result).toEqual({finished:true,sameButton:true,sameIcon:true,sameBadge:true,changedTransform:true,changedExpanded:true});
+    }
+  } finally {releaseUsage();}
+});
