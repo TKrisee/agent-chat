@@ -20,7 +20,7 @@ import (
 )
 
 func TestProductQuestionRoutesAcceptedEvidenceWithoutBlockingIndependentWork(t *testing.T) {
-	for _, scenario := range []string{"after_idle_followups", "while_child_running", "root_relay_delayed", "root_relay_failed", "root_relay_uncertain", "structured_multiple", "same_issue_independent", "same_issue_unattested", "same_issue_artifact", "same_issue_reuse", "same_issue_auto_assessed", "same_issue_auto_unrelated", "same_issue_auto_stale"} {
+	for _, scenario := range []string{"after_idle_followups", "while_child_running", "root_relay_delayed", "root_relay_failed", "root_relay_uncertain", "structured_multiple", "structured_held_parent", "same_issue_independent", "same_issue_unattested", "same_issue_artifact", "same_issue_reuse", "same_issue_auto_assessed", "same_issue_auto_unrelated", "same_issue_auto_stale"} {
 		t.Run(scenario, func(t *testing.T) { exerciseProductQuestion(t, scenario) })
 	}
 }
@@ -98,7 +98,8 @@ func exerciseProductQuestion(t *testing.T, scenario string) {
 	original := "Should the server award a passenger their own extraction credit when it confirms they were carried through the final exit? A. Award the passenger their own extraction credit. B. Require them to cross on their own."
 	plain := "If a teammate carries a player through the exit, should it count as that player escaping? A. Yes, when the server confirms the player went through the exit. B. No, the player must cross on their own to get credit."
 	action := runtimeapi.Action{Type: runtimeapi.ProductQuestionAction, Project: "alpha", ReplyTo: report, Title: title, Body: original, ReferenceIDs: []string{file}}
-	structured := scenario == "structured_multiple"
+	heldParent := scenario == "structured_held_parent"
+	structured := scenario == "structured_multiple" || heldParent
 	if structured {
 		title = "Orthographic preview adjustments"
 		original = "Which proposed lighting, focus or background adjustments should the reviewed preview use? Choose one or two."
@@ -172,7 +173,11 @@ func exerciseProductQuestion(t *testing.T, scenario string) {
 			}
 		}
 	}
-	completeBacklogStep(t, f.s, ask, runtimeapi.Result{Actions: []runtimeapi.Action{action, independent}})
+	actions := []runtimeapi.Action{action, independent}
+	if heldParent {
+		actions = actions[:1]
+	}
+	completeBacklogStep(t, f.s, ask, runtimeapi.Result{Actions: actions})
 	if sameIssue {
 		var status, reason string
 		if err := f.s.db.QueryRow("SELECT status,reason FROM po_assignment_plan_rows WHERE plan_job_id=? AND item_key='inventory'", ask.ID).Scan(&status, &reason); err != nil {
@@ -288,6 +293,10 @@ func exerciseProductQuestion(t *testing.T, scenario string) {
 		finishRelay()
 	}
 
+	if heldParent {
+		exerciseAnswerWhileParentHeld(t, f, owner.Task, shown, work.Task)
+		return
+	}
 	waitProjectPlanCount(t, f.s, 0, "SELECT count(*) FROM approvals WHERE task_id=?", owner.Task)
 
 	if err = f.s.write(func(tx *sql.Tx) error {
@@ -568,4 +577,90 @@ func exerciseProductQuestion(t *testing.T, scenario string) {
 	}
 	waitProjectPlanCount(t, f.s, 1, `SELECT count(*) FROM po_product_questions q JOIN messages m ON m.id=q.assessment_id
   JOIN message_replies edge ON edge.message_id=m.id AND edge.parent_id=q.po_message_id WHERE q.answer_id=? AND m.sender=? AND m.recipient='root'`, answer, f.po)
+}
+
+func exerciseAnswerWhileParentHeld(t *testing.T, f fastHandoffE2E, parent, question, child string) {
+	t.Helper()
+	if code := postContinuation(f.s, parent, "Keep implementation paused while the already delivered question is answered."); code != http.StatusAccepted {
+		t.Fatalf("ordinary PO planning continuation HTTP %d", code)
+	}
+	planning := claimBacklogStep(t, f.s, "po_continue")
+	completeBacklogStep(t, f.s, planning, runtimeapi.Result{Actions: []runtimeapi.Action{{Type: "hold_task", Body: "Wait for the operator's recorded choice before any implementation."}}})
+	waitProjectPlanCount(t, f.s, 1, "SELECT count(*) FROM task_holds WHERE job_id=? AND task_id=? AND status='active'", planning.ID, parent)
+
+	setStopped := func(stopped int) {
+		t.Helper()
+		if err := f.s.write(func(tx *sql.Tx) error {
+			_, err := tx.Exec("UPDATE projects SET stopped=? WHERE id='alpha'", stopped)
+			return err
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	setStopped(1)
+	path := "/api/messages/" + question + "/choose"
+	const choice = `{"selected_ids":["a"],"note":"Reviewed visual direction only."}`
+	stopped := choiceRequest(f.s, http.MethodGet, "/api/product-questions", "")
+	if stopped.Code != http.StatusOK || !strings.Contains(stopped.Body.String(), "This project is stopped.") {
+		t.Fatalf("a stopped project exposed an answerable question: %d %s", stopped.Code, stopped.Body)
+	}
+	if rejected := choiceRequest(f.s, http.MethodPost, path, choice); rejected.Code != http.StatusConflict {
+		t.Fatalf("a stopped project recorded the choice: %d %s", rejected.Code, rejected.Body)
+	}
+	setStopped(0)
+	setEvidenceStatus := func(status string) {
+		t.Helper()
+		if err := f.s.write(func(tx *sql.Tx) error {
+			_, err := tx.Exec("UPDATE tasks SET status=? WHERE id=?", status, child)
+			return err
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	setEvidenceStatus("blocked")
+	if rejected := choiceRequest(f.s, http.MethodPost, path, choice); rejected.Code != http.StatusConflict {
+		t.Fatalf("a held parent accepted a choice after loss of completed evidence: %d %s", rejected.Code, rejected.Body)
+	}
+	setEvidenceStatus("completed")
+	list := choiceRequest(f.s, http.MethodGet, "/api/product-questions", "")
+	projection := exec.Command("jq", "-e", "--arg", "id", question, `any(.[]; .message_id==$id and .answerable!=false and .choice.mode=="multiple")`)
+	projection.Stdin = list.Body
+	if data, err := projection.CombinedOutput(); list.Code != http.StatusOK || err != nil {
+		t.Fatalf("authentic parent hold hid its delivered question: HTTP %d %v %s", list.Code, err, data)
+	}
+	for i := 0; i < 2; i++ {
+		if answer := choiceRequest(f.s, http.MethodPost, path, choice); answer.Code != http.StatusOK {
+			t.Fatalf("exact held question refused a valid structured answer: %d %s", answer.Code, answer.Body)
+		}
+	}
+	var answerJob string
+	if err := f.s.db.QueryRow("SELECT assessment_job_id FROM po_product_questions WHERE root_message_id=? AND answer_id IS NOT NULL", question).Scan(&answerJob); err != nil {
+		t.Fatal(err)
+	}
+	var assessment *job
+	for range 5 {
+		next, err := f.s.claim(map[string]bool{root: true, f.worker: true})
+		if err != nil || next == nil {
+			t.Fatalf("exact PO assessment was not claimable: %v", err)
+		}
+		if next.ID == answerJob {
+			assessment = next
+			break
+		}
+		if next.Task == parent || next.Kind != "po_followup" {
+			t.Fatalf("held parent unexpectedly received or displaced assessment with %s on task %s", next.Kind, next.Task)
+		}
+		completeBacklogStep(t, f.s, *next, runtimeapi.Result{Text: "No change to the separately owned task."})
+	}
+	if assessment == nil || assessment.Agent != f.po || assessment.Kind != runtimeapi.LocalHoldAnswerAssessmentKind ||
+		len(assessment.Request.Context) != 1 || !strings.Contains(assessment.Request.Context[0].Text, "Reviewed visual direction only.") {
+		t.Fatal("exact scoped PO assessment did not receive the authenticated answer")
+	}
+	completeBacklogStep(t, f.s, *assessment, runtimeapi.Result{Text: "The answer records the visual choice only. The hold remains active."})
+	waitProjectPlanCount(t, f.s, 1, `SELECT count(*) FROM po_product_questions q JOIN jobs j ON j.id=q.assessment_job_id
+		WHERE q.root_message_id=? AND q.assessment_id IS NOT NULL AND j.status='completed' AND COALESCE(j.diagnostic,'')=''`, question)
+	waitProjectPlanCount(t, f.s, 1, "SELECT count(*) FROM task_holds h JOIN tasks t ON t.id=h.task_id WHERE h.job_id=? AND h.status='active' AND t.status='blocked'", planning.ID)
+	waitProjectPlanCount(t, f.s, 1, "SELECT count(*) FROM po_work_items WHERE parent_task_id=? AND child_task_id=?", parent, child)
+	waitProjectPlanCount(t, f.s, 0, "SELECT count(*) FROM po_work_items WHERE parent_task_id=? AND child_task_id<>?", parent, child)
+	waitProjectPlanCount(t, f.s, 0, "SELECT count(*) FROM po_followups WHERE trigger_id=?", answerJob)
 }

@@ -9,16 +9,13 @@
 .decision-empty { margin:0; color:#64736a; font-size:12px; }
 .decision-load-error { margin:0 0 8px; color:#8c4c39; font-size:12px; }
 .decision-list { list-style:none; margin:0; padding:0; display:grid; gap:10px; }
-.decision-card { background:#fff; border:1px solid #e3d3b4; border-left:3px solid #c58a2e; border-radius:8px; padding:10px; font-size:13px; color:#252b29; overflow-wrap:anywhere; }
-.decision-card:focus-visible { outline:2px solid #315d49; outline-offset:2px; }
-.decision-card.resolved { border-color:#d7e1d3; border-left-color:#7d9c84; background:#f6f9f4; }
-.decision-card fieldset { border:0; margin:0; padding:0; min-width:0; }
-.decision-card legend, .decision-card h3 { padding:0; margin:0 0 4px; font-size:13px; font-weight:700; line-height:1.35; }
-.decision-kind { display:block; color:#77533e; font-size:10px; font-weight:700; letter-spacing:.04em; text-transform:uppercase; }
-.decision-meta { margin:0 0 6px; color:#64736a; font-size:12px; }
-.decision-body { margin:0 0 6px; white-space:pre-wrap; color:#3c4641; line-height:1.4; }
-.decision-more summary { cursor:pointer; color:#315c49; font-size:12px; font-weight:600; margin-bottom:4px; }
-.decision-more summary:focus-visible { outline:2px solid #315d49; outline-offset:2px; }
+.decision-link { display:flex; flex-direction:column; gap:2px; padding:3px 0; color:#315d49; font-size:13px; overflow-wrap:anywhere; text-decoration:none; }
+.decision-link:hover { text-decoration:underline; }
+.decision-link:focus-visible { outline:2px solid #315d49; outline-offset:2px; }
+.decision-link small { color:#64736a; font-size:11px; }
+.chat-choice { margin-top:10px; padding-top:8px; border-top:1px solid #dfe5dc; }
+.chat-choice fieldset { border:0; margin:0; padding:0; min-width:0; }
+.chat-choice legend { padding:0; margin:0 0 4px; font-size:13px; font-weight:700; line-height:1.35; }
 .decision-rule { margin:4px 0; color:#52675a; font-size:12px; }
 .decision-options { display:grid; gap:4px; margin:0 0 8px; }
 .decision-option { display:flex; align-items:flex-start; gap:7px; padding:4px 6px; border-radius:6px; cursor:pointer; line-height:1.35; }
@@ -30,16 +27,15 @@ fieldset:disabled .decision-option { cursor:default; color:#6d766f; }
 .decision-note textarea { display:block; width:100%; resize:vertical; margin:4px 0 8px; padding:6px 8px; border:1px solid #bacabd; border-radius:7px; background:#fff; color:#252b29; font:inherit; }
 .decision-note textarea:disabled { background:#f3f5f1; }
 .decision-actions { display:flex; flex-wrap:wrap; align-items:center; gap:8px; }
-.decision-actions button, .choice-summary button { padding:5px 11px; border:1px solid #afc2b0; border-radius:7px; background:#edf4eb; color:#294b3e; font-size:12px; font-weight:700; }
+.decision-actions button { padding:5px 11px; border:1px solid #afc2b0; border-radius:7px; background:#edf4eb; color:#294b3e; font-size:12px; font-weight:700; }
 .decision-actions button:disabled { opacity:.55; cursor:wait; }
-.decision-actions button:focus-visible, .choice-summary button:focus-visible { outline:2px solid #315d49; outline-offset:2px; }
-.decision-progress { color:#64736a; font-size:12px; }
+.decision-actions button:focus-visible { outline:2px solid #315d49; outline-offset:2px; }
 .decision-error { margin:6px 0 0; color:#8c4c39; font-size:12px; white-space:pre-wrap; }
-.decision-resolved-title { margin:0 0 2px; font-weight:700; }
 .decision-outcome { margin:0 0 6px; color:#3f5a4a; }
 .choice-summary { display:flex; flex-wrap:wrap; align-items:center; gap:8px; margin-top:8px; color:#64786d; font-size:12px; font-weight:700; }
 .choice-summary.pending { font-weight:400; }
 .channel-header .work-toggle { position:relative; }
 .decision-badge { position:absolute; top:-7px; right:-7px; min-width:17px; height:17px; padding:0 4px; border-radius:9px; background:#b6721f; color:#fff; font-size:10px; font-weight:700; line-height:17px; text-align:center; pointer-events:none; }
-@media(hover:none) { .decision-option { padding:8px 6px; } .decision-actions button, .choice-summary button { min-height:40px; } }
+@media(hover:none) { .decision-option { padding:8px 6px; } .decision-actions button { min-height:40px; } }
 .decision-unavailable { margin:6px 0 0; color:#77533e; font-size:12px; white-space:pre-wrap; }
+.decision-jump-target { outline:2px solid #315d49; outline-offset:3px; }

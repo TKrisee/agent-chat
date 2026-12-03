@@ -19,6 +19,7 @@ func TestOperatorReplyAndReadReceipts(t *testing.T) {
 	poIncoming, poOutgoing, internal, artifact := newID(), newID(), newID(), newID()
 	var operatorNotice, privateNotice string
 	const noticeText = "The service recorded the prior outcome."
+	approvalID := newID()
 	if err := s.write(func(tx *sql.Tx) error {
 		if _, err := tx.Exec("INSERT INTO projects(id,name,po_id,workspace) VALUES(?,?,?,?)",
 			"atlas", "Atlas", po, filepath.Join(dir, "atlas")); err != nil {
@@ -30,7 +31,7 @@ func TestOperatorReplyAndReadReceipts(t *testing.T) {
 		if _, err := tx.Exec("INSERT INTO tasks VALUES(?,?,?,'completed',?)", task, "atlas", "Prior work", po); err != nil {
 			return err
 		}
-		if _, err := tx.Exec("INSERT INTO approvals VALUES(?,?,?,?,?,?,'pending')", newID(), nil, nil, root, "Decision", "Still pending"); err != nil {
+		if _, err := tx.Exec("INSERT INTO approvals VALUES(?,?,?,?,?,?,'pending')", approvalID, nil, nil, root, "Decision", "Still pending"); err != nil {
 			return err
 		}
 		for _, row := range []struct{ id, from, to, role, text, project, task string }{
@@ -166,7 +167,20 @@ func TestOperatorReplyAndReadReceipts(t *testing.T) {
 			t.Fatalf("reply/read state did not persist for %s: %+v", id, m)
 		}
 	}
-	if len(reopened.Messages) != len(before.Messages)+5 || len(reopened.Jobs) != 5 ||
+	// Startup gives the previously unlinked pending Root approval its own
+	// unread chat message alongside the five operator replies.
+	var approvalMessageID string
+	for _, approval := range reopened.Approvals {
+		if approval.ID == approvalID && approval.Status == "pending" && approval.RoomID == directRoom(operator, root) {
+			approvalMessageID = approval.MessageID
+		}
+	}
+	approvalMessage := message(reopened, approvalMessageID)
+	if approvalMessage.ApprovalID != approvalID || approvalMessage.OperatorReadAt != nil ||
+		approvalMessage.Sender != root || approvalMessage.Recipient != operator {
+		t.Fatalf("incorrect approval backfill: %+v", approvalMessage)
+	}
+	if len(reopened.Messages) != len(before.Messages)+6 || len(reopened.Jobs) != 5 ||
 		!rootRead.Equal(*message(reopened, olderIncoming).OperatorReadAt) ||
 		!poRead.Equal(*message(reopened, poIncoming).OperatorReadAt) {
 		t.Fatal("unexpected persistence, replay, or marking effects")

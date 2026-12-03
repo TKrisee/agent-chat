@@ -44,11 +44,15 @@ test('decisions, attachments, count and disclosure follow the conversation', asy
  const started = new Promise(resolve=>{received=resolve;});
  const waiting = new Promise(resolve=>{releaseRequest=resolve;});
  let questions = initialQuestions;
- let messages = [];
+ const transcript = [
+  {id:'root-visual',room_id:rootRoom,sender:'root',recipient:'operator',role:'root',text:'Settings layout',choice:single,attachments:[image],at:'2026-01-01T00:00:01Z'},
+  {id:'root-legacy',room_id:rootRoom,sender:'root',recipient:'operator',role:'root',text:'Product question from Atlas PO (accepted report fixture).',at:'2026-01-01T00:00:02Z'},
+ ];
+ let messages = transcript;
  let queryCount=0;
  const approvals = [
-  {id:'root-approval',status:'pending',title:'Root approval',room_id:rootRoom},
-  {id:'group-approval',status:'pending',title:'Group approval',room_id:groupRoom},
+  {id:'root-approval',status:'pending',title:'Root approval',room_id:rootRoom,message_id:'root-approval-message'},
+  {id:'group-approval',status:'pending',title:'Group approval',room_id:groupRoom,message_id:'group-approval-message'},
   {id:'unlinked',status:'pending',title:'Room not proved',project_id:'atlas'},
  ];
  await page.route('**/api/state', route=>route.fulfill({json:{projects:[atlas],agents:[root,po],tasks:[],jobs:[],approvals,messages}}));
@@ -65,33 +69,36 @@ test('decisions, attachments, count and disclosure follow the conversation', asy
  await page.goto(serviceURL+'/root');
  await started;
  await page.locator('[data-project="atlas"]').click();
- await expect(panel.getByRole('article',{name:/Group approval/})).toBeVisible();
- await expect(panel.getByRole('article',{name:/Root approval/})).toHaveCount(0);
+ await expect(panel.getByRole('link',{name:/Group approval/})).toBeVisible();
+ await expect(panel.getByRole('link',{name:/Root approval/})).toHaveCount(0);
  await expect(badge).toHaveText('1');
  releaseRequest();
  await expect(badge).toHaveText('2');
- await expect(panel.getByRole('article',{name:/Group question/})).toBeVisible();
- await expect(panel.getByRole('article',{name:/Settings layout|Unknown origin|Room not proved/})).toHaveCount(0);
+ await expect(panel.getByRole('link',{name:/Group question/})).toBeVisible();
+ await expect(panel.getByRole('link',{name:/Settings layout|Unknown origin|Room not proved/})).toHaveCount(0);
  await heading.focus();
  await page.keyboard.press('Enter');
  await expect(heading).toHaveAttribute('aria-expanded','false');
  await expect(heading).toBeFocused();
- await expect(panel.getByRole('article')).toHaveCount(0);
+ await expect(panel.getByRole('link')).toHaveCount(0);
 
  await page.locator('[data-agent="po-atlas"]').click();
  await expect(badge).toHaveText('1');
  await expect(heading).toHaveAttribute('aria-expanded','true');
- await expect(panel.getByRole('article',{name:/DM question/})).toBeVisible();
+ await expect(panel.getByRole('link',{name:/DM question/})).toBeVisible();
 
  await page.getByRole('link',{name:'Debug',exact:true}).click();
  await expect(panel).toBeHidden();
  await expect(badge).toHaveCount(0);
  await page.getByRole('link',{name:/Root conversation/}).click();
  await expect(badge).toHaveText('3');
- await expect(panel.getByRole('article',{name:/Route decision/})).toBeVisible();
- await expect(panel.getByRole('article',{name:/Group question|DM question/})).toHaveCount(0);
- const visual = panel.getByRole('article',{name:/Settings layout/});
- await expect(page.locator('[data-message-id="root-visual"]')).toHaveCount(0);
+ await expect(panel.getByRole('link',{name:/Route decision/})).toBeVisible();
+ await expect(panel.getByRole('link',{name:/Group question|DM question/})).toHaveCount(0);
+ await expect(panel.locator('input,textarea,form,img')).toHaveCount(0);
+ await panel.getByRole('link',{name:/Settings layout/}).click();
+ const visual = page.locator('[data-message-id="root-visual"]');
+ await expect(visual).toBeFocused();
+ await expect(visual.getByRole('radio',{name:'Layout A'})).toBeVisible();
  await expect(visual.locator('img')).toHaveJSProperty('naturalWidth',1);
  const download = visual.getByRole('link',{name:'Download Settings board.png'});
  await expect(download).toHaveAttribute('href',image.url+'?download=1');
@@ -106,11 +113,11 @@ test('decisions, attachments, count and disclosure follow the conversation', asy
  await expect(preview).toBeHidden();
 
  questions = [...initialQuestions,question('group-new',groupRoom,'Another group question')];
- messages = [{id:'group-progress',room_id:groupRoom,sender:'service',recipient:groupRoom,role:'system',text:'Fixture refresh',at:'2026-01-01T00:00:01Z'}];
+ messages = [...transcript,{id:'group-progress',room_id:groupRoom,sender:'service',recipient:groupRoom,role:'system',text:'Fixture refresh',at:'2026-01-01T00:00:01Z'}];
  await page.locator('[data-project="atlas"]').click();
  await expect(heading).toHaveAttribute('aria-expanded','false');
  await expect.poll(()=>queryCount,{timeout:15000}).toBeGreaterThan(1);
  await expect(badge).toHaveText('3');
  await expect(heading).toHaveAttribute('aria-expanded','false');
- await expect(panel.getByRole('article')).toHaveCount(0);
+ await expect(panel.getByRole('link')).toHaveCount(0);
 });

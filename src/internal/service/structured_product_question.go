@@ -144,7 +144,7 @@ func (s *Service) listProductQuestions(w http.ResponseWriter, r *http.Request) {
 		if question.reportID != "" {
 			// The accepted report UUID is unique; this probes only the pinned
 			// receipt, review, assignment, and their current task/worker rows.
-			rows, err := querySlice(tx, "SELECT "+productReceiptUnavailableReason+productReceiptProvenance+" AND a.message_id=?",
+			rows, err := querySlice(tx, "SELECT "+productAnswerUnavailableReason+productReceiptProvenance+" AND a.message_id=?",
 				func(row *sql.Rows) (string, error) {
 					var reason string
 					err := row.Scan(&reason)

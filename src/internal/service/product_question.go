@@ -46,6 +46,37 @@ const productReceiptUnavailableReason = `CASE
 
 const productReceiptLineage = productReceiptProvenance + " AND (" + productReceiptUnavailableReason + ")=''"
 
+// This exception applies only to answering an already delivered question.
+// It does not offer a new question, reopen a parent, or release either hold.
+const productAnswerHeldParent = `(parent.status='blocked' AND
+	(SELECT count(*) FROM task_holds h WHERE h.task_id=parent.id AND h.status='active')=1
+	AND NOT EXISTS(SELECT 1 FROM jobs u WHERE u.task_id=parent.id AND u.status='uncertain')
+	AND EXISTS(
+		SELECT 1 FROM task_holds h
+		JOIN jobs held ON held.id=h.job_id AND held.task_id=parent.id AND held.project_id=p.id
+			AND held.agent_id=p.po_id AND held.status='completed' AND COALESCE(held.diagnostic,'')='' AND held.result IS NOT NULL
+		JOIN messages hold_source ON hold_source.id=h.root_source_id AND hold_source.sender=p.po_id
+			AND hold_source.recipient='root' AND hold_source.role='po' AND hold_source.task_id=parent.id
+			AND hold_source.project_id=p.id
+			AND hold_source.room_id='dm:'||CASE WHEN p.po_id<'root' THEN p.po_id||':root' ELSE 'root:'||p.po_id END
+		JOIN po_product_questions q ON q.parent_id=parent.id AND q.report_id=a.message_id
+		JOIN messages shown ON shown.id=q.root_message_id AND shown.sender='root' AND shown.recipient='operator'
+			AND shown.role='root' AND shown.room_id='dm:operator:root' AND shown.task_id=parent.id
+			AND shown.project_id=p.id AND shown.seq<hold_source.seq
+		WHERE h.task_id=parent.id AND h.project_id=p.id AND h.po_id=p.po_id
+			AND h.phase='assigned' AND h.assignment_id=d.assignment_id AND h.status='active'
+			AND NOT EXISTS(SELECT 1 FROM project_team_retired x WHERE x.kind='job' AND x.id=held.id)))`
+
+const productAnswerUnavailableReason = `CASE
+	WHEN p.stopped<>0 THEN 'This project is stopped.'
+	WHEN EXISTS(SELECT 1 FROM task_holds h WHERE h.task_id=child.id AND h.status='active') THEN 'This question’s evidence is held.'
+	WHEN (parent.status<>'assigned' OR EXISTS(SELECT 1 FROM task_holds h WHERE h.task_id=parent.id AND h.status='active'))
+		AND NOT ` + productAnswerHeldParent + ` THEN 'This question’s assignment is blocked.'
+	WHEN EXISTS(SELECT 1 FROM jobs u WHERE u.task_id=child.id AND u.status IN ('pending','submitted','running','uncertain')) THEN 'The work that supplied this question’s evidence is unsettled.'
+	ELSE '' END`
+
+const productAnswerReceiptLineage = productReceiptProvenance + " AND (" + productAnswerUnavailableReason + ")=''"
+
 type productReceipt struct{ report, source, review, title string }
 
 func scanProductReceipt(r *sql.Rows) (productReceipt, error) {
@@ -55,7 +86,15 @@ func scanProductReceipt(r *sql.Rows) (productReceipt, error) {
 }
 
 func productReceiptFor(tx *sql.Tx, parent, project, po, report string) (productReceipt, bool, error) {
-	rows, err := querySlice(tx, `SELECT a.message_id,receipt.id,review.id,child.title`+productReceiptLineage+
+	return lookupProductReceipt(tx, parent, project, po, report, productReceiptLineage)
+}
+
+func productAnswerReceiptFor(tx *sql.Tx, parent, project, po, report string) (productReceipt, bool, error) {
+	return lookupProductReceipt(tx, parent, project, po, report, productAnswerReceiptLineage)
+}
+
+func lookupProductReceipt(tx *sql.Tx, parent, project, po, report, lineage string) (productReceipt, bool, error) {
+	rows, err := querySlice(tx, `SELECT a.message_id,receipt.id,review.id,child.title`+lineage+
 		` AND a.message_id=?`, scanProductReceipt, parent, project, po, report)
 	if err != nil || len(rows) != 1 {
 		return productReceipt{}, false, err
@@ -284,7 +323,7 @@ func (s *Service) routeProductQuestionAnswer(tx *sql.Tx, id, quoted string, hasE
 	if hasExtra {
 		return true, false, operatorRootNotice(tx, project, parent, "This product question accepts a quoted text answer. Attachments or additional grants were not applied to the question.")
 	}
-	_, ok, err := productReceiptFor(tx, parent, project, po, report)
+	_, ok, err := productAnswerReceiptFor(tx, parent, project, po, report)
 	if err != nil || !ok {
 		return true, false, err
 	}
@@ -315,7 +354,7 @@ func (s *Service) productQuestionAssessmentCurrent(tx *sql.Tx, j job) (bool, boo
 	if parent != j.Task || po != j.Agent || project != j.Project || j.Request.Instructions != productAnswerInstructions || len(j.Request.Context) != 1 {
 		return true, false, nil
 	}
-	_, ok, err := productReceiptFor(tx, parent, project, po, report)
+	_, ok, err := productAnswerReceiptFor(tx, parent, project, po, report)
 	if err != nil || !ok {
 		return true, false, err
 	}

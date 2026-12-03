@@ -2527,7 +2527,7 @@ func (s *Service) applyActionWithApproval(tx *sql.Tx, a agent, j job, action run
 			}
 			return deliverApprovalWithAttachments(tx, id, j.Project, j.Task, action.Title, action.Body, approvalIDs)
 		}
-		return nil
+		return deliverRootApproval(tx, id, j.Project, j.Task, action.Title, action.Body, approvalIDs)
 	}
 	if a.Role == "root" && j.Kind == "task_blocked" && action.Type == "resolve_hold" {
 		return s.resolveHold(tx, j, action)

@@ -13,6 +13,14 @@ func deliverApproval(tx *sql.Tx, id, project, task, title, body string) error {
 
 // attachmentIDs must already be authorized for this approval by the caller.
 func deliverApprovalWithAttachments(tx *sql.Tx, id, project, task, title, body string, attachmentIDs []string) error {
+	return deliverApprovalMessage(tx, id, project, task, "The project owner requests your decision", title, body, attachmentIDs)
+}
+
+func deliverRootApproval(tx *sql.Tx, id, project, task, title, body string, attachmentIDs []string) error {
+	return deliverApprovalMessage(tx, id, project, task, "Root requests your decision", title, body, attachmentIDs)
+}
+
+func deliverApprovalMessage(tx *sql.Tx, id, project, task, author, title, body string, attachmentIDs []string) error {
 	var existing string
 	err := tx.QueryRow(`SELECT message_id FROM approval_deliveries WHERE approval_id=?`, id).Scan(&existing)
 	if err == nil {
@@ -23,7 +31,7 @@ func deliverApprovalWithAttachments(tx *sql.Tx, id, project, task, title, body s
 	}
 	// No unlinked historic message proves which approval it represents.
 	existing = newID()
-	text := fmt.Sprintf("The project owner requests your decision: %s\n\n%s", title, body)
+	text := fmt.Sprintf("%s: %s\n\n%s", author, title, body)
 	if err := addMessage(tx, existing, root, operator, "root", text, project, task); err != nil {
 		return err
 	}
@@ -39,18 +47,22 @@ func deliverApprovalWithAttachments(tx *sql.Tx, id, project, task, title, body s
 }
 
 func deliverPendingApprovals(tx *sql.Tx) error {
-	rows, err := querySlice(tx, `SELECT a.id,COALESCE(a.project_id,''),COALESCE(a.task_id,''),a.title,a.body FROM approvals a JOIN agents p ON p.id=a.requested_by AND p.role='po'
-		WHERE a.status='pending' AND NOT EXISTS(SELECT 1 FROM approval_deliveries d WHERE d.approval_id=a.id)
+	rows, err := querySlice(tx, `SELECT a.id,COALESCE(a.project_id,''),COALESCE(a.task_id,''),a.title,a.body,a.requested_by FROM approvals a JOIN agents requester ON requester.id=a.requested_by
+		WHERE a.status='pending' AND ((requester.id='root' AND requester.role='root') OR requester.role='po') AND NOT EXISTS(SELECT 1 FROM approval_deliveries d WHERE d.approval_id=a.id)
 		AND NOT EXISTS(SELECT 1 FROM project_team_retired x WHERE x.kind='approval' AND x.id=a.id)`, func(r *sql.Rows) ([]string, error) {
-		var id, project, task, title, body string
-		err := r.Scan(&id, &project, &task, &title, &body)
-		return []string{id, project, task, title, body}, err
+		var id, project, task, title, body, requester string
+		err := r.Scan(&id, &project, &task, &title, &body, &requester)
+		return []string{id, project, task, title, body, requester}, err
 	})
 	if err != nil {
 		return err
 	}
 	for _, a := range rows {
-		if err := deliverApproval(tx, a[0], a[1], a[2], a[3], a[4]); err != nil {
+		author := "The project owner requests your decision"
+		if a[5] == root {
+			author = "Root requests your decision"
+		}
+		if err := deliverApprovalMessage(tx, a[0], a[1], a[2], author, a[3], a[4], nil); err != nil {
 			return err
 		}
 	}
