@@ -3,6 +3,8 @@ package service
 import (
 	"database/sql"
 	"fmt"
+	"net/http"
+	"path/filepath"
 	"strconv"
 	"strings"
 
@@ -61,7 +63,7 @@ func rejectPOEvidence(tx *sql.Tx, j job) error {
 	return err
 }
 
-func poEvidenceContext(tx *sql.Tx, a agent, project, task, source string) ([]runtimeapi.Message, error) {
+func (s *Service) poEvidenceContext(tx *sql.Tx, a agent, project, task, source string) ([]runtimeapi.Message, error) {
 	if a.Role != "po" || a.Project != project || task != "" || source == "" {
 		return nil, fmt.Errorf("%w: evidence context unavailable", errWorkflow)
 	}
@@ -76,6 +78,38 @@ func poEvidenceContext(tx *sql.Tx, a agent, project, task, source string) ([]run
 	}
 	if len(items) == 0 {
 		return nil, fmt.Errorf("%w: evidence context unavailable", errWorkflow)
+	}
+	for i := range items {
+		items[i].Attachments, err = querySlice(tx, `SELECT a.id,a.name,a.media_type,substr(a.content,1,512)
+			FROM root_evidence_handoffs h JOIN root_file_handoff_sources pin ON pin.source_id=h.source_id AND pin.project_id=h.project_id
+			JOIN attachment_shares link ON link.message_id=h.message_id
+			JOIN attachments a ON a.id=link.attachment_id AND a.message_id=pin.source_id
+			JOIN projects p ON p.id=pin.project_id AND p.po_id=pin.po_id AND p.stopped=0
+			WHERE h.message_id=? AND pin.project_id=? AND pin.po_id=? ORDER BY a.id`,
+			func(row *sql.Rows) (runtimeapi.AttachmentRef, error) {
+				var ref runtimeapi.AttachmentRef
+				var header []byte
+				err := row.Scan(&ref.ID, &ref.Name, &ref.MediaType, &header)
+				extension := ""
+				switch http.DetectContentType(header) {
+				case "image/png":
+					extension = ".png"
+				case "image/jpeg":
+					extension = ".jpg"
+				case "image/gif":
+					extension = ".gif"
+				case "image/webp":
+					extension = ".webp"
+				}
+				ref.Path = filepath.Join(s.dir, "attachments", ref.ID+extension)
+				return ref, err
+			}, items[i].ID, project, a.ID)
+		if err != nil {
+			return nil, err
+		}
+	}
+	if err := pinPOAttachmentText(tx, items); err != nil {
+		return nil, err
 	}
 	return items, nil
 }

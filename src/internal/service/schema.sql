@@ -524,6 +524,11 @@ CREATE TABLE IF NOT EXISTS po_uncertain_job_denials (
 CREATE TABLE IF NOT EXISTS po_progress_notes (
  message_id TEXT PRIMARY KEY REFERENCES messages(id)
 );
+CREATE TABLE IF NOT EXISTS root_file_handoff_sources (
+ source_id TEXT PRIMARY KEY REFERENCES messages(id),
+ project_id TEXT NOT NULL REFERENCES projects(id),
+ po_id TEXT NOT NULL REFERENCES agents(id)
+);
 CREATE TABLE IF NOT EXISTS root_evidence_handoffs (
  message_id TEXT PRIMARY KEY REFERENCES messages(id),
  source_id TEXT NOT NULL UNIQUE REFERENCES messages(id),

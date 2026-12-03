@@ -9,7 +9,7 @@ import (
 )
 
 func ordinaryRootContextRefresh(req runtimeapi.Request) bool {
-	return req.Role == "root" && !strings.HasPrefix(req.Instructions, "App-owned status snapshot v1 at ")
+	return req.Role == "root" && req.RootFileHandoffProject == "" && !strings.HasPrefix(req.Instructions, "App-owned status snapshot v1 at ")
 }
 
 func ordinaryRootReplyText(text string) bool {

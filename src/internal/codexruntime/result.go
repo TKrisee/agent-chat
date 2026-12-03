@@ -246,6 +246,13 @@ func newJobSchema(req runtimeapi.Request) string {
 		schema = strings.Replace(schema, `"depends_on":{"type":"array"`, `"reference_ids":{"type":"array","maxItems":32,"items":{"type":"string","pattern":"^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"}},"depends_on":{"type":"array"`, 1)
 		schema = strings.Replace(schema, `"reply_to","depends_on","reuse_workspace_job"]`, `"reply_to","depends_on","reuse_workspace_job","reference_ids"]`, 1)
 	}
+	if req.RootFileHandoffProject != "" {
+		schema = strings.Replace(schema, `"project":{"type":"string"}`, `"project":{"type":"string","enum":[`+strconv.Quote(req.RootFileHandoffProject)+`]}`, 1)
+		schema = strings.Replace(schema, `"actions":{"type":"array","items":`, `"actions":{"type":"array","maxItems":1,"items":`, 1)
+		schema = strings.Replace(schema, `"attachments":{"type":"array","items":`, `"attachments":{"type":"array","maxItems":0,"items":`, 1)
+		schema = strings.Replace(schema, `"depends_on":{"type":"array"`, `"reference_ids":{"type":"array","minItems":1,"maxItems":32,"items":{"type":"string"}},"depends_on":{"type":"array"`, 1)
+		schema = strings.Replace(schema, `"reply_to","depends_on"]`, `"reply_to","depends_on","reference_ids"]`, 1)
+	}
 	if runtimeapi.IsPlanRowDecisionJob(req.Kind) {
 		blank := []string{"task", "reply_to", "reuse_workspace_job"}
 		if req.Kind == runtimeapi.PlanRowAnswerKind {
@@ -355,6 +362,9 @@ func newJobSchema(req runtimeapi.Request) string {
 // schemaActionOffered reports whether the action type enum of the job schema
 // includes action for this request.
 func schemaActionOffered(req runtimeapi.Request, action string) bool {
+	if req.RootFileHandoffProject != "" {
+		return req.Role == "root" && req.Kind == "operator_message" && action == "handoff_evidence"
+	}
 	if action == runtimeapi.ProductQuestionAction {
 		return runtimeapi.ProductQuestionAllowed(req)
 	}
@@ -959,7 +969,8 @@ func (r *Runner) readResult(ctx context.Context, dir string, req runtimeapi.Requ
 			}
 			var referenceIDs []string
 			if values[14] != "" {
-				if !referenceSelectionAllowed(req) || (values[0] != "queue_work_item" && values[0] != runtimeapi.ProductQuestionAction) {
+				if !(req.RootFileHandoffProject != "" && req.Role == "root" && req.Kind == "operator_message" && values[0] == "handoff_evidence" && values[1] == req.RootFileHandoffProject) &&
+					(!referenceSelectionAllowed(req) || (values[0] != "queue_work_item" && values[0] != runtimeapi.ProductQuestionAction)) {
 					return result, errRoleAction
 				}
 				seen := map[string]bool{}

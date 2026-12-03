@@ -199,6 +199,10 @@ func fingerprint(req runtimeapi.Request) string {
 		add("request-kind")
 		add(req.Kind)
 	}
+	if req.RootFileHandoffProject != "" {
+		add("root-file-handoff")
+		add(req.RootFileHandoffProject)
+	}
 	if req.Scratch != "" {
 		add("scratch")
 		add(req.Scratch)
@@ -399,6 +403,27 @@ func fingerprint(req runtimeapi.Request) string {
 	}
 	return hex.EncodeToString(h.Sum(nil))
 }
+
+// Evidence contexts carry only app-materialized originals selected by Root.
+func poEvidenceImageArgs(req runtimeapi.Request) []string {
+	if req.Role != "po" || req.Kind != "po_evidence" {
+		return nil
+	}
+	var args []string
+	for _, message := range req.Context {
+		for _, ref := range message.Attachments {
+			extension := filepath.Ext(ref.Path)
+			switch extension {
+			case ".png", ".jpg", ".gif", ".webp":
+				if filepath.IsAbs(ref.Path) && filepath.Base(ref.Path) == ref.ID+extension && referenceIDPattern.MatchString(ref.ID) {
+					args = append(args, "--image="+ref.Path)
+				}
+			}
+		}
+	}
+	return args
+}
+
 func (r *Runner) dir(id string) string {
 	sum := sha256.Sum256([]byte(id))
 	return filepath.Join(r.cfg.StateDir, hex.EncodeToString(sum[:]))
@@ -529,6 +554,9 @@ func validate(req runtimeapi.Request) error {
 		seen[item.TaskID] = true
 		jobs[item.JobID] = true
 		receipts[item.ReceiptID] = true
+	}
+	if req.RootFileHandoffProject != "" && (req.Role != "root" || req.Kind != "operator_message" || req.TaskID != "") {
+		return errors.New("invalid Root file handoff capability")
 	}
 	if req.ReferenceSelection && !referenceSelectionAllowed(req) {
 		return errors.New("invalid reference selection capability")
@@ -1149,7 +1177,7 @@ func prompt(req runtimeapi.Request) string {
 	}
 	b.WriteString(ownerGuidance(req))
 	if req.Role == "po" && req.Kind == "po_evidence" {
-		b.WriteString("\nThis private evidence turn is for a substantive assessment of the pinned project summaries only. Return text without actions, task changes, hold resolution, replay, or operator output. Existing authorized task turns govern any subsequent work.\n")
+		b.WriteString("\nThis private evidence turn is for a substantive assessment of the pinned project summaries and any explicitly shared original files only. Return text without actions, task changes, hold resolution, replay, or operator output. Existing authorized task turns govern any subsequent work.\n")
 	}
 	if technicalHoldSelectionAllowed(req) {
 		b.WriteString("Set technical_hold true only for a local technical hold whose blocker can be verified without an operator decision. Do not mark approvals, protected inputs or uncertain effects technical. Otherwise leave it false.\n")
@@ -1375,6 +1403,7 @@ func (r *Runner) Execute(ctx context.Context, req runtimeapi.Request) (runtimeap
 	if req.Scratch != "" && !po {
 		args = append(args, "--add-dir", req.Scratch)
 	}
+	args = append(args, poEvidenceImageArgs(req)...)
 	if req.Model != "" {
 		args = append(args, "--model", req.Model)
 	}

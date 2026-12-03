@@ -291,6 +291,10 @@ func (s *Service) userMessageWithFiles(ctx context.Context, id, to, project, tex
 }
 
 func (s *Service) userMessageWithCleanHandoff(ctx context.Context, id, to, project, text, parent string, mentions []string, files []operatorFile, grant *rootCleanHandoff) (bool, error) {
+	return s.storeOperatorMessage(ctx, id, to, project, text, parent, mentions, files, grant, "")
+}
+
+func (s *Service) storeOperatorMessage(ctx context.Context, id, to, project, text, parent string, mentions []string, files []operatorFile, grant *rootCleanHandoff, handoffProject string) (bool, error) {
 	if err := ctx.Err(); err != nil {
 		return false, err
 	}
@@ -335,6 +339,13 @@ func (s *Service) userMessageWithCleanHandoff(ctx context.Context, id, to, proje
 			}
 			if bound != (grant != nil) || grant != nil && !grant.equal(oldGrant) {
 				return errConflict
+			}
+			priorProject, err := rootFileHandoffProject(tx, id)
+			if err != nil {
+				return err
+			}
+			if priorProject != handoffProject {
+				return fmt.Errorf("%w: message ID already used", errConflict)
 			}
 			return compareOperatorFiles(tx, id, files)
 		}
@@ -395,6 +406,11 @@ func (s *Service) userMessageWithCleanHandoff(ctx context.Context, id, to, proje
 		}
 		if grant != nil {
 			if err := storeRootCleanHandoff(tx, id, grant); err != nil {
+				return err
+			}
+		}
+		if handoffProject != "" {
+			if err := pinRootFileHandoff(tx, id, handoffProject); err != nil {
 				return err
 			}
 		}

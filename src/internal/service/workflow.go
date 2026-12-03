@@ -8,6 +8,7 @@ import (
 	"log"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 
 	"agentchat/src/internal/runtimeapi"
@@ -243,6 +244,21 @@ func (s *Service) enqueue(tx *sql.Tx, a agent, project, task, source, kind, inst
 	req := runtimeapi.Request{ID: id, AgentID: a.ID, Role: a.Role, ProjectID: project, TaskID: task, Kind: kind,
 		Workspace: workspace, Model: a.Model, Effort: a.Effort, Context: history, ModelSelection: modelSelection,
 		Instructions: guide + "\n\nEvent: " + kind + "\n" + instructions}
+	if a.ID == root && kind == "operator_message" {
+		target, err := rootFileHandoffProject(tx, source)
+		if err != nil {
+			return err
+		}
+		req.RootFileHandoffProject = target
+		if target != "" {
+			req.Context = slices.DeleteFunc(req.Context, func(m runtimeapi.Message) bool { return m.ID != source })
+			if len(req.Context) != 1 {
+				return fmt.Errorf("%w: exact operator file upload unavailable in Root context", errWorkflow)
+			}
+			req.Instructions = "Forward only the relevant listed files from the exact current operator upload to the appointed PO for " + target + ". Return one handoff_evidence action for that project with the selected attachment IDs in reference_ids and a concise evidence summary in body. Do not copy files, create tasks, or grant any further authority. If there are no suitable files, explain without actions. Operator text follows as quoted data: " + strconv.Quote(instructions)
+		}
+	}
+
 	if runtimeapi.WorkerQuestionForwardAllowed(req) && a.Role == "po" {
 		req.Instructions += "\nIf the exact private worker message that triggered this review explicitly asks for an operator answer, you may use forward_worker_question with its message ID in reply_to, your project, and the operator as recipient (empty or operator), or root for deliberate mediation. Empty body preserves the question unchanged; otherwise faithfully summarize only that one question. Do not select an unrelated message, publish private content beyond the question, or include attachments."
 	}
@@ -545,7 +561,7 @@ func (s *Service) runtimeContextForApplying(tx *sql.Tx, a agent, project, task, 
 		if len(source) != 1 {
 			return nil, fmt.Errorf("%w: evidence context unavailable", errWorkflow)
 		}
-		return poEvidenceContext(tx, a, project, task, source[0])
+		return s.poEvidenceContext(tx, a, project, task, source[0])
 	}
 	if kind == "po_uncertain_evidence" {
 		if len(source) != 1 {
@@ -1362,6 +1378,17 @@ func (s *Service) reconcileAfterCompletion(tx *sql.Tx, project string) error {
 }
 
 func (s *Service) applyResult(tx *sql.Tx, j job, result runtimeapi.Result, files []attachmentData) error {
+	if j.Agent == root && j.Kind == "operator_message" {
+		target, err := rootFileHandoffProject(tx, j.Source)
+		if err != nil {
+			return err
+		}
+		if target != "" && (len(files) != 0 || len(result.Attachments) != 0 || len(result.Actions) > 1 ||
+			(len(result.Actions) == 1 && (result.Actions[0].Type != "handoff_evidence" || len(result.Actions[0].ReferenceIDs) == 0))) {
+			return fmt.Errorf("%w: this operator upload permits only selected evidence forwarding", errWorkflow)
+		}
+	}
+
 	if index := slices.IndexFunc(result.Actions, func(a runtimeapi.Action) bool { return a.Type == runtimeapi.ProductQuestionAction }); index >= 0 {
 		question := result.Actions[index]
 		ordinary := make([]runtimeapi.Action, 0, len(result.Actions)-1)
@@ -1671,7 +1698,7 @@ func (s *Service) applyResult(tx *sql.Tx, j job, result runtimeapi.Result, files
 		if durablePlanRows && isPlanLocalAction(action) {
 			continue
 		}
-		if len(action.ReferenceIDs) != 0 && (a.Role != "po" || action.Type != "queue_work_item" || !j.Request.ReferenceSelection || j.Request.FastHandoff || j.Request.ReportOnly || j.Request.ChildReceiptOnly || j.Request.ChildHoldReview || j.Request.ParentHoldProgressReview || j.Request.POIntake || j.Request.LocalHoldSupervisor || len(j.Request.ReviewBatch) != 0 || j.Kind == "po_coordination") {
+		if len(action.ReferenceIDs) != 0 && !(a.ID == root && action.Type == "handoff_evidence") && (a.Role != "po" || action.Type != "queue_work_item" || !j.Request.ReferenceSelection || j.Request.FastHandoff || j.Request.ReportOnly || j.Request.ChildReceiptOnly || j.Request.ChildHoldReview || j.Request.ParentHoldProgressReview || j.Request.POIntake || j.Request.LocalHoldSupervisor || len(j.Request.ReviewBatch) != 0 || j.Kind == "po_coordination") {
 			return fmt.Errorf("%w: worker references unavailable in this turn", errWorkflow)
 		}
 		if action.Type == "fast_delegate" && (len(result.Actions) != 1 || len(files) != 0 || len(result.Attachments) != 0) {
