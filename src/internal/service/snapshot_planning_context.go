@@ -48,10 +48,10 @@ func ordinarySnapshotPlanning(j job) bool {
 		return false
 	}
 	if req.ReportOnly || req.ChildReceiptOnly || req.ChildHoldReview || req.ParentHoldProgressReview ||
-		req.POApprovalDenialAck || req.ArtifactRecovery || req.CorrectionPreapplyReport ||
+		req.POApprovalDenialAck || req.CorrectionPreapplyReport ||
 		req.IndependentParentOutcome || req.IndependentReviewIsolation || req.IndependentPOContinuationIsolation ||
 		req.IsolatedDirectAssignment || req.IsolatedOperatorIntake || req.FastHandoff || req.POIntake ||
-		req.POCoordination || req.LocalHoldSupervisor || req.PlanRetirementOnly || len(req.ReviewBatch) != 0 {
+		req.LocalHoldSupervisor || req.PlanRetirementOnly || len(req.ReviewBatch) != 0 {
 		return false
 	}
 	return j.Kind == "assignment" || j.Kind == "po_continue" || j.Kind == "po_followup" && req.ParentPlanning
@@ -110,9 +110,9 @@ func activePOPlanningAssignments(tx *sql.Tx, j job) (string, error) {
 			ORDER BY prior.rowid DESC LIMIT 1),''),
 		(SELECT count(*) FROM po_work_items i JOIN tasks child ON child.id=i.child_task_id AND child.project_id=t.project_id
 			WHERE i.parent_task_id=t.id),
-		COALESCE((SELECT group_concat(issue,',') FROM (SELECT DISTINCT r.external_issue_id AS issue
-			FROM po_assignment_plans plan JOIN po_assignment_plan_rows r ON r.plan_job_id=plan.job_id
-			WHERE plan.parent_task_id=t.id AND plan.project_id=t.project_id AND r.external_issue_id<>'' ORDER BY issue LIMIT 8)),'')
+		COALESCE((SELECT group_concat(issue,',') FROM (SELECT DISTINCT tracked.issue_id AS issue
+			FROM po_work_items i JOIN project_tracked_issue_work tracked ON tracked.child_task_id=i.child_task_id AND tracked.project_id=t.project_id
+			WHERE i.parent_task_id=t.id ORDER BY issue LIMIT 8)),'')
 		FROM tasks t WHERE t.project_id=? AND t.owner_id=? AND t.id<>? AND t.status IN ('assigned','blocked')
 		AND NOT EXISTS(SELECT 1 FROM po_work_items i WHERE i.child_task_id=t.id)
 		AND NOT EXISTS(SELECT 1 FROM project_team_retired r WHERE r.kind='task' AND r.id=t.id)
@@ -163,7 +163,9 @@ func snapshotPlanningContext(tx *sql.Tx, j job) (string, error) {
 		(SELECT count(*) FROM backlog_snapshot_issues i WHERE i.snapshot_id=b.id),
 		EXISTS(SELECT 1 FROM snapshot_staffing_authorizations s WHERE s.snapshot_id=b.id AND s.grant_origin=b.grant_origin)
 		FROM backlog_snapshots b
-		JOIN authorized_root_backlog_intakes g ON g.origin_id=b.grant_origin AND g.project_id=b.project_id AND g.po_id=b.po_id
+		JOIN root_backlog_grants original ON original.origin_id=b.grant_origin AND original.project_id=b.project_id
+			AND original.po_id=b.po_id AND original.goal_revision=b.goal_revision
+		JOIN authorized_root_backlog_intakes g ON g.origin_id=original.origin_id AND g.project_id=b.project_id AND g.po_id=b.po_id
 		JOIN projects p ON p.id=b.project_id AND p.po_id=b.po_id AND p.stopped=0
 		JOIN tasks parent ON parent.id=b.parent_id AND parent.project_id=b.project_id AND parent.owner_id=b.po_id
 			AND parent.status IN ('assigned','blocked')
