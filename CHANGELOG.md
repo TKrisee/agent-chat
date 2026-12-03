@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.31.35](https://github.com/TKrisee/agent-chat/compare/v0.31.34...v0.31.35) (2026-12-03)
+
+
+### Bug Fixes
+
+* preserve PO decisions and recover rejected planning turns ([#237](https://github.com/TKrisee/agent-chat/issues/237)) ([9a49513](https://github.com/TKrisee/agent-chat/commit/9a49513996e45b659af183e4839b653bf0ad948e))
+
 ## [0.31.34](https://github.com/TKrisee/agent-chat/compare/v0.31.33...v0.31.34) (2026-12-03)
 
 
