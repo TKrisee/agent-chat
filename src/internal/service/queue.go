@@ -852,7 +852,14 @@ func (s *Service) claimLockedMode(active map[string]bool, controlOnly bool) (*jo
 			}
 		}
 		if candidate.Status == "pending" && candidate.Kind == "po_followup" {
-			instructions, refreshed, e := refreshSnapshotWorkerOffer(tx, candidate.job)
+			instructions, transfer, skipped, e := s.prepareBacklogTransferClaim(tx, candidate.job)
+			refreshed := transfer && instructions != ""
+			if e == nil && !transfer {
+				instructions, refreshed, e = refreshSnapshotWorkerOffer(tx, candidate.job)
+			}
+			if e == nil && skipped {
+				return nil
+			}
 			if e != nil {
 				return e
 			}

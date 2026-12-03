@@ -17,11 +17,16 @@ func TestSnapshotTransferNativeActionContract(t *testing.T) {
 	}{
 		{"ordinary follow-up", "po_followup", action, true, true},
 		{"initial assignment", "assignment", action, false, false},
-		{"rewritten brief", "po_followup", strings.Replace(action, `"body":""`, `"body":"Changed."`, 1), true, false},
+		{"provider-populated flat fields", "po_followup", strings.Replace(action, `"title":"","task":"child","recipient":"eligible-worker","body":""`, `"task":"child","recipient":"eligible-worker","title":"Copied title","body":"Copied brief","reply_to":"copied-message","depends_on":[],"reuse_workspace_job":"","model":"","category":"implementation","model_reason":"Copied rationale","provider":"","effort":"high"`, 1), true, true},
+		{"foreign project", "po_followup", strings.Replace(action, `"project":"alpha"`, `"project":"foreign"`, 1), true, false},
+		{"malformed reply field", "po_followup", strings.Replace(action, `"body":""`, `"body":"","reply_to":42`, 1), true, false},
+		{"replacement dependencies", "po_followup", strings.Replace(action, `"body":""`, `"body":"","depends_on":["different-child"]`, 1), true, false},
+		{"workspace substitution", "po_followup", strings.Replace(action, `"body":""`, `"body":"","reuse_workspace_job":"foreign-job"`, 1), true, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r, req, _ := setup(t)
 			req.Role, req.Kind, req.ProjectID, req.TaskID = "po", tc.kind, "alpha", "parent"
+			req.ModelSelection = true
 			check := `any(.properties.actions.items.properties.type.enum[]; . == "transfer_snapshot_work")`
 			if !tc.offer {
 				check += " | not"
@@ -39,7 +44,7 @@ func TestSnapshotTransferNativeActionContract(t *testing.T) {
 				}
 				return
 			}
-			if err != nil || len(result.Actions) != 1 || result.Actions[0].Type != runtimeapi.TransferSnapshotWorkAction || result.Actions[0].Task != "child" || result.Actions[0].Recipient != "eligible-worker" {
+			if err != nil || len(result.Actions) != 1 || !runtimeapi.SnapshotTransferActionShape(result.Actions[0]) || result.Actions[0].Project != "alpha" || result.Actions[0].Task != "child" || result.Actions[0].Recipient != "eligible-worker" {
 				t.Fatalf("native transfer decode: %+v %v", result.Actions, err)
 			}
 		})

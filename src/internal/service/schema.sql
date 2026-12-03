@@ -632,6 +632,17 @@ CREATE TABLE IF NOT EXISTS backlog_transfer_assessments (
  failed_job_id TEXT NOT NULL UNIQUE REFERENCES jobs(id), plan_job_id TEXT NOT NULL REFERENCES jobs(id),
  source_id TEXT UNIQUE REFERENCES po_followups(source_id)
 );
+CREATE TABLE IF NOT EXISTS backlog_transfer_turns (
+ source_id TEXT PRIMARY KEY REFERENCES po_followups(source_id),
+ snapshot_id TEXT NOT NULL REFERENCES backlog_transfer_assessments(snapshot_id),
+ trigger_id TEXT NOT NULL REFERENCES jobs(id)
+);
+CREATE TABLE IF NOT EXISTS backlog_transfer_offered_pairs (
+ snapshot_id TEXT NOT NULL REFERENCES backlog_transfer_assessments(snapshot_id),
+ child_job_id TEXT NOT NULL REFERENCES jobs(id), destination_id TEXT NOT NULL REFERENCES agents(id),
+ source_id TEXT NOT NULL REFERENCES backlog_transfer_turns(source_id),
+ PRIMARY KEY(snapshot_id,child_job_id,destination_id)
+);
 CREATE TABLE IF NOT EXISTS backlog_no_launch_rearms (
  job_id TEXT PRIMARY KEY REFERENCES jobs(id), failed_job_id TEXT NOT NULL REFERENCES backlog_followup_recoveries(failed_job_id),
  diagnostic TEXT NOT NULL, settled_at INTEGER NOT NULL

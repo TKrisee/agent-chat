@@ -702,6 +702,14 @@ func (r *Runner) readResult(ctx context.Context, dir string, req runtimeapi.Requ
 			if len(values) != 25 {
 				return result, errors.New("malformed action")
 			}
+			if values[0] == runtimeapi.TransferSnapshotWorkAction {
+				// The flat provider schema requires these fields on every action.
+				// A transfer only changes ownership of the exact existing child.
+				values[2], values[3], values[6] = "", "", ""
+				if workerRoutingOffered(req) {
+					values[8], values[11], values[12] = "", "", ""
+				}
+			}
 			if values[0] == runtimeapi.PlanDecisionAction {
 				if !schemaActionOffered(req, values[0]) {
 					return result, errRoleAction
@@ -919,7 +927,7 @@ func (r *Runner) readResult(ctx context.Context, dir string, req runtimeapi.Requ
 			}
 			action := extractedAction(values, dependencies, referenceIDs)
 			if action.Type == runtimeapi.TransferSnapshotWorkAction &&
-				(!runtimeapi.SnapshotTransferAllowed(req) || !runtimeapi.SnapshotTransferActionShape(action)) {
+				(!runtimeapi.SnapshotTransferAllowed(req) || action.Project != req.ProjectID || !runtimeapi.SnapshotTransferActionShape(action)) {
 				return result, errRoleAction
 			}
 			result.Actions = append(result.Actions, action)

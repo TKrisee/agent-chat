@@ -462,7 +462,8 @@ func backlogFollowupAssignmentCurrent(tx *sql.Tx, a agent, project, task, source
 		JOIN messages wake ON wake.id=? AND wake.project_id=b.project_id AND wake.task_id=b.parent_id
 			AND wake.sender='service' AND wake.recipient=b.po_id AND wake.role='system' AND wake.room_id=assignment.room_id
 		JOIN jobs trigger ON trigger.id=COALESCE((SELECT transfer.plan_job_id FROM backlog_transfer_assessments transfer
-			WHERE transfer.snapshot_id=b.id AND transfer.source_id=wake.id AND transfer.failed_job_id=?),?)
+			JOIN backlog_transfer_turns assessment ON assessment.snapshot_id=transfer.snapshot_id
+			WHERE transfer.snapshot_id=b.id AND assessment.source_id=wake.id AND assessment.trigger_id=?),?)
 			AND trigger.project_id=b.project_id AND trigger.agent_id=b.po_id
 			AND COALESCE(trigger.diagnostic,'')=''
 			AND ((trigger.status='completed' AND trigger.result IS NOT NULL)
