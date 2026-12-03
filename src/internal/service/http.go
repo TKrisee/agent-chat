@@ -513,6 +513,9 @@ func (s *Service) decideApproval(w http.ResponseWriter, r *http.Request) {
 		if err := addMessage(tx, messageID, operator, who, "operator", text, project, task); err != nil {
 			return err
 		}
+		if _, err := tx.Exec(`UPDATE approval_origins SET decision_id=? WHERE approval_id=? AND decision_id IS NULL`, messageID, id); err != nil {
+			return err
+		}
 		if err := linkProjectApprovalAnswer(tx, id, messageID, body.Decision, body.Note); err != nil {
 			return err
 		}

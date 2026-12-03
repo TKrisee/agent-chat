@@ -337,3 +337,57 @@ func backlogReviewFollowupCurrent(tx *sql.Tx, a agent, project, task, source, ap
 	}
 	return backlogSnapshotCurrent(tx, snapshot)
 }
+
+// backlogApprovalFollowupCurrent authenticates a saved-backlog follow-up whose
+// trigger is the PO's turn on the operator's decision of its own approval for
+// the parent. The approval_origins ledger binds that decision message to one
+// approval and its exact requesting job, which must be a clean follow-up of
+// this snapshot's assignment; titles, bodies and message text are never
+// compared. An approval of another task, PO or superseded plan, or one with
+// no recorded origin, never carries the assignment. Nothing is replayed.
+func backlogApprovalFollowupCurrent(tx *sql.Tx, a agent, project, task, source, applyingID string, f poFollowup) (bool, error) {
+	if a.Role != "po" || a.Project != project || f.phase != "assigned" || f.review != "" {
+		return false, nil
+	}
+	var snapshot string
+	err := tx.QueryRow(`SELECT b.id FROM backlog_snapshots b
+		JOIN task_origins origin ON origin.task_id=b.parent_id AND origin.message_id=b.id
+		JOIN messages intake ON intake.id=b.id AND intake.project_id=b.project_id AND intake.task_id IS NULL
+			AND intake.sender='operator' AND intake.recipient=b.po_id AND intake.role='operator' AND intake.room_id=?
+		JOIN messages assignment ON assignment.id=b.assignment_id AND assignment.project_id=b.project_id
+			AND assignment.task_id=b.parent_id AND assignment.sender='service' AND assignment.recipient=b.po_id
+			AND assignment.role='system' AND assignment.room_id=?
+		JOIN messages wake ON wake.id=? AND wake.project_id=b.project_id AND wake.task_id=b.parent_id
+			AND wake.sender='service' AND wake.recipient=b.po_id AND wake.role='system' AND wake.room_id=assignment.room_id
+		JOIN jobs trigger ON trigger.id=? AND trigger.kind IN ('approval_approved','approval_denied')
+			AND trigger.task_id=b.parent_id AND trigger.project_id=b.project_id AND trigger.agent_id=b.po_id
+			AND COALESCE(trigger.diagnostic,'')=''
+			AND ((trigger.status='completed' AND trigger.result IS NOT NULL) OR (trigger.id=? AND trigger.status IN ('submitted','running')))
+		JOIN messages decision ON decision.id=trigger.source_id AND decision.project_id=b.project_id AND decision.task_id=b.parent_id
+			AND decision.sender='operator' AND decision.recipient=b.po_id AND decision.role='operator' AND decision.room_id=intake.room_id
+		JOIN approval_origins provenance ON provenance.decision_id=decision.id
+			AND provenance.parent_task_id=b.parent_id AND provenance.po_id=b.po_id
+		JOIN approvals approval ON approval.id=provenance.approval_id AND approval.task_id=b.parent_id
+			AND approval.project_id=b.project_id AND approval.requested_by=b.po_id AND trigger.kind='approval_'||approval.status
+		JOIN jobs requester ON requester.id=provenance.requester_job_id AND requester.task_id=b.parent_id
+			AND requester.project_id=b.project_id AND requester.agent_id=b.po_id AND requester.kind='po_followup'
+			AND requester.status='completed' AND requester.result IS NOT NULL AND COALESCE(requester.diagnostic,'')=''
+			AND requester.rowid<trigger.rowid
+		JOIN po_followups planned ON planned.source_id=requester.source_id AND planned.assignment_id=b.assignment_id AND planned.phase='assigned'
+		JOIN messages requester_wake ON requester_wake.id=requester.source_id AND requester_wake.project_id=b.project_id
+			AND requester_wake.task_id=b.parent_id AND requester_wake.sender='service' AND requester_wake.recipient=b.po_id
+			AND requester_wake.role='system' AND requester_wake.room_id=assignment.room_id
+		WHERE b.parent_id=? AND b.project_id=? AND b.po_id=? AND b.assignment_id=? AND b.status='planning'
+		AND (?='' OR ?=decision.id)
+		AND NOT EXISTS(SELECT 1 FROM project_team_retired r WHERE (r.kind='job' AND r.id IN (trigger.id,requester.id))
+			OR (r.kind='approval' AND r.id=approval.id))`,
+		directRoom(operator, a.ID), directRoom("service", a.ID), source, f.trigger, applyingID,
+		task, project, a.ID, f.assignment, f.note, f.note).Scan(&snapshot)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return backlogSnapshotCurrent(tx, snapshot)
+}

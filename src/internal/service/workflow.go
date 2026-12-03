@@ -468,8 +468,17 @@ func (s *Service) enqueue(tx *sql.Tx, a agent, project, task, source, kind, inst
 }
 
 // A backlog parent gets an app-authored assignment. Its follow-up can carry
-// that exact assignment when the known planning or parent turn caused the wake.
+// that exact assignment when the known planning or parent turn caused the wake,
+// or else when the PO's turn on its own operator approval decision did.
 func backlogFollowupAssignmentCurrent(tx *sql.Tx, a agent, project, task, source, applyingID string, f poFollowup) (bool, error) {
+	current, err := backlogPlanFollowupCurrent(tx, a, project, task, source, applyingID, f)
+	if current || err != nil {
+		return current, err
+	}
+	return backlogApprovalFollowupCurrent(tx, a, project, task, source, applyingID, f)
+}
+
+func backlogPlanFollowupCurrent(tx *sql.Tx, a agent, project, task, source, applyingID string, f poFollowup) (bool, error) {
 	if a.Role != "po" || a.Project != project || f.phase != "assigned" || f.note != "" || f.review != "" {
 		return false, nil
 	}
@@ -1155,6 +1164,27 @@ func (s *Service) complete(j job, result runtimeapi.Result, uploads []runtimeapi
 				}
 			}
 		}
+		if invalid != nil && j.Request.Role == "po" && (j.Kind == "assignment" || j.Kind == "po_continue" || j.Kind == "po_followup") {
+			handled, err := s.handlePlanRetirementGrouping(tx, j, invalid, result, applyRolledBack && len(files) == 0 && len(uploads) == 0 && len(result.Attachments) == 0)
+			if err != nil {
+				return err
+			}
+			if handled {
+				if _, err := tx.Exec(`UPDATE jobs SET status='completed',result=?,diagnostic=? WHERE id=?`, payload, diagnostic, j.ID); err != nil {
+					return err
+				}
+				if err := s.recordIndependentParentSource(tx, j.ID); err != nil {
+					return err
+				}
+				if err := s.reconcileAfterCompletion(tx, j.Project); err != nil {
+					return err
+				}
+				if applyRolledBack {
+					return s.wakeRootAfterPlanRetirementGrouping(tx, j, invalid, result)
+				}
+				return nil
+			}
+		}
 		var incompleteReceipt *incompleteReceiptCorrection
 		var staleReceipt *staleReceiptCorrection
 		var staleCustody *staleCustodyContinuation
@@ -1310,8 +1340,17 @@ func (s *Service) complete(j job, result runtimeapi.Result, uploads []runtimeapi
 				}
 			}
 			if j.Kind != groupMessageKind && internalWake == 0 {
-				if err := addMessage(tx, newID(), "service", operator, "system", diagnostic, j.Project, j.Task); err != nil {
+				visible, err := s.wakeRootForInvalidParentResult(tx, j, diagnostic)
+				if err == nil && !visible {
+					visible, err = explainInvalidRootResult(tx, j, diagnostic)
+				}
+				if err != nil {
 					return err
+				}
+				if !visible {
+					if err := addMessage(tx, newID(), "service", operator, "system", diagnostic, j.Project, j.Task); err != nil {
+						return err
+					}
 				}
 			}
 		}
@@ -1386,6 +1425,26 @@ func (s *Service) applyResult(tx *sql.Tx, j job, result runtimeapi.Result, files
 		if target != "" && (len(files) != 0 || len(result.Attachments) != 0 || len(result.Actions) > 1 ||
 			(len(result.Actions) == 1 && (result.Actions[0].Type != "handoff_evidence" || len(result.Actions[0].ReferenceIDs) == 0))) {
 			return fmt.Errorf("%w: this operator upload permits only selected evidence forwarding", errWorkflow)
+		}
+	}
+
+	if err := validatePODecisionResult(tx, j, result, files); err != nil {
+		return err
+	}
+	for _, action := range result.Actions {
+		if action.Type != "delegate_decision" {
+			continue
+		}
+		if j.Agent != root || j.Kind != "operator_message" || j.Task != "" || j.Request.IsolatedOperatorIntake ||
+			j.Request.CorrectionPreapplyReport || j.Request.LocalHoldSupervisor || len(result.Actions) != 1 ||
+			len(files) != 0 || len(result.Attachments) != 0 || action.Task != "" || action.ReplyTo != "" ||
+			action.ReplanFromTask != "" || len(action.DependsOn) != 0 || len(action.ReferenceIDs) != 0 {
+			return fmt.Errorf("%w: a decision-only delegation must be a standalone Root operator turn", errWorkflow)
+		}
+		if _, bound, err := readRootCleanHandoff(tx, j.Source); err != nil {
+			return err
+		} else if bound {
+			return fmt.Errorf("%w: decision-only delegation is unavailable for a scoped workspace handoff", errWorkflow)
 		}
 	}
 
@@ -1602,6 +1661,13 @@ func (s *Service) applyResult(tx *sql.Tx, j job, result runtimeapi.Result, files
 		}
 		if bound, err := s.applyBacklogTransferAssessment(tx, j, a, result, files); bound || err != nil {
 			return err
+		}
+		grouped, fresh, err := planRetirementGroupingCurrent(tx, j)
+		if err != nil {
+			return err
+		}
+		if grouped && !fresh {
+			return fmt.Errorf("%w: planning correction authority changed", errWorkflow)
 		}
 		bound, current, err := planRetirementCorrectionCurrent(tx, j)
 		if err != nil {
@@ -1851,6 +1917,15 @@ func (s *Service) applyResult(tx *sql.Tx, j job, result runtimeapi.Result, files
 			}
 		}
 		if hold && advance {
+			if j.Kind == "assignment" || j.Kind == "po_continue" || j.Kind == "po_followup" {
+				err := parentTaskOwned(tx, j, a)
+				if err == nil {
+					return invalidParentHoldGrouping
+				}
+				if !errors.Is(err, errWorkflow) {
+					return err
+				}
+			}
 			return &reviewConflictError{}
 		}
 	}
@@ -2366,6 +2441,11 @@ func (s *Service) applyActionWithApproval(tx *sql.Tx, a agent, j job, action run
 			id, nullIfEmpty(j.Project), nullIfEmpty(j.Task), a.ID, action.Title, action.Body); err != nil {
 			return err
 		}
+		if a.Role == "po" && j.Task != "" {
+			if _, err := tx.Exec(`INSERT INTO approval_origins(approval_id,requester_job_id,parent_task_id,po_id) VALUES(?,?,?,?)`, id, j.ID, j.Task, a.ID); err != nil {
+				return err
+			}
+		}
 		if a.Role == "po" {
 			if len(action.DependsOn) != 0 {
 				if err := s.recordProjectApprovalSubjects(tx, j, id, action.DependsOn); err != nil {
@@ -2387,7 +2467,7 @@ func (s *Service) applyActionWithApproval(tx *sql.Tx, a agent, j job, action run
 			return s.resolveHold(tx, j, action)
 		case "set_project_goal", "set_project_goal_status":
 			return setProjectGoal(tx, action)
-		case "delegate", "create_project":
+		case "delegate", "delegate_decision", "create_project":
 			return s.rootAssignmentWithGoal(tx, a, j, action, initialGoal)
 		case "fast_delegate":
 			return s.fastDelegate(tx, a, j, action)
@@ -2562,7 +2642,18 @@ func (s *Service) applyActionWithApproval(tx *sql.Tx, a agent, j job, action run
 		if err := tx.QueryRow(`SELECT count(*),COALESCE(sum(CASE WHEN c.status!='completed' THEN 1 ELSE 0 END),0) FROM po_work_items i JOIN tasks c ON c.id=i.child_task_id WHERE i.parent_task_id=?`, j.Task).Scan(&total, &incomplete); err != nil {
 			return err
 		}
-		if total > 0 || planned > 0 {
+		decision, err := poDecisionAssigned(tx, j.Task)
+		if err != nil {
+			return err
+		}
+		if decision {
+			if total != 0 || planned != 0 {
+				return fmt.Errorf("%w: a decision-only assignment cannot complete project work", errWorkflow)
+			}
+			if err := finishPODecision(tx, j, a); err != nil {
+				return err
+			}
+		} else if total > 0 || planned > 0 {
 			if incomplete != 0 {
 				return fmt.Errorf("%w: required work items are incomplete", errWorkflow)
 			}
@@ -2600,8 +2691,10 @@ func (s *Service) applyActionWithApproval(tx *sql.Tx, a agent, j job, action run
 			if err := shareAcceptedChildReportAttachments(tx, j, a.ID, id); err != nil {
 				return err
 			}
-		} else if err := shareAcceptedWorkerAttachments(tx, j, a.ID, id); err != nil {
-			return err
+		} else if !decision {
+			if err := shareAcceptedWorkerAttachments(tx, j, a.ID, id); err != nil {
+				return err
+			}
 		}
 		manager, err := getAgent(tx, root)
 		if err != nil {
@@ -2609,6 +2702,9 @@ func (s *Service) applyActionWithApproval(tx *sql.Tx, a agent, j job, action run
 		}
 		if err := s.enqueue(tx, manager, j.Project, j.Task, id, "project_report", action.Body); err != nil {
 			return err
+		}
+		if decision {
+			return nil
 		}
 		return recordRootBacklogCandidate(tx, j, id)
 	default:
@@ -2739,6 +2835,16 @@ func (s *Service) rootAssignmentWithGoal(tx *sql.Tx, a agent, j job, action runt
 	}
 	if err := recordDirectRootAssignment(tx, j, action.Project, task, po.ID, id); err != nil {
 		return err
+	}
+
+	if action.Type == "delegate_decision" {
+		if _, err := tx.Exec("INSERT INTO po_decision_assignments(task_id) VALUES(?)", task); err != nil {
+			return err
+		}
+		if err := workflowNotice(tx, action.Project, "assignment:"+task, "Root asked the project owner for a decision."); err != nil {
+			return err
+		}
+		return s.enqueue(tx, po, action.Project, task, id, "assignment", action.Body)
 	}
 	if err := bindRootReplan(tx, j, task, action.Project, po.ID, action.ReplanFromTask); err != nil {
 		return err

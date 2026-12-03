@@ -36,7 +36,7 @@ var errValidationUnavailable = errors.New("native output validator was unavailab
 
 // actionTypes is the single role allowlist used for new schemas and decoding.
 var actionTypes = map[string][]string{
-	"root":   {"create_project", "delegate", "fast_delegate", "stop_project", "resume_project", "set_project_goal", "set_project_goal_status", "request_approval", "resolve_hold", "handoff_evidence", "investigate_hold", "answer_po_decision", runtimeapi.ForwardWorkerQuestionAction},
+	"root":   {"create_project", "delegate", "delegate_decision", "fast_delegate", "stop_project", "resume_project", "set_project_goal", "set_project_goal_status", "request_approval", "resolve_hold", "handoff_evidence", "investigate_hold", "answer_po_decision", runtimeapi.ForwardWorkerQuestionAction},
 	"po":     {runtimeapi.ProductQuestionAction, runtimeapi.ProjectApprovalAssessmentAction, runtimeapi.FulfillSnapshotScopeAction, runtimeapi.TransferSnapshotWorkAction, "queue_worker", "create_worker", "create_one_shot_worker", "queue_work_item", "accept_result", "report", "report_progress", "request_approval", "post_group", "hold_task", "propose_work", "request_root_decision", "request_artifact", "retire_plan_row", runtimeapi.PlanDecisionAction, runtimeapi.ForwardWorkerQuestionAction, runtimeapi.RelayWorkerAnswerAction},
 	"worker": {"post_group", "send_operator_previews", "share_with_po"},
 }
@@ -368,6 +368,10 @@ func newJobSchema(req runtimeapi.Request) string {
 func schemaActionOffered(req runtimeapi.Request, action string) bool {
 	if req.RootFileHandoffProject != "" {
 		return req.Role == "root" && req.Kind == "operator_message" && action == "handoff_evidence"
+	}
+	if action == "delegate_decision" {
+		return req.Role == "root" && req.Kind == "operator_message" && req.TaskID == "" &&
+			!req.IsolatedOperatorIntake && !req.CorrectionPreapplyReport && !req.LocalHoldSupervisor
 	}
 	if action == runtimeapi.ProductQuestionAction {
 		return runtimeapi.ProductQuestionAllowed(req)

@@ -237,6 +237,16 @@ func (s *Service) claimLockedMode(active map[string]bool, controlOnly bool) (*jo
 			return fmt.Errorf("decode durable job %s: %w", candidate.ID, err)
 		}
 		if candidate.Status == "pending" && candidate.Kind == "po_followup" {
+			grouped, fresh, err := planRetirementGroupingCurrent(tx, candidate.job)
+			if err != nil {
+				return err
+			}
+			if grouped && !fresh {
+				if _, err := tx.Exec(`UPDATE jobs SET status='completed',diagnostic='Planning correction authority changed before start; no action was taken.' WHERE id=? AND status='pending'`, candidate.ID); err != nil {
+					return err
+				}
+				return workflowNotice(tx, candidate.Project, "retirement-grouping:"+candidate.ID, "The planning correction was skipped because the task or its authority changed. No action was taken.")
+			}
 			bound, current, err := planRetirementCorrectionCurrent(tx, candidate.job)
 			if err != nil {
 				return err

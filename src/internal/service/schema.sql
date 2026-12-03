@@ -213,6 +213,11 @@ CREATE TABLE IF NOT EXISTS po_followups (
  UNIQUE(trigger_id,phase,ordinal)
 );
 
+CREATE TABLE IF NOT EXISTS po_retirement_group_corrections (
+ source_id TEXT PRIMARY KEY REFERENCES po_followups(source_id),
+ rejected_job_id TEXT NOT NULL UNIQUE REFERENCES jobs(id)
+);
+
 CREATE TABLE IF NOT EXISTS po_denial_followthrough (
  denial_job_id TEXT PRIMARY KEY REFERENCES jobs(id),
  followup_source_id TEXT UNIQUE REFERENCES po_followups(source_id)
@@ -733,6 +738,9 @@ CREATE TABLE IF NOT EXISTS direct_root_assignments (
  goal_status TEXT NOT NULL, goal_revision TEXT NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS po_decision_assignments (
+ task_id TEXT PRIMARY KEY REFERENCES direct_root_assignments(task_id)
+);
 CREATE TABLE IF NOT EXISTS po_assignment_plans (
  job_id TEXT PRIMARY KEY REFERENCES jobs(id), parent_task_id TEXT NOT NULL REFERENCES tasks(id), project_id TEXT NOT NULL REFERENCES projects(id)
 );
@@ -944,4 +952,14 @@ CREATE TABLE IF NOT EXISTS po_product_questions (
  assessment_job_id TEXT UNIQUE REFERENCES jobs(id),
  assessment_id TEXT UNIQUE REFERENCES messages(id),
  UNIQUE(parent_id,report_id)
+);
+-- Typed, forward-only provenance of a PO task approval: the job that requested
+-- it and, once decided, the operator decision message that its decision turn
+-- is sourced from. Neither is rewritten after it is set.
+CREATE TABLE IF NOT EXISTS approval_origins (
+ approval_id TEXT PRIMARY KEY REFERENCES approvals(id),
+ requester_job_id TEXT NOT NULL REFERENCES jobs(id),
+ parent_task_id TEXT NOT NULL REFERENCES tasks(id),
+ po_id TEXT NOT NULL REFERENCES agents(id),
+ decision_id TEXT UNIQUE REFERENCES messages(id)
 );

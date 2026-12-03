@@ -15,7 +15,7 @@ import (
 // A fresh direct assignment may use a separate workspace without changing the
 // custody or status of any earlier uncertain turn.
 func (s *Service) rehomeIsolatedDirectAssignments(tx *sql.Tx, project string) error {
-	rows, err := querySlice(tx, `SELECT j.id,j.agent_id,COALESCE(j.project_id,''),COALESCE(j.task_id,''),j.source_id,j.kind,j.status,j.request FROM jobs j JOIN persistent_workspace_jobs own ON own.job_id=j.id JOIN direct_root_assignments d ON d.task_id=j.task_id AND d.assignment_id=j.source_id WHERE (?='' OR j.project_id=?) AND j.kind='assignment' AND j.status='pending' AND NOT EXISTS(SELECT 1 FROM job_attempt_timing a WHERE a.job_id=j.id) AND NOT EXISTS(SELECT 1 FROM isolated_direct_assignments x WHERE x.job_id=j.id) AND NOT EXISTS(SELECT 1 FROM jobs live WHERE live.agent_id=j.agent_id AND live.status IN ('submitted','running'))`, func(r *sql.Rows) (rawJob, error) { return scanJob(r) }, project, project)
+	rows, err := querySlice(tx, `SELECT j.id,j.agent_id,COALESCE(j.project_id,''),COALESCE(j.task_id,''),j.source_id,j.kind,j.status,j.request FROM jobs j JOIN persistent_workspace_jobs own ON own.job_id=j.id JOIN direct_root_assignments d ON d.task_id=j.task_id AND d.assignment_id=j.source_id WHERE (?='' OR j.project_id=?) AND NOT EXISTS(SELECT 1 FROM po_decision_assignments x WHERE x.task_id=j.task_id) AND j.kind='assignment' AND j.status='pending' AND NOT EXISTS(SELECT 1 FROM job_attempt_timing a WHERE a.job_id=j.id) AND NOT EXISTS(SELECT 1 FROM isolated_direct_assignments x WHERE x.job_id=j.id) AND NOT EXISTS(SELECT 1 FROM jobs live WHERE live.agent_id=j.agent_id AND live.status IN ('submitted','running'))`, func(r *sql.Rows) (rawJob, error) { return scanJob(r) }, project, project)
 	if err != nil {
 		return err
 	}

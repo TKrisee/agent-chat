@@ -453,7 +453,7 @@ func validate(req runtimeapi.Request) error {
 		return errors.New("plan row review requires one scoped PO evidence message")
 	}
 	if req.CorrectionPreapplyReport && (req.AgentID != "root" || req.Role != "root" || req.Kind != "task_blocked" ||
-		req.ProjectID == "" || req.TaskID == "" || req.LocalHoldSupervisor || len(req.Context) != 0 || req.Scratch != "") {
+		req.ProjectID == "" || req.LocalHoldSupervisor || len(req.Context) != 0 || req.Scratch != "") {
 		return errors.New("invalid correction report request")
 	}
 	if err := validatePlanRetirement(req); err != nil {
@@ -1035,6 +1035,7 @@ func prompt(req runtimeapi.Request) string {
 	}
 	if planRetirementAllowed(req) {
 		writePlanRetirementRows(&b, req)
+		b.WriteString("Keep retirement separate from staffing, dispatch, or worker review. If independent authorized work can start now, return that dispatch without retire_plan_row and leave retirement for a separate result.\n")
 	}
 	if planPredecessorAllowed(req) {
 		if req.DeltaPlanning {
@@ -1199,6 +1200,9 @@ func prompt(req runtimeapi.Request) string {
 		b.WriteString("\nResolve routine workspace, access and environment troubleshooting within your existing authority and have workers continue independent authorized work. Find missing inputs in authorized checkouts, artifacts or receipt history, or ask the owning agent through an available internal route. Consult available primary vendor documentation or tool help; use a permitted alternative or bounded retry where appropriate. Do not ask the operator to retrieve routine files or documentation or interpret a vague blocker. A technical prerequisite is not itself an operator decision. Ask the operator for genuine product or art choices, such as selecting concept A or B or accepting or revising a model, and for authority the team actually lacks. When a genuine decision exceeds your authority, isolate one precise question rather than bundling unrelated issues; provide the evidence, why the operator must decide, the viable options and their impact, and the next action for each outcome. Preserve stops, denials, approval boundaries, privacy and uncertain-effect fences; do not claim access or authorization you lack.\n")
 		b.WriteString("\nSend routine project progress privately to Root using report_progress: set body to the update, project to empty or this project, recipient to empty or root, and title, task and reply_to empty. Do not send generic status or recaps to the operator or group. Use the project group for worker coordination and focused collaboration; answer a directly addressed operator question once in that room. Route actual operator decisions through the existing hold or approval workflow, and send the completed parent report to Root.\n")
 		b.WriteString("For hold_task, leave recipient empty for a task-local technical hold; set recipient to root only when the needed scoped decision is delegated to Root. Use a standalone request_approval for an actual operator decision, with the exact question and context. Never use a Root-owned hold to bypass stops, retry limits or approval requirements.\n")
+		if req.ParentPlanning || req.Kind == "assignment" || req.Kind == "po_continue" {
+			b.WriteString("For ordinary parent planning, choose hold_task with optional report_progress, or advancement without a hold. Never mix hold_task with queue_work_item, queue_worker, create_worker, create_one_shot_worker, accept_result, report or request_approval. If independent work is ready, keep it in a separate eligible planning turn.\n")
+		}
 	}
 	if req.Role == "po" || req.Role == "worker" {
 		b.WriteString("\nFor a post_group reply, set reply_to to the exact message id of the prior message in this project group shown in the live context. Leave reply_to empty for standalone posts and every other action. Archived or external references belong in the message body as citations; do not use their identifiers as reply_to.\n")
