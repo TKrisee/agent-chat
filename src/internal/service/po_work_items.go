@@ -149,6 +149,9 @@ func (s *Service) queuePOWorkItem(tx *sql.Tx, j job, po agent, action runtimeapi
 	if action.CleanWorkspace && (!j.Request.CleanWorkspaceSelection || j.Request.FastHandoff || j.Request.ReportOnly || j.Request.ParentHoldProgressReview || j.Request.ChildHoldReview || j.Request.ChildReceiptOnly || action.ReuseWorkspaceJob != "") {
 		return workItemPlanning("clean workspace is unavailable or conflicts with workspace reuse")
 	}
+	if err := guardBacklogFallbackWork(tx, j, action); err != nil {
+		return err
+	}
 	var prerequisites []string
 	var child string
 	if len(planned) != 0 {

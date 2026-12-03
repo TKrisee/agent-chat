@@ -113,6 +113,54 @@ func validateBacklogTitle(tx *sql.Tx, project, title, task string) error {
 	return nil
 }
 
+// A blocked snapshot keeps its issue reservations. A separate backlog wake
+// can plan independent work but cannot move those issues to another parent.
+func guardBacklogReservations(tx *sql.Tx, project string, action runtimeapi.Action) error {
+	rows, err := querySlice(tx, `SELECT DISTINCT i.issue_id FROM backlog_snapshot_issues i
+		JOIN backlog_snapshots b ON b.id=i.snapshot_id
+		WHERE b.project_id=? AND b.status='planning' AND i.disposition<>'no_action'
+		 AND NOT EXISTS(SELECT 1 FROM project_team_retired r WHERE r.kind='task' AND r.id=b.parent_id)
+		 AND (upper(i.issue_id)=upper(?) OR instr(upper(?),upper(i.issue_id))>0)`, func(r *sql.Rows) (string, error) {
+		var id string
+		err := r.Scan(&id)
+		return id, err
+	}, project, action.ExternalIssueID, action.Title+"\n"+action.Body)
+	if err != nil {
+		return err
+	}
+	for _, issue := range rows {
+		if strings.EqualFold(action.ExternalIssueID, issue) || issueTokenInTitle(action.Title+"\n"+action.Body, strings.ToUpper(issue)) {
+			return workItemPlanning("this issue is reserved by a saved backlog plan; choose independent work")
+		}
+	}
+	return nil
+}
+
+// A fallback sharing a saved backlog must identify its selected worker
+// item so we can compare it against the saved plan's reservations.
+func guardBacklogFallbackWork(tx *sql.Tx, j job, action runtimeapi.Action) error {
+	var reserved bool
+	err := tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM direct_root_assignments d
+		JOIN root_backlog_grants g ON g.origin_id=d.origin_id AND g.project_id=d.project_id
+		WHERE d.task_id=? AND d.project_id=? AND d.po_id=?
+		 AND EXISTS(SELECT 1 FROM independent_parent_wakes w WHERE w.next_task_id=d.task_id
+		            UNION ALL SELECT 1 FROM root_backlog_wakes w WHERE w.next_task_id=d.task_id)
+		 AND EXISTS(SELECT 1 FROM backlog_snapshots b JOIN backlog_snapshot_issues i ON i.snapshot_id=b.id
+			WHERE b.project_id=d.project_id AND b.status='planning' AND i.disposition<>'no_action'
+			  AND NOT EXISTS(SELECT 1 FROM project_team_retired r WHERE r.kind='task' AND r.id=b.parent_id)))`,
+		j.Task, j.Project, j.Agent).Scan(&reserved)
+	if err != nil || !reserved {
+		return err
+	}
+	if err = guardBacklogReservations(tx, j.Project, action); err != nil {
+		return err
+	}
+	if action.Type != "queue_work_item" || action.ExternalIssueID == "" || action.ExternalIssueSource == "" || action.ExternalIssueRole == "" {
+		return workItemPlanning("work alongside a saved backlog requires the exact tracker identity of a separate issue")
+	}
+	return nil
+}
+
 func recordRootBacklogCandidate(tx *sql.Tx, j job, report string) error {
 	_, err := tx.Exec(`INSERT INTO root_backlog_candidates(parent_task_id,report_message_id,objective)
 		SELECT t.id,?,a.objective FROM tasks t JOIN task_origins o ON o.task_id=t.id
@@ -168,7 +216,7 @@ func (s *Service) queueRootBacklog(tx *sql.Tx, project string) error {
 		if err != nil {
 			return err
 		}
-		instructions := fmt.Sprintf("The operator explicitly authorized ongoing work through the pinned intake. The active goal is context: %q. The exact authorized continuing scope is %q. The completed PO report is %q. Return no action unless one distinct next assignment fits that scope and is ready. Do not broaden authority, repeat work, or bypass stops, approvals, holds, or uncertain effects.", c.objective, c.scope, c.report)
+		instructions := fmt.Sprintf("The operator explicitly authorized ongoing work through the pinned intake. The active goal is context: %q. The exact authorized continuing scope is %q. The completed PO report is %q. Return no action unless one distinct next assignment fits that scope and is ready. Leave issues reserved by a saved backlog plan there. With a saved plan, name the exact separate issue already authorized in the intake. Do not broaden authority, repeat work, or bypass stops, approvals, holds, or uncertain effects.", c.objective, c.scope, c.report)
 		if err := s.enqueue(tx, a, project, c.task, source, "root_backlog", instructions); err != nil {
 			return err
 		}
@@ -204,6 +252,9 @@ func (s *Service) applyRootBacklog(tx *sql.Tx, a agent, j job, result runtimeapi
 		return fmt.Errorf("%w: backlog requires one same-project delegation", errWorkflow)
 	}
 	if err := validateBacklogTitle(tx, j.Project, action.Title, ""); err != nil {
+		return err
+	}
+	if err := guardBacklogReservations(tx, j.Project, action); err != nil {
 		return err
 	}
 	delegation := j

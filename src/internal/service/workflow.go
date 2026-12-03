@@ -1068,6 +1068,9 @@ func (s *Service) complete(j job, result runtimeapi.Result, uploads []runtimeapi
 					if err := s.wakeAssessedProductPlanning(tx, j); err != nil {
 						return err
 					}
+					if err := s.wakeIndependentAfterProductAssessment(tx, j); err != nil {
+						return err
+					}
 				}
 				if invalid != nil {
 					text, err := rootHoldAssessmentNotice(tx, j.ID,
@@ -2939,6 +2942,9 @@ func (s *Service) rootAssignmentWithGoal(tx *sql.Tx, a agent, j job, action runt
 }
 
 func (s *Service) queueWorker(tx *sql.Tx, j job, po agent, action runtimeapi.Action) error {
+	if err := guardBacklogFallbackWork(tx, j, action); err != nil {
+		return err
+	}
 	var workerID, prior string
 	if strings.TrimSpace(action.Body) == "" {
 		return fmt.Errorf("%w: worker assignment needs instructions", errWorkflow)
