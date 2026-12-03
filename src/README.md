@@ -46,7 +46,9 @@ omitted for globally unique IDs when that record does not establish a namespace.
 The PO can pair the exact accepted implementation, commission separate
 validation after it is accepted, and attest full fulfillment of the original
 scope using the two exact reports. The snapshot API records this as
-`po_attested_fulfillment`. This is the PO's acceptance decision. The app does
+`po_attested_fulfillment`. Project activity shows the original work as satisfied,
+with both accepted report IDs and confirmation that the original worker never
+started. This is the PO's acceptance decision. The app does
 not independently qualify the work or replay the original worker.
 
 After the appointed PO has registered the specialists, send Root
@@ -72,6 +74,25 @@ command for grants that reserve work for a specific worker.
 - `POST /api/tasks/{id}/review-hold-decision` takes URL-encoded `id` (a client UUID), `project`, `hold` (hold job UUID), `review` (completed Root supervision job UUID), and `progress` (the latest explicit PO progress message UUID). It queues one Root decision review for the exact active local hold and returns its `job_id`. An identical retry reads back the same job. A resulting operator question is informational and preserves the hold.
 - `POST /api/approvals/{id}` accepts `{"decision":"approved"}` or `{"decision":"denied"}` as an operator response. It records the decision and delivers a durable resolution to the requester.
   Answering a protected local-hold question queues one private assessment by the appointed project owner while the same hold is active. The project owner reports the answer's scope and remaining prerequisite to Root, and the operator receives a completion notice. If a separate valid basis for release is established, the operator can use `POST /api/tasks/{id}/resolve-hold` for that exact hold.
+
+A PO can request a scoped product decision with a standalone `request_approval`
+using the exact affected child IDs offered on the current planning turn. The
+card still blocks new parent work. Separately authorized existing work keeps its
+original eligibility checks. A simple approval opens the original affected
+briefs. A denial keeps the affected work fenced. When an approval includes a
+note, the original PO receives it as a reply to the card and must assess each
+affected brief. When the exact note provides a complete in-grant revision, the
+PO can apply it to a never-started job. A change outside the existing grant or
+one that remains ambiguous stays fenced for scoped follow-through.
+
+For an existing broad PO card, `POST /api/approvals/{id}/allow-existing-work`
+takes `job_id`, `child_id`, `worker_id`, `source_id`, and an operator `note`
+explaining which existing work may continue. For tracked work, also give the
+original `issue_source`, `issue_id`, and `issue_role`. Use this only for an
+exact separately authorized job that was queued before the card and has never
+been attempted. An identical request returns the existing permission. The
+card stays pending and other holds, approval gates, and workspace fences still
+apply.
 
 The job handoff commits before the runtime call. A restart recovers submitted or running jobs by their original ID. Only a verified unstarted effect or a typed pre-submission capacity rejection can retry. A recovered completion applies its workflow transaction once. Unknown effects remain visible and fenced. Project stop is an admission decision, and it leaves existing effects available for reconciliation. The local fixture records its own start marker and completion receipt to exercise those boundaries independently of native threads.
 

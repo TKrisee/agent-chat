@@ -117,6 +117,27 @@ CREATE TABLE IF NOT EXISTS approvals (
   requested_by TEXT NOT NULL REFERENCES agents(id), title TEXT NOT NULL, body TEXT NOT NULL,
   status TEXT NOT NULL CHECK(status IN ('pending','approved','denied'))
 );
+CREATE TABLE IF NOT EXISTS project_approval_subjects (
+ approval_id TEXT NOT NULL REFERENCES approvals(id), child_id TEXT NOT NULL REFERENCES tasks(id),
+ PRIMARY KEY(approval_id,child_id)
+);
+CREATE TABLE IF NOT EXISTS project_approval_work_permissions (
+ approval_id TEXT NOT NULL REFERENCES approvals(id), job_id TEXT NOT NULL REFERENCES jobs(id),
+ child_id TEXT NOT NULL REFERENCES tasks(id), worker_id TEXT NOT NULL REFERENCES agents(id),
+ source_id TEXT NOT NULL REFERENCES messages(id), origin TEXT NOT NULL CHECK(origin IN ('scoped_po','operator_exception')),
+ note TEXT NOT NULL DEFAULT '', issue_source TEXT NOT NULL DEFAULT '', issue_id TEXT NOT NULL DEFAULT '', issue_role TEXT NOT NULL DEFAULT '',
+ PRIMARY KEY(approval_id,job_id)
+);
+CREATE TABLE IF NOT EXISTS project_approval_answers (
+ approval_id TEXT PRIMARY KEY REFERENCES approvals(id), source_id TEXT NOT NULL UNIQUE REFERENCES messages(id)
+);
+CREATE TABLE IF NOT EXISTS project_approval_assessments (
+ approval_id TEXT NOT NULL REFERENCES project_approval_answers(approval_id),
+ child_id TEXT NOT NULL REFERENCES tasks(id), job_id TEXT NOT NULL REFERENCES jobs(id),
+ decision TEXT NOT NULL CHECK(decision IN ('retain_original','revise_within_grant','needs_revision')),
+ original_request BLOB,
+ PRIMARY KEY(approval_id,child_id)
+);
 CREATE TABLE IF NOT EXISTS approval_deliveries (
  approval_id TEXT PRIMARY KEY REFERENCES approvals(id),
  message_id TEXT NOT NULL REFERENCES messages(id)

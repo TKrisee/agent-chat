@@ -2,9 +2,9 @@
 export type ActivityProject = {id:string; name:string; po_id:string; goal_objective?:string; goal_status?:string; workspace_budget_mib?:number};
 export type ActivityAgent = {id:string; name:string; role:string; project_id:string; status:string; model?:string; model_provider?:string; model_provider_label?:string; parent_id?:string; one_shot_retired?:boolean; retired?:boolean};
 export type WorkspaceStorage = {workspace?:string; baseline_bytes:number; total_bytes:number; changed?:{path:string; size_bytes:number}[]; limited:boolean; complete:boolean};
-export type ActivityJob = {id:string; agent_id:string; project_id:string; task_id:string; status:string; diagnostic?:string; source_id?:string; kind?:string; superseded?:boolean; provider_unavailable?:boolean; workspace_storage?:WorkspaceStorage; retired?:boolean};
+export type ActivityJob = {id:string; agent_id:string; project_id:string; task_id:string; status:string; diagnostic?:string; source_id?:string; kind?:string; superseded?:boolean; provider_unavailable?:boolean; saved_scope_fulfillment?:{implementation_report_id:string; validation_report_id:string}; workspace_storage?:WorkspaceStorage; retired?:boolean};
 export type ActivityMessage = {id:string; room_id:string; sender:string; recipient:string; text:string; at:string; project_id?:string};
-export type ActivityTask = {id:string; project_id:string; title:string; status:string; owner_id:string; waiting_on_dependencies?:boolean; retry_handoff_eligible?:boolean; continue_po_eligible?:boolean; retired?:boolean};
+export type ActivityTask = {id:string; project_id:string; title:string; status:string; owner_id:string; waiting_on_dependencies?:boolean; waiting_on_approval?:boolean; retry_handoff_eligible?:boolean; continue_po_eligible?:boolean; retired?:boolean};
 export type ActivityState = {projects:ActivityProject[]; agents:ActivityAgent[]; jobs:ActivityJob[]; messages:ActivityMessage[]; tasks:ActivityTask[]};
 export type WorkspaceBudgetEditor = {draft?:string; saving?:boolean; notice?:string; error?:boolean};
 export const maxWorkspaceBudgetMiB = 1_048_576;
@@ -72,9 +72,10 @@ export function renderProjectActivity(state:ActivityState, projectId:string, roo
  const work=tasks.map(t=>{
   const taskJobs=jobs.filter(j=>j.task_id===t.id);
   const latest=taskJobs.filter(j=>!j.superseded).at(-1);
-  const status=batchReviewTasks.has(t.id)?'Needs attention':t.waiting_on_dependencies?'Waiting on dependencies':latest?.status==='pending' && latest.provider_unavailable?'Provider unavailable':latest && ['pending','submitted','running'].includes(latest.status)?({pending:'Queued',submitted:'Starting',running:'Working'} as Record<string,string>)[latest.status]:latest?.status==='uncertain'?'Needs attention':latest?.status==='completed' && latest.diagnostic?.trim()?'Failed':t.status;
+  const fulfillment=latest?.saved_scope_fulfillment;
+  const status=fulfillment?'Satisfied via accepted reports':batchReviewTasks.has(t.id)?'Needs attention':t.waiting_on_dependencies?'Waiting on dependencies':t.waiting_on_approval?'Waiting on decision':latest?.status==='pending' && latest.provider_unavailable?'Provider unavailable':latest && ['pending','submitted','running'].includes(latest.status)?({pending:'Queued',submitted:'Starting',running:'Working'} as Record<string,string>)[latest.status]:latest?.status==='uncertain'?'Needs attention':latest?.status==='completed' && latest.diagnostic?.trim()?'Failed':t.status;
   const storage=taskJobs.reverse().map(j=>j.workspace_storage?renderStorageReport(j,j.workspace_storage,who(j.agent_id),open.has('workspace-job:'+j.id)):'').join('');
-  return `<li><strong>${escape(t.title)}</strong><small>${escape(status)} · ${escape(who(t.owner_id))}</small>${diagnostics(t)}${storage}</li>`;
+  return `<li><strong>${escape(t.title)}</strong><small>${escape(status)} · ${escape(who(t.owner_id))}</small>${fulfillment?`<details><summary>Original worker never started</summary><p>Implementation report ${escape(fulfillment.implementation_report_id)}</p><p>Validation report ${escape(fulfillment.validation_report_id)}</p></details>`:''}${diagnostics(t)}${storage}</li>`;
  }).join('');
  const messages=state.messages.filter(m=>m.room_id===roomId).slice(-8).reverse();
  const exchanges=messages.map(m=>`<li><small>${escape(who(m.sender))} · ${escape(time(m.at))}</small><p>${escape(short(m.text,180))}</p></li>`).join('');

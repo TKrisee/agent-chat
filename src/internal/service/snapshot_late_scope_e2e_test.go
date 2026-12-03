@@ -276,6 +276,19 @@ func exerciseExplicitLateSnapshot(t *testing.T, mode string) {
 		if err != nil || items[0].Fulfillment == nil || items[0].Fulfillment.Decision != "po_attested_fulfillment" || items[0].Fulfillment.ValidationReport != reportIDs[1] {
 			t.Fatalf("public snapshot missing PO acceptance evidence: %+v, %v", items, err)
 		}
+		state, err := f.s.state()
+		if err != nil {
+			t.Fatal(err)
+		}
+		var fulfillment *savedScopeReportReferences
+		for _, activity := range state.Jobs {
+			if activity.ID == old {
+				fulfillment = activity.SavedScopeFulfillment
+			}
+		}
+		if fulfillment == nil || fulfillment.Implementation != reportIDs[0] || fulfillment.Validation != reportIDs[1] {
+			t.Fatalf("project activity missing original job's accepted reports: %+v", fulfillment)
+		}
 		if err := f.s.write(func(tx *sql.Tx) error { return f.s.fulfillSnapshotScope(tx, followup, action) }); err != nil {
 			t.Fatalf("exact replay: %v", err)
 		}

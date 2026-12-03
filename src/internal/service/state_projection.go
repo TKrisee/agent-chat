@@ -144,9 +144,11 @@ func (s *Service) projectState(tx *sql.Tx, selected stateSelection, view *State)
 	}
 	view.Tasks, err = queryStateRows(tx, selected, "task", " WHERE t.id", "t.rowid", `SELECT t.rowid,t.id,t.project_id,t.title,t.status,t.owner_id,
 		EXISTS(SELECT 1 FROM po_work_dependencies d JOIN tasks p ON p.id=d.prerequisite_task_id WHERE d.child_task_id=t.id AND p.status!='completed') AND t.status='queued',
+		t.status='queued' AND EXISTS(SELECT 1 FROM jobs j JOIN direct_root_children c ON c.job_id=j.id
+			WHERE j.task_id=t.id AND j.status='pending' AND (`+childPendingApproval+` OR `+directChildApproval+`)),
 		EXISTS(SELECT 1 FROM project_team_retired x WHERE x.kind='task' AND x.id=t.id) FROM tasks t`, func(rows *sql.Rows) (Task, error) {
 		var t Task
-		err := rows.Scan(&t.Position, &t.ID, &t.Project, &t.Title, &t.Status, &t.Owner, &t.WaitingOnDependencies, &t.Retired)
+		err := rows.Scan(&t.Position, &t.ID, &t.Project, &t.Title, &t.Status, &t.Owner, &t.WaitingOnDependencies, &t.WaitingOnApproval, &t.Retired)
 		return t, err
 	})
 	if err != nil {
@@ -208,9 +210,16 @@ func (s *Service) projectState(tx *sql.Tx, selected stateSelection, view *State)
 		COALESCE(transfer.old_kind,j.kind),j.source_id,CASE WHEN transfer.child_id IS NOT NULL THEN 'superseded' WHEN EXISTS(SELECT 1 FROM po_uncertain_job_releases release WHERE release.uncertain_job_id=j.id) THEN 'uncertain' ELSE j.status END,COALESCE(j.diagnostic,''),
 		(transfer.child_id IS NOT NULL OR EXISTS(SELECT 1 FROM po_uncertain_job_releases release WHERE release.uncertain_job_id=j.id) OR EXISTS(SELECT 1 FROM scope_draft_confirmations c WHERE c.review_job_id=j.id AND c.task_id=j.task_id AND c.confirmed_by='operator' AND c.effects_unknown_ack=1 AND j.kind='scope_review' AND j.status='uncertain') OR EXISTS(SELECT 1 FROM po_assignment_plan_recoveries r JOIN po_assignment_plans p ON p.job_id=r.job_id WHERE r.job_id=j.id AND (r.outcome='admitted' OR (r.outcome='rejected' AND r.reason='invalid runtime result: assignment plan requires unique work row keys' AND EXISTS(SELECT 1 FROM po_assignment_plan_row_retries retry WHERE retry.job_id=r.job_id AND retry.first_reason=r.reason AND retry.outcome='admitted'))) AND r.original_diagnostic=j.diagnostic AND p.parent_task_id=j.task_id AND p.project_id=j.project_id)),
 		(j.status='pending' AND EXISTS(SELECT 1 FROM agent_model_providers b WHERE b.agent_id=j.agent_id AND NOT EXISTS(SELECT 1 FROM local_model_providers lp WHERE lp.id=b.provider AND lp.enabled=1 AND lp.port=b.port))),
-		EXISTS(SELECT 1 FROM project_team_retired x WHERE x.kind='job' AND x.id=j.id) FROM jobs j LEFT JOIN snapshot_work_transfers transfer ON transfer.old_job_id=j.id`, func(rows *sql.Rows) (Job, error) {
+		EXISTS(SELECT 1 FROM project_team_retired x WHERE x.kind='job' AND x.id=j.id),
+		COALESCE(fulfillment.implementation_report_id,''),COALESCE(fulfillment.validation_report_id,'')
+		FROM jobs j LEFT JOIN snapshot_work_transfers transfer ON transfer.old_job_id=j.id
+		LEFT JOIN snapshot_late_scope_fulfillments fulfillment ON fulfillment.original_job_id=j.id AND j.status='completed'`, func(rows *sql.Rows) (Job, error) {
 		var j Job
-		err := rows.Scan(&j.Position, &j.ID, &j.Agent, &j.Project, &j.Task, &j.Kind, &j.Source, &j.Status, &j.Diagnostic, &j.Superseded, &j.ProviderUnavailable, &j.Retired)
+		var fulfillment savedScopeReportReferences
+		err := rows.Scan(&j.Position, &j.ID, &j.Agent, &j.Project, &j.Task, &j.Kind, &j.Source, &j.Status, &j.Diagnostic, &j.Superseded, &j.ProviderUnavailable, &j.Retired, &fulfillment.Implementation, &fulfillment.Validation)
+		if fulfillment.Implementation != "" {
+			j.SavedScopeFulfillment = &fulfillment
+		}
 		return j, err
 	})
 	if err != nil {

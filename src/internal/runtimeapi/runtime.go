@@ -58,6 +58,8 @@ type Request struct {
 	CleanWorkspaceSelection            bool                `json:"clean_workspace_selection,omitempty"`
 	ArtifactRecovery                   bool                `json:"artifact_recovery,omitempty"`
 	InitialProjectPlan                 bool                `json:"initial_project_plan,omitempty"`
+	ProjectApprovalSubjects            []string            `json:"project_approval_subjects,omitempty"`
+	ProjectApprovalAnswer              bool                `json:"project_approval_answer,omitempty"`
 	ReviewBatch                        []ReviewBatchItem   `json:"review_batch,omitempty"`
 	BacklogPlan                        *BacklogPlanInput   `json:"backlog_plan,omitempty"`
 	POIntake                           bool                `json:"po_intake,omitempty"`

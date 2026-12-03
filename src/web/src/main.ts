@@ -12,7 +12,7 @@ type Attachment = {id:string; name:string; media_type:string; url:string};
 type MessageCommand = {kind:'backlog'|'recover_report'; project_id?:string; task_id?:string};
 type Message = {forwarded_worker?:string; forward_reply_status?:'pending'|'delivered'|'unavailable'; forward_reply_reason?:string; id:string; position?:number; room_id:string; notice_detail?:'scope_request'; sender:string; recipient:string; role:string; text:string; at:string; task_id?:string; project_id?:string; attachments?:Attachment[]; reply_to?:string; operator_read_at?:string; mention_ids?:string[]; approval_id?:string; command?:MessageCommand};
 type Project = ActivityProject & {status:string};
-type Task = {id:string; position?:number; project_id:string; title:string; status:string; owner_id:string; waiting_on_dependencies?:boolean; retry_handoff_eligible?:boolean; continue_po_eligible?:boolean; resolve_hold_eligible?:boolean; retired?:boolean};
+type Task = {id:string; position?:number; project_id:string; title:string; status:string; owner_id:string; waiting_on_dependencies?:boolean; waiting_on_approval?:boolean; retry_handoff_eligible?:boolean; continue_po_eligible?:boolean; resolve_hold_eligible?:boolean; retired?:boolean};
 type Job = ActivityJob & {position?:number};
 type Agent = {id:string; position?:number; name:string; role:string; project_id:string; status:string; model:string; model_provider?:string; model_provider_label?:string; parent_id?:string; one_shot_retired?:boolean; retired?:boolean};
 type Approval = {id:string; position?:number;status:string;decision_note?:string;retired?:boolean};
@@ -500,7 +500,7 @@ function memberActivity(agent:Agent):{label:string;active:boolean} {
  if(jobs.some(j=>j.status==='pending' && !j.provider_unavailable))return {label:'Queued',active:false};
  if(jobs.some(j=>j.status==='pending'))return {label:'Provider unavailable',active:false};
  if(jobs.at(-1)?.status==='uncertain' || state.tasks.some(t=>t.owner_id===agent.id && t.status==='blocked'))return {label:'Needs attention',active:false};
- if(jobs.at(-1)?.status==='completed' && jobs.at(-1)?.diagnostic?.trim())return {label:'Failed',active:false};
+ if(jobs.at(-1)?.status==='completed' && !jobs.at(-1)?.saved_scope_fulfillment && jobs.at(-1)?.diagnostic?.trim())return {label:'Failed',active:false};
  return {label:'Idle',active:false};
 }
 function agentActivity(target:string): {label:string; detail?:string; guidance?:string; key?:string; busy:boolean} {
@@ -520,7 +520,7 @@ function agentActivity(target:string): {label:string; detail?:string; guidance?:
   return {label,detail:reason,guidance,key:current.id,busy:current.status!=='uncertain'};
  }
  const last=jobs[jobs.length-1];
- if(last?.status==='completed' && last.diagnostic?.trim()) {const detail=last.diagnostic.trim();const historical=last.id==='c22b9643-a9f5-441f-8fcf-fde5ebdcd903' && detail==='invalid runtime result: a new project requires an unused ID and service-owned PO';const guidance=historical?'The project was not created. Send the request again as a new message.':detail.startsWith('invalid runtime result:')?'The result was not applied. Ask Root to review what happened.':'Ask Root to review what happened before trying again.';return {label:'Failed',detail,guidance,key:last.id,busy:false};}
+ if(last?.status==='completed' && !last.saved_scope_fulfillment && last.diagnostic?.trim()) {const detail=last.diagnostic.trim();const historical=last.id==='c22b9643-a9f5-441f-8fcf-fde5ebdcd903' && detail==='invalid runtime result: a new project requires an unused ID and service-owned PO';const guidance=historical?'The project was not created. Send the request again as a new message.':detail.startsWith('invalid runtime result:')?'The result was not applied. Ask Root to review what happened.':'Ask Root to review what happened before trying again.';return {label:'Failed',detail,guidance,key:last.id,busy:false};}
  return {label:'Idle',busy:false};
 }
 function activityMarkup(projectId:string):string {
