@@ -66,16 +66,9 @@ func runNative(t *testing.T, f stallFixture, j job, result runtimeapi.Result) {
 	}
 }
 
-func jobDiagnostic(t *testing.T, f stallFixture, id string) string {
+func runDecisionAssignmentFixture(t *testing.T, f fastHandoffE2E, j job, result runtimeapi.Result) {
 	t.Helper()
-	var status, diagnostic string
-	if err := f.s.db.QueryRow(`SELECT status,COALESCE(diagnostic,'') FROM jobs WHERE id=?`, id).Scan(&status, &diagnostic); err != nil {
-		t.Fatal(err)
-	}
-	if status != "completed" {
-		t.Fatalf("job %s is %s", id, status)
-	}
-	return diagnostic
+	runNative(t, stallFixture{fastHandoffE2E: f}, j, result)
 }
 
 // The live defect: the operator approved a saved-backlog parent's decision and

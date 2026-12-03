@@ -9,6 +9,20 @@ import (
 	"agentchat/src/internal/runtimeapi"
 )
 
+const correctionPreapplyShapeReason = "Native output did not match the required structured response; inspect the result before any new run."
+
+func jobDiagnostic(t *testing.T, f stallFixture, id string) string {
+	t.Helper()
+	var status, diagnostic string
+	if err := f.s.db.QueryRow(`SELECT status,COALESCE(diagnostic,'') FROM jobs WHERE id=?`, id).Scan(&status, &diagnostic); err != nil {
+		t.Fatal(err)
+	}
+	if status != "completed" {
+		t.Fatalf("job %s is %s", id, status)
+	}
+	return diagnostic
+}
+
 func TestPlanRetirementGroupingCorrection(t *testing.T) {
 	testPOGroupingCorrection(t, false, "dispatch", "repeat", "newer_parent_job", "ordinary_report_rejection")
 }

@@ -24,7 +24,7 @@ func TestDecisionOnlyAssignment(t *testing.T) {
 			if scenario == "production" {
 				delegation = "delegate"
 			}
-			runNative(t, stallFixture{fastHandoffE2E: f}, rootTurn, runtimeapi.Result{Attachments: []runtimeapi.Attachment{}, Actions: []runtimeapi.Action{{
+			runDecisionAssignmentFixture(t, f, rootTurn, runtimeapi.Result{Attachments: []runtimeapi.Attachment{}, Actions: []runtimeapi.Action{{
 				Type: delegation, Project: "alpha", Title: "Coordination decision", Body: "Find out the preferred choice and tell Root.",
 			}}})
 			assignment := claimBacklogStep(t, f.s, "assignment")
@@ -78,7 +78,7 @@ func TestDecisionOnlyAssignment(t *testing.T) {
 				result.Attachments = []runtimeapi.Attachment{{Path: "fictional.txt", Name: "fictional.txt", MediaType: "text/plain"}}
 				completeBacklogStep(t, f.s, decided, result)
 			} else {
-				runNative(t, stallFixture{fastHandoffE2E: f, parent: assignment.Task}, decided, result)
+				runDecisionAssignmentFixture(t, f, decided, result)
 			}
 
 			diagnostic := jobDiagnostic(t, stallFixture{fastHandoffE2E: f}, decided.ID)
