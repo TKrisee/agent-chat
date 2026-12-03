@@ -14,6 +14,10 @@ func TestCorrectionPreapplyReportIsTextOnly(t *testing.T) {
 	if err := validate(req); err != nil {
 		t.Fatal(err)
 	}
+	req.TaskID = ""
+	if err := validate(req); err != nil {
+		t.Fatalf("taskless correction assessment: %v", err)
+	}
 	schemaCheck(t, newJobSchema(req), `.properties.actions.maxItems == 0 and .properties.attachments.maxItems == 0`)
 	if got := prompt(req); got != req.Instructions {
 		t.Fatalf("unexpected report prompt %q", got)

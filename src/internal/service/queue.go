@@ -237,6 +237,16 @@ func (s *Service) claimLockedMode(active map[string]bool, controlOnly bool) (*jo
 			return fmt.Errorf("decode durable job %s: %w", candidate.ID, err)
 		}
 		if candidate.Status == "pending" && candidate.Kind == "po_followup" {
+			grouped, fresh, err := planRetirementGroupingCurrent(tx, candidate.job)
+			if err != nil {
+				return err
+			}
+			if grouped && !fresh {
+				if _, err := tx.Exec(`UPDATE jobs SET status='completed',diagnostic='Planning correction authority changed before start; no action was taken.' WHERE id=? AND status='pending'`, candidate.ID); err != nil {
+					return err
+				}
+				return workflowNotice(tx, candidate.Project, "retirement-grouping:"+candidate.ID, "The planning correction was skipped because the task or its authority changed. No action was taken.")
+			}
 			bound, current, err := planRetirementCorrectionCurrent(tx, candidate.job)
 			if err != nil {
 				return err
@@ -1312,9 +1322,17 @@ func (s *Service) disposition(id, status, diagnostic string, delay time.Duration
 		}
 		var project sql.NullString
 		var task sql.NullString
-		var kind, source, recordedStatus string
-		if err = tx.QueryRow("SELECT project_id,task_id,kind,source_id,status FROM jobs WHERE id=?", id).Scan(&project, &task, &kind, &source, &recordedStatus); err != nil {
+		var kind, source, recordedStatus, agentID string
+		if err = tx.QueryRow("SELECT project_id,task_id,kind,source_id,status,agent_id FROM jobs WHERE id=?", id).Scan(&project, &task, &kind, &source, &recordedStatus, &agentID); err != nil {
 			return err
+		}
+		if kind == "po_followup" {
+			bound, current, err := planRetirementGroupingCurrent(tx, job{ID: id, Task: task.String, Project: project.String, Agent: agentID, Source: source, Kind: kind})
+			// Preserve the uncertainty fence. Stale grouping authority cannot
+			// block the current task or wake its owners.
+			if err != nil || (bound && !current) {
+				return err
+			}
 		}
 		if kind == runtimeapi.RootWorkerQuestionKind {
 			if n, err := updated.RowsAffected(); err != nil || n == 0 {

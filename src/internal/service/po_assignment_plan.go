@@ -12,6 +12,8 @@ import (
 	"strings"
 )
 
+var invalidPlanRetirementGrouping = fmt.Errorf("%w: assignment plan cannot mix retire_plan_row with staffing and dispatch", errWorkflow)
+
 var planKeyPattern = regexp.MustCompile(`^[a-zA-Z0-9]([a-zA-Z0-9_. -]{0,126}[a-zA-Z0-9_.-])?$`)
 var issueSourcePattern = regexp.MustCompile(`^[a-z0-9][a-z0-9_.:/-]{0,255}$`)
 var issueIDPattern = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_.:/-]{0,255}$`)
@@ -148,6 +150,8 @@ func orderedProjectPlan(tx *sql.Tx, project string, actions []runtimeapi.Action)
 			work = append(work, entry)
 		case "request_artifact", runtimeapi.PlanDecisionAction:
 			remaining = append(remaining, entry)
+		case "retire_plan_row":
+			return nil, nil, invalidPlanRetirementGrouping
 		default:
 			return nil, nil, fmt.Errorf("%w: assignment plan cannot mix %s with staffing and dispatch", errWorkflow, action.Type)
 		}

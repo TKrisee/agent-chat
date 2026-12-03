@@ -238,6 +238,11 @@ func (s *Service) poFollowThroughFeedback(tx *sql.Tx, j job, a agent, result run
 	if _, err := tx.Exec(`INSERT INTO po_followups(source_id,trigger_id,ordinal,phase,assignment_id,note_id,review_id) VALUES(?,?,?,?,?,?,?)`, id, f.trigger, f.ordinal, f.phase, f.assignment, nullIfEmpty(f.note), nullIfEmpty(f.review)); err != nil {
 		return err
 	}
+	if len(correction) > 0 && (correction[0] == invalidPlanRetirementGrouping.Error() || correction[0] == invalidParentHoldGrouping.Error()) {
+		if _, err := tx.Exec(`INSERT INTO po_retirement_group_corrections(source_id,rejected_job_id) VALUES(?,?)`, id, j.ID); err != nil {
+			return err
+		}
+	}
 	if len(correction) > 0 && correction[0] == (&childPlanningConflictError{}).Error() {
 		var parent string
 		if err := tx.QueryRow(`SELECT parent_task_id FROM po_work_items WHERE child_task_id=?`, j.Task).Scan(&parent); err != nil {
@@ -255,6 +260,12 @@ func (s *Service) poFollowThroughFeedback(tx *sql.Tx, j job, a agent, result run
 		instruction += " The prior proposal was rejected before applying it: " + correction[0] + " Correct the stated issue without repeating effects; choose a valid next action or an explicit hold."
 		if correction[0] == fmt.Sprintf("%v: operator approval must be requested separately and a denial cannot dispatch work", errWorkflow) {
 			instruction += " No actions from that proposal were applied. Put independent dispatch in a separate response, and submit each operator approval request alone. Use current receipts and preserve the authorized scope."
+		}
+		if correction[0] == invalidParentHoldGrouping.Error() {
+			instruction += " No hold, progress note or dispatch from that result was applied. If the task must pause, use hold_task, optionally followed by report_progress to Root, with no advancement actions. If independent work is already authorized and ready, return queue_work_item without hold_task. Do not queue dependent verification until its real prerequisite exists."
+		}
+		if correction[0] == invalidPlanRetirementGrouping.Error() {
+			instruction += " No retirement, staffing or dispatch from the rejected proposal was applied. Re-read the current rows and roster. If separately authorized work can start, propose only that dispatch and leave retirements for a separate result. If retirement is the next necessary action, use only retire_plan_row for exact offered rows. Do not mix retirement with staffing, dispatch or worker review. Preserve all holds, approvals and uncertain work."
 		}
 		if correction[0] == (&childPlanningConflictError{}).Error() {
 			instruction += " This turn is receipt-only: return accept_result then report, optionally report_progress; no other actions or attachments. Plan independent work in a later parent turn."

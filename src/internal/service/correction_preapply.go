@@ -12,6 +12,7 @@ import (
 // oneShotCorrectionTables lists every one-shot PO correction marker. Each is
 // keyed by the correction job's source_id, so a job matches at most one row.
 var oneShotCorrectionTables = []struct{ table, label string }{
+	{"po_retirement_group_corrections", "parent action-grouping correction"},
 	{"po_plan_retirement_corrections", "plan-retirement correction"},
 	{"po_artifact_rejection_corrections", "artifact-rejection correction"},
 	{"po_assignment_corrections", "assignment correction"},
@@ -300,7 +301,15 @@ func (s *Service) wakeRootForPreapplyCorrection(tx *sql.Tx, j job, facts preappl
 		if err != nil {
 			return err
 		}
-		return s.enqueue(tx, manager, j.Project, j.Task, source, "task_blocked", facts.rootInstruction(protected))
+		task := j.Task
+		table, bound, err := oneShotCorrectionSource(tx, j)
+		if err != nil {
+			return err
+		}
+		if bound && table == "po_retirement_group_corrections" {
+			task = ""
+		}
+		return s.enqueue(tx, manager, j.Project, task, source, "task_blocked", facts.rootInstruction(protected))
 	}()
 	woken := err == nil
 	if err != nil && (errors.Is(err, errConflict) || errors.Is(err, errWorkflow)) {
@@ -344,6 +353,9 @@ func (s *Service) deliverPreapplyCorrectionReport(tx *sql.Tx, a agent, j job, re
 		return true, fmt.Errorf("%w: correction report must be a bound text-only Root result", errWorkflow)
 	}
 	correction := strings.TrimPrefix(key, correctionPreapplyRootPrefix)
+	if strings.HasPrefix(correction, planRetirementGroupingRootClass) {
+		return true, deliverPlanRetirementGroupingRootReport(tx, a, j, result.Text, strings.TrimPrefix(correction, planRetirementGroupingRootClass))
+	}
 	if strings.TrimSpace(result.Text) == "" {
 		return true, nil
 	}
@@ -356,6 +368,15 @@ func (s *Service) deliverPreapplyCorrectionReport(tx *sql.Tx, a agent, j job, re
 	raw, err := scanJob(tx.QueryRow(`SELECT `+jobColumns+` FROM jobs WHERE id=?`, correction))
 	if err != nil {
 		return true, err
+	}
+	if j.Task == "" {
+		table, bound, err := oneShotCorrectionSource(tx, raw.job)
+		if err != nil {
+			return true, err
+		}
+		if !bound || table != "po_retirement_group_corrections" || raw.Status != "uncertain" || raw.Project != j.Project {
+			return true, fmt.Errorf("%w: a taskless correction report requires a bound uncertain grouping correction", errWorkflow)
+		}
 	}
 	var diagnostic string
 	if err = tx.QueryRow(`SELECT COALESCE(diagnostic,'') FROM jobs WHERE id=?`, correction).Scan(&diagnostic); err != nil {

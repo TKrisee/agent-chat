@@ -22,7 +22,6 @@ import (
 )
 
 const correctionPreapplyRoleReason = "Native output contained an action outside the recorded role; inspect the result before any new run."
-const correctionPreapplyShapeReason = "Native output did not match the required structured response; inspect the result before any new run."
 
 // preapplyRoute sends matching requests to a runner and exposes its bounded
 // diagnostic, as the production native runner does.

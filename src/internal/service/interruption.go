@@ -153,7 +153,13 @@ func (s *Service) startGateForAttempt(ctx context.Context, j job, start func() e
 	if j.Kind == "po_followup" {
 		var bound, current bool
 		err := s.write(func(tx *sql.Tx) error {
-			var err error
+			grouped, fresh, err := planRetirementGroupingCurrent(tx, j)
+			if err != nil {
+				return err
+			}
+			if grouped && !fresh {
+				return runtimeapi.ErrStartWithheld
+			}
 			bound, current, err = planRetirementCorrectionCurrent(tx, j)
 			return err
 		})
