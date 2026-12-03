@@ -437,6 +437,15 @@ func (s *Service) startGateForAttempt(ctx context.Context, j job, start func() e
 		}
 	}
 	if j.Kind == "work" {
+		if err := s.write(func(tx *sql.Tx) error {
+			deferred, err := lateSnapshotWorkDeferred(tx, j.ID)
+			if err == nil && deferred {
+				return runtimeapi.ErrStartWithheld
+			}
+			return err
+		}); err != nil {
+			return errors.Join(runtimeapi.ErrStartWithheld, err)
+		}
 		var planBound, planOK bool
 		err := s.write(func(tx *sql.Tx) error { var e error; planBound, planOK, e = backlogChildCurrent(tx, j.Task); return e })
 		if err != nil {

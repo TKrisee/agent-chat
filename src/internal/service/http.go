@@ -74,6 +74,7 @@ type Task struct {
 	ContinuePOEligible    bool   `json:"continue_po_eligible"`
 	ResolveHoldEligible   bool   `json:"resolve_hold_eligible"`
 	WaitingOnDependencies bool   `json:"waiting_on_dependencies"`
+	WaitingOnApproval     bool   `json:"waiting_on_approval,omitempty"`
 	Retired               bool   `json:"retired,omitempty"`
 }
 
@@ -107,19 +108,25 @@ type Approval struct {
 }
 
 type Job struct {
-	Retired             bool              `json:"retired,omitempty"`
-	Position            int64             `json:"position"`
-	ID                  string            `json:"id"`
-	Agent               string            `json:"agent_id"`
-	Project             string            `json:"project_id"`
-	Task                string            `json:"task_id"`
-	Kind                string            `json:"kind"`
-	Source              string            `json:"source_id"`
-	Status              string            `json:"status"`
-	Diagnostic          string            `json:"diagnostic,omitempty"`
-	Superseded          bool              `json:"superseded,omitempty"`
-	ProviderUnavailable bool              `json:"provider_unavailable,omitempty"`
-	WorkspaceStorage    *WorkspaceStorage `json:"workspace_storage,omitempty"`
+	Retired               bool                        `json:"retired,omitempty"`
+	Position              int64                       `json:"position"`
+	ID                    string                      `json:"id"`
+	Agent                 string                      `json:"agent_id"`
+	Project               string                      `json:"project_id"`
+	Task                  string                      `json:"task_id"`
+	Kind                  string                      `json:"kind"`
+	Source                string                      `json:"source_id"`
+	Status                string                      `json:"status"`
+	Diagnostic            string                      `json:"diagnostic,omitempty"`
+	Superseded            bool                        `json:"superseded,omitempty"`
+	ProviderUnavailable   bool                        `json:"provider_unavailable,omitempty"`
+	SavedScopeFulfillment *savedScopeReportReferences `json:"saved_scope_fulfillment,omitempty"`
+	WorkspaceStorage      *WorkspaceStorage           `json:"workspace_storage,omitempty"`
+}
+
+type savedScopeReportReferences struct {
+	Implementation string `json:"implementation_report_id"`
+	Validation     string `json:"validation_report_id"`
 }
 
 type State struct {
@@ -194,6 +201,7 @@ func (s *Service) Handler(static http.Handler) http.Handler {
 	mux.HandleFunc("POST /api/projects/{id}/workspace", s.setProjectWorkspace)
 	mux.HandleFunc("POST /api/projects/{id}/backlog-snapshot", s.createBacklogSnapshot)
 	mux.HandleFunc("POST /api/projects/{id}/backlog-distinct-scope", s.reconcileBacklogDistinctScope)
+	mux.HandleFunc("POST /api/projects/{id}/backlog-snapshot/identity", s.attestBacklogIdentity)
 	mux.HandleFunc("POST /api/projects/{id}/backlog-snapshot/reconcile", s.reconcileBacklogPlan)
 	mux.HandleFunc("GET /api/projects/{id}/backlog-snapshot", s.getBacklogSnapshot)
 	mux.HandleFunc("POST /api/projects/{id}/workspace-budget", s.setWorkspaceBudget)
@@ -214,6 +222,7 @@ func (s *Service) Handler(static http.Handler) http.Handler {
 	mux.HandleFunc("POST /api/projects/{id}/resume", func(w http.ResponseWriter, r *http.Request) {
 		s.setStop(w, r.PathValue("id"), false)
 	})
+	mux.HandleFunc("POST /api/approvals/{id}/allow-existing-work", s.allowPendingApprovalWork)
 	mux.HandleFunc("POST /api/approvals/{id}", s.decideApproval)
 	mux.HandleFunc("/api/", func(w http.ResponseWriter, r *http.Request) {
 		respond(w, http.StatusNotFound, map[string]string{"error": "API route not found"})
@@ -502,6 +511,9 @@ func (s *Service) decideApproval(w http.ResponseWriter, r *http.Request) {
 			text += "\n\nOperator decision note: " + body.Note
 		}
 		if err := addMessage(tx, messageID, operator, who, "operator", text, project, task); err != nil {
+			return err
+		}
+		if err := linkProjectApprovalAnswer(tx, id, messageID, body.Decision, body.Note); err != nil {
 			return err
 		}
 		kind := "approval_" + body.Decision

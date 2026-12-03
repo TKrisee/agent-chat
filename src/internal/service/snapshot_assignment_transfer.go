@@ -53,6 +53,7 @@ func snapshotTransferCandidates(tx *sql.Tx, po, project, parent string) ([]snaps
 			OR (r.kind='agent' AND r.id IN (worker.id,p.po_id)) OR (r.kind='job' AND r.id=old.id))
 		AND NOT EXISTS(SELECT 1 FROM backlog_distinct_scopes scope WHERE scope.snapshot_id=b.id AND scope.issue_id=i.issue_id)
 		AND NOT EXISTS(SELECT 1 FROM snapshot_work_transfers transfer WHERE transfer.child_id=child.id)
+		AND NOT EXISTS(SELECT 1 FROM jobs j WHERE j.id=old.id AND `+lateSnapshotScopeDeferred+`)
 		ORDER BY i.ordinal LIMIT 24`, func(rows *sql.Rows) (snapshotTransferCandidate, error) {
 		var c snapshotTransferCandidate
 		err := rows.Scan(&c.Child, &c.Issue, &c.Worker, &c.WorkerName, &c.Job, &c.Brief, &c.Snapshot, &c.Fence)

@@ -117,6 +117,27 @@ CREATE TABLE IF NOT EXISTS approvals (
   requested_by TEXT NOT NULL REFERENCES agents(id), title TEXT NOT NULL, body TEXT NOT NULL,
   status TEXT NOT NULL CHECK(status IN ('pending','approved','denied'))
 );
+CREATE TABLE IF NOT EXISTS project_approval_subjects (
+ approval_id TEXT NOT NULL REFERENCES approvals(id), child_id TEXT NOT NULL REFERENCES tasks(id),
+ PRIMARY KEY(approval_id,child_id)
+);
+CREATE TABLE IF NOT EXISTS project_approval_work_permissions (
+ approval_id TEXT NOT NULL REFERENCES approvals(id), job_id TEXT NOT NULL REFERENCES jobs(id),
+ child_id TEXT NOT NULL REFERENCES tasks(id), worker_id TEXT NOT NULL REFERENCES agents(id),
+ source_id TEXT NOT NULL REFERENCES messages(id), origin TEXT NOT NULL CHECK(origin IN ('scoped_po','operator_exception')),
+ note TEXT NOT NULL DEFAULT '', issue_source TEXT NOT NULL DEFAULT '', issue_id TEXT NOT NULL DEFAULT '', issue_role TEXT NOT NULL DEFAULT '',
+ PRIMARY KEY(approval_id,job_id)
+);
+CREATE TABLE IF NOT EXISTS project_approval_answers (
+ approval_id TEXT PRIMARY KEY REFERENCES approvals(id), source_id TEXT NOT NULL UNIQUE REFERENCES messages(id)
+);
+CREATE TABLE IF NOT EXISTS project_approval_assessments (
+ approval_id TEXT NOT NULL REFERENCES project_approval_answers(approval_id),
+ child_id TEXT NOT NULL REFERENCES tasks(id), job_id TEXT NOT NULL REFERENCES jobs(id),
+ decision TEXT NOT NULL CHECK(decision IN ('retain_original','revise_within_grant','needs_revision')),
+ original_request BLOB,
+ PRIMARY KEY(approval_id,child_id)
+);
 CREATE TABLE IF NOT EXISTS approval_deliveries (
  approval_id TEXT PRIMARY KEY REFERENCES approvals(id),
  message_id TEXT NOT NULL REFERENCES messages(id)
@@ -875,4 +896,36 @@ CREATE TABLE IF NOT EXISTS root_hold_evidence_assessments (
  ordinal INTEGER NOT NULL CHECK(ordinal IN (1,2)),
  facts_digest TEXT NOT NULL,
  PRIMARY KEY(hold_job_id,ordinal)
+);
+
+CREATE TABLE IF NOT EXISTS snapshot_late_scope_links (
+ snapshot_id TEXT NOT NULL, issue_id TEXT NOT NULL, revision TEXT NOT NULL,
+ original_job_id TEXT NOT NULL REFERENCES jobs(id), later_child_id TEXT NOT NULL REFERENCES tasks(id),
+ source TEXT NOT NULL, work_role TEXT NOT NULL, decision_job_id TEXT NOT NULL REFERENCES jobs(id),
+ work_job_id TEXT NOT NULL REFERENCES jobs(id),
+ evidence_kind TEXT NOT NULL CHECK(evidence_kind IN ('implementation','validation')),
+ implementation_report_id TEXT REFERENCES messages(id),
+ identity_binding TEXT NOT NULL,
+ PRIMARY KEY(original_job_id,later_child_id),
+ FOREIGN KEY(snapshot_id,issue_id) REFERENCES backlog_snapshot_issues(snapshot_id,issue_id)
+);
+
+CREATE UNIQUE INDEX IF NOT EXISTS snapshot_scope_one_implementation
+ ON snapshot_late_scope_links(original_job_id) WHERE evidence_kind='implementation';
+
+CREATE TABLE IF NOT EXISTS snapshot_late_scope_fulfillments (
+ original_job_id TEXT PRIMARY KEY NOT NULL REFERENCES jobs(id),
+ decision_job_id TEXT NOT NULL REFERENCES jobs(id),
+ implementation_report_id TEXT NOT NULL REFERENCES messages(id),
+ validation_report_id TEXT NOT NULL REFERENCES messages(id),
+ criteria_digest TEXT NOT NULL, attestation TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS snapshot_external_identities (
+ snapshot_id TEXT NOT NULL, issue_id TEXT NOT NULL, revision TEXT NOT NULL,
+ provider TEXT NOT NULL, namespace TEXT NOT NULL, external_project TEXT NOT NULL,
+ issue_uid TEXT NOT NULL, binding TEXT NOT NULL, attestation_id TEXT NOT NULL REFERENCES messages(id),
+ legacy_child_id TEXT NOT NULL, legacy_work_id TEXT NOT NULL, legacy_report_id TEXT NOT NULL,
+ PRIMARY KEY(snapshot_id,issue_id), UNIQUE(snapshot_id,binding),
+ FOREIGN KEY(snapshot_id,issue_id) REFERENCES backlog_snapshot_issues(snapshot_id,issue_id)
 );

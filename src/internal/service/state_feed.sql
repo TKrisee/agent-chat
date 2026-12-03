@@ -290,3 +290,27 @@ BEGIN
  INSERT INTO state_feed(kind,entity) VALUES('message',NEW.source_id)
  ON CONFLICT(kind,entity) DO UPDATE SET version=excluded.version;
 END;
+
+CREATE TRIGGER IF NOT EXISTS state_feed_project_approval_insert AFTER INSERT ON approvals
+BEGIN
+ INSERT INTO state_feed(kind,entity)
+  SELECT 'task',child_task_id FROM direct_root_children WHERE parent_task_id=NEW.task_id
+  ON CONFLICT(kind,entity) DO UPDATE SET version=excluded.version;
+END;
+CREATE TRIGGER IF NOT EXISTS state_feed_project_approval_update AFTER UPDATE OF status ON approvals
+BEGIN
+ INSERT INTO state_feed(kind,entity)
+  SELECT 'task',child_task_id FROM direct_root_children WHERE parent_task_id=NEW.task_id
+  ON CONFLICT(kind,entity) DO UPDATE SET version=excluded.version;
+END;
+CREATE TRIGGER IF NOT EXISTS state_feed_project_approval_permission AFTER INSERT ON project_approval_work_permissions
+BEGIN
+ INSERT INTO state_feed(kind,entity) VALUES('task',NEW.child_id)
+  ON CONFLICT(kind,entity) DO UPDATE SET version=excluded.version;
+END;
+
+CREATE TRIGGER IF NOT EXISTS state_feed_project_approval_assessment AFTER INSERT ON project_approval_assessments
+BEGIN
+ INSERT INTO state_feed(kind,entity) VALUES('task',NEW.child_id)
+  ON CONFLICT(kind,entity) DO UPDATE SET version=excluded.version;
+END;

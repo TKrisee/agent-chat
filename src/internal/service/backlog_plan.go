@@ -492,19 +492,28 @@ func backlogChildCurrent(tx *sql.Tx, task string) (bool, bool, error) {
 	return true, ok, err
 }
 
+type backlogScopeFulfillmentView struct {
+	Decision             string `json:"decision"`
+	ImplementationReport string `json:"implementation_report_id"`
+	ValidationReport     string `json:"validation_report_id"`
+	CriteriaDigest       string `json:"criteria_digest"`
+	Attestation          string `json:"attestation"`
+}
+
 type backlogPlanViewItem struct {
-	IssueID          string                  `json:"issue_id"`
-	Revision         string                  `json:"revision"`
-	Title            string                  `json:"title"`
-	StateType        string                  `json:"state_type"`
-	Disposition      string                  `json:"disposition"`
-	Reason           string                  `json:"reason,omitempty"`
-	WorkerID         string                  `json:"worker_id,omitempty"`
-	OriginalWorkerID string                  `json:"original_worker_id,omitempty"`
-	ChildID          string                  `json:"child_id,omitempty"`
-	ChildStatus      string                  `json:"child_status,omitempty"`
-	Preparation      *backlogPreparationView `json:"preparation,omitempty"`
-	Dependencies     []string                `json:"dependencies"`
+	IssueID          string                       `json:"issue_id"`
+	Revision         string                       `json:"revision"`
+	Title            string                       `json:"title"`
+	StateType        string                       `json:"state_type"`
+	Disposition      string                       `json:"disposition"`
+	Reason           string                       `json:"reason,omitempty"`
+	WorkerID         string                       `json:"worker_id,omitempty"`
+	OriginalWorkerID string                       `json:"original_worker_id,omitempty"`
+	ChildID          string                       `json:"child_id,omitempty"`
+	ChildStatus      string                       `json:"child_status,omitempty"`
+	Preparation      *backlogPreparationView      `json:"preparation,omitempty"`
+	Fulfillment      *backlogScopeFulfillmentView `json:"fulfillment,omitempty"`
+	Dependencies     []string                     `json:"dependencies"`
 }
 
 func (s *Service) getBacklogSnapshot(w http.ResponseWriter, r *http.Request) {

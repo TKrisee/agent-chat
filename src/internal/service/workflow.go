@@ -375,6 +375,11 @@ func (s *Service) enqueue(tx *sql.Tx, a agent, project, task, source, kind, inst
 		}
 	}
 	req.POCoordination = coordinationRevision != ""
+	if a.Role == "po" && kind == "approval_approved" {
+		if err := projectApprovalAnswerGuidance(tx, &req, source); err != nil {
+			return err
+		}
+	}
 	req.InitialProjectPlan, err = projectPlanOffered(tx, req)
 	if err != nil {
 		return err
@@ -1352,6 +1357,10 @@ func (s *Service) reconcileAfterCompletion(tx *sql.Tx, project string) error {
 }
 
 func (s *Service) applyResult(tx *sql.Tx, j job, result runtimeapi.Result, files []attachmentData) error {
+	if j.Request.ProjectApprovalAnswer {
+		return s.assessProjectApprovalAnswer(tx, j, result, files)
+	}
+
 	if j.Kind == runtimeapi.SnapshotStaffingKind {
 		return s.applySnapshotStaffing(tx, j, result, files)
 	}
@@ -1394,7 +1403,19 @@ func (s *Service) applyResult(tx *sql.Tx, j job, result runtimeapi.Result, files
 			return fmt.Errorf("%w: reconsidered parent authority changed", errWorkflow)
 		}
 	}
+	for _, action := range result.Actions {
+		if action.Type == runtimeapi.FulfillSnapshotScopeAction {
+			if len(result.Actions) != 1 || len(files) != 0 || len(result.Attachments) != 0 {
+				return workItemPlanning("saved snapshot fulfillment must be the only action")
+			}
+			return s.fulfillSnapshotScope(tx, j, action)
+		}
+	}
 	for _, a := range result.Actions {
+		if (a.SavedSnapshotID != "" || a.SavedSnapshotRevision != "" || a.SavedSnapshotEvidence != "" || a.SavedSnapshotIdentity != "" || a.SavedSnapshotCriteria != "") &&
+			(a.Type != "queue_work_item" || !j.Request.InitialProjectPlan || j.Request.IsolatedDirectAssignment || j.Request.IndependentParentOutcome) {
+			return fmt.Errorf("%w: saved snapshot overlap requires ordinary tracked planning", errWorkflow)
+		}
 		if a.TechnicalHold && (a.Type != "hold_task" || !j.Request.TechnicalHoldSelection || j.Request.Role != "po") {
 			return fmt.Errorf("%w: technical hold classification unavailable", errWorkflow)
 		}
@@ -1652,7 +1673,7 @@ func (s *Service) applyResult(tx *sql.Tx, j job, result runtimeapi.Result, files
 		if a.Role == "root" && j.Kind == "task_blocked" && action.Type == "request_approval" && len(result.Actions) != 1 {
 			return fmt.Errorf("%w: Root hold approval must be requested alone", errWorkflow)
 		}
-		if len(action.DependsOn) != 0 && action.Type != "queue_work_item" {
+		if len(action.DependsOn) != 0 && action.Type != "queue_work_item" && !(action.Type == "request_approval" && runtimeapi.ScopedProjectDecisionAllowed(j.Request)) {
 			return fmt.Errorf("%w: dependencies require a work item", errWorkflow)
 		}
 	}
@@ -2278,12 +2299,26 @@ func (s *Service) applyActionWithApproval(tx *sql.Tx, a agent, j job, action run
 			strings.TrimSpace(action.Title) == "" || strings.TrimSpace(action.Body) == "" {
 			return fmt.Errorf("%w: invalid operator approval scope or reason", errWorkflow)
 		}
+		if len(action.DependsOn) != 0 {
+			current, err := projectPlanCurrent(tx, j)
+			if err != nil {
+				return err
+			}
+			if !current {
+				return workItemPlanning("scoped project decision requires current Root assignment authority")
+			}
+		}
 		id := newID()
 		if _, err := tx.Exec("INSERT INTO approvals VALUES (?,?,?,?,?,?,'pending')",
 			id, nullIfEmpty(j.Project), nullIfEmpty(j.Task), a.ID, action.Title, action.Body); err != nil {
 			return err
 		}
 		if a.Role == "po" {
+			if len(action.DependsOn) != 0 {
+				if err := s.recordProjectApprovalSubjects(tx, j, id, action.DependsOn); err != nil {
+					return err
+				}
+			}
 			return deliverApprovalWithAttachments(tx, id, j.Project, j.Task, action.Title, action.Body, approvalIDs)
 		}
 		return nil

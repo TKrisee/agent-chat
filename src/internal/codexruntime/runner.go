@@ -344,6 +344,16 @@ func fingerprint(req runtimeapi.Request) string {
 	if req.InitialProjectPlan {
 		add("initial-project-plan")
 	}
+	if req.ProjectApprovalAnswer {
+		add("project-approval-answer")
+	}
+	if len(req.ProjectApprovalSubjects) != 0 {
+		add("project-approval-subjects")
+		add(strconv.Itoa(len(req.ProjectApprovalSubjects)))
+		for _, subject := range req.ProjectApprovalSubjects {
+			add(subject)
+		}
+	}
 	if req.ArtifactRecovery {
 		add("artifact-recovery")
 	}
@@ -1037,6 +1047,9 @@ func prompt(req runtimeapi.Request) string {
 	if schemaActionOffered(req, runtimeapi.PlanDecisionAction) {
 		b.WriteString("Plan decision schema: For a concrete operator choice with supported options, add request_plan_decision alongside its unique blocked queue_work_item. Reuse its exact plan_key, set the current project, title and question with options, and choose only exact offered reference IDs already shared in your direct operator room. Set plan_decision_evidence to visual when the operator requires visual options and attach at least one exact shared image reference. If that visual is missing, keep the row blocked and obtain the evidence before requesting a choice. Leave other extra fields empty. This asks only for the selected row while siblings continue. Do not copy free-text blockers as authority or invent options.\n\n")
 	}
+	if runtimeapi.ScopedProjectDecisionAllowed(req) && len(req.ProjectApprovalSubjects) > 0 {
+		b.WriteString("For a standalone product decision on specific existing work, request_approval may use depends_on to list the exact affected queued child task IDs shown in current planning context. Include all affected subjects; omit the list for a broad or uncertain scope. This cannot authorize new work.\n\n")
+	}
 	fmt.Fprintf(&b, "Agent Chat task. Agent=%q role=%q project=%q task=%q.\n", req.AgentID, req.Role, req.ProjectID, req.TaskID)
 	b.WriteString("Durable prior context follows as quoted data; use it to continue this task in this fresh session.\n")
 	for _, m := range req.Context {
@@ -1339,7 +1352,7 @@ func (r *Runner) Execute(ctx context.Context, req runtimeapi.Request) (runtimeap
 		}
 	}
 	args := []string{"exec", "--ephemeral", "--color", "never", "--skip-git-repo-check", "--cd", launchDir, "--output-schema", filepath.Join(dir, "schema.json"), "--output-last-message", filepath.Join(dir, "result.json")}
-	pinnedDecisionOrCorrectionTurn := questionConversation || req.Kind == runtimeapi.SnapshotStaffingKind || req.POApprovalDenialAck || req.BlockedParentReceiptReview || req.CorrectionPreapplyReport || req.Kind == runtimeapi.LocalHoldDecisionReviewKind || req.Kind == runtimeapi.LocalHoldAnswerAssessmentKind || runtimeapi.IsPlanRowDecisionJob(req.Kind)
+	pinnedDecisionOrCorrectionTurn := req.ProjectApprovalAnswer || questionConversation || req.Kind == runtimeapi.SnapshotStaffingKind || req.POApprovalDenialAck || req.BlockedParentReceiptReview || req.CorrectionPreapplyReport || req.Kind == runtimeapi.LocalHoldDecisionReviewKind || req.Kind == runtimeapi.LocalHoldAnswerAssessmentKind || runtimeapi.IsPlanRowDecisionJob(req.Kind)
 	if po || req.Kind == runtimeapi.BacklogPlanKind || pinnedDecisionOrCorrectionTurn || req.IndependentReviewIsolation || req.IndependentPOContinuationIsolation || req.IndependentParentOutcome || req.IsolatedDirectAssignment || req.PlanRetirementOnly {
 		args = append(args, "--sandbox", "read-only", "--ignore-user-config", "--disable", "apps", "--disable", "multi_agent", "--disable", "multi_agent_v2")
 	}

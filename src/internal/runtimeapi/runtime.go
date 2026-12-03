@@ -58,6 +58,8 @@ type Request struct {
 	CleanWorkspaceSelection            bool                `json:"clean_workspace_selection,omitempty"`
 	ArtifactRecovery                   bool                `json:"artifact_recovery,omitempty"`
 	InitialProjectPlan                 bool                `json:"initial_project_plan,omitempty"`
+	ProjectApprovalSubjects            []string            `json:"project_approval_subjects,omitempty"`
+	ProjectApprovalAnswer              bool                `json:"project_approval_answer,omitempty"`
 	ReviewBatch                        []ReviewBatchItem   `json:"review_batch,omitempty"`
 	BacklogPlan                        *BacklogPlanInput   `json:"backlog_plan,omitempty"`
 	POIntake                           bool                `json:"po_intake,omitempty"`
@@ -259,6 +261,12 @@ type Action struct {
 	Title                string   `json:"title"`
 	Body                 string   `json:"body"`
 	Recipient            string   `json:"recipient"`
+
+	SavedSnapshotID       string `json:"saved_snapshot_id,omitempty"`
+	SavedSnapshotRevision string `json:"saved_snapshot_revision,omitempty"`
+	SavedSnapshotEvidence string `json:"saved_snapshot_evidence,omitempty"`
+	SavedSnapshotIdentity string `json:"saved_snapshot_identity,omitempty"`
+	SavedSnapshotCriteria string `json:"saved_snapshot_criteria,omitempty"`
 }
 
 type Attachment struct {
