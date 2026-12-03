@@ -33,8 +33,8 @@ test('the quicklink jumps to an old original in full history without marking it 
  const reads=await mockHistory(page,[card],messages);
  await page.goto(serviceURL+'/root');
  const original=page.locator(`#chat-scroll [data-message-id="${exact}"]`);
- const quicklink=page.getByRole('link',{name:/Old exact question/});
- await expect(quicklink).toBeVisible();
+ const quicklink=page.locator(`a[data-decision-target="${exact}"]`);
+ await expect(quicklink).toHaveAccessibleName(/Choose a verified option/);
  await page.locator('#message').fill('Keep this unrelated draft.');
  await page.locator('#chat-scroll').evaluate(viewport=>{viewport.scrollTop=viewport.scrollHeight;});
  await expect(original).not.toBeInViewport();
@@ -51,9 +51,11 @@ test('the quicklink jumps to an old original in full history without marking it 
 
 test('a stale quicklink refuses an exact ID from a different room',async ({page,serviceURL})=>{
  const message={...rootMessage(wrong,'Private conversation sentinel.'),room_id:'dm:operator:other',sender:'other',role:'po'};
- await mockHistory(page,[{...card,message_id:wrong,title:'Unavailable exact question'}],[message]);
+ await mockHistory(page,[{...card,message_id:wrong,title:'Unavailable exact question',body:'Should we retain the proposed review sequence?'}],[message]);
  await page.goto(serviceURL+'/root');
- await page.getByRole('link',{name:/Unavailable exact question/}).click();
+ const quicklink=page.locator(`a[data-decision-target="${wrong}"]`);
+ await expect(quicklink).toHaveAccessibleName(/Should we retain the proposed review sequence/);
+ await quicklink.click();
  await expect(page.getByText('The original message is unavailable.',{exact:true})).toBeVisible();
  await expect(page.locator('.decision-jump-target')).toHaveCount(0);
  await expect(page.getByText('Private conversation sentinel.',{exact:true})).toHaveCount(0);
