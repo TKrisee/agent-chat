@@ -38,15 +38,16 @@ func backlogIssueOverlaps(tx *sql.Tx, snapshot, project, parent, issue, ownChild
 	rows, err := querySlice(tx, `WITH recorded AS (
 		SELECT old_issue.child_id,MAX(old.source_project=current.source_project AND old_issue.issue_id=?) AS matches
 		FROM backlog_snapshots old JOIN backlog_snapshots current ON current.id=? AND current.project_id=old.project_id
-		JOIN backlog_snapshot_issues old_issue ON old_issue.snapshot_id=old.id AND old_issue.child_id IS NOT NULL
+		JOIN backlog_bound_children old_issue ON old_issue.snapshot_id=old.id AND old_issue.child_id IS NOT NULL
 		GROUP BY old_issue.child_id)
 		SELECT t.id,t.title,COALESCE(recorded.matches,0) FROM tasks t LEFT JOIN recorded ON recorded.child_id=t.id
 		WHERE t.project_id=? AND t.id<>? AND t.id<>? AND (recorded.matches=1 OR (recorded.child_id IS NULL AND instr(upper(t.title),?)>0))
+		AND NOT EXISTS(SELECT 1 FROM backlog_issue_preparations prep WHERE prep.snapshot_id=? AND prep.issue_id=? AND prep.child_id=t.id)
 		AND NOT EXISTS(SELECT 1 FROM project_team_retired x WHERE x.kind='task' AND x.id=t.id) ORDER BY t.id`, func(r *sql.Rows) (candidate, error) {
 		var c candidate
 		err := r.Scan(&c.id, &c.title, &c.exact)
 		return c, err
-	}, issue, snapshot, project, parent, ownChild, issue)
+	}, issue, snapshot, project, parent, ownChild, issue, snapshot, issue)
 	if err != nil {
 		return nil, err
 	}

@@ -45,8 +45,8 @@ func TestBacklogPlanNativeSchemaAndRequest(t *testing.T) {
 	}
 	schema := newJobSchema(req)
 	verify := exec.Command("jq", "-e", `
-		.properties.actions.maxItems==24 and
-		.properties.actions.items.properties.type.enum==["plan_backlog_issue"] and
+		.properties.actions.maxItems==48 and
+		.properties.actions.items.properties.type.enum==["plan_backlog_issue","plan_backlog_preparation"] and
 		.properties.actions.items.properties.backlog_disposition.enum==["ready","blocked","no_action"] and
 		.properties.attachments.maxItems==0 and all(.. | objects; has("uniqueItems")|not)`)
 	verify.Stdin = strings.NewReader(schema)
@@ -198,11 +198,11 @@ func TestBacklogWorkerSelectorAndLegacyJournal(t *testing.T) {
 			t.Fatalf("accepted %q: %v", bad, err)
 		}
 	}
-	result, err = decode(backlogPlanSchema, req.BacklogPlan.Workers[0].ID)
+	result, err = decode(withoutBacklogPreparation(backlogPlanSchema), req.BacklogPlan.Workers[0].ID)
 	if err != nil || result.Actions[0].Recipient != req.BacklogPlan.Workers[0].ID {
 		t.Fatalf("legacy result=%+v err=%v", result, err)
 	}
-	if _, err = decode(backlogPlanSchema, "W01"); !errors.Is(err, errRoleAction) {
+	if _, err = decode(withoutBacklogPreparation(backlogPlanSchema), "W01"); !errors.Is(err, errRoleAction) {
 		t.Fatalf("legacy accepted selector: %v", err)
 	}
 }
@@ -242,7 +242,7 @@ func TestBacklogLegacyNotStartedKeepsUUIDPrompt(t *testing.T) {
 	if _, err := runner.Execute(context.Background(), req); err == nil {
 		t.Fatal("expected prelaunch capacity proof")
 	}
-	if err := os.WriteFile(filepath.Join(runner.dir(req.ID), "schema.json"), []byte(backlogPlanSchema), 0600); err != nil {
+	if err := os.WriteFile(filepath.Join(runner.dir(req.ID), "schema.json"), []byte(withoutBacklogPreparation(backlogPlanSchema)), 0600); err != nil {
 		t.Fatal(err)
 	}
 	runner.start = func(cmd *exec.Cmd) error { return cmd.Start() }
@@ -256,5 +256,46 @@ func TestBacklogLegacyNotStartedKeepsUUIDPrompt(t *testing.T) {
 	}
 	if !strings.Contains(string(input), `worker id="worker"`) || strings.Contains(string(input), `worker selector="W01"`) {
 		t.Fatal("legacy no-start retry received a new selector prompt")
+	}
+}
+
+func TestBacklogPreparationNativeRecoveryContract(t *testing.T) {
+	runner, _, tmp := setup(t)
+	req := backlogPlanRequest(t, 1)
+	dir := filepath.Join(tmp, "prep-result")
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	primary := backlogPlanRow("issue-1", "ready", "W01", "Deliver", `["prep:issue-1"]`)
+	prep := strings.Replace(backlogPlanRow("issue-1", "ready", "W01", "Inventory", `[]`), runtimeapi.BacklogPlanIssueAction, runtimeapi.BacklogPlanPreparationAction, 1)
+	prep = strings.Replace(prep, "Scoped brief or blocker", "Inventory the authorized existing inputs.", 1)
+	read := func(schema string, actions ...string) (runtimeapi.Result, error) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(dir, "schema.json"), []byte(schema), 0600); err != nil {
+			t.Fatal(err)
+		}
+		result := `{"text":"","actions":[` + strings.Join(actions, ",") + `],"attachments":[]}`
+		if err := os.WriteFile(filepath.Join(dir, "result.json"), []byte(result), 0600); err != nil {
+			t.Fatal(err)
+		}
+		return runner.readResult(context.Background(), dir, req)
+	}
+	current := backlogPlanSelectorSchema(req)
+	result, err := read(current, primary, prep)
+	if err != nil || len(result.Actions) != 2 || result.Actions[1].Type != runtimeapi.BacklogPlanPreparationAction || result.Actions[1].Recipient != req.BacklogPlan.Workers[0].ID {
+		t.Fatalf("valid preparation result rejected: %v", err)
+	}
+	if _, err = read(current, primary, prep, prep); err == nil {
+		t.Fatal("duplicate preparation accepted")
+	}
+	if _, err = read(current, primary); err == nil {
+		t.Fatal("unfulfilled preparation edge accepted")
+	}
+	legacy := withoutBacklogPreparation(current)
+	if _, err = read(legacy, primary, prep); err == nil {
+		t.Fatal("legacy schema authority was widened")
+	}
+	if _, err = read(legacy, backlogPlanRow("issue-1", "ready", "W01", "Deliver", `[]`)); err != nil {
+		t.Fatalf("legacy primary-only result could not recover: %v", err)
 	}
 }

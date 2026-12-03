@@ -179,13 +179,15 @@ func describeSnapshotStall(tx *sql.Tx, snapshot, project, parent string) (*snaps
 		WHERE j.status='pending' AND `+snapshotClaimFilter+`
 		UNION ALL SELECT 'issue:'||i.issue_id,i.work_title,i.worker_id FROM backlog_snapshot_issues i
 		WHERE i.snapshot_id=? AND i.disposition='ready' AND i.child_id IS NULL
+		UNION ALL SELECT 'preparation:'||prep.issue_id,prep.work_title,prep.worker_id FROM backlog_issue_preparations prep
+		WHERE prep.snapshot_id=? AND prep.child_id IS NULL
 		UNION ALL SELECT 'row:'||r.plan_job_id||':'||r.ordinal,r.item_key,'' FROM po_assignment_plan_rows r
 		JOIN po_assignment_plans p ON p.job_id=r.plan_job_id WHERE p.parent_task_id=? AND `+unsettledProjectPlanRow+`
 		ORDER BY 1`, func(rows *sql.Rows) (waiting, error) {
 		var w waiting
 		err := rows.Scan(&w.id, &w.title, &w.worker)
 		return w, err
-	}, parent, snapshot, parent)
+	}, parent, snapshot, snapshot, parent)
 	if err != nil {
 		return nil, err
 	}

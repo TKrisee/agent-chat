@@ -12,13 +12,24 @@ import (
 // projection into the appointed PO's ordinary planning request.
 func backlogSnapshotItems(db querier, snapshot string, limit int) ([]backlogPlanViewItem, error) {
 	items, err := querySlice(db, `SELECT i.issue_id,i.revision,i.title,i.state_type,i.disposition,i.reason,
-		COALESCE(transfer.new_worker_id,staff.new_worker_id,i.worker_id),i.worker_id,COALESCE(i.child_id,''),COALESCE(t.status,'')
+		COALESCE(transfer.new_worker_id,staff.new_worker_id,i.worker_id),i.worker_id,COALESCE(t.id,''),COALESCE(t.status,''),
+		COALESCE(prep.work_title,''),COALESCE(prep.worker_id,''),COALESCE(prepared.id,''),COALESCE(prepared.status,''),
+		COALESCE(prep.reason,''),COALESCE(receipt.message_id,''),COALESCE(prep.required_for_delivery,0)
 		FROM backlog_snapshot_issues i
 		LEFT JOIN snapshot_staffing_current staff ON staff.snapshot_id=i.snapshot_id AND staff.issue_id=i.issue_id
 		LEFT JOIN snapshot_work_transfers transfer ON transfer.child_id=i.child_id AND transfer.snapshot_id=i.snapshot_id
-		LEFT JOIN tasks t ON t.id=i.child_id WHERE i.snapshot_id=? ORDER BY i.ordinal LIMIT ?`, func(rows *sql.Rows) (backlogPlanViewItem, error) {
+		LEFT JOIN tasks t ON t.id=i.child_id
+		LEFT JOIN backlog_issue_preparations prep ON prep.snapshot_id=i.snapshot_id AND prep.issue_id=i.issue_id
+		LEFT JOIN tasks prepared ON prepared.id=prep.child_id
+		LEFT JOIN accepted_task_reports receipt ON receipt.task_id=prepared.id
+		WHERE i.snapshot_id=? ORDER BY i.ordinal LIMIT ?`, func(rows *sql.Rows) (backlogPlanViewItem, error) {
 		var v backlogPlanViewItem
-		err := rows.Scan(&v.IssueID, &v.Revision, &v.Title, &v.StateType, &v.Disposition, &v.Reason, &v.WorkerID, &v.OriginalWorkerID, &v.ChildID, &v.ChildStatus)
+		var prep backlogPreparationView
+		err := rows.Scan(&v.IssueID, &v.Revision, &v.Title, &v.StateType, &v.Disposition, &v.Reason, &v.WorkerID, &v.OriginalWorkerID, &v.ChildID, &v.ChildStatus,
+			&prep.Title, &prep.WorkerID, &prep.ChildID, &prep.ChildStatus, &prep.Reason, &prep.ReportID, &prep.Required)
+		if prep.WorkerID != "" {
+			v.Preparation = &prep
+		}
 		return v, err
 	}, snapshot, limit)
 	if err != nil {
@@ -34,6 +45,20 @@ func backlogSnapshotItems(db querier, snapshot string, limit int) ([]backlogPlan
 		if err != nil {
 			return nil, err
 		}
+		if prep := items[i].Preparation; prep != nil {
+			prep.Dependencies, err = querySlice(db, `SELECT prerequisite_id FROM backlog_preparation_dependencies WHERE snapshot_id=? AND issue_id=? ORDER BY prerequisite_id`, func(rows *sql.Rows) (string, error) {
+				var id string
+				err := rows.Scan(&id)
+				return id, err
+			}, snapshot, items[i].IssueID)
+			if err != nil {
+				return nil, err
+			}
+			if prep.Dependencies == nil {
+				prep.Dependencies = []string{}
+			}
+		}
+
 		if items[i].Dependencies == nil {
 			items[i].Dependencies = []string{}
 		}
@@ -229,6 +254,14 @@ func snapshotPlanningRow(tx *sql.Tx, row backlogPlanViewItem, snapshot, project,
 			fmt.Fprintf(&line, " (%d more in the saved snapshot)", len(row.Dependencies)-displayed)
 		}
 	}
+	if prep := row.Preparation; prep != nil {
+		fmt.Fprintf(&line, " | preparation=%s worker=%s child=%s status=%s accepted_report=%s blocks_delivery=%t",
+			snapshotQuote(prep.Title, 170), prep.WorkerID, prep.ChildID, prep.ChildStatus, prep.ReportID, prep.Required)
+		if prep.Reason != "" {
+			fmt.Fprintf(&line, " reason=%s", snapshotQuote(prep.Reason, 170))
+		}
+	}
+
 	if row.Reason != "" {
 		fmt.Fprintf(&line, " | status reason=%s", snapshotQuote(row.Reason, 240))
 	}

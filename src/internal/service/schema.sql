@@ -630,6 +630,28 @@ CREATE TABLE IF NOT EXISTS backlog_issue_dependencies (
  FOREIGN KEY(snapshot_id,issue_id) REFERENCES backlog_snapshot_issues(snapshot_id,issue_id),
  FOREIGN KEY(snapshot_id,prerequisite_id) REFERENCES backlog_snapshot_issues(snapshot_id,issue_id)
 );
+CREATE TABLE IF NOT EXISTS backlog_issue_preparations (
+ snapshot_id TEXT NOT NULL, issue_id TEXT NOT NULL, revision TEXT NOT NULL,
+ worker_id TEXT NOT NULL REFERENCES agents(id), work_title TEXT NOT NULL, brief TEXT NOT NULL,
+ required_for_delivery INTEGER NOT NULL CHECK(required_for_delivery IN (0,1)),
+ child_id TEXT UNIQUE REFERENCES tasks(id), reason TEXT NOT NULL DEFAULT '',
+ PRIMARY KEY(snapshot_id,issue_id),
+ FOREIGN KEY(snapshot_id,issue_id) REFERENCES backlog_snapshot_issues(snapshot_id,issue_id)
+);
+CREATE TABLE IF NOT EXISTS backlog_preparation_dependencies (
+ snapshot_id TEXT NOT NULL, issue_id TEXT NOT NULL, prerequisite_id TEXT NOT NULL,
+ PRIMARY KEY(snapshot_id,issue_id,prerequisite_id),
+ FOREIGN KEY(snapshot_id,issue_id) REFERENCES backlog_issue_preparations(snapshot_id,issue_id),
+ FOREIGN KEY(snapshot_id,prerequisite_id) REFERENCES backlog_snapshot_issues(snapshot_id,issue_id)
+);
+CREATE VIEW IF NOT EXISTS backlog_bound_children AS
+ SELECT snapshot_id,issue_id,child_id FROM backlog_snapshot_issues WHERE child_id IS NOT NULL
+ UNION ALL SELECT snapshot_id,issue_id,child_id FROM backlog_issue_preparations WHERE child_id IS NOT NULL;
+CREATE TABLE IF NOT EXISTS backlog_preparation_delivery_inputs (
+ child_id TEXT PRIMARY KEY REFERENCES tasks(id), source_id TEXT NOT NULL UNIQUE REFERENCES messages(id),
+ report_id TEXT NOT NULL REFERENCES messages(id), review_job_id TEXT NOT NULL REFERENCES jobs(id),
+ report_digest TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS backlog_plan_turns (
  source_id TEXT PRIMARY KEY REFERENCES messages(id), snapshot_id TEXT NOT NULL REFERENCES backlog_snapshots(id), first_ordinal INTEGER NOT NULL,
  UNIQUE(snapshot_id,first_ordinal)

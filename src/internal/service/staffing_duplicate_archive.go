@@ -374,6 +374,7 @@ func staffingWorkerUnused(tx *sql.Tx, project, id, duplicateParent string) error
  OR EXISTS(SELECT 1 FROM operator_preview_workers w WHERE w.agent_id=a.id)
  OR EXISTS(SELECT 1 FROM backlog_snapshot_issues i WHERE i.worker_id=a.id)
  OR EXISTS(SELECT 1 FROM backlog_distinct_scopes i WHERE i.worker_id=a.id)
+ OR EXISTS(SELECT 1 FROM backlog_issue_preparations prep WHERE prep.worker_id=a.id)
  OR EXISTS(SELECT 1 FROM persistent_agent_workspaces w WHERE w.agent_id=a.id)
  FROM agents a WHERE a.id=? AND a.project_id=? AND a.role='worker'`, id, project).Scan(&name, &used)
 	if err != nil {

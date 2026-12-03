@@ -1283,8 +1283,12 @@ func (r *Runner) Execute(ctx context.Context, req runtimeapi.Request) (runtimeap
 		}
 		switch string(schema) {
 		case backlogPlanSchema:
-			body = backlogPlanPromptMode(req, false)
+			body = backlogPlanPromptMode(req, false, true)
 		case backlogPlanSelectorSchema(req):
+		case withoutBacklogPreparation(backlogPlanSchema):
+			body = backlogPlanPromptMode(req, false, false)
+		case withoutBacklogPreparation(backlogPlanSelectorSchema(req)):
+			body = backlogPlanPromptMode(req, true, false)
 		default:
 			return zero, ErrUnknown
 		}

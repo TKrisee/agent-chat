@@ -117,9 +117,11 @@ func (s *Service) createProjectWorker(tx *sql.Tx, j job, po agent, action runtim
 }
 
 type plannedWorkItem struct {
-	child         string
-	prerequisites []string
-	artifact      string
+	child               string
+	prerequisites       []string
+	artifact            string
+	preparationSnapshot string
+	preparationIssue    string
 }
 
 func resolveProjectWorkItemWorker(tx *sql.Tx, project, recipient string) (string, error) {
@@ -231,7 +233,17 @@ func (s *Service) queuePOWorkItem(tx *sql.Tx, j job, po agent, action runtimeapi
 	if err = s.notifyModelDeparture(tx, j.Project, child, action.Category, chosen, worker.Effort, omittedEffort, action.ModelReason); err != nil {
 		return err
 	}
-	if err = s.enqueue(tx, worker, j.Project, child, source, "work", action.Body); err != nil {
+	instructions := action.Body
+	if len(planned) != 0 && planned[0].preparationSnapshot != "" {
+		evidence, err := bindBacklogPreparationEvidence(tx, planned[0].preparationSnapshot, planned[0].preparationIssue, child, source)
+		if err != nil {
+			return err
+		}
+		if evidence.report != "" {
+			instructions = evidence.instructions(action.Body)
+		}
+	}
+	if err = s.enqueue(tx, worker, j.Project, child, source, "work", instructions); err != nil {
 		return err
 	}
 	if action.CleanWorkspace {
@@ -243,7 +255,7 @@ func (s *Service) queuePOWorkItem(tx *sql.Tx, j job, po agent, action runtimeapi
 		if _, err = tx.Exec(`INSERT INTO direct_root_children(job_id,child_task_id,parent_task_id) SELECT w.id,?,d.task_id FROM direct_root_assignments d JOIN jobs w ON w.source_id=? AND w.kind='work' AND w.task_id=? WHERE d.task_id=? AND d.assignment_id=?`, child, source, child, j.Task, j.Source); err != nil {
 			return err
 		}
-	} else if len(planned) != 0 {
+	} else if len(planned) != 0 && j.Kind != "po_backlog_plan" {
 		if _, err = tx.Exec(`INSERT INTO direct_root_children(job_id,child_task_id,parent_task_id) SELECT id,task_id,? FROM jobs WHERE source_id=? AND task_id=? AND kind='work'`, j.Task, source, child); err != nil {
 			return err
 		}
