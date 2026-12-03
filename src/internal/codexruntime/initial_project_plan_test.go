@@ -52,14 +52,33 @@ func TestArtifactRecoveryActionRequiresCapability(t *testing.T) {
 	req := runtimeapi.Request{Role: "po", Kind: "assignment", ProjectID: "project", TaskID: "task", InitialProjectPlan: true, ArtifactRecovery: true}
 	dir := t.TempDir()
 	r := &Runner{cfg: Config{JQPath: "jq", MaxOutputBytes: 1 << 20}}
-	raw := `{"text":"","actions":[{"type":"request_artifact","project":"project","title":"","body":"Please provide the evidence.","recipient":"","reply_to":"source","plan_key":"item"}],"attachments":[]}`
+	raw := `{"text":"","actions":[{"type":"request_artifact","project":"project","title":"Missing review file","body":"Please provide the evidence.","recipient":"","reply_to":"source","plan_key":"item"}],"attachments":[]}`
 	if err := os.WriteFile(filepath.Join(dir, "result.json"), []byte(raw), 0600); err != nil {
 		t.Fatal(err)
 	}
 	out, err := r.readResult(context.Background(), dir, req)
-	if err != nil || len(out.Actions) != 1 || out.Actions[0].ReplyTo != "source" {
+	if err != nil || len(out.Actions) != 1 || out.Actions[0].ReplyTo != "source" || out.Actions[0].Title != "Missing review file" {
 		t.Fatalf("request: %+v %v", out, err)
 	}
+	for _, tc := range []struct {
+		name, output, reason string
+	}{
+		{"oversized title", strings.Replace(raw, "Missing review file", strings.Repeat("x", 251), 1), "invalid_result_shape"},
+		{"redirected recipient", strings.Replace(raw, `"recipient":""`, `"recipient":"another-agent"`, 1), "role_action_not_allowed"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if err := os.WriteFile(filepath.Join(dir, "result.json"), []byte(tc.output), 0600); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := r.readResult(context.Background(), dir, req); validationCode(err) != tc.reason {
+				t.Fatalf("got %v, want %s", err, tc.reason)
+			}
+		})
+	}
+	if err := os.WriteFile(filepath.Join(dir, "result.json"), []byte(raw), 0600); err != nil {
+		t.Fatal(err)
+	}
+
 	req.ArtifactRecovery = false
 	if _, err = r.readResult(context.Background(), dir, req); err == nil {
 		t.Fatal("request without capability accepted")
