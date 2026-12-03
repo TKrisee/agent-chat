@@ -2,25 +2,35 @@ import { test, expect } from './fixture.js';
 
 async function observeToggle(page, id) {
   return page.evaluate(async (buttonID) => {
+    await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
     const button=document.getElementById(buttonID);
     const icon=button.querySelector('.toggle-chevron');
     const before=getComputedStyle(icon).transform;
     const wasOpen=button.getAttribute('aria-expanded')==='true';
-    const transition=await new Promise(resolve=>{
-      const timer=setTimeout(()=>resolve('missing'),750);
-      icon.addEventListener('transitionend',event=>{
-        clearTimeout(timer);
-        resolve(event.propertyName);
-      },{once:true});
-      button.click();
+    let transition='missing';
+    icon.addEventListener('transitionend',event=>{
+      if(event.target===icon && event.propertyName==='transform')transition=event.propertyName;
     });
+    button.click();
+    // Flush the changed style while the original icon is still attached.
+    // Wait for this actual transform animation, not an arbitrary timer.
+    getComputedStyle(icon).transform;
+    const animation=icon.getAnimations().find(item=>item.transitionProperty==='transform');
+    if(animation){
+      await animation.finished.catch(()=>{transition='cancelled';});
+      // Chromium delivers CSS transitionend after resolving Animation.finished.
+      await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
+    }
     return {before,after:getComputedStyle(icon).transform,transition,sameNode:document.getElementById(buttonID)===button,
       expanded:button.getAttribute('aria-expanded')==='true',wasOpen,label:button.getAttribute('aria-label'),title:button.title};
   },id);
 }
 
 test('left panel mirrors the right transition in both directions and keeps drawer navigation',async ({page,serviceURL})=>{
+  await page.emulateMedia({reducedMotion:'no-preference'});
+  const questions=page.waitForResponse(response=>response.url().endsWith('/api/product-questions') && response.ok());
   await page.goto(serviceURL+'/root');
+  await questions;
   const left=page.locator('#rail-toggle');
   const right=page.locator('#work-toggle');
   await expect(left).toBeVisible();
@@ -31,7 +41,7 @@ test('left panel mirrors the right transition in both directions and keeps drawe
   for(const id of ['work-toggle','rail-toggle']){
     for(let i=0;i<2;i++){
       const result=await observeToggle(page,id);
-      expect(result.transition).toBe('transform');
+      expect(result.transition,`transition for ${id} from ${result.wasOpen?'open':'closed'}`).toBe('transform');
       expect(result.before).not.toBe(result.after);
       expect(result.sameNode).toBe(true);
       expect(result.expanded).not.toBe(result.wasOpen);
