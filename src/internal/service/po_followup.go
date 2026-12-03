@@ -203,11 +203,18 @@ func (s *Service) poFollowThroughFeedback(tx *sql.Tx, j job, a agent, result run
 			if err := recordBacklogTransferAssessmentAnchor(tx, snapshot, j.ID); err != nil {
 				return err
 			}
-			message := "The project owner reached the follow-up limit. Independently eligible work from the saved backlog can continue."
-			if len(correction) != 0 {
-				message = "The follow-up proposal was rejected and no proposed actions were applied. Independently eligible work from the saved backlog can continue."
+			outcome, err := s.snapshotFollowupEnded(tx, j.Task, j.ID)
+			if err != nil || outcome == snapshotQuiet {
+				return err
 			}
-			return workflowNotice(tx, j.Project, "backlog-followup-ended:"+j.ID, message)
+			if outcome == snapshotContinue {
+				message := "The project owner reached the follow-up limit. Independently eligible work from the saved backlog can continue."
+				if len(correction) != 0 {
+					message = "The follow-up proposal was rejected and no proposed actions were applied. Independently eligible work from the saved backlog can continue."
+				}
+				return workflowNotice(tx, j.Project, "backlog-followup-ended:"+j.ID, message)
+			}
+			// Nothing is left under the parent: escalate once per plan.
 		}
 		return s.escalatePOHold(tx, j, a, phase, "The project owner did not choose a next task action after two follow-up turns. The task needs a decision; no further work was dispatched by the service.", false, false)
 	}

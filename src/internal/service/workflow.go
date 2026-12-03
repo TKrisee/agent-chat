@@ -1045,9 +1045,24 @@ func (s *Service) complete(j job, result runtimeapi.Result, uploads []runtimeapi
 					return err
 				}
 				if bound {
-					if err := workflowNotice(tx, j.Project, "backlog-transfer-assessment-ended:"+j.ID,
-						"The bounded work transfer result was rejected. No proposed transfer was applied. Independently eligible work from the saved backlog can continue."); err != nil {
+					outcome, err := s.snapshotFollowupEnded(tx, j.Task, j.ID)
+					if err != nil {
 						return err
+					}
+					if outcome == snapshotContinue {
+						if err := workflowNotice(tx, j.Project, "backlog-transfer-assessment-ended:"+j.ID,
+							"The bounded work transfer result was rejected. No proposed transfer was applied. Independently eligible work from the saved backlog can continue."); err != nil {
+							return err
+						}
+					} else if outcome == snapshotEscalate {
+						// The final snapshot follow-up ended with nothing left under the parent.
+						po, err := getAgent(tx, j.Agent)
+						if err != nil {
+							return err
+						}
+						if err := s.escalatePOHold(tx, j, po, "assigned", "The project owner did not choose a next task action after two follow-up turns. The task needs a decision; no further work was dispatched by the service.", false, false); err != nil {
+							return err
+						}
 					}
 					if _, err := tx.Exec(`UPDATE jobs SET status='completed',result=?,diagnostic=? WHERE id=?`, payload, diagnostic, j.ID); err != nil {
 						return err
@@ -1143,6 +1158,7 @@ func (s *Service) complete(j job, result runtimeapi.Result, uploads []runtimeapi
 					return err
 				}
 			}
+			snapshotStalled := false
 			var planning *workItemPlanningError
 			if errors.As(invalid, &planning) && len(files) == 0 && len(uploads) == 0 {
 				a, err := getAgent(tx, j.Agent)
@@ -1157,6 +1173,15 @@ func (s *Service) complete(j job, result runtimeapi.Result, uploads []runtimeapi
 					saved, err := acceptedBacklogFollowupCurrent(tx, j, a)
 					if err != nil {
 						return err
+					}
+					if saved && other != 0 {
+						outcome, err := s.snapshotFollowupEnded(tx, j.Task, j.ID)
+						if err != nil {
+							return err
+						}
+						// An exhausted parent takes the pre-saved-backlog blocked path below.
+						snapshotStalled = outcome == snapshotEscalate
+						saved = !snapshotStalled
 					}
 					if other == 0 || saved {
 						if err = s.poFollowThrough(tx, j, a, runtimeapi.Result{}, planning.Error()); err != nil {
@@ -1175,7 +1200,7 @@ func (s *Service) complete(j job, result runtimeapi.Result, uploads []runtimeapi
 					}
 				}
 			}
-			if applyRolledBack && j.Kind == "po_followup" && j.Request.Role == "po" && len(files) == 0 && len(uploads) == 0 {
+			if applyRolledBack && !snapshotStalled && j.Kind == "po_followup" && j.Request.Role == "po" && len(files) == 0 && len(uploads) == 0 {
 				po, err := getAgent(tx, j.Agent)
 				if err != nil {
 					return err
@@ -1184,11 +1209,20 @@ func (s *Service) complete(j job, result runtimeapi.Result, uploads []runtimeapi
 				if err != nil {
 					return err
 				}
+				outcome := snapshotContinue
 				if saved {
-					if err := workflowNotice(tx, j.Project, "backlog-followup-ended:"+j.ID,
-						"The follow-up result was rejected and no proposed actions were applied. Independently eligible work from the saved backlog can continue."); err != nil {
+					if outcome, err = s.snapshotFollowupEnded(tx, j.Task, j.ID); err != nil {
 						return err
 					}
+					if outcome == snapshotContinue {
+						if err := workflowNotice(tx, j.Project, "backlog-followup-ended:"+j.ID,
+							"The follow-up result was rejected and no proposed actions were applied. Independently eligible work from the saved backlog can continue."); err != nil {
+							return err
+						}
+					}
+				}
+				// An exhausted parent takes the pre-saved-backlog blocked path below.
+				if saved && outcome != snapshotEscalate {
 					if _, err := tx.Exec(`UPDATE jobs SET status='completed',result=?,diagnostic=? WHERE id=?`, payload, diagnostic, j.ID); err != nil {
 						return err
 					}
