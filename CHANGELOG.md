@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.31.45](https://github.com/TKrisee/agent-chat/compare/v0.31.44...v0.31.45) (2026-12-03)
+
+
+### Bug Fixes
+
+* let the PO dispatch independent supplemental backlog work ([#257](https://github.com/TKrisee/agent-chat/issues/257)) ([4e8e7ac](https://github.com/TKrisee/agent-chat/commit/4e8e7ac3048efc9e7ab0e571e757449effac6695))
+
 ## [0.31.44](https://github.com/TKrisee/agent-chat/compare/v0.31.43...v0.31.44) (2026-12-03)
 
 
