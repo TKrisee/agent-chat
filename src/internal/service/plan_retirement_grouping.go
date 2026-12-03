@@ -48,7 +48,8 @@ func ordinaryGroupingRejection(tx *sql.Tx, j job, result runtimeapi.Result) erro
 	err := tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM tasks t WHERE t.id=?
 		AND NOT EXISTS(SELECT 1 FROM po_work_items i WHERE i.child_task_id=t.id)
 		AND NOT EXISTS(SELECT 1 FROM backlog_snapshots b WHERE b.parent_id=t.id)
-		AND NOT EXISTS(SELECT 1 FROM independent_parent_wakes w WHERE w.wake_source_id=?))`, j.Task, j.Source).Scan(&ordinary)
+		AND NOT EXISTS(SELECT 1 FROM po_followups f WHERE f.source_id=? AND f.phase='review')
+		AND NOT EXISTS(SELECT 1 FROM independent_parent_wakes w WHERE w.wake_source_id=?))`, j.Task, j.Source, j.Source).Scan(&ordinary)
 	if err != nil || !ordinary {
 		return err
 	}
