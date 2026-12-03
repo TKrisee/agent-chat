@@ -24,6 +24,12 @@ func (s *Service) reconcileFencedParentOutcomes() error {
 		if err := s.rehomeIndependentReviews(tx, ""); err != nil {
 			return err
 		}
+		if err := s.settleObsoleteLocalCandidateFollowups(tx, ""); err != nil {
+			return err
+		}
+		if err := s.rehomeFencedPOEvidence(tx, ""); err != nil {
+			return err
+		}
 		if err := s.rehomeIndependentPOContinuations(tx, ""); err != nil {
 			return err
 		}
@@ -105,6 +111,12 @@ func (s *Service) reconcileProjectWakes(tx *sql.Tx, project string) error {
 		return err
 	}
 	if err := s.rehomeIndependentReviews(tx, project); err != nil {
+		return err
+	}
+	if err := s.settleObsoleteLocalCandidateFollowups(tx, project); err != nil {
+		return err
+	}
+	if err := s.rehomeFencedPOEvidence(tx, project); err != nil {
 		return err
 	}
 	if err := s.rehomeIndependentPOContinuations(tx, project); err != nil {

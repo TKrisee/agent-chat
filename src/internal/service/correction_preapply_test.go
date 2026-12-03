@@ -488,6 +488,9 @@ func TestCorrectionPreapplyPinsReviewAvailability(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
+			if !c.atEscalation {
+				addWorkerEvidenceToUncertainFixture(t, f)
+			}
 			if err := f.s.disposition(f.uncertain, "uncertain", independentPreapplyRoleDiagnostic, 0); err != nil {
 				t.Fatal(err)
 			}

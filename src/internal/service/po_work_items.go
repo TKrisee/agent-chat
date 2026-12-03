@@ -367,6 +367,11 @@ func (s *Service) maybeFollowParent(tx *sql.Tx, j job) error {
 			return nil
 		}
 	}
+	if j.Kind == "review" && j.Status != "completed" {
+		if pending, err := localCandidateAcceptedReview(tx, j, false); err != nil || pending {
+			return err
+		}
+	}
 	if _, err = tx.Exec(`INSERT INTO po_parent_outcome_events(job_id,parent_task_id,child_task_id) VALUES(?,?,?) ON CONFLICT(job_id) DO NOTHING`, j.ID, parent, j.Task); err != nil {
 		return err
 	}

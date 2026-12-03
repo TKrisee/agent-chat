@@ -56,6 +56,7 @@ type Request struct {
 	IsolatedOperatorIntake             bool                `json:"isolated_operator_intake,omitempty"`
 	LocalCandidateIntake               bool                `json:"local_candidate_intake,omitempty"`
 	LocalCandidateWork                 bool                `json:"local_candidate_work,omitempty"`
+	FencedPOEvidence                   bool                `json:"fenced_po_evidence,omitempty"`
 	LocalCandidateSourceRoot           string              `json:"local_candidate_source_root,omitempty"`
 	LocalCandidateSourceRevision       string              `json:"local_candidate_source_revision,omitempty"`
 	PlanRowAnswerAuthorized            bool                `json:"plan_row_answer_authorized,omitempty"`
