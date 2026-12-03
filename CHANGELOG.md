@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.31.30](https://github.com/TKrisee/agent-chat/compare/v0.31.29...v0.31.30) (2026-12-03)
+
+
+### Bug Fixes
+
+* schedule independent preparation before backlog acceptance ([#227](https://github.com/TKrisee/agent-chat/issues/227)) ([72e645d](https://github.com/TKrisee/agent-chat/commit/72e645d0e3429edf759ef5e99bd61604e749465f))
+
 ## [0.31.29](https://github.com/TKrisee/agent-chat/compare/v0.31.28...v0.31.29) (2026-12-03)
 
 
