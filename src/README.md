@@ -68,7 +68,7 @@ command for grants that reserve work for a specific worker.
 
 - `GET /api/state` lists messages, projects, tasks, agents, approvals, and job dispositions.
 - `POST /api/messages` accepts an operator message addressed to Root or a registered PO.
-- `POST /api/messages/upload` accepts multipart `id` (client UUID), `recipient=root`, `text`, and repeated `files`. For a standalone evidence handoff, add `handoff_project` with the exact current project ID. Root can select files from that upload for the appointed PO. The handoff receipt identifies the original upload and private delivery. It leaves tasks and approvals unchanged. An identical upload retry reuses the message ID.
+- `POST /api/messages/upload` accepts multipart `id` (client UUID), `recipient=root`, `text`, and repeated `files`. For a standalone evidence handoff, add `handoff_project` with the exact current project ID. This handoff accepts up to 32 files and 32 MiB total, including at most 16 images. Split larger sets into separate messages. Root can select files from that upload for the appointed PO. The handoff receipt identifies the original upload and private delivery. It leaves tasks and approvals unchanged. An identical upload retry reuses the message ID.
 - `GET /api/attachments/{id}` serves an immutable, bounded copy. Non-image content downloads.
 - `POST /api/projects/{id}/stop` withholds new submissions. The response counts unresolved submitted, running, and uncertain effects. A project with unresolved effects is shown as stopping.
 - `POST /api/projects/{id}/resume` admits pending work again.

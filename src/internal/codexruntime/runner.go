@@ -555,6 +555,9 @@ func validate(req runtimeapi.Request) error {
 		jobs[item.JobID] = true
 		receipts[item.ReceiptID] = true
 	}
+	if len(poEvidenceImageArgs(req)) > runtimeapi.MaxPOEvidenceImages {
+		return errors.New("PO evidence image count exceeds the supported handoff budget")
+	}
 	if req.RootFileHandoffProject != "" && (req.Role != "root" || req.Kind != "operator_message" || req.TaskID != "") {
 		return errors.New("invalid Root file handoff capability")
 	}

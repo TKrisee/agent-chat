@@ -50,6 +50,8 @@ type DiagnosticReader interface {
 	Diagnostic(Request) (string, error)
 }
 
+const MaxPOEvidenceImages = 16
+
 type Request struct {
 	IsolatedOperatorIntake             bool                `json:"isolated_operator_intake,omitempty"`
 	PlanRowAnswerAuthorized            bool                `json:"plan_row_answer_authorized,omitempty"`

@@ -4,6 +4,8 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"net/http"
+	"path/filepath"
 	"slices"
 	"strings"
 
@@ -11,6 +13,85 @@ import (
 )
 
 var errRootFileProjectUnavailable = errors.New("active project owner unavailable")
+
+const rootHandoffLimit = "Forward up to 32 files and 32 MiB total, including at most 16 images. Split larger sets into separate Root uploads."
+
+type evidenceBudget struct {
+	files, bytes, images int
+}
+
+func (b *evidenceBudget) add(size int, image bool) {
+	b.files++
+	b.bytes += size
+	if image {
+		b.images++
+	}
+}
+
+func (b evidenceBudget) fits() bool {
+	return b.files <= 32 && b.bytes <= maxAttachmentBytes && b.images <= runtimeapi.MaxPOEvidenceImages
+}
+
+func evidenceImageExtension(header []byte) string {
+	switch http.DetectContentType(header) {
+	case "image/png":
+		return ".png"
+	case "image/jpeg":
+		return ".jpg"
+	case "image/gif":
+		return ".gif"
+	case "image/webp":
+		return ".webp"
+	}
+	return ""
+}
+
+type rootEvidenceFile struct {
+	ref       runtimeapi.AttachmentRef
+	size      int
+	extension string
+}
+
+// Only files linked from the original authenticated operator upload are available.
+func rootEvidenceFiles(tx *sql.Tx, msg, project, po string) ([]rootEvidenceFile, error) {
+	return querySlice(tx, `SELECT a.id,a.name,a.media_type,length(a.content),substr(a.content,1,512)
+		FROM root_evidence_handoffs h JOIN root_file_handoff_sources pin ON pin.source_id=h.source_id AND pin.project_id=h.project_id
+		JOIN messages original ON original.id=pin.source_id AND original.sender='operator' AND original.recipient='root'
+			AND original.role='operator' AND original.room_id='dm:operator:root'
+		JOIN attachment_shares link ON link.message_id=h.message_id
+		JOIN attachments a ON a.id=link.attachment_id AND a.message_id=pin.source_id
+		JOIN projects p ON p.id=pin.project_id AND p.po_id=pin.po_id AND p.stopped=0
+		WHERE h.message_id=? AND pin.project_id=? AND pin.po_id=? ORDER BY a.id`,
+		func(row *sql.Rows) (rootEvidenceFile, error) {
+			var f rootEvidenceFile
+			var header []byte
+			err := row.Scan(&f.ref.ID, &f.ref.Name, &f.ref.MediaType, &f.size, &header)
+			f.extension = evidenceImageExtension(header)
+			return f, err
+		}, msg, project, po)
+}
+
+func (s *Service) pinRootEvidenceFiles(tx *sql.Tx, m *runtimeapi.Message, project, po string, budget *evidenceBudget) error {
+	files, err := rootEvidenceFiles(tx, m.ID, project, po)
+	if err != nil || len(files) == 0 {
+		return err
+	}
+	var source string
+	if err := tx.QueryRow("SELECT source_id FROM root_evidence_handoffs WHERE message_id=?", m.ID).Scan(&source); err != nil {
+		return err
+	}
+	m.Text = "App provenance: These original files were uploaded by the operator in message " + source +
+		" and selected by Root in handoff " + m.ID + ".\n" + m.Text
+	for _, f := range files {
+		budget.add(f.size, f.extension != "")
+		f.ref.Path = filepath.Join(s.dir, "attachments", f.ref.ID+f.extension)
+		m.Attachments = append(m.Attachments, f.ref)
+	}
+	if !budget.fits() {
+		return fmt.Errorf("%w: PO evidence input exceeds the file handoff budget", errWorkflow)
+	}
+	return nil
+}
 
 func rootFileHandoffProject(tx *sql.Tx, source string) (string, error) {
 	var project string
@@ -94,7 +175,21 @@ func (s *Service) handoffEvidence(tx *sql.Tx, j job, action runtimeapi.Action) e
 	if _, err = tx.Exec(`INSERT INTO root_evidence_handoffs(message_id,source_id,project_id) VALUES(?,?,?)`, id, j.Source, action.Project); err != nil {
 		return err
 	}
+	var budget evidenceBudget
 	for _, attachment := range action.ReferenceIDs {
+		var size int
+		var header []byte
+		err := tx.QueryRow("SELECT length(content),substr(content,1,512) FROM attachments WHERE id=? AND message_id=?", attachment, j.Source).Scan(&size, &header)
+		if errors.Is(err, sql.ErrNoRows) {
+			return fmt.Errorf("%w: selected attachment is foreign or repeated", errWorkflow)
+		}
+		if err != nil {
+			return err
+		}
+		budget.add(size, evidenceImageExtension(header) != "")
+		if !budget.fits() {
+			return fmt.Errorf("%w: %s", errWorkflow, rootHandoffLimit)
+		}
 		rows, err := tx.Exec(`INSERT INTO attachment_shares(message_id,attachment_id)
 			SELECT ?,id FROM attachments WHERE id=? AND message_id=? ON CONFLICT DO NOTHING`, id, attachment, j.Source)
 		if err != nil {

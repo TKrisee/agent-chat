@@ -96,7 +96,7 @@ func planPredecessorAllowed(req runtimeapi.Request) bool {
 // the exact prior parent whose blocked plan is reconsidered; the service
 // verifies that parent.
 func replanFromTaskAllowed(req runtimeapi.Request) bool {
-	return req.Role == "root" && req.Kind == "operator_message" && !req.LocalHoldSupervisor && req.BacklogPlan == nil
+	return req.Role == "root" && req.Kind == "operator_message" && !req.LocalHoldSupervisor && req.BacklogPlan == nil && req.RootFileHandoffProject == ""
 }
 
 func artifactRecoveryAllowed(req runtimeapi.Request) bool {
@@ -250,7 +250,11 @@ func newJobSchema(req runtimeapi.Request) string {
 		schema = strings.Replace(schema, `"project":{"type":"string"}`, `"project":{"type":"string","enum":[`+strconv.Quote(req.RootFileHandoffProject)+`]}`, 1)
 		schema = strings.Replace(schema, `"actions":{"type":"array","items":`, `"actions":{"type":"array","maxItems":1,"items":`, 1)
 		schema = strings.Replace(schema, `"attachments":{"type":"array","items":`, `"attachments":{"type":"array","maxItems":0,"items":`, 1)
-		schema = strings.Replace(schema, `"depends_on":{"type":"array"`, `"reference_ids":{"type":"array","minItems":1,"maxItems":32,"items":{"type":"string"}},"depends_on":{"type":"array"`, 1)
+		schema = strings.Replace(schema, `"recipient":{"type":"string","description":"For a final scope delegate, use empty or the exact appointed PO ID; follow the role guide for other actions."}`, `"recipient":{"type":"string"}`, 1)
+		for _, field := range []string{"title", "recipient", "task", "reply_to"} {
+			schema = strings.Replace(schema, `"`+field+`":{"type":"string"}`, `"`+field+`":{"type":"string","enum":[""]}`, 1)
+		}
+		schema = strings.Replace(schema, `"depends_on":{"type":"array"`, `"reference_ids":{"type":"array","minItems":1,"maxItems":32,"items":{"type":"string","pattern":"^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"}},"depends_on":{"type":"array","maxItems":0`, 1)
 		schema = strings.Replace(schema, `"reply_to","depends_on"]`, `"reply_to","depends_on","reference_ids"]`, 1)
 	}
 	if runtimeapi.IsPlanRowDecisionJob(req.Kind) {

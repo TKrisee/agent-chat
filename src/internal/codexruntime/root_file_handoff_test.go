@@ -12,7 +12,7 @@ import (
 
 func TestRootFileHandoffNativeResult(t *testing.T) {
 	req := runtimeapi.Request{Role: "root", Kind: "operator_message", RootFileHandoffProject: "alpha"}
-	schemaCheck(t, newJobSchema(req), `.properties.actions | .maxItems == 1 and .items.properties.project.enum == ["alpha"] and .items.properties.type.enum == ["handoff_evidence"] and .items.properties.reference_ids.minItems == 1`)
+	schemaCheck(t, newJobSchema(req), `.properties.actions | .maxItems == 1 and .items.properties.project.enum == ["alpha"] and .items.properties.type.enum == ["handoff_evidence"] and .items.properties.reference_ids.minItems == 1 and (.items.properties.reference_ids.items.pattern | contains("4[0-9a-f]")) and .items.properties.title.enum == [""] and .items.properties.recipient.enum == [""] and .items.properties.task.enum == [""] and .items.properties.reply_to.enum == [""] and .items.properties.depends_on.maxItems == 0 and .items.additionalProperties == false and (.items.properties | has("replan_from_task") | not) and (.items.required | index("replan_from_task") == null)`)
 	dir := t.TempDir()
 	runner := &Runner{cfg: Config{JQPath: "jq", MaxOutputBytes: 1 << 20}}
 	for _, tc := range []struct {

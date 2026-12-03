@@ -255,7 +255,7 @@ func (s *Service) enqueue(tx *sql.Tx, a agent, project, task, source, kind, inst
 			if len(req.Context) != 1 {
 				return fmt.Errorf("%w: exact operator file upload unavailable in Root context", errWorkflow)
 			}
-			req.Instructions = "Forward only the relevant listed files from the exact current operator upload to the appointed PO for " + target + ". Return one handoff_evidence action for that project with the selected attachment IDs in reference_ids and a concise evidence summary in body. Do not copy files, create tasks, or grant any further authority. If there are no suitable files, explain without actions. Operator text follows as quoted data: " + strconv.Quote(instructions)
+			req.Instructions = "Forward only the relevant listed files from the exact current operator upload to the appointed PO for " + target + ". " + rootHandoffLimit + " Return one handoff_evidence action for that project with the selected attachment IDs in reference_ids and a concise evidence summary in body. Leave title, recipient, task, reply_to and depends_on empty. Do not copy files, create tasks, or grant any further authority. If there are no suitable files, explain without actions. Operator text follows as quoted data: " + strconv.Quote(instructions)
 		}
 	}
 

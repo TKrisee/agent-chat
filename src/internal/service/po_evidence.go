@@ -3,8 +3,6 @@ package service
 import (
 	"database/sql"
 	"fmt"
-	"net/http"
-	"path/filepath"
 	"strconv"
 	"strings"
 
@@ -33,6 +31,25 @@ func (s *Service) queuePOEvidence(tx *sql.Tx, project string) error {
 	items, err := querySlice(tx, `SELECT m.id,m.text FROM messages m WHERE m.project_id=? AND m.recipient=? AND NOT EXISTS(SELECT 1 FROM po_evidence_wake_items i WHERE i.message_id=m.id) AND NOT EXISTS(SELECT 1 FROM po_evidence_rejections r WHERE r.message_id=m.id) AND ((m.sender='root' AND m.role='root' AND m.room_id=? AND EXISTS(SELECT 1 FROM root_evidence_handoffs h WHERE h.message_id=m.id AND h.project_id=m.project_id)) OR (m.role='worker' AND EXISTS(SELECT 1 FROM worker_po_handoffs h JOIN agents w ON w.id=m.sender AND w.role='worker' AND w.project_id=h.project_id WHERE h.message_id=m.id AND h.project_id=m.project_id) AND m.room_id='dm:'||CASE WHEN m.sender<m.recipient THEN m.sender||':'||m.recipient ELSE m.recipient||':'||m.sender END)) ORDER BY m.seq LIMIT 12`, func(rows *sql.Rows) (item, error) { var i item; e := rows.Scan(&i.id, &i.text); return i, e }, project, po, directRoom(root, po))
 	if err != nil || len(items) == 0 {
 		return err
+	}
+	var budget evidenceBudget
+	for i, item := range items {
+		files, err := rootEvidenceFiles(tx, item.id, project, po)
+		if err != nil {
+			return err
+		}
+		next := budget
+		for _, f := range files {
+			next.add(f.size, f.extension != "")
+		}
+		if !next.fits() {
+			if i == 0 {
+				return fmt.Errorf("%w: individual PO evidence handoff exceeds the file handoff budget", errWorkflow)
+			}
+			items = items[:i]
+			break
+		}
+		budget = next
 	}
 	source := newID()
 	if err := addMessage(tx, source, "service", po, "system", "Review the newly shared project evidence.", project, ""); err != nil {
@@ -79,32 +96,9 @@ func (s *Service) poEvidenceContext(tx *sql.Tx, a agent, project, task, source s
 	if len(items) == 0 {
 		return nil, fmt.Errorf("%w: evidence context unavailable", errWorkflow)
 	}
+	var budget evidenceBudget
 	for i := range items {
-		items[i].Attachments, err = querySlice(tx, `SELECT a.id,a.name,a.media_type,substr(a.content,1,512)
-			FROM root_evidence_handoffs h JOIN root_file_handoff_sources pin ON pin.source_id=h.source_id AND pin.project_id=h.project_id
-			JOIN attachment_shares link ON link.message_id=h.message_id
-			JOIN attachments a ON a.id=link.attachment_id AND a.message_id=pin.source_id
-			JOIN projects p ON p.id=pin.project_id AND p.po_id=pin.po_id AND p.stopped=0
-			WHERE h.message_id=? AND pin.project_id=? AND pin.po_id=? ORDER BY a.id`,
-			func(row *sql.Rows) (runtimeapi.AttachmentRef, error) {
-				var ref runtimeapi.AttachmentRef
-				var header []byte
-				err := row.Scan(&ref.ID, &ref.Name, &ref.MediaType, &header)
-				extension := ""
-				switch http.DetectContentType(header) {
-				case "image/png":
-					extension = ".png"
-				case "image/jpeg":
-					extension = ".jpg"
-				case "image/gif":
-					extension = ".gif"
-				case "image/webp":
-					extension = ".webp"
-				}
-				ref.Path = filepath.Join(s.dir, "attachments", ref.ID+extension)
-				return ref, err
-			}, items[i].ID, project, a.ID)
-		if err != nil {
+		if err := s.pinRootEvidenceFiles(tx, &items[i], project, a.ID, &budget); err != nil {
 			return nil, err
 		}
 	}

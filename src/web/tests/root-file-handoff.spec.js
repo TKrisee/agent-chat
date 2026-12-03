@@ -50,6 +50,30 @@ test('Root upload sends an exact opt-in project, recovers a stopped project, and
   expect(scoped).not.toHaveProperty('project_id');
   await expect(page.getByRole('article').filter({hasText:'evidence.txt'})).toBeVisible();
 
+  const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aLuoAAAAASUVORK5CYII=', 'base64');
+  const originals = Array.from({length:17}, (_, i) => ({
+    name:`limit-${i + 1}.png`, mimeType:'image/png', buffer:png,
+  }));
+  const files = page.getByRole('region', {name:'Attachments'});
+  await page.locator('#file-input').setInputFiles(originals);
+  await picker.selectOption('artwork');
+  const overBudget = await submit('Forward these original references.', 413);
+  expect(overBudget.handoff_project).toBe('artwork');
+  await expect(page.getByRole('alert').filter({hasText:'Split larger sets into separate messages.'})).toBeVisible();
+  expect(await page.evaluate(() => sessionStorage.getItem('pending-id:root'))).toBeNull();
+  await expect(composer).toHaveValue('Forward these original references.');
+  await expect(picker).toHaveValue('artwork');
+  await expect(files.locator('.file-card')).toHaveCount(17);
+  await files.getByRole('button', {name:'Remove limit-17.png'}).click();
+  await expect(files.locator('.file-card')).toHaveCount(16);
+  const retry = await submit('Forward these original references.', 201);
+  expect(retry.id).not.toBe(overBudget.id);
+  expect(retry.handoff_project).toBe('artwork');
+  const sentNames = (await page.evaluate(() => window.uploadForms.at(-1)))
+    .filter(([key]) => key === 'files').map(([, name]) => name);
+  expect(sentNames).toEqual(originals.slice(0, 16).map(file => file.name));
+  await expect(page.getByRole('article').filter({hasText:'limit-16.png'})).toBeVisible();
+
   await upload('retry.txt');
   await picker.selectOption('artwork');
   await page.route('**/api/messages/upload', async route => {

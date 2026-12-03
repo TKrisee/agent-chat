@@ -84,6 +84,16 @@ func (s *Service) postMessageUpload(w http.ResponseWriter, r *http.Request) {
 		httpFailure(w, fmt.Errorf("%w: a project-scoped file handoff requires files in a standalone message to Root", errInvalid))
 		return
 	}
+	if handoffProject != "" {
+		var budget evidenceBudget
+		for _, file := range files {
+			budget.add(len(file.Content), evidenceImageExtension(file.Content) != "")
+		}
+		if !budget.fits() {
+			respond(w, http.StatusRequestEntityTooLarge, map[string]string{"error": rootHandoffLimit})
+			return
+		}
+	}
 	created, err := s.storeOperatorMessage(r.Context(), id, to, project, text, reply, mentions, files, nil, handoffProject)
 	if errors.Is(err, errRootFileProjectUnavailable) {
 		respond(w, http.StatusUnprocessableEntity, map[string]string{"error": errRootFileProjectUnavailable.Error()})
