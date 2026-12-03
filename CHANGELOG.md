@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.31.29](https://github.com/TKrisee/agent-chat/compare/v0.31.28...v0.31.29) (2026-12-03)
+
+
+### Bug Fixes
+
+* reassess rejected Root hold decisions with current project evidence ([#225](https://github.com/TKrisee/agent-chat/issues/225)) ([4b75835](https://github.com/TKrisee/agent-chat/commit/4b758355094f2b687a1b4205adc104cb777950fa))
+
 ## [0.31.28](https://github.com/TKrisee/agent-chat/compare/v0.31.27...v0.31.28) (2026-12-03)
 
 
