@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.31.43](https://github.com/TKrisee/agent-chat/compare/v0.31.42...v0.31.43) (2026-12-03)
+
+
+### Bug Fixes
+
+* deliver pending evidence to project owners and concrete results to Root ([#253](https://github.com/TKrisee/agent-chat/issues/253)) ([b402913](https://github.com/TKrisee/agent-chat/commit/b402913ca77a3731b187ae9b407c24cd923187cd))
+
 ## [0.31.42](https://github.com/TKrisee/agent-chat/compare/v0.31.41...v0.31.42) (2026-12-03)
 
 
