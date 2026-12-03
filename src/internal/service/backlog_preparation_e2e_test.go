@@ -147,8 +147,14 @@ func exerciseSnapshotPreparation(t *testing.T, mode string) {
 	} else {
 		completeBacklogStep(t, f.s, prepared, runtimeapi.Result{Text: "Scoped preparation evidence."})
 	}
-	reviewPrep := claimBacklogStep(t, f.s, "review")
-	completeBacklogStep(t, f.s, reviewPrep, runtimeapi.Result{Actions: []runtimeapi.Action{
+	// The parallel delivery may already be submitted. Its lane is independent
+	// and recovery can otherwise be eligible on a slower platform.
+	workerLanes := map[string]bool{preparer: true, f.worker: true}
+	reviewPrep, err := f.s.claim(workerLanes)
+	if err != nil || reviewPrep == nil || reviewPrep.Kind != "review" || reviewPrep.Task != prepared.Task {
+		t.Fatalf("preparation review not claimable in the PO lane: %v", err)
+	}
+	completeBacklogStep(t, f.s, *reviewPrep, runtimeapi.Result{Actions: []runtimeapi.Action{
 		{Type: "accept_result", Recipient: preparer}, {Type: "report", Body: "Accepted preparation inventory."},
 	}})
 	waitProjectPlanCount(t, f.s, 1, `SELECT count(*) FROM backlog_issue_preparations prep JOIN accepted_task_reports r ON r.task_id=prep.child_id
@@ -234,7 +240,7 @@ func exerciseSnapshotPreparation(t *testing.T, mode string) {
 	}
 	// First PO turn may be the ordinary parent wake triggered by the prep review.
 	for range 4 {
-		next, err := f.s.claim(nil)
+		next, err := f.s.claim(workerLanes)
 		if err != nil || next == nil {
 			t.Fatalf("delivery review not claimable: %v", err)
 		}
