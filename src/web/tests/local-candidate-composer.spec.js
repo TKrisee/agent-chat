@@ -4,6 +4,8 @@ import { test, expect } from './fixture.js';
 test('Root composer selects accepted reports and sends a standalone candidate request', async ({page, serviceURL})=>{
  const reportA='11111111-1111-4111-8111-111111111111';
  const reportB='22222222-2222-4222-8222-222222222222';
+ const modulePath='evidence/vendor module';
+ const moduleRevision='fedcba9876543210fedcba9876543210fedcba98';
  let pickerCalls=0;
  const submissions=[];
  await page.route('**/api/local-candidate/reports?*',async route=>{
@@ -33,18 +35,31 @@ test('Root composer selects accepted reports and sends a standalone candidate re
  await page.getByText('Pin original source (optional)',{exact:true}).click();
  await page.getByLabel('Local source repository').fill('/tmp/candidate-fixture-source');
  await page.getByLabel('Source revision').fill('0123456789012345678901234567890123456789');
- await page.getByLabel('Source paths (one per line)').fill('evidence/one.txt\nevidence/two.txt');
+ await page.getByLabel('Source paths (one per line)').fill('evidence');
  await composer.fill('Prepare a local candidate with the reviewed inputs.');
  await composer.press('Enter');
  await expect(page.getByText('The candidate scope or reports changed.',{exact:false})).toBeVisible();
  await expect(composer).toHaveValue('Prepare a local candidate with the reviewed inputs.');
  await expect(page.getByRole('checkbox',{name:'Reviewed traversal evidence'})).toBeChecked();
+ const hydrate=page.getByRole('checkbox',{name:'Use locally available Git LFS files'});
+ const modules=page.getByLabel('Pinned local submodules (path and full commit SHA per line)',{exact:true});
+ await expect(hydrate).not.toBeChecked();
+ await expect(modules).toBeHidden();
+ await hydrate.check();
+ await modules.fill(modulePath+' incomplete');
+ await composer.press('Enter');
+ await expect(page.getByText('Enter a local submodule path followed by its full commit SHA on each line.')).toBeVisible();
+ expect(submissions).toHaveLength(1);
+ await modules.fill(modulePath+' '+moduleRevision);
  await composer.press('Enter');
  await expect(composer).toHaveValue('');
  expect(submissions).toHaveLength(2);
- for(const body of submissions){
-  const checked=spawnSync('jq',['-e','--arg','first',reportA,'--arg','second',reportB,
-   '.recipient=="root" and (.id|type=="string") and .text=="Prepare a local candidate with the reviewed inputs." and .local_candidate.project_id=="candidate-fixture" and .local_candidate.report_ids==[$first,$second] and .local_candidate.source.source_root=="/tmp/candidate-fixture-source" and .local_candidate.source.source_paths==["evidence/one.txt","evidence/two.txt"] and .reply_to==null'],
+ for(const [index,body] of submissions.entries()){
+  const sourceProjection=index===0
+   ? '(.local_candidate.source | (has("hydrate_lfs") or has("submodules") | not))'
+   : '(.local_candidate.source.hydrate_lfs==true and .local_candidate.source.submodules==[{path:$path,revision:$revision}])';
+  const checked=spawnSync('jq',['-e','--arg','first',reportA,'--arg','second',reportB,'--arg','path',modulePath,'--arg','revision',moduleRevision,
+   '(.recipient=="root" and (.id|type=="string") and .text=="Prepare a local candidate with the reviewed inputs." and .local_candidate.project_id=="candidate-fixture" and .local_candidate.report_ids==[$first,$second] and .local_candidate.source.source_root=="/tmp/candidate-fixture-source" and .local_candidate.source.source_paths==["evidence"] and .reply_to==null) and '+sourceProjection],
    {input:body,encoding:'utf8'});
   expect(checked.stderr).toBe('');
   expect(checked.status).toBe(0);

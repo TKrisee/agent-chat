@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"os"
 	"path/filepath"
 	"reflect"
 	"slices"
@@ -79,6 +78,21 @@ func (s *Service) storeLocalCandidate(ctx context.Context, id, text string, inpu
 	binding, err := input.Source.binding()
 	if err != nil {
 		return false, err
+	}
+	if input.Source.HydrateLFS {
+		if err = s.cleanupCandidateSourceOrphans(); err != nil {
+			return false, err
+		}
+		// Serialize large allocations and keep cleanup away from an
+		// export until its lifecycle record has been committed.
+		s.candidateSourceMu.Lock()
+		defer s.candidateSourceMu.Unlock()
+		if err = ctx.Err(); err != nil {
+			return false, err
+		}
+		if err = s.cleanupOneCandidateSourceLocked(); err != nil {
+			return false, err
+		}
 	}
 	var exported string
 	if binding != "" {
@@ -159,13 +173,14 @@ func (s *Service) storeLocalCandidate(ctx context.Context, id, text string, inpu
 		}
 		_, err = tx.Exec(`INSERT INTO local_candidate_intents(origin_id,root_job_id,project_id,po_id,uncertain_job_id,goal_status,goal_revision,report_ids,source_binding,source_export,source_revision)
 			VALUES(?,?,?,?,?,?,?,?,?,?,?)`, id, req.ID, input.Project, po, uncertain, status, revision, strings.Join(input.Reports, ","), binding, exported, input.Source.Revision)
+		if err == nil && input.Source.HydrateLFS {
+			err = storeCandidateSourceManifest(tx, id, exported)
+		}
 		created = err == nil
 		return err
 	})
-	if !created || err != nil {
-		if exported != "" {
-			_ = os.RemoveAll(filepath.Dir(exported))
-		}
+	if exported != "" && (!created || err != nil) {
+		_ = discardLocalCandidateExport(exported)
 	}
 	if err == nil && created {
 		s.signal()

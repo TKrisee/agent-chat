@@ -33,6 +33,10 @@ func (s *Service) Run(ctx context.Context, runner runtimeapi.Runner) error {
 	go s.pollModels(ctx)
 	tick := time.NewTicker(s.opts.Poll)
 	defer tick.Stop()
+	if err := s.cleanupCandidateSourceOrphans(); err != nil {
+		log.Printf("hydrated source orphan cleanup deferred: %v", err)
+	}
+	var nextCandidateCleanup time.Time
 	startupOutcomesReconciled := false
 	active := make(map[string]bool)
 	type attempt struct {
@@ -52,10 +56,19 @@ func (s *Service) Run(ctx context.Context, runner runtimeapi.Runner) error {
 	for {
 		select {
 		case cleaning <- struct{}{}:
+			cleanCandidate := time.Now().After(nextCandidateCleanup)
+			if cleanCandidate {
+				nextCandidateCleanup = time.Now().Add(time.Minute)
+			}
 			go func() {
 				defer func() { <-cleaning }()
 				if err := s.cleanupOneScratch(); err != nil {
 					log.Printf("scratch cleanup deferred: %v", err)
+				}
+				if cleanCandidate {
+					if err := s.cleanupOneCandidateSource(); err != nil {
+						log.Printf("hydrated source cleanup deferred: %v", err)
+					}
 				}
 			}()
 		default:
