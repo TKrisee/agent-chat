@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.31.38](https://github.com/TKrisee/agent-chat/compare/v0.31.37...v0.31.38) (2026-12-03)
+
+
+### Bug Fixes
+
+* recover quoted replies, scope decision cards, and resume independent work ([#243](https://github.com/TKrisee/agent-chat/issues/243)) ([226e575](https://github.com/TKrisee/agent-chat/commit/226e575f44c8ff6665398a63c8a3b4327ef8e71b))
+
 ## [0.31.37](https://github.com/TKrisee/agent-chat/compare/v0.31.36...v0.31.37) (2026-12-03)
 
 
