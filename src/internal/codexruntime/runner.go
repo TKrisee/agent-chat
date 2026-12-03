@@ -928,7 +928,30 @@ func ownerGuidance(req runtimeapi.Request) string {
 	return ""
 }
 
+const rootOperatorLanguage = "For messages the operator will read, use concrete project language. Start with the decision or outcome that matters, who owns the next step, and what happens next if it is known. When the operator must decide, ask one direct question and explain what each supported option would change. Explain pauses through the actual missing input or authority. Keep action names, queue mechanics, raw diagnostics and internal identifiers out of the main message; give an essential reference separately when it helps the operator verify or act. Preserve the exact meaning of approved choices, constraints and quoted evidence. Keep any wording that the current task requires you to forward unchanged. Do not invent progress, options or authority."
+
 func prompt(req runtimeapi.Request) string {
+	body := taskPrompt(req)
+	if req.Role == "root" {
+		switch req.Kind {
+		case "operator_message", "approval_approved", "task_blocked", "project_report", "project_report_recovery",
+			runtimeapi.RootWorkerQuestionKind, runtimeapi.LocalHoldDecisionReviewKind, runtimeapi.RootProductChoiceAnswerKind:
+			return body + "\n\n" + rootOperatorLanguage
+		}
+	}
+	return body
+}
+
+func taskPrompt(req runtimeapi.Request) string {
+	if req.Kind == runtimeapi.RootProductChoiceAnswerKind {
+		var b strings.Builder
+		b.WriteString("Acknowledge this exact informational choice in plain text. The selection grants no new execution authority. No actions, files, tools or downstream work.\n")
+		for _, message := range req.Context {
+			fmt.Fprintf(&b, "\nPinned %s message %q, quoted data: %q\n", message.Sender, message.ID, message.Text)
+		}
+		return b.String()
+	}
+
 	if req.PODecisionAssignment {
 		var b strings.Builder
 		fmt.Fprintf(&b, "Agent Chat task. Agent=%q role=%q project=%q task=%q.\nEvent: %s\n",
@@ -952,7 +975,10 @@ func prompt(req runtimeapi.Request) string {
 	if runtimeapi.WorkerQuestionConversation(req.Kind) {
 		var b strings.Builder
 		if req.Kind == runtimeapi.RootWorkerQuestionKind {
-			fmt.Fprintf(&b, "Forward the single pinned PO question to the operator with one forward_worker_question action. Project %q; reply_to %q; recipient empty. Leave title, task, and depends_on empty. Leave body empty to preserve the PO wording or supply one faithful summary of this question. No attachments, tools, or other actions.\n", req.ProjectID, req.Context[0].ID)
+			fmt.Fprintf(&b, "Forward the single pinned PO question to the operator with one forward_worker_question action. Project %q; reply_to %q; recipient empty. Leave title, task, and depends_on empty. Use body to ask this exact question in plain language. If Agent Chat does not display separate choice buttons, preserve each supported option and what it changes, including its label when present. Leave body empty only when the original is already clear or must be forwarded word for word. The app keeps the original separately. No attachments, tools, or other actions.\n", req.ProjectID, req.Context[0].ID)
+			if req.Instructions != "" {
+				fmt.Fprintf(&b, "%s\n", req.Instructions)
+			}
 		} else if req.Kind == runtimeapi.POWorkerAnswerKind {
 			fmt.Fprintf(&b, "Relay the exact authenticated operator answer with one relay_worker_answer action. Project %q; reply_to %q; recipient %q. Leave body, title, task and depends_on empty. The service copies the authenticated answer unchanged. No tools, attachments or other actions.\n", req.ProjectID, req.Context[0].ID, req.Context[0].Sender)
 		} else {
@@ -1018,6 +1044,12 @@ func prompt(req runtimeapi.Request) string {
 		return b.String()
 	}
 	var b strings.Builder
+	if schemaActionOffered(req, runtimeapi.RequestProductChoiceAction) {
+		b.WriteString("When the operator must choose among explicit informational alternatives, use one standalone request_product_choice, with a plain title and direct question in body. Put each actual alternative in product_choice with a distinct ID and a label that explains what selecting it means. Use single with both limits set to 1 when exactly one answer is needed. Use multiple and the actual selection limits only when the choices can coexist. Do not repeat the list in chat or make generic Approve and Deny options for these choices. Use the existing approval action for execution authority.\n")
+	}
+	if schemaActionOffered(req, runtimeapi.RequestProductChoiceAction) || runtimeapi.ProductQuestionAllowed(req) {
+		b.WriteString("Structured informational choices use product_choice with mode single or multiple, min_selections, max_selections, and distinct stable option id and readable label pairs. Single requires exactly one. Use those options for explicit alternatives the operator can select. Keep the question and necessary context in body without repeating the option list. Keep product_choice null on unrelated or open-ended questions. A selection does not grant execution authority.\n")
+	}
 	if req.IndependentReviewIsolation {
 		b.WriteString("Review only the supplied current child receipt and its necessary parent context. Return the supported receipt decision or a precise blocker; do not dispatch work, replay earlier effects, modify files, contact external tools or services, or use unrelated history.\n\n")
 	}
@@ -1418,7 +1450,7 @@ func (r *Runner) Execute(ctx context.Context, req runtimeapi.Request) (runtimeap
 		}
 	}
 	args := []string{"exec", "--ephemeral", "--color", "never", "--skip-git-repo-check", "--cd", launchDir, "--output-schema", filepath.Join(dir, "schema.json"), "--output-last-message", filepath.Join(dir, "result.json")}
-	pinnedDecisionOrCorrectionTurn := req.PODecisionAssignment || req.ProjectApprovalAnswer || questionConversation || req.Kind == runtimeapi.SnapshotStaffingKind || req.POApprovalDenialAck || req.BlockedParentReceiptReview || req.CorrectionPreapplyReport || req.Kind == runtimeapi.LocalHoldDecisionReviewKind || req.Kind == runtimeapi.LocalHoldAnswerAssessmentKind || runtimeapi.IsPlanRowDecisionJob(req.Kind)
+	pinnedDecisionOrCorrectionTurn := req.PODecisionAssignment || req.ProjectApprovalAnswer || questionConversation || req.Kind == runtimeapi.RootProductChoiceAnswerKind || req.Kind == runtimeapi.SnapshotStaffingKind || req.POApprovalDenialAck || req.BlockedParentReceiptReview || req.CorrectionPreapplyReport || req.Kind == runtimeapi.LocalHoldDecisionReviewKind || req.Kind == runtimeapi.LocalHoldAnswerAssessmentKind || runtimeapi.IsPlanRowDecisionJob(req.Kind)
 	if po || req.Kind == runtimeapi.BacklogPlanKind || pinnedDecisionOrCorrectionTurn || req.IndependentReviewIsolation || req.IndependentPOContinuationIsolation || req.IndependentParentOutcome || req.IsolatedDirectAssignment || req.PlanRetirementOnly {
 		args = append(args, "--sandbox", "read-only", "--ignore-user-config", "--disable", "apps", "--disable", "multi_agent", "--disable", "multi_agent_v2")
 	}

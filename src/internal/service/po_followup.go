@@ -243,6 +243,14 @@ func (s *Service) poFollowThroughFeedback(tx *sql.Tx, j job, a agent, result run
 			return err
 		}
 	}
+	if len(correction) > 0 && correction[0] == invalidEmptyProductionReport.Error() {
+		if _, err := tx.Exec("INSERT INTO po_empty_production_corrections(source_id,rejected_job_id) VALUES(?,?)", id, j.ID); err != nil {
+			return err
+		}
+		if _, err := tx.Exec("INSERT INTO po_assignment_corrections(source_id) VALUES(?)", id); err != nil {
+			return err
+		}
+	}
 	if len(correction) > 0 && correction[0] == (&childPlanningConflictError{}).Error() {
 		var parent string
 		if err := tx.QueryRow(`SELECT parent_task_id FROM po_work_items WHERE child_task_id=?`, j.Task).Scan(&parent); err != nil {
@@ -266,6 +274,9 @@ func (s *Service) poFollowThroughFeedback(tx *sql.Tx, j job, a agent, result run
 		}
 		if correction[0] == invalidPlanRetirementGrouping.Error() {
 			instruction += " No retirement, staffing or dispatch from the rejected proposal was applied. Re-read the current rows and roster. If separately authorized work can start, propose only that dispatch and leave retirements for a separate result. If retirement is the next necessary action, use only retire_plan_row for exact offered rows. Do not mix retirement with staffing, dispatch or worker review. Preserve all holds, approvals and uncertain work."
+		}
+		if correction[0] == invalidEmptyProductionReport.Error() {
+			instruction += " This is the one correction for the original production report. If authorized implementation is ready, create or use the appropriate worker and queue its scoped work. If the assignment only needs a recommendation, send it to Root with report_progress without completing the production task. For a genuine operator-owned choice or blocker, use the normal approval or hold. Do not send a final report until the required worker evidence exists. No part of the rejected report applied."
 		}
 		if correction[0] == (&childPlanningConflictError{}).Error() {
 			instruction += " This turn is receipt-only: return accept_result then report, optionally report_progress; no other actions or attachments. Plan independent work in a later parent turn."
@@ -319,9 +330,6 @@ func (s *Service) escalatePOHold(tx *sql.Tx, j job, a agent, phase, reason strin
 	if err := moveTask(tx, j, phase, "blocked", a.ID, a.ID); err != nil {
 		return err
 	}
-	if err := workflowNotice(tx, j.Project, "blocked:"+j.ID, "A task could not continue and needs attention."); err != nil {
-		return err
-	}
 	if !explicit {
 		var shared string
 		err := tx.QueryRow(`SELECT m.text FROM po_explicit_progress p JOIN messages m ON m.id=p.message_id WHERE m.project_id=? AND m.task_id=? AND m.sender=? AND m.recipient=? AND m.role='po' AND m.room_id=? AND length(trim(m.text))>0 ORDER BY m.seq DESC LIMIT 1`, j.Project, j.Task, a.ID, root, directRoom(a.ID, root)).Scan(&shared)
@@ -331,7 +339,7 @@ func (s *Service) escalatePOHold(tx *sql.Tx, j job, a agent, phase, reason strin
 				return err
 			}
 			if shared == "" {
-				return nil
+				return poFollowupPauseNotice(tx, j, a, false)
 			}
 		}
 		if err != nil {
@@ -348,8 +356,15 @@ func (s *Service) escalatePOHold(tx *sql.Tx, j job, a agent, phase, reason strin
 		if err != nil {
 			return err
 		}
-		return s.enqueue(tx, manager, j.Project, j.Task, source, "task_blocked", "The PO follow-through exhausted its bounded attempts. The source is the PO's explicitly Root-addressed task progress. Summarize the recorded blocker and ask only a specific decision actually requested in that source; do not invent missing details or ask a generic question.")
+		if err := s.enqueue(tx, manager, j.Project, j.Task, source, "task_blocked", "The PO follow-through exhausted its bounded attempts. The source is the PO's explicitly Root-addressed task progress. Summarize the recorded blocker and ask only a specific decision actually requested in that source; do not invent missing details or ask a generic question."); err != nil {
+			return err
+		}
+		return poFollowupPauseNotice(tx, j, a, true)
 	}
+	if err := workflowNotice(tx, j.Project, "blocked:"+j.ID, genericBlockedNotice); err != nil {
+		return err
+	}
+
 	protected, err := poHasPrivateOperatorInput(tx, j, a)
 	if err != nil {
 		return err

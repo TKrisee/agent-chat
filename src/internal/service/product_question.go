@@ -12,12 +12,12 @@ import (
 const productAnswerInstructions = "Assess only the pinned product question and authenticated operator answer. Record the selected option, whether it fits the existing scope, and any remaining prerequisite. This answer never grants new work, access, spend, workspace reuse, approval release or authority to repeat effects. Return substantive text only for the existing project owner and Root. Do not use tools, dispatch work, return actions or attach files."
 
 // The report is the immutable artifact of a completed direct-child review.
-const productReceiptLineage = `
+const productReceiptProvenance = `
  FROM accepted_task_reports a
  JOIN tasks child ON child.id=a.task_id AND child.status='completed'
  JOIN po_work_items i ON i.child_task_id=child.id
- JOIN tasks parent ON parent.id=i.parent_task_id AND parent.project_id=child.project_id AND parent.status='assigned'
- JOIN projects p ON p.id=parent.project_id AND p.po_id=parent.owner_id AND p.po_id=child.owner_id AND p.stopped=0
+ JOIN tasks parent ON parent.id=i.parent_task_id AND parent.project_id=child.project_id AND parent.status IN ('assigned','blocked')
+ JOIN projects p ON p.id=parent.project_id AND p.po_id=parent.owner_id AND p.po_id=child.owner_id
  JOIN direct_root_assignments d ON d.task_id=parent.id AND d.project_id=p.id AND d.po_id=p.po_id
  JOIN messages report ON report.id=a.message_id AND report.task_id=child.id AND report.project_id=p.id
 	AND report.sender=p.po_id AND report.recipient=p.po_id AND report.role='po' AND report.room_id='dm:'||p.po_id||':'||p.po_id
@@ -33,11 +33,18 @@ const productReceiptLineage = `
  WHERE parent.id=? AND p.id=? AND p.po_id=?
 	AND d.goal_status=COALESCE((SELECT status FROM project_goals WHERE project_id=p.id),'')
 	AND d.goal_revision=COALESCE((SELECT revision FROM project_goal_revisions WHERE project_id=p.id),'')
-	AND NOT EXISTS(SELECT 1 FROM task_holds h WHERE h.task_id IN (parent.id,child.id) AND h.status='active')
-	AND NOT EXISTS(SELECT 1 FROM jobs u WHERE u.task_id=child.id AND u.status IN ('pending','submitted','running','uncertain'))
 	AND NOT EXISTS(SELECT 1 FROM project_team_retired x WHERE (x.kind='task' AND x.id IN (child.id,parent.id))
 		OR (x.kind='agent' AND x.id IN (p.po_id,work.agent_id)) OR (x.kind='job' AND x.id IN (d.root_job_id,work.id,review.id)))
 	AND (SELECT count(*) FROM jobs prior WHERE prior.task_id=child.id AND prior.kind='work')=1`
+
+const productReceiptUnavailableReason = `CASE
+	WHEN p.stopped<>0 THEN 'This project is stopped.'
+	WHEN EXISTS(SELECT 1 FROM task_holds h WHERE h.task_id IN (parent.id,child.id) AND h.status='active') THEN 'This question’s assignment or evidence is held.'
+	WHEN parent.status<>'assigned' THEN 'This question’s assignment is blocked.'
+	WHEN EXISTS(SELECT 1 FROM jobs u WHERE u.task_id=child.id AND u.status IN ('pending','submitted','running','uncertain')) THEN 'The work that supplied this question’s evidence is unsettled.'
+	ELSE '' END`
+
+const productReceiptLineage = productReceiptProvenance + " AND (" + productReceiptUnavailableReason + ")=''"
 
 type productReceipt struct{ report, source, review, title string }
 
@@ -106,6 +113,11 @@ func (s *Service) requestProductQuestion(tx *sql.Tx, j job, result runtimeapi.Re
 	if !runtimeapi.ProductQuestionShape(action) || action.Project != j.Project || !clientID.MatchString(action.ReplyTo) {
 		return workItemPlanning("a product question requires an exact accepted report, title and question")
 	}
+	if action.ProductChoice != nil {
+		if err := validateProductChoice(action.ProductChoice); err != nil {
+			return err
+		}
+	}
 	allowed, err := projectPlanCurrent(tx, j)
 	if err != nil {
 		return err
@@ -165,11 +177,20 @@ func (s *Service) requestProductQuestion(tx *sql.Tx, j job, result runtimeapi.Re
 	if _, err = tx.Exec("INSERT INTO po_product_questions(po_message_id,parent_id,report_id) VALUES(?,?,?)", source, j.Task, receipt.report); err != nil {
 		return err
 	}
+	if action.ProductChoice != nil {
+		if err = persistProductChoice(tx, source, "", action.ProductChoice); err != nil {
+			return err
+		}
+	}
 	manager, err := getAgent(tx, root)
 	if err != nil {
 		return err
 	}
-	return s.enqueue(tx, manager, j.Project, "", source, runtimeapi.RootWorkerQuestionKind, "Forward this exact product question only.")
+	instructions := "Forward this exact product question only."
+	if action.ProductChoice != nil {
+		instructions += " Agent Chat displays the recorded option labels separately. Keep the question and necessary context in body, without repeating or rewriting the option list."
+	}
+	return s.enqueue(tx, manager, j.Project, "", source, runtimeapi.RootWorkerQuestionKind, instructions)
 }
 
 func (s *Service) forwardProductQuestion(tx *sql.Tx, j job, a runtimeapi.Action) (bool, error) {
@@ -214,21 +235,19 @@ func (s *Service) forwardProductQuestion(tx *sql.Tx, j job, a runtimeapi.Action)
 		}
 	}
 	id := newID()
+	// The operator sees Root's question. Keep the original in the protected
+	// PO message, which remains bound to the exact receipt and reply route.
 	body := strings.TrimSpace(a.Body)
 	if body == "" {
 		body = text
-	} else {
-		body += "\n\nOriginal project owner question:\n" + text
 	}
-	name, err := getAgent(tx, po)
-	if err != nil {
-		return true, err
-	}
-	body = fmt.Sprintf("Product question from %s (accepted report %s). This choice does not grant new execution authority.\n\n%s", name.Name, report, body)
 	if err = addMessage(tx, id, root, operator, "root", body, project, parent); err != nil {
 		return true, err
 	}
 	if err = shareTaskAttachments(tx, j.Source, id); err != nil {
+		return true, err
+	}
+	if _, err = tx.Exec("UPDATE product_choice_cards SET message_id=? WHERE origin_id=? AND message_id IS NULL", id, j.Source); err != nil {
 		return true, err
 	}
 	_, err = tx.Exec("UPDATE po_product_questions SET root_message_id=? WHERE po_message_id=? AND root_message_id IS NULL", id, j.Source)
@@ -236,6 +255,13 @@ func (s *Service) forwardProductQuestion(tx *sql.Tx, j job, a runtimeapi.Action)
 }
 
 func (s *Service) routeProductQuestionAnswer(tx *sql.Tx, id, quoted string, hasExtra bool) (bool, bool, error) {
+	var incompatible bool
+	if err := tx.QueryRow("SELECT EXISTS(SELECT 1 FROM product_choice_cards WHERE message_id=? AND COALESCE(answer_id,'')<>?)", quoted, id).Scan(&incompatible); err != nil {
+		return false, false, err
+	}
+	if incompatible {
+		return true, false, fmt.Errorf("%w: select an offered option on this product question", errConflict)
+	}
 	var source, parent, report, po, project, text, answer, prior string
 	err := tx.QueryRow(`SELECT q.po_message_id,q.parent_id,q.report_id,m.sender,m.project_id,m.text,a.text,COALESCE(q.answer_id,'')
 		FROM po_product_questions q JOIN messages m ON m.id=q.po_message_id

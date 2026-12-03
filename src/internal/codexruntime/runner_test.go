@@ -747,3 +747,51 @@ func TestOutputSchemasRequireEveryObjectProperty(t *testing.T) {
 		})
 	}
 }
+
+func TestRootOperatorLanguageReachesNativeTurns(t *testing.T) {
+	for _, kind := range []string{"operator_message", "project_report", "task_blocked", runtimeapi.RootWorkerQuestionKind, "work"} {
+		t.Run(kind, func(t *testing.T) {
+			r, req, dir := setup(t)
+			req.Role, req.AgentID, req.Kind = "root", "root", kind
+			req.ProjectID, req.TaskID, req.Scratch = "fixture", "task", ""
+			req.Instructions = "Pinned app facts: the planned review is waiting for a choice."
+			const question = "Which route should the team use: the shorter route with fewer checks, or the longer route with more checks?"
+			if kind == "task_blocked" {
+				req.TaskID, req.CorrectionPreapplyReport = "", true
+				req.Context = nil
+			}
+			if kind == runtimeapi.RootWorkerQuestionKind {
+				req.TaskID = ""
+				req.Context = []runtimeapi.Message{{ID: "question", Sender: "po", Role: "po", Text: question}}
+			}
+			if kind == "work" {
+				req.Role, req.AgentID = "worker", "worker"
+			}
+			t.Setenv("FAKE_RESULT", `{"text":"The review needs a choice before it can continue.","actions":[],"attachments":[]}`)
+			if _, err := r.Execute(context.Background(), req); err != nil {
+				t.Fatal(err)
+			}
+			input, err := os.ReadFile(filepath.Join(dir, "input"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			prompt := string(input)
+			if kind == "work" {
+				if strings.Contains(prompt, rootOperatorLanguage) {
+					t.Fatal("worker brief inherited operator-facing copy guidance")
+				}
+				return
+			}
+			if !strings.Contains(prompt, rootOperatorLanguage) {
+				t.Fatalf("missing operator copy guidance in actual %s native input", kind)
+			}
+			if kind == runtimeapi.RootWorkerQuestionKind {
+				if !strings.Contains(prompt, question) || !strings.Contains(prompt, "Leave body empty only when the original is already clear") {
+					t.Fatal("relayed question lost its pinned wording or forwarding rules")
+				}
+			} else if !strings.Contains(prompt, req.Instructions) {
+				t.Fatal("pinned app instructions disappeared")
+			}
+		})
+	}
+}

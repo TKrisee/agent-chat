@@ -9,9 +9,13 @@ import (
 // operatorRootNotice puts an app-owned receipt in the operator's Root room.
 // Service attribution keeps it distinguishable from a Root response.
 func operatorRootNotice(tx *sql.Tx, project, task, text string) error {
+	return operatorRootNoticeWithID(tx, newID(), project, task, text)
+}
+
+func operatorRootNoticeWithID(tx *sql.Tx, id, project, task, text string) error {
 	_, err := tx.Exec(`INSERT INTO messages(id,sender,recipient,role,text,at,task_id,project_id,room_id)
 		VALUES(?,'service','operator','system',?,?,?,?,?)`,
-		newID(), text, now(), nullIfEmpty(task), nullIfEmpty(project), directRoom(operator, root))
+		id, text, now(), nullIfEmpty(task), nullIfEmpty(project), directRoom(operator, root))
 	return err
 }
 

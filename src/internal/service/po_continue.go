@@ -30,7 +30,7 @@ func poContinuationExcept(tx *sql.Tx, task, excludingJob string) (project, po, a
 	}
 	var assignments, active, approvals, workers, messages int
 	err = tx.QueryRow(`SELECT
- (SELECT count(*) FROM jobs j JOIN messages m ON m.id=j.source_id WHERE j.task_id=? AND j.project_id=? AND j.agent_id=? AND j.kind='assignment' AND j.status='completed' AND COALESCE(j.diagnostic,'')='' AND m.task_id=j.task_id AND m.project_id=j.project_id AND m.sender=? AND m.recipient=? AND m.role='root' AND m.room_id=? AND length(trim(m.text))>0),
+ (SELECT count(*) FROM jobs j JOIN messages m ON m.id=j.source_id WHERE j.task_id=? AND j.project_id=? AND j.agent_id=? AND j.kind='assignment' AND j.status='completed' AND (COALESCE(j.diagnostic,'')='' OR `+recoveredEmptyProductionReport+`) AND m.task_id=j.task_id AND m.project_id=j.project_id AND m.sender=? AND m.recipient=? AND m.role='root' AND m.room_id=? AND length(trim(m.text))>0),
  (SELECT count(*) FROM jobs WHERE task_id=? AND id<>? AND status IN ('pending','submitted','running','uncertain') AND NOT EXISTS(SELECT 1 FROM scope_draft_confirmations c WHERE c.task_id=jobs.task_id AND c.review_job_id=jobs.id AND jobs.status='uncertain')),
  (SELECT count(*) FROM approvals WHERE task_id=? AND status='pending'),
  (SELECT count(*) FROM jobs WHERE task_id=? AND kind='work'),
@@ -50,7 +50,7 @@ func poContinuationExcept(tx *sql.Tx, task, excludingJob string) (project, po, a
 	if assignments != 1 {
 		return
 	}
-	err = tx.QueryRow(`SELECT m.id FROM jobs j JOIN messages m ON m.id=j.source_id WHERE j.task_id=? AND j.project_id=? AND j.agent_id=? AND j.kind='assignment' AND j.status='completed' AND COALESCE(j.diagnostic,'')='' AND m.task_id=j.task_id AND m.project_id=j.project_id AND m.sender=? AND m.recipient=? AND m.role='root' AND m.room_id=? AND length(trim(m.text))>0`, task, project, po, root, po, directRoom(root, po)).Scan(&assignment)
+	err = tx.QueryRow(`SELECT m.id FROM jobs j JOIN messages m ON m.id=j.source_id WHERE j.task_id=? AND j.project_id=? AND j.agent_id=? AND j.kind='assignment' AND j.status='completed' AND (COALESCE(j.diagnostic,'')='' OR `+recoveredEmptyProductionReport+`) AND m.task_id=j.task_id AND m.project_id=j.project_id AND m.sender=? AND m.recipient=? AND m.role='root' AND m.room_id=? AND length(trim(m.text))>0`, task, project, po, root, po, directRoom(root, po)).Scan(&assignment)
 	if err != nil {
 		return
 	}

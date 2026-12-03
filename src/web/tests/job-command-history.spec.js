@@ -1,44 +1,86 @@
 import { test, expect } from './fixture.js';
 
-test('Root and taskless PO command history is lazy and renders only text', async ({page, serviceURL}) => {
-  await page.route('**/api/state', route => route.fulfill({
-    json: {
-      projects: [{id:'atlas',name:'Atlas',status:'running',po_id:'po'}],
-      agents: [
-        {id:'root',name:'Root',role:'root',project_id:'',status:'idle'},
-        {id:'po',name:'PO',role:'po',project_id:'atlas',status:'idle'},
-      ],
-      jobs: [
-        {id:'root-job',agent_id:'root',project_id:'',kind:'operator_message',status:'completed'},
-        {id:'po-job',agent_id:'po',project_id:'atlas',kind:'operator_message',status:'completed'},
-        {id:'retired-job',agent_id:'po',project_id:'atlas',kind:'work',status:'completed',retired:true},
-      ],
-      tasks:[],messages:[],approvals:[],
-    },
-  }));
-  const requested = [];
-  const display = '<img src=x onerror=alert(1)>';
+test('Debug scopes history, loads old jobs on demand, and leaves chats alone', async ({page, serviceURL}) => {
+  const commands = [];
+  const lists = [];
+  const reads = [];
+  const rootMessage = {
+    id:'root-unread',room_id:'dm:operator:root',sender:'root',recipient:'operator',
+    role:'root',text:'Unread Root report',at:'2026-01-01T10:00:00Z',
+  };
+  await page.route('**/api/state', route => route.fulfill({json:{
+    projects:[
+      {id:'atlas',name:'Atlas',status:'running',po_id:'atlas-po'},
+      {id:'beacon',name:'Beacon',status:'running',po_id:'beacon-po'},
+    ],
+    agents:[
+      {id:'root',name:'Root',role:'root',project_id:'',status:'idle'},
+      {id:'atlas-po',name:'Atlas PO',role:'po',project_id:'atlas',status:'idle'},
+      {id:'beacon-po',name:'Beacon PO',role:'po',project_id:'beacon',status:'idle'},
+    ],
+    jobs:[],tasks:[],messages:[rootMessage],approvals:[],
+  }}));
+  await page.route('**/api/messages/read', route => {
+    reads.push(route.request().postData());
+    return route.fulfill({json:{}});
+  });
+  const fixtures = {
+    '::root': [{id:'root-job',kind:'operator_message',status:'completed',enqueued_at:1700000000000}],
+    'atlas::atlas-po': [{id:'atlas-job',kind:'assignment',status:'completed',enqueued_at:1700000000000}],
+    'beacon::beacon-po': [{id:'beacon-job',kind:'assignment',status:'completed',enqueued_at:1700000000000}],
+  };
+  await page.route('**/api/debug/command-jobs?*', route => {
+    const query=new URL(route.request().url()).searchParams;
+    const project=query.get('project_id');
+    const agent=query.get('agent_id');
+    const before=query.get('before');
+    lists.push([project,agent,before]);
+    if(!agent)return route.fulfill({json:{agents:[{id:'root',name:'Root'},...(project?[{id:`${project}-po`,name:project==='atlas'?'Atlas PO':'Beacon PO'}]:[])]}});
+    if(before)return route.fulfill({json:{jobs:[{id:'older-offscreen',kind:'review',status:'completed',enqueued_at:1}]}});
+    return route.fulfill({json:{jobs:fixtures[`${project}::${agent}`]||[],...(project==='atlas' && agent==='atlas-po'?{next_before:'10'}:{})}});
+  });
+  const display = '<img src=x onerror=alert(1)> [command details withheld]';
   await page.route('**/api/jobs/*/timing', route => {
     const id = route.request().url().split('/').at(-2);
-    requested.push(id);
-    return route.fulfill({json:{commands:id==='po-job' ? [{
+    commands.push(id);
+    return route.fulfill({json:{commands:id==='older-offscreen' ? [{
       attempt:2,command:display,status:'completed',started_at:null,ended_at:1700000000000,exit_code:0,
     }] : []}});
   });
-  await page.goto(serviceURL);
-  const history=page.locator('.job-command-history');
-  await history.getByText('Command history', {exact:true}).click();
-  expect(requested).toEqual([]);
-  await history.locator('[data-command-job="root-job"] > summary').click();
-  await expect(history).toContainText('No commands observed for this job.');
+
+  await page.goto(`${serviceURL}/debug`);
+  await expect(page.getByRole('heading',{name:'Debug',exact:true})).toBeVisible();
+  await expect(page.getByRole('link',{name:'Debug',exact:true})).toHaveAttribute('aria-current','page');
+  await expect(page.locator('[data-command-job="root-job"]')).toBeVisible();
+  await expect.poll(()=>commands).toEqual(['root-job']);
+  expect(reads).toEqual([]);
+  await page.getByRole('combobox',{name:'Project',exact:true}).selectOption('atlas');
+  await page.getByRole('combobox',{name:'Agent',exact:true}).selectOption('atlas-po');
+  await expect(page.locator('[data-command-job="atlas-job"]')).toBeVisible();
+  await expect(page.locator('[data-command-job="root-job"]')).toHaveCount(0);
+  await page.getByRole('button',{name:'Load older jobs'}).click();
+  await page.locator('[data-command-job="older-offscreen"] > summary').click();
+  await expect(page.locator('.debug-job code')).toHaveText(display);
+  await expect(page.locator('.debug-job img')).toHaveCount(0);
+  await expect(page.locator('[data-command-job=older-offscreen]')).toContainText('Attempt 2 · Completed');
+  expect(commands).toEqual(['root-job','atlas-job','older-offscreen']);
+  expect(lists).toContainEqual(['atlas','atlas-po','10']);
+  await page.getByRole('combobox',{name:'Project',exact:true}).selectOption('beacon');
+  await page.getByRole('combobox',{name:'Agent',exact:true}).selectOption('beacon-po');
+  await expect(page.locator('[data-command-job="beacon-job"]')).toBeVisible();
+  await expect(page.locator('[data-command-job="older-offscreen"]')).toHaveCount(0);
+  expect(reads).toEqual([]);
+
+  await page.getByRole('link',{name:/Root conversation/}).click();
+  await expect(page.getByRole('heading',{name:'Command history',exact:true})).toHaveCount(0);
+  await page.locator('#message').fill('Unsent Root draft');
+  await page.getByRole('link',{name:'Debug',exact:true}).click();
+  await expect(page.locator('#message')).toHaveCount(0);
+  await page.getByRole('link',{name:/Root conversation/}).click();
+  await expect(page.locator('#message')).toHaveValue('Unsent Root draft');
+
   await page.locator('[data-project="atlas"]').click();
-  await page.locator('[data-agent="po"]').click();
-  await history.getByText('Command history', {exact:true}).click();
-  expect(requested).toEqual(['root-job']);
-  await expect(history.locator('[data-command-job="retired-job"]')).toHaveCount(0);
-  await history.locator('[data-command-job="po-job"] > summary').click();
-  await expect(history.locator('code')).toHaveText(display);
-  await expect(history.locator('img')).toHaveCount(0);
-  await expect(history).toContainText('Attempt 2 · Completed');
-  await expect(history).toContainText('Exit code 0');
+  await expect(page.getByRole('heading',{name:'Command history',exact:true})).toHaveCount(0);
+  await page.locator('[data-agent="atlas-po"]').click();
+  await expect(page.getByRole('heading',{name:'Command history',exact:true})).toHaveCount(0);
 });
