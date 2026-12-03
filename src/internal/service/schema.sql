@@ -1035,3 +1035,12 @@ CREATE TABLE IF NOT EXISTS fenced_po_evidence (
  job_id TEXT PRIMARY KEY REFERENCES jobs(id), source_id TEXT NOT NULL UNIQUE REFERENCES po_evidence_wakes(source_id),
  uncertain_job_id TEXT NOT NULL REFERENCES jobs(id), uncertain_path TEXT NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS local_candidate_source_manifests (
+ origin_id TEXT PRIMARY KEY REFERENCES local_candidate_intents(origin_id),
+ source_export TEXT NOT NULL UNIQUE,
+ digest TEXT NOT NULL,
+ total_bytes INTEGER NOT NULL,
+ file_count INTEGER NOT NULL,
+ released INTEGER NOT NULL DEFAULT 0 CHECK(released IN (0,1))
+);

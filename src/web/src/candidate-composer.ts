@@ -2,7 +2,14 @@ import './candidate-composer.css';
 
 type Project = {id:string; name:string};
 type Report = {id:string; title:string};
-type CandidateSource = {source_root:string; source_revision:string; source_paths:string[]};
+type PinnedModule = {path:string; revision:string};
+type CandidateSource = {
+ source_root:string;
+ source_revision:string;
+ source_paths:string[];
+ hydrate_lfs?:true;
+ submodules?:PinnedModule[];
+};
 export type LocalCandidate = {project_id:string; report_ids:string[]; source?:CandidateSource};
 
 const reportLimit = 8;
@@ -17,6 +24,9 @@ export class CandidateComposer {
  private readonly root = document.createElement('input');
  private readonly revision = document.createElement('input');
  private readonly paths = document.createElement('textarea');
+ private readonly hydrateLFS = document.createElement('input');
+ private readonly modules = document.createElement('textarea');
+ private readonly moduleControls = document.createElement('div');
  private projectKey = '';
  private loading = false;
  private request = 0;
@@ -44,6 +54,12 @@ export class CandidateComposer {
   this.paths.rows = 3;
   source.append(sourceLabel, this.label('Local source repository',this.root),
    this.label('Source revision',this.revision), this.label('Source paths (one per line)',this.paths));
+  this.hydrateLFS.type='checkbox';
+  this.modules.rows=3;
+  this.moduleControls.hidden=true;
+  this.moduleControls.append(this.label('Pinned local submodules (path and full commit SHA per line)',this.modules));
+  this.hydrateLFS.addEventListener('change',()=>{this.moduleControls.hidden=!this.hydrateLFS.checked;});
+  source.append(this.label('Use locally available Git LFS files',this.hydrateLFS),this.moduleControls);
   this.body.append(source);
   this.element.append(title,this.body);
  }
@@ -145,11 +161,24 @@ export class CandidateComposer {
   const source_root=this.root.value.trim();
   const source_revision=this.revision.value.trim();
   const source_paths=this.paths.value.split('\n').map(line=>line.trim()).filter(Boolean);
-  if ((source_root || source_revision || source_paths.length) && (!source_root || !source_revision || !source_paths.length)) {
+  if ((source_root || source_revision || source_paths.length || this.hydrateLFS.checked) && (!source_root || !source_revision || !source_paths.length)) {
    return 'Enter the source repository, revision and paths, or leave all three blank.';
   }
   const value:LocalCandidate={project_id:this.project.value,report_ids:[...this.selected]};
-  if (source_root) value.source={source_root,source_revision,source_paths};
+  if (source_root) {
+   value.source={source_root,source_revision,source_paths};
+   if (this.hydrateLFS.checked) {
+    value.source.hydrate_lfs=true;
+    const submodules:PinnedModule[]=[];
+    for (const line of this.modules.value.split('\n').map(line=>line.trim()).filter(Boolean)) {
+     const pin=/^(.+?)\s+([0-9a-f]{40})$/.exec(line);
+     if (!pin) return 'Enter a local submodule path followed by its full commit SHA on each line.';
+     submodules.push({path:pin[1],revision:pin[2]});
+    }
+    if (submodules.length>4) return 'Select up to four pinned local submodules.';
+    if (submodules.length) value.source.submodules=submodules;
+   }
+  }
   return value;
  }
 
@@ -160,6 +189,9 @@ export class CandidateComposer {
   this.root.value='';
   this.revision.value='';
   this.paths.value='';
+  this.hydrateLFS.checked=false;
+  this.modules.value='';
+  this.moduleControls.hidden=true;
   this.available=[];
   this.selected.clear();
   this.reports.replaceChildren();
@@ -180,6 +212,11 @@ export function storePendingCandidate(target:string, value?:LocalCandidate):void
   data.set('root',value.source.source_root);
   data.set('revision',value.source.source_revision);
   for (const path of value.source.source_paths) data.append('path',path);
+  if (value.source.hydrate_lfs) data.set('hydrate_lfs','yes');
+  for (const module of value.source.submodules || []) {
+   data.append('submodule_path',module.path);
+   data.append('submodule_revision',module.revision);
+  }
  }
  sessionStorage.setItem(key,data.toString());
 }
@@ -191,6 +228,16 @@ export function readPendingCandidate(target:string):LocalCandidate|undefined {
  const value:LocalCandidate={project_id:data.get('project')||'',report_ids:data.getAll('report')};
  const root=data.get('root');
  const revision=data.get('revision');
- if (root && revision) value.source={source_root:root,source_revision:revision,source_paths:data.getAll('path')};
+ if (root && revision) {
+  value.source={source_root:root,source_revision:revision,source_paths:data.getAll('path')};
+  if (data.get('hydrate_lfs')==='yes') {
+   value.source.hydrate_lfs=true;
+   const paths=data.getAll('submodule_path');
+   const revisions=data.getAll('submodule_revision');
+   if (paths.length && paths.length===revisions.length) {
+    value.source.submodules=paths.map((path,i)=>({path,revision:revisions[i]!}));
+   }
+  }
+ }
  return value;
 }

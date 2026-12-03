@@ -62,6 +62,7 @@ type Service struct {
 	reviewProofMu                sync.Mutex
 	reviewProof                  map[string]bool
 	startMu                      sync.Mutex
+	candidateSourceMu            sync.Mutex
 	runningJobs                  int
 	updateDrain                  chan struct{}
 	updateDrainReady             bool
