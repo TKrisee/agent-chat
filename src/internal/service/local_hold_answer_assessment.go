@@ -67,6 +67,9 @@ func (s *Service) localHoldAnswerAssessmentCurrent(tx *sql.Tx, j job) (bool, err
 		}
 		return s.quotedHoldAnswerRelayCurrent(tx, j)
 	}
+	if bound, current, err := s.productQuestionAssessmentCurrent(tx, j); bound || err != nil {
+		return current, err
+	}
 	if bound, current, err := s.quotedHoldAnswerCurrent(tx, j); bound || err != nil {
 		return current, err
 	}
@@ -124,6 +127,9 @@ func (s *Service) applyLocalHoldAnswerAssessment(tx *sql.Tx, j job, result runti
 		return finishQuotedHoldAnswerRelay(tx, j, result.Text)
 	}
 
+	if bound, err := recordProductQuestionAssessment(tx, j, result.Text); bound || err != nil {
+		return err
+	}
 	output := newID()
 	if err = addMessage(tx, output, j.Agent, root, "po", result.Text, j.Project, j.Task); err != nil {
 		return err

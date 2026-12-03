@@ -94,6 +94,17 @@ been attempted. An identical request returns the existing permission. The
 card stays pending and other holds, approval gates, and workspace fences still
 apply.
 
+A PO may ask an informational product question in ordinary planning with
+`request_product_question`, naming the exact accepted report in `reply_to` and
+selecting any reviewed files through `reference_ids`. Root forwards the question
+and selected files. Reply to that Root message in the operator DM to route an
+exact text answer to the appointed PO for assessment. The question and answer
+do not grant execution authority. Existing independent work can continue,
+including normal independent assignments proposed alongside the question.
+Exact dependent work and parent completion wait for the bounded assessment.
+Use a protected approval when the operator must grant access, spend, or
+execution authority.
+
 The job handoff commits before the runtime call. A restart recovers submitted or running jobs by their original ID. Only a verified unstarted effect or a typed pre-submission capacity rejection can retry. A recovered completion applies its workflow transaction once. Unknown effects remain visible and fenced. Project stop is an admission decision, and it leaves existing effects available for reconciliation. The local fixture records its own start marker and completion receipt to exercise those boundaries independently of native threads.
 
 Attachments are regular files within the runner's project workspace, up to 8 MiB per file and 32 MiB per result. SQLite stores the uploaded bytes and metadata atomically with the message. Follow-up runtime jobs receive scoped, locally materialized copies of task attachments. The first slice uses private service-owned data, without migrating the legacy bridge or project registry.

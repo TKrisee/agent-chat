@@ -160,6 +160,9 @@ func (s *Service) queuePOWorkItem(tx *sql.Tx, j job, po agent, action runtimeapi
 			return err
 		}
 	}
+	if err := guardPendingProductDependency(tx, j.Task, action, prerequisites); err != nil {
+		return err
+	}
 	id, err := resolveProjectWorkItemWorker(tx, j.Project, action.Recipient)
 	if err != nil {
 		return err

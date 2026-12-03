@@ -1357,6 +1357,27 @@ func (s *Service) reconcileAfterCompletion(tx *sql.Tx, project string) error {
 }
 
 func (s *Service) applyResult(tx *sql.Tx, j job, result runtimeapi.Result, files []attachmentData) error {
+	if index := slices.IndexFunc(result.Actions, func(a runtimeapi.Action) bool { return a.Type == runtimeapi.ProductQuestionAction }); index >= 0 {
+		question := result.Actions[index]
+		ordinary := make([]runtimeapi.Action, 0, len(result.Actions)-1)
+		for i, action := range result.Actions {
+			if i == index {
+				continue
+			}
+			if action.Type != "queue_work_item" && action.Type != "report_progress" {
+				return workItemPlanning("a product question can accompany only ordinary independent planning and progress")
+			}
+			ordinary = append(ordinary, action)
+		}
+		if err := s.requestProductQuestion(tx, j, runtimeapi.Result{Actions: []runtimeapi.Action{question}, Attachments: result.Attachments}, files); err != nil {
+			return err
+		}
+		if len(ordinary) == 0 {
+			return nil
+		}
+		result.Actions = ordinary
+	}
+
 	if j.Request.ProjectApprovalAnswer {
 		return s.assessProjectApprovalAnswer(tx, j, result, files)
 	}
@@ -2471,6 +2492,13 @@ func (s *Service) applyActionWithApproval(tx *sql.Tx, a agent, j job, action run
 		}
 		if action.Recipient != "" && action.Recipient != root {
 			return fmt.Errorf("%w: report requires Root and a body", errWorkflow)
+		}
+		var unanswered bool
+		if err := tx.QueryRow("SELECT EXISTS(SELECT 1 FROM po_product_questions WHERE parent_id=? AND assessment_id IS NULL)", j.Task).Scan(&unanswered); err != nil {
+			return err
+		}
+		if unanswered {
+			return workItemPlanning("assess the outstanding product question before completing this parent")
 		}
 		var pendingPlan int
 		if err := tx.QueryRow(`SELECT count(*) FROM backlog_snapshots b JOIN backlog_snapshot_issues i ON i.snapshot_id=b.id LEFT JOIN tasks c ON c.id=i.child_id WHERE b.parent_id=? AND b.status='planning' AND (i.disposition='' OR i.disposition='blocked' OR (i.disposition='ready' AND (c.id IS NULL OR c.status!='completed')))`, j.Task).Scan(&pendingPlan); err != nil {

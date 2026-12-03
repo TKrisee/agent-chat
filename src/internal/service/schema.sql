@@ -929,3 +929,14 @@ CREATE TABLE IF NOT EXISTS snapshot_external_identities (
  PRIMARY KEY(snapshot_id,issue_id), UNIQUE(snapshot_id,binding),
  FOREIGN KEY(snapshot_id,issue_id) REFERENCES backlog_snapshot_issues(snapshot_id,issue_id)
 );
+
+CREATE TABLE IF NOT EXISTS po_product_questions (
+ po_message_id TEXT PRIMARY KEY REFERENCES messages(id),
+ parent_id TEXT NOT NULL REFERENCES tasks(id),
+ report_id TEXT NOT NULL REFERENCES messages(id),
+ root_message_id TEXT UNIQUE REFERENCES messages(id),
+ answer_id TEXT UNIQUE REFERENCES messages(id),
+ assessment_job_id TEXT UNIQUE REFERENCES jobs(id),
+ assessment_id TEXT UNIQUE REFERENCES messages(id),
+ UNIQUE(parent_id,report_id)
+);

@@ -48,6 +48,11 @@ func (s *Service) forwardWorkerQuestion(tx *sql.Tx, a agent, j job, action runti
 	if input.ID == "" || input.ID != j.Source {
 		return fmt.Errorf("%w: forward requires the exact source message of this turn", errWorkflow)
 	}
+	if a.ID == root {
+		if bound, err := s.forwardProductQuestion(tx, j, action); bound || err != nil {
+			return err
+		}
+	}
 	var origin, worker, project string
 	if a.Role == "po" {
 		err := tx.QueryRow(`SELECT m.id,m.sender,m.project_id FROM messages m
@@ -192,10 +197,13 @@ func (s *Service) routeWorkerQuestionAnswer(tx *sql.Tx, id, parent, recipient st
 
 func pinnedWorkerQuestionContext(tx *sql.Tx, req runtimeapi.Request, source string) ([]runtimeapi.Message, error) {
 	query := `SELECT m.id,m.sender,m.role,m.text FROM worker_question_forwards f JOIN messages m ON m.id=f.message_id
-		WHERE f.message_id=? AND f.project_id=? AND f.recipient_id='root' AND m.recipient='root' AND m.role='po'`
-	args := []any{source, req.ProjectID}
+		WHERE f.message_id=? AND f.project_id=? AND f.recipient_id='root' AND m.recipient='root' AND m.role='po'
+		UNION SELECT m.id,m.sender,m.role,m.text FROM po_product_questions q JOIN messages m ON m.id=q.po_message_id
+		WHERE q.po_message_id=? AND m.project_id=? AND m.recipient='root' AND m.role='po'`
+	args := []any{source, req.ProjectID, source, req.ProjectID}
 	want := 1
 	if req.Kind != runtimeapi.RootWorkerQuestionKind {
+		args = []any{source, req.ProjectID}
 		query = `SELECT m.id,m.sender,m.role,m.text FROM worker_question_answers x
 			JOIN worker_question_forwards f ON f.message_id=x.forward_id JOIN messages m ON m.id IN (f.origin_id,x.source_id)
 			WHERE x.source_id=? AND f.project_id=? AND x.unavailable=''`

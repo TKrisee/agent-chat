@@ -349,6 +349,14 @@ func recordRepeatedOversizedRootDecision(tx *sql.Tx, j job, result runtimeapi.Re
 }
 
 func rootHoldAssessmentNotice(tx *sql.Tx, id, answerNotice, evidenceNotice string) (string, error) {
+	var product bool
+	if err := tx.QueryRow("SELECT EXISTS(SELECT 1 FROM po_product_questions WHERE assessment_job_id=?)", id).Scan(&product); err != nil {
+		return "", err
+	}
+	if product {
+		return "The product answer assessment could not be completed. The answer remains recorded; dependent work and parent closeout are still gated.", nil
+	}
+
 	var recovery bool
 	if err := tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM root_hold_evidence_assessments WHERE job_id=?)`, id).Scan(&recovery); err != nil {
 		return "", err
