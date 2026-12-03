@@ -2,6 +2,7 @@ package service
 
 import (
 	"database/sql"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -9,7 +10,7 @@ import (
 )
 
 func TestRootHoldOverlengthDecisionGetsOneReadOnlyAssessment(t *testing.T) {
-	for _, mode := range []string{"current", "question delivered", "hold changed", "owner changed", "wrong project", "attempted action"} {
+	for _, mode := range []string{"current", "question delivered", "hold changed", "owner changed", "wrong project", "attempted action", "attempted approval"} {
 		t.Run(mode, func(t *testing.T) {
 			s, task, po, worker := continuationFixture(t)
 			defer s.Close()
@@ -32,7 +33,7 @@ func TestRootHoldOverlengthDecisionGetsOneReadOnlyAssessment(t *testing.T) {
 			if err = s.complete(*rejected, runtimeapi.Result{Actions: []runtimeapi.Action{action}}, nil, nil, nil); err != nil {
 				t.Fatal(err)
 			}
-			want := rootHoldDecisionTooLong
+			want := fmt.Sprintf(rootHoldDecisionTooLong, len(action.Body))
 			if mode == "wrong project" {
 				want = legacyRootHoldDecisionDiagnostic
 			}
@@ -78,6 +79,10 @@ func TestRootHoldOverlengthDecisionGetsOneReadOnlyAssessment(t *testing.T) {
 			if mode == "attempted action" {
 				result.Actions = []runtimeapi.Action{{Type: "resolve_hold", Task: task, Project: "alpha", Body: "Do the work."}}
 			}
+			if mode == "attempted approval" {
+				result.Actions = []runtimeapi.Action{{Type: "request_approval", Project: "alpha",
+					Title: "Unexpected choice", Body: "Approve a decision the PO never supplied?"}}
+			}
 			if err = s.complete(*assessment, result, nil, nil, nil); err != nil {
 				t.Fatal(err)
 			}
@@ -94,7 +99,7 @@ func TestRootHoldOverlengthDecisionGetsOneReadOnlyAssessment(t *testing.T) {
 				JOIN messages m ON m.id=x.po_output_id
 				JOIN message_replies reply ON reply.message_id=m.id
 				WHERE x.job_id=? AND m.sender='root' AND m.recipient=? AND m.room_id=? AND m.project_id='alpha'
-				AND m.task_id=? AND reply.parent_id=? AND m.text LIKE 'Assessment of app evidence recorded at %(UTC).%A current prerequisite is still unmet.%'`,
+				AND m.task_id=? AND reply.parent_id=? AND m.text = 'A current prerequisite is still unmet.'`,
 				jobID, po, directRoom(root, po), task, rejected.Source).Scan(&poReceipts); err != nil {
 				t.Fatal(err)
 			}

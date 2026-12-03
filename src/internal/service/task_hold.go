@@ -354,7 +354,7 @@ func (s *Service) resolveRootOwnedHold(tx *sql.Tx, j job, action runtimeapi.Acti
 		return fmt.Errorf("%w: Root decision requires the exact held task and project", errWorkflow)
 	}
 	if len(action.Body) > rootHoldDecisionBodyLimit {
-		return fmt.Errorf("%w: %s", errWorkflow, rootHoldDecisionTooLong)
+		return fmt.Errorf("%w: %s", errWorkflow, fmt.Sprintf(rootHoldDecisionTooLong, len(action.Body)))
 	}
 	h, found, err := s.activeTaskHold(tx, action.Task)
 	if err != nil {

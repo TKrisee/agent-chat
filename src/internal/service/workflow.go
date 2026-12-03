@@ -1018,7 +1018,12 @@ func (s *Service) complete(j job, result runtimeapi.Result, uploads []runtimeapi
 			}
 			if j.Kind == runtimeapi.LocalHoldAnswerAssessmentKind {
 				if invalid != nil {
-					text := "The hold assessment could not apply a result. The assessment did not change the hold."
+					text, err := rootHoldAssessmentNotice(tx, j.ID,
+						"The project owner's answer assessment could not apply a result. Your recorded answer remains available and the assessment did not change the hold.",
+						"The hold assessment could not apply a result. The assessment did not change the hold.")
+					if err != nil {
+						return err
+					}
 					if err := operatorRootNotice(tx, j.Project, j.Task, text); err != nil {
 						return err
 					}
@@ -1300,6 +1305,11 @@ func (s *Service) complete(j job, result runtimeapi.Result, uploads []runtimeapi
 		_, err = tx.Exec("UPDATE jobs SET status='completed',result=?,diagnostic=? WHERE id=?", payload, nullIfEmpty(diagnostic), j.ID)
 		if err != nil || j.Project == "" {
 			return err
+		}
+		if invalid != nil {
+			if err = recordRepeatedOversizedRootDecision(tx, j, result, diagnostic); err != nil {
+				return err
+			}
 		}
 		if invalid == nil {
 			if err = deliverIsolatedIntakePreview(tx, j, result.Attachments); err != nil {

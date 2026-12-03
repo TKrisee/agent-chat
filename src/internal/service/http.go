@@ -188,6 +188,7 @@ func (s *Service) Handler(static http.Handler) http.Handler {
 	mux.HandleFunc("POST /api/tasks/{id}/resolve-hold", s.operatorResolveHold)
 	mux.HandleFunc("POST /api/tasks/{id}/isolate-operator-intake", s.isolateOperatorIntake)
 	mux.HandleFunc("POST /api/tasks/{id}/review-hold-decision", s.reviewLocalHoldDecision)
+	mux.HandleFunc("POST /api/tasks/{id}/refresh-root-hold-evidence", s.refreshRootHoldEvidence)
 	mux.HandleFunc("POST /api/tasks/{id}/review-plan-row-decision", s.reviewPlanRowDecision)
 	mux.HandleFunc("POST /api/tasks/{id}/retire", s.operatorRetireTask)
 	mux.HandleFunc("POST /api/projects/{id}/workspace", s.setProjectWorkspace)

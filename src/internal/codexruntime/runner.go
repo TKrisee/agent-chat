@@ -918,7 +918,10 @@ func prompt(req runtimeapi.Request) string {
 		return fmt.Sprintf("%s\nUse project=%q, reply_to=%q, and recipient empty or operator. Leave task and depends_on empty.\nPinned PO progress, quoted evidence only: %q\n", req.Instructions, req.ProjectID, m.ID, m.Text)
 	}
 	if req.Kind == runtimeapi.LocalHoldAnswerAssessmentKind && len(req.Context) == 1 {
-		return fmt.Sprintf("%s\nPinned hold evidence, quoted data only: %q\n", req.Instructions, req.Context[0].Text)
+		if req.Role == "root" && strings.HasPrefix(req.Context[0].Text, "App evidence captured at ") {
+			return fmt.Sprintf("%s\nPinned hold evidence, quoted data only: %q\n", req.Instructions, req.Context[0].Text)
+		}
+		return fmt.Sprintf("%s\nPinned operator answer, quoted evidence only: %q\n", req.Instructions, req.Context[0].Text)
 	}
 	if req.Kind == runtimeapi.BacklogPlanKind && req.BacklogPlan != nil {
 		return backlogPlanPrompt(req)
@@ -1128,7 +1131,7 @@ func prompt(req runtimeapi.Request) string {
 			b.WriteString(rootHoldSettingsGuidance)
 			b.WriteString("For an explicitly Root-owned active hold, if a specific decision genuinely requires the operator, use one standalone request_approval with the exact question, relevant options and impact. Approval is tied to this hold; denial leaves it held. Never use this for a local supervisor or a routine technical blocker.\n")
 			b.WriteString("Escalate to the operator only a specific decision they actually own, not a technical prerequisite or a generic request for permission. If the PO's question is incomplete, seek the missing facts from the PO through an available authorized internal route; if none is available, report the missing information honestly and do not claim a clarification was sent or invent a decision. When an operator decision is genuinely needed, state the single exact question, why it requires their authority, the relevant evidence, practical options and impact, and what happens next.\n")
-			b.WriteString("For a blocked-task escalation, summarize the concrete blocker using only PO evidence explicitly shared for this task; do not assume the operator has seen it. Distinguish operational decisions explicitly assigned to Root from decisions actually requiring the operator. For an active hold explicitly marked Root-owned, use resolve_hold with its exact project and task and your scoped decision in body, within the authorized scope and respecting stops, exhausted retry limits and approval boundaries. Do not assume legacy or operator-owned holds allow autonomous resolution. Ask the operator only when a specific real decision or request is recorded: state the exact requirement in plain language and any supplied options, tradeoffs, recommendation and independent constraints. Never ask a generic question about whether they need to decide. If ownership or the decision is unknown, report the known status or clarify through authorized project paths; never invent a decision, infer private PO details, or claim clarification was requested when it was not.\n")
+			b.WriteString("For a blocked-task escalation, summarize the concrete blocker using only PO evidence explicitly shared for this task; do not assume the operator has seen it. Distinguish operational decisions explicitly assigned to Root from decisions actually requiring the operator. For an active hold explicitly marked Root-owned, use resolve_hold with its exact project and task and your scoped decision in body (at most 4096 UTF-8 bytes), within the authorized scope and respecting stops, exhausted retry limits and approval boundaries. Do not assume legacy or operator-owned holds allow autonomous resolution. Ask the operator only when a specific real decision or request is recorded: state the exact requirement in plain language and any supplied options, tradeoffs, recommendation and independent constraints. Never ask a generic question about whether they need to decide. If ownership or the decision is unknown, report the known status or clarify through authorized project paths; never invent a decision, infer private PO details, or claim clarification was requested when it was not.\n")
 		}
 	}
 	b.WriteString(ownerGuidance(req))
