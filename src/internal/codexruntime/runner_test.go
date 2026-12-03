@@ -749,7 +749,7 @@ func TestOutputSchemasRequireEveryObjectProperty(t *testing.T) {
 }
 
 func TestRootOperatorLanguageReachesNativeTurns(t *testing.T) {
-	for _, kind := range []string{"operator_message", "project_report", "task_blocked", runtimeapi.RootWorkerQuestionKind, "work"} {
+	for _, kind := range []string{"operator_message", "task_blocked", runtimeapi.RootWorkerQuestionKind, "work"} {
 		t.Run(kind, func(t *testing.T) {
 			r, req, dir := setup(t)
 			req.Role, req.AgentID, req.Kind = "root", "root", kind
@@ -793,5 +793,42 @@ func TestRootOperatorLanguageReachesNativeTurns(t *testing.T) {
 				t.Fatal("pinned app instructions disappeared")
 			}
 		})
+	}
+}
+
+func TestRootProjectReportUsesOnlyAcceptedReportAndTextSchema(t *testing.T) {
+	r, req, dir := setup(t)
+	req.AgentID, req.Kind = "root", "project_report"
+	req.Instructions = "Unrelated generic planning advice.\n\nEvent: project_report\n" +
+		"Accepted result 2a07b985-38f0-42aa-9ac8-a16bd3618ae3. The next check is unassigned."
+	req.Context = []runtimeapi.Message{{ID: "prior", Text: "Unrelated prior conversation", Attachments: []runtimeapi.AttachmentRef{{Path: "excluded-evidence-path"}}}}
+	t.Setenv("FAKE_RESULT", `{"text":"The review is complete. Nobody has been assigned the next check yet.","actions":[],"attachments":[]}`)
+	if _, err := r.Execute(context.Background(), req); err != nil {
+		t.Fatal(err)
+	}
+	input, err := os.ReadFile(filepath.Join(dir, "input"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	prompt := string(input)
+	for _, prohibited := range []string{"Unrelated generic planning advice", "Unrelated prior conversation", "excluded-evidence-path", rootOperatorLanguage} {
+		if strings.Contains(prompt, prohibited) {
+			t.Fatalf("report prompt included %q", prohibited)
+		}
+	}
+	const report = "Accepted result 2a07b985-38f0-42aa-9ac8-a16bd3618ae3. The next check is unassigned."
+	if strings.Count(prompt, report) != 1 || !strings.Contains(prompt, rootReportLanguage) {
+		t.Fatal("the sole accepted report or the operator writing contract is missing")
+	}
+	cmd := exec.Command(r.cfg.JQPath, "-e", `.properties | .actions.maxItems == 0 and .attachments.maxItems == 0`, filepath.Join(r.dir(req.ID), "schema.json"))
+	if output, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("report schema allowed actions or files: %v: %s", err, output)
+	}
+	if schemaActionOffered(req, "request_approval") {
+		t.Fatal("report relay offered a new approval")
+	}
+	req.Kind = "operator_message"
+	if !schemaActionOffered(req, "request_approval") || !strings.Contains(string(taskPrompt(req)), "Unrelated prior conversation") {
+		t.Fatal("ordinary operator inquiry lost its existing route and context")
 	}
 }

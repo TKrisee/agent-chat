@@ -356,7 +356,7 @@ func newJobSchema(req runtimeapi.Request) string {
 	if req.PODecisionAssignment || req.CorrectionPreapplyReport || runtimeapi.IsPlanRowDecisionJob(req.Kind) || len(req.ReviewBatch) > 0 || req.FastHandoff || req.IndependentParentOutcome || req.IsolatedDirectAssignment || req.PlanRetirementOnly || req.Kind == runtimeapi.LocalHoldDecisionReviewKind || req.Kind == runtimeapi.LocalHoldAnswerAssessmentKind {
 		schema = strings.Replace(schema, `"attachments":{"type":"array","items":`, `"attachments":{"type":"array","maxItems":0,"items":`, 1)
 	}
-	if (req.Kind == "root_backlog" || req.Kind == "root_independent_backlog") || req.Kind == "root_coordination" || req.Kind == "po_coordination" || req.Kind == "po_hold_investigation" || req.Kind == "po_uncertain_evidence" {
+	if rootReportPublication(req) || (req.Kind == "root_backlog" || req.Kind == "root_independent_backlog") || req.Kind == "root_coordination" || req.Kind == "po_coordination" || req.Kind == "po_hold_investigation" || req.Kind == "po_uncertain_evidence" {
 		schema = strings.Replace(schema, `"attachments":{"type":"array","items":`, `"attachments":{"type":"array","maxItems":0,"items":`, 1)
 	}
 	if len(allowed) == 0 {
@@ -478,7 +478,7 @@ func schemaActionOffered(req runtimeapi.Request, action string) bool {
 		ok = action == "report"
 	case req.ParentPlanning:
 		ok = action != "accept_result"
-	case req.Kind == "project_message" || req.Kind == "approval_denied" || req.Kind == "po_evidence" || req.Kind == "po_hold_investigation" || req.Kind == "po_uncertain_evidence" || req.Kind == "project_report_recovery":
+	case rootReportPublication(req) || req.Kind == "project_message" || req.Kind == "approval_denied" || req.Kind == "po_evidence" || req.Kind == "po_hold_investigation" || req.Kind == "po_uncertain_evidence" || req.Kind == "project_report_recovery":
 		ok = false
 	case req.Role == "worker" && req.Kind == "operator_message":
 		ok = action == "share_with_po"
@@ -771,7 +771,7 @@ func (r *Runner) readResult(ctx context.Context, dir string, req runtimeapi.Requ
 			if req.Kind == "po_coordination" && (req.Role != "po" || len(values) == 0 || values[0] != "queue_work_item") {
 				return result, errRoleAction
 			}
-			if req.Kind == "project_report_recovery" || (req.Kind == "po_hold_investigation" && !technicalHoldResolutionAllowed(req)) || req.Kind == "po_uncertain_evidence" {
+			if rootReportPublication(req) || req.Kind == "project_report_recovery" || (req.Kind == "po_hold_investigation" && !technicalHoldResolutionAllowed(req)) || req.Kind == "po_uncertain_evidence" {
 				return result, errRoleAction
 			}
 			if len(values) != 34 {
@@ -1055,7 +1055,7 @@ func (r *Runner) readResult(ctx context.Context, dir string, req runtimeapi.Requ
 			}
 			result.Actions = append(result.Actions, action)
 		case "attachment":
-			if req.ProjectApprovalAnswer || req.Kind == "root_coordination" || req.Kind == "po_coordination" || req.IndependentParentOutcome || req.IsolatedDirectAssignment || req.PlanRetirementOnly {
+			if rootReportPublication(req) || req.ProjectApprovalAnswer || req.Kind == "root_coordination" || req.Kind == "po_coordination" || req.IndependentParentOutcome || req.IsolatedDirectAssignment || req.PlanRetirementOnly {
 				return result, errRoleAction
 			}
 			if len(req.ReviewBatch) > 0 {
