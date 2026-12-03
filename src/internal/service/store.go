@@ -411,6 +411,13 @@ func (s *Service) userMessageWithCleanHandoff(ctx context.Context, id, to, proje
 		if to == root && text == recoverQuotedHoldAnswer && parent == "" {
 			return fmt.Errorf("%w: reply to the existing quoted operator answer", errInvalid)
 		}
+		if to == root && parent != "" && kind == "operator_message" {
+			routed, queued, err := s.routeProductQuestionAnswer(tx, id, parent, len(files) != 0 || grant != nil)
+			if routed || err != nil {
+				created, hasJobs = routed && err == nil, queued && err == nil
+				return err
+			}
+		}
 		holdAnswerQueued := false
 		formalReplyOutcome := ""
 		if to == root && parent != "" && kind == "operator_message" {

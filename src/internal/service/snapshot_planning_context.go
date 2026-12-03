@@ -136,12 +136,16 @@ func refreshOrdinaryPOPlanning(tx *sql.Tx, j job) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	product, err := productQuestionOffer(tx, j)
+	if err != nil {
+		return "", err
+	}
 	const event = "\n\nEvent: "
 	before, body, found := strings.Cut(instructions, event)
 	if found {
-		return before + siblings + snapshot + cited + event + body, nil
+		return before + siblings + snapshot + cited + product + event + body, nil
 	}
-	return instructions + siblings + snapshot + cited, nil
+	return instructions + siblings + snapshot + cited + product, nil
 }
 
 func activePOPlanningAssignments(tx *sql.Tx, j job) (string, error) {

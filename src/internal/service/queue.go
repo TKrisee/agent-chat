@@ -1316,6 +1316,14 @@ func (s *Service) disposition(id, status, diagnostic string, delay time.Duration
 		if err = tx.QueryRow("SELECT project_id,task_id,kind,source_id,status FROM jobs WHERE id=?", id).Scan(&project, &task, &kind, &source, &recordedStatus); err != nil {
 			return err
 		}
+		if kind == runtimeapi.RootWorkerQuestionKind {
+			if n, err := updated.RowsAffected(); err != nil || n == 0 {
+				return err
+			}
+			if err := endProductQuestionRelay(tx, id, true); err != nil {
+				return err
+			}
+		}
 		if kind == runtimeapi.SnapshotStaffingKind {
 			bound, err := snapshotStaffingJobBound(tx, id)
 			if err != nil {
