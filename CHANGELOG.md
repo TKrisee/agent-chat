@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.31.39](https://github.com/TKrisee/agent-chat/compare/v0.31.38...v0.31.39) (2026-12-03)
+
+
+### Bug Fixes
+
+* answer decisions in chat and use the sidebar for quicklinks ([#245](https://github.com/TKrisee/agent-chat/issues/245)) ([b417f41](https://github.com/TKrisee/agent-chat/commit/b417f41c0ff3379ad3420b9453c17d8c759351f5))
+
 ## [0.31.38](https://github.com/TKrisee/agent-chat/compare/v0.31.37...v0.31.38) (2026-12-03)
 
 
