@@ -821,3 +821,9 @@ CREATE INDEX IF NOT EXISTS snapshot_staffing_changes_row ON snapshot_staffing_ch
 CREATE VIEW IF NOT EXISTS snapshot_staffing_current AS
  SELECT s.snapshot_id,s.issue_id,s.new_worker_id FROM snapshot_staffing_changes s
  WHERE s.rowid=(SELECT max(p.rowid) FROM snapshot_staffing_changes p WHERE p.snapshot_id=s.snapshot_id AND p.issue_id=s.issue_id);
+
+CREATE TABLE IF NOT EXISTS root_pending_reply_inputs (
+ message_id TEXT PRIMARY KEY REFERENCES messages(id),
+ job_id TEXT NOT NULL REFERENCES jobs(id)
+);
+CREATE INDEX IF NOT EXISTS root_pending_reply_inputs_job ON root_pending_reply_inputs(job_id);

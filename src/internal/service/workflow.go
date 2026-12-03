@@ -621,6 +621,11 @@ func (s *Service) runtimeContextForApplying(tx *sql.Tx, a agent, project, task, 
 		if len(source) == 1 {
 			query += ` UNION SELECT ` + privateColumns + ` FROM messages WHERE id=? AND sender=? AND recipient=? AND room_id=?`
 			args = append(args, source[0], operator, root, directRoom(operator, root))
+			query += ` UNION SELECT ` + privateColumns + ` FROM messages WHERE id IN (
+				SELECT r.message_id FROM root_pending_reply_inputs r JOIN jobs j ON j.id=r.job_id
+				WHERE j.source_id=? AND j.agent_id='root' AND j.kind='operator_message')
+				AND sender=? AND recipient=? AND role='operator' AND room_id=? AND project_id IS NULL AND task_id IS NULL`
+			args = append(args, source[0], operator, root, directRoom(operator, root))
 		}
 	}
 	pinLatestReceipt := false

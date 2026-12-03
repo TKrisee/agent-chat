@@ -506,6 +506,13 @@ func (s *Service) userMessageWithCleanHandoff(ctx context.Context, id, to, proje
 				return operatorRootNotice(tx, intake.project, "", "Backlog snapshot authorized. Submit the snapshot to start project-owner planning.")
 			}
 		}
+		if to == root && kind == "operator_message" && grant == nil && formalReplyOutcome == "" && !holdAnswerQueued {
+			combined, err := recordPendingRootReply(tx, id, parent, text)
+			if combined || err != nil {
+				created, hasJobs = combined, combined
+				return err
+			}
+		}
 		for _, a := range targets {
 			if kind == groupMessageKind {
 				table := "message_mentions"

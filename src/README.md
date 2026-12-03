@@ -18,7 +18,7 @@ curl -sS -H 'Content-Type: application/json' \
 curl -sS http://127.0.0.1:8877/api/state
 ```
 
-The fixture accepts `Start project NAME: TASK` for a new project and `For project NAME: TASK` for a follow-up. It also responds to plain feedback sent to a PO and understands `Stop project NAME` and `Resume project NAME`. The scheduler runs with the browser closed. Worker output attaches to its task message. Use the returned attachment URL to download it. Send a fresh client UUID for each distinct message. Reposting the same UUID with the same recipient and text reads back the original receipt.
+The fixture accepts `Start project NAME: TASK` for a new project and `For project NAME: TASK` for a follow-up. It also responds to plain feedback sent to a PO and understands `Stop project NAME` and `Resume project NAME`. The scheduler runs with the browser closed. Worker output attaches to its task message. Use the returned attachment URL to download it. If you reply to your own ordinary Root message before Root claims it, Root receives both messages and their attachments in one turn. After claim, the reply starts its own turn. Send a fresh client UUID for each distinct message. Reposting the same UUID with the same recipient and text reads back the original receipt.
 
 Root drafts the project outcome from the operator request. The PO gathers project context and returns one scope assessment. Root sends the final assignment after reading that assessment or tells the operator what blocks it. The final assignment is the first step that lets the PO queue a worker.
 

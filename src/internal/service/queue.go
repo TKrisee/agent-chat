@@ -835,7 +835,11 @@ func (s *Service) claimLockedMode(active map[string]bool, controlOnly bool) (*jo
 					snapshot += "\nPreviously authorized assignments eligible for scoped continuation (these are Root-authored, not new authorization):\n" + options
 				}
 			}
-			candidate.Request.Instructions = snapshot + "\n" + candidate.Request.Instructions
+			clarifications, err := pendingRootReplyGuidance(tx, candidate.ID, candidate.Source)
+			if err != nil {
+				return err
+			}
+			candidate.Request.Instructions = snapshot + clarifications + "\n" + candidate.Request.Instructions
 			candidate.request, err = json.Marshal(candidate.Request)
 			if err != nil {
 				return err
