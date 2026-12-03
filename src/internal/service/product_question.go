@@ -363,3 +363,79 @@ func guardPendingProductDependency(tx *sql.Tx, parent string, action runtimeapi.
 	}
 	return nil
 }
+
+// A delivered product question can explain a passive, child-free planning
+// turn. It never exempts a correction, hold, or pending protected approval.
+func waitingForProductQuestion(tx *sql.Tx, j job) (bool, error) {
+	reports, err := querySlice(tx, `SELECT q.report_id FROM po_product_questions q
+		JOIN messages original ON original.id=q.po_message_id AND original.sender=? AND original.recipient='root'
+			AND original.role='po' AND original.project_id=? AND original.task_id=q.parent_id
+		LEFT JOIN messages shown ON shown.id=q.root_message_id AND shown.sender='root' AND shown.recipient='operator'
+			AND shown.role='root' AND shown.project_id=original.project_id AND shown.task_id=q.parent_id
+			AND shown.room_id='dm:operator:root'
+		WHERE q.parent_id=? AND q.assessment_id IS NULL
+			AND (shown.id IS NOT NULL OR (q.root_message_id IS NULL AND EXISTS(
+				SELECT 1 FROM jobs relay WHERE relay.kind='root_worker_question' AND relay.agent_id='root'
+					AND relay.project_id=original.project_id AND relay.source_id=q.po_message_id
+					AND relay.task_id IS NULL AND relay.status IN ('pending','submitted','running')
+					AND NOT EXISTS(SELECT 1 FROM project_team_retired r WHERE r.kind='job' AND r.id=relay.id)
+			)))`,
+		func(row *sql.Rows) (string, error) {
+			var report string
+			err := row.Scan(&report)
+			return report, err
+		}, j.Agent, j.Project, j.Task)
+	if err != nil {
+		return false, err
+	}
+	for _, report := range reports {
+		if _, current, err := productReceiptFor(tx, j.Task, j.Project, j.Agent, report); err != nil || current {
+			return current, err
+		}
+	}
+	return false, nil
+}
+
+// endProductQuestionRelay leaves normal project work in control unless the parent
+// already settled into a passive wait for a product question.
+func endProductQuestionRelay(tx *sql.Tx, relayID string, uncertain bool) error {
+	var parent, project, po, report string
+	err := tx.QueryRow(`SELECT q.parent_id,m.project_id,m.sender,q.report_id
+		FROM jobs relay
+		JOIN po_product_questions q ON q.po_message_id=relay.source_id
+		JOIN messages m ON m.id=q.po_message_id AND m.project_id=relay.project_id AND m.task_id=q.parent_id
+			AND m.recipient='root' AND m.role='po'
+		WHERE relay.id=? AND relay.kind='root_worker_question' AND relay.agent_id='root'
+			AND relay.task_id IS NULL AND q.root_message_id IS NULL
+			AND (relay.status='uncertain' OR (relay.status='completed' AND COALESCE(relay.diagnostic,'')<>''))
+	`, relayID).Scan(&parent, &project, &po, &report)
+	if err == sql.ErrNoRows {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	message := "Root could not relay the product question to the operator. The question remains unanswered."
+	if uncertain {
+		message = "Root's product question relay has an uncertain outcome. No operator answer is recorded."
+	}
+	if err := workflowNotice(tx, project, "product-question-relay-ended:"+relayID, message); err != nil {
+		return err
+	}
+	_, current, err := productReceiptFor(tx, parent, project, po, report)
+	if err != nil || !current {
+		return err
+	}
+	waiting, err := waitingForProductQuestion(tx, job{Task: parent, Project: project, Agent: po})
+	if err != nil || waiting {
+		return err
+	}
+	_, err = tx.Exec(`UPDATE tasks SET status='blocked' WHERE id=? AND project_id=? AND owner_id=? AND status='assigned'
+		AND EXISTS(SELECT 1 FROM workflow_notices WHERE event_key=? AND project_id=?)
+		AND NOT EXISTS(SELECT 1 FROM approvals WHERE task_id=? AND status='pending')
+		AND NOT EXISTS(SELECT 1 FROM jobs active
+			WHERE active.status IN ('pending','submitted','running','uncertain')
+				AND (active.task_id=? OR active.task_id IN (SELECT child_task_id FROM po_work_items WHERE parent_task_id=?)))`,
+		parent, project, po, "product-question-wait:"+parent, project, parent, parent, parent)
+	return err
+}

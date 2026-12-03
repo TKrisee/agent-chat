@@ -122,6 +122,7 @@ func (s *Service) poFollowThroughFeedback(tx *sql.Tx, j job, a agent, result run
 	if children != 0 && len(correction) == 0 {
 		return nil
 	}
+
 	f := poFollowup{trigger: j.ID, phase: phase}
 	if j.Kind == "po_followup" {
 		f, err = readPOFollowup(tx, j.Source)
@@ -216,6 +217,16 @@ func (s *Service) poFollowThroughFeedback(tx *sql.Tx, j job, a agent, result run
 			}
 			// Nothing is left under the parent: escalate once per plan.
 			return s.escalateExhaustedSnapshot(tx, j, a, phase, "The project owner did not choose a next task action after two follow-up turns. The task needs a decision; no further work was dispatched by the service.")
+		}
+		if j.Kind == "po_followup" && phase == "assigned" && len(result.Actions) == 0 && len(correction) == 0 && feedback == "" {
+			waiting, err := waitingForProductQuestion(tx, j)
+			if err != nil {
+				return err
+			}
+			if waiting {
+				return workflowNotice(tx, j.Project, "product-question-wait:"+j.Task,
+					"The project owner is waiting for Root to relay the product question, for the operator to answer it, or for the answer to be assessed.")
+			}
 		}
 		return s.escalatePOHold(tx, j, a, phase, "The project owner did not choose a next task action after two follow-up turns. The task needs a decision; no further work was dispatched by the service.", false, false)
 	}

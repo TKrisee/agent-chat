@@ -15,6 +15,15 @@ import (
 )
 
 func TestProductQuestionRoutesAcceptedEvidenceWithoutBlockingIndependentWork(t *testing.T) {
+	for _, scenario := range []string{"after_idle_followups", "while_child_running", "root_relay_delayed", "root_relay_failed", "root_relay_uncertain"} {
+		t.Run(scenario, func(t *testing.T) { exerciseProductQuestion(t, scenario) })
+	}
+}
+
+func exerciseProductQuestion(t *testing.T, scenario string) {
+	t.Helper()
+	duringWork := scenario == "while_child_running"
+	delayed := strings.HasPrefix(scenario, "root_relay_")
 	f := newFastHandoffE2E(t)
 	defer f.s.Close()
 	if code := postBacklogIntake(f.s, newID(), "Complete the two separately scoped fixture checks."); code != 201 {
@@ -109,18 +118,25 @@ func TestProductQuestionRoutesAcceptedEvidenceWithoutBlockingIndependentWork(t *
 		t.Fatal("stale receipt was forwarded")
 	}
 	waitProjectPlanCount(t, f.s, 0, "SELECT count(*) FROM po_product_questions WHERE report_id=? AND root_message_id IS NOT NULL", report)
-	completeBacklogStep(t, f.s, *relay, runtimeapi.Result{Actions: []runtimeapi.Action{forward}})
 	var shown string
-	if err = f.s.db.QueryRow(`SELECT q.root_message_id FROM po_product_questions q JOIN messages m ON m.id=q.root_message_id
+	finishRelay := func() {
+		t.Helper()
+		completeBacklogStep(t, f.s, *relay, runtimeapi.Result{Actions: []runtimeapi.Action{forward}})
+		if err = f.s.db.QueryRow(`SELECT q.root_message_id FROM po_product_questions q JOIN messages m ON m.id=q.root_message_id
   JOIN message_attachments f ON f.message_id=m.id AND f.attachment_id=?
   WHERE q.report_id=? AND m.sender='root' AND m.recipient='operator' AND m.task_id=? AND instr(m.text,?)>0`, file, report, owner.Task, action.Body).Scan(&shown); err != nil {
-		t.Fatal(err)
+			t.Fatal(err)
+		}
+		dl := httptest.NewRecorder()
+		f.s.Handler(nil).ServeHTTP(dl, httptest.NewRequest(http.MethodGet, "/api/attachments/"+file, nil))
+		if dl.Code != 200 || dl.Body.String() != content {
+			t.Fatalf("operator cannot read exact attachment: HTTP %d", dl.Code)
+		}
 	}
-	dl := httptest.NewRecorder()
-	f.s.Handler(nil).ServeHTTP(dl, httptest.NewRequest(http.MethodGet, "/api/attachments/"+file, nil))
-	if dl.Code != 200 || dl.Body.String() != content {
-		t.Fatalf("operator cannot read exact attachment: HTTP %d", dl.Code)
+	if !delayed {
+		finishRelay()
 	}
+
 	waitProjectPlanCount(t, f.s, 0, "SELECT count(*) FROM approvals WHERE task_id=?", owner.Task)
 
 	if err = f.s.write(func(tx *sql.Tx) error {
@@ -142,28 +158,88 @@ func TestProductQuestionRoutesAcceptedEvidenceWithoutBlockingIndependentWork(t *
 	if err != nil || separate == nil || separate.Kind != "work" || separate.Task == work.Task {
 		t.Fatalf("independent child could not claim: %v", err)
 	}
+	answer := newID()
+	text := "Select B for the existing concept only."
+	postAnswer := func() {
+		for _, id := range []string{answer, answer, newID()} {
+			req := httptest.NewRequest(http.MethodPost, "/api/messages", strings.NewReader(fmt.Sprintf(`{"id":%q,"recipient":"root","reply_to":%q,"text":%q}`, id, shown, text)))
+			req.Header.Set("Content-Type", "application/json")
+			w := httptest.NewRecorder()
+			f.s.Handler(nil).ServeHTTP(w, req)
+			if w.Code != 201 && w.Code != 200 {
+				t.Fatalf("quoted answer HTTP %d: %s", w.Code, w.Body.String())
+			}
+		}
+	}
 	started := false
 	dry := fastHandoffTestRunner(func(ctx context.Context, req runtimeapi.Request) (runtimeapi.Result, error) {
 		if err := runtimeapi.StartThroughGate(ctx, func() error { started = true; return nil }); err != nil {
 			return runtimeapi.Result{}, err
 		}
 		runtimeapi.NotifyStart(ctx)
+		if duringWork {
+			waitProjectPlanCount(t, f.s, 1, "SELECT count(*) FROM jobs WHERE id=? AND status='running'", separate.ID)
+			postAnswer()
+		}
 		return runtimeapi.Result{Text: "Independent inventory complete."}, nil
 	})
 	if err = f.s.runJob(context.Background(), dry, *separate); err != nil || !started {
 		t.Fatalf("independent child did not start while awaiting answer: %v", err)
 	}
 
-	answer := newID()
-	text := "Select B for the existing concept only."
-	for _, id := range []string{answer, answer, newID()} {
-		req := httptest.NewRequest(http.MethodPost, "/api/messages", strings.NewReader(fmt.Sprintf(`{"id":%q,"recipient":"root","reply_to":%q,"text":%q}`, id, shown, text)))
-		req.Header.Set("Content-Type", "application/json")
-		w := httptest.NewRecorder()
-		f.s.Handler(nil).ServeHTTP(w, req)
-		if w.Code != 201 && w.Code != 200 {
-			t.Fatalf("quoted answer HTTP %d: %s", w.Code, w.Body.String())
+	if !duringWork {
+		reviewed := false
+		for i := 0; i < 6; i++ {
+			next, err := f.s.claim(map[string]bool{f.worker: true, root: true})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if next == nil {
+				break
+			}
+			switch {
+			case next.Kind == "review" && next.Task == separate.Task:
+				completeBacklogStep(t, f.s, *next, runtimeapi.Result{Actions: []runtimeapi.Action{
+					{Type: "accept_result", Recipient: f.worker}, {Type: "report", Body: "Accepted the independent inventory."},
+				}})
+				reviewed = true
+			case next.Kind == "po_followup" && next.Task == owner.Task:
+				completeBacklogStep(t, f.s, *next, runtimeapi.Result{Text: "The independent inventory is complete. Waiting for the product choice."})
+			default:
+				t.Fatalf("unexpected job before late answer: %s", next.Kind)
+			}
 		}
+		if !reviewed {
+			t.Fatal("independent result was not reviewed before the late answer")
+		}
+		var parentStatus string
+		if err := f.s.db.QueryRow("SELECT status FROM tasks WHERE id=?", owner.Task).Scan(&parentStatus); err != nil || parentStatus != "assigned" {
+			t.Fatalf("passive planning exhausted into a hold instead of waiting for the exact question: status=%q err=%v", parentStatus, err)
+		}
+		if delayed {
+			waitProjectPlanCount(t, f.s, 1, "SELECT count(*) FROM workflow_notices WHERE event_key=?", "product-question-wait:"+owner.Task)
+			waitProjectPlanCount(t, f.s, 0, "SELECT count(*) FROM po_product_questions WHERE report_id=? AND root_message_id IS NOT NULL", report)
+			switch scenario {
+			case "root_relay_failed":
+				completeBacklogStep(t, f.s, *relay, runtimeapi.Result{Text: "No forward action."})
+				waitProjectPlanCount(t, f.s, 1, "SELECT count(*) FROM jobs WHERE id=? AND status='completed' AND diagnostic IS NOT NULL", relay.ID)
+			case "root_relay_uncertain":
+				if err := f.s.disposition(relay.ID, "uncertain", "Fixture relay outcome unknown", 0); err != nil {
+					t.Fatal(err)
+				}
+				waitProjectPlanCount(t, f.s, 1, "SELECT count(*) FROM jobs WHERE id=? AND status='uncertain' AND diagnostic='Fixture relay outcome unknown'", relay.ID)
+			default:
+				finishRelay()
+			}
+			if scenario != "root_relay_delayed" {
+				waitProjectPlanCount(t, f.s, 1, "SELECT count(*) FROM tasks WHERE id=? AND status='blocked'", owner.Task)
+				waitProjectPlanCount(t, f.s, 1, "SELECT count(*) FROM workflow_notices WHERE event_key=?", "product-question-relay-ended:"+relay.ID)
+				waitProjectPlanCount(t, f.s, 1, "SELECT count(*) FROM po_product_questions WHERE report_id=? AND root_message_id IS NULL AND answer_id IS NULL", report)
+				waitProjectPlanCount(t, f.s, 0, "SELECT count(*) FROM jobs WHERE task_id=? AND status IN ('pending','submitted','running')", owner.Task)
+				return
+			}
+		}
+		postAnswer()
 	}
 	waitProjectPlanCount(t, f.s, 1, "SELECT count(*) FROM po_product_questions WHERE answer_id=? AND assessment_job_id IS NOT NULL", answer)
 	var assessmentJob string

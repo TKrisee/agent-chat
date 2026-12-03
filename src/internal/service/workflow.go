@@ -1312,6 +1312,11 @@ func (s *Service) complete(j job, result runtimeapi.Result, uploads []runtimeapi
 			return err
 		}
 		if invalid != nil {
+			if j.Kind == runtimeapi.RootWorkerQuestionKind {
+				if err = endProductQuestionRelay(tx, j.ID, false); err != nil {
+					return err
+				}
+			}
 			if err = recordRepeatedOversizedRootDecision(tx, j, result, diagnostic); err != nil {
 				return err
 			}
