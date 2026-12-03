@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"crypto/sha256"
 	"database/sql"
 	"fmt"
 	"net/http"
@@ -16,13 +17,14 @@ import (
 )
 
 func TestProductQuestionRoutesAcceptedEvidenceWithoutBlockingIndependentWork(t *testing.T) {
-	for _, scenario := range []string{"after_idle_followups", "while_child_running", "root_relay_delayed", "root_relay_failed", "root_relay_uncertain", "structured_multiple"} {
+	for _, scenario := range []string{"after_idle_followups", "while_child_running", "root_relay_delayed", "root_relay_failed", "root_relay_uncertain", "structured_multiple", "same_issue_independent", "same_issue_unattested", "same_issue_artifact", "same_issue_reuse"} {
 		t.Run(scenario, func(t *testing.T) { exerciseProductQuestion(t, scenario) })
 	}
 }
 
 func exerciseProductQuestion(t *testing.T, scenario string) {
 	t.Helper()
+	sameIssue := strings.HasPrefix(scenario, "same_issue_")
 	duringWork := scenario == "while_child_running"
 	delayed := strings.HasPrefix(scenario, "root_relay_")
 	f := newFastHandoffE2E(t)
@@ -35,9 +37,11 @@ func exerciseProductQuestion(t *testing.T, scenario string) {
 		{Type: "delegate", Project: "alpha", Title: "Product question fixture", Body: "Review the candidate and continue the independent inventory under this assignment."},
 	}})
 	owner := claimBacklogStep(t, f.s, "assignment")
-	completeBacklogStep(t, f.s, owner, runtimeapi.Result{Actions: []runtimeapi.Action{
-		{Type: "queue_work_item", Project: "alpha", Recipient: f.worker, Title: "Candidate", Body: "Produce one candidate evidence file."},
-	}})
+	candidate := runtimeapi.Action{Type: "queue_work_item", Project: "alpha", Recipient: f.worker, Title: "Candidate", Body: "Produce one candidate evidence file."}
+	if sameIssue {
+		candidate.PlanKey, candidate.ExternalIssueSource, candidate.ExternalIssueID, candidate.ExternalIssueRole = "candidate", "tracker", "FIX-1", "visual"
+	}
+	completeBacklogStep(t, f.s, owner, runtimeapi.Result{Actions: []runtimeapi.Action{candidate}})
 	work, err := f.s.claim(map[string]bool{f.po: true})
 	if err != nil || work == nil || work.Kind != "work" {
 		t.Fatalf("candidate work: %v", err)
@@ -106,9 +110,105 @@ func exerciseProductQuestion(t *testing.T, scenario string) {
 			t.Fatal("invalid receipt question was accepted")
 		}
 	}
-	completeBacklogStep(t, f.s, ask, runtimeapi.Result{Actions: []runtimeapi.Action{action,
-		{Type: "queue_work_item", Project: "alpha", Recipient: f.worker, Title: "Independent inventory", Body: "Read the separately authorized inventory without using the candidate."},
-	}})
+	independent := runtimeapi.Action{Type: "queue_work_item", Project: "alpha", Recipient: f.worker, Title: "Independent inventory", Body: "Read the separately authorized inventory without using the candidate."}
+	if sameIssue {
+		independent.PlanKey, independent.ExternalIssueSource, independent.ExternalIssueID, independent.ExternalIssueRole = "inventory", "tracker", "FIX-1", "inventory"
+		if scenario != "same_issue_unattested" {
+			independent.IndependentProductReportID = report
+		}
+		if scenario == "same_issue_artifact" {
+			independent.ReferenceIDs = []string{file}
+		}
+		if scenario == "same_issue_reuse" {
+			independent.ReuseWorkspaceJob = work.ID
+			// Give the retained predecessor a real, digest-checked input pin
+			// and prove the ordinary carry routine would inherit these bytes.
+			if err := f.s.write(func(tx *sql.Tx) error {
+				priorAuthorizer := newID()
+				if _, err := tx.Exec(`INSERT INTO jobs(id,agent_id,project_id,task_id,source_id,kind,status,request,next_at)
+					SELECT ?,agent_id,project_id,task_id,source_id,'po_continue','completed',request,next_at FROM jobs WHERE id=?`, priorAuthorizer, ask.ID); err != nil {
+					return err
+				}
+				digest := fmt.Sprintf("%x", sha256.Sum256([]byte(content)))
+				if _, err := tx.Exec("INSERT INTO worker_reference_inputs VALUES(?,?,?,?,?)", work.Source, file, priorAuthorizer, digest, len(content)); err != nil {
+					return err
+				}
+				if _, err := tx.Exec("SAVEPOINT prove_carry"); err != nil {
+					return err
+				}
+				probe := newID()
+				if err := addMessage(tx, probe, f.po, f.worker, "po", "Probe inherited input", "alpha", work.Task); err != nil {
+					return err
+				}
+				po, err := getAgent(tx, ask.Agent)
+				if err != nil {
+					return fmt.Errorf("test PO: %w", err)
+				}
+				if err = f.s.carryWorkerReferences(tx, ask, po, f.worker, probe, work.ID); err != nil {
+					return fmt.Errorf("carry probe: %w", err)
+				}
+				var inherited int
+				if err = tx.QueryRow("SELECT count(*) FROM worker_reference_inputs WHERE source_id=? AND attachment_id=?", probe, file).Scan(&inherited); err != nil {
+					return err
+				}
+				if inherited != 1 {
+					return fmt.Errorf("reference carry did not inherit exact question artifact")
+				}
+				if _, err = tx.Exec("ROLLBACK TO prove_carry"); err != nil {
+					return err
+				}
+				_, err = tx.Exec("RELEASE prove_carry")
+				return err
+			}); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	completeBacklogStep(t, f.s, ask, runtimeapi.Result{Actions: []runtimeapi.Action{action, independent}})
+	if sameIssue {
+		var status, reason string
+		if err := f.s.db.QueryRow("SELECT status,reason FROM po_assignment_plan_rows WHERE plan_job_id=? AND item_key='inventory'", ask.ID).Scan(&status, &reason); err != nil {
+			t.Fatal(err)
+		}
+		if scenario == "same_issue_unattested" {
+			if status != "blocked" || reason != pendingTrackedProductReason {
+				t.Fatalf("unattested work must preserve the issue fence: %s %s", status, reason)
+			}
+			if code := postContinuation(f.s, ask.Task, "Review the existing independent inventory row."); code != 202 {
+				t.Fatalf("continue existing PO assignment: %d", code)
+			}
+			retry, err := f.s.claim(map[string]bool{f.worker: true, root: true})
+			if err != nil || retry == nil || retry.Kind != "po_continue" {
+				t.Fatalf("existing PO continuation unavailable: %v", err)
+			}
+			if len(retry.Request.ReplanPlanRows) != 1 || retry.Request.ReplanPlanRows[0].ProductIndependenceReport != report ||
+				!strings.Contains(retry.Request.ReplanPlanRows[0].ProductIndependenceAction, independent.Body) {
+				t.Fatal("PO continuation did not receive the exact question and prior action")
+			}
+			independent.PlanPredecessor = ask.ID + "/inventory"
+			independent.IndependentProductReportID = report
+			completeBacklogStep(t, f.s, *retry, runtimeapi.Result{Actions: []runtimeapi.Action{independent}})
+			if err = f.s.db.QueryRow("SELECT status,reason FROM po_assignment_plan_rows WHERE plan_job_id=? AND item_key='inventory'", retry.ID).Scan(&status, &reason); err != nil || status != "applied" {
+				t.Fatalf("exact prior row was not admitted: %s %s (%v)", status, reason, err)
+			}
+			return
+		}
+		if scenario == "same_issue_artifact" {
+			if status != "blocked" || !strings.Contains(reason, "exact reviewed artifact") {
+				t.Fatalf("product attestation must preserve the artifact fence: %s %s", status, reason)
+			}
+			return
+		}
+		if scenario == "same_issue_reuse" {
+			if status != "blocked" || !strings.Contains(reason, "cannot inherit a prior workspace") {
+				t.Fatalf("product attestation must reject a workspace that would inherit the artifact: %s %s", status, reason)
+			}
+			return
+		}
+		if status != "applied" {
+			t.Fatalf("attested independent tracked work was not admitted: %s %s", status, reason)
+		}
+	}
 	var poSource string
 	if err = f.s.db.QueryRow("SELECT po_message_id FROM po_product_questions WHERE report_id=?", report).Scan(&poSource); err != nil {
 		var diagnostic string

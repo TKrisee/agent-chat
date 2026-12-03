@@ -117,6 +117,7 @@ func (s *Service) createProjectWorker(tx *sql.Tx, j job, po agent, action runtim
 }
 
 type plannedWorkItem struct {
+	independentReport   string
 	child               string
 	prerequisites       []string
 	artifact            string
@@ -160,7 +161,11 @@ func (s *Service) queuePOWorkItem(tx *sql.Tx, j job, po agent, action runtimeapi
 			return err
 		}
 	}
-	if err := guardPendingProductDependency(tx, j.Task, action, prerequisites); err != nil {
+	var independentReport string
+	if len(planned) != 0 {
+		independentReport = planned[0].independentReport
+	}
+	if err := guardPendingProductDependency(tx, j.Task, action, prerequisites, independentReport); err != nil {
 		return err
 	}
 	id, err := resolveProjectWorkItemWorker(tx, j.Project, action.Recipient)

@@ -745,6 +745,10 @@ CREATE TABLE IF NOT EXISTS direct_root_assignments (
 CREATE TABLE IF NOT EXISTS po_decision_assignments (
  task_id TEXT PRIMARY KEY REFERENCES direct_root_assignments(task_id)
 );
+CREATE TABLE IF NOT EXISTS po_product_question_origins (
+ question_id TEXT PRIMARY KEY REFERENCES po_product_questions(po_message_id),
+ job_id TEXT NOT NULL REFERENCES jobs(id)
+);
 CREATE TABLE IF NOT EXISTS po_assignment_plans (
  job_id TEXT PRIMARY KEY REFERENCES jobs(id), parent_task_id TEXT NOT NULL REFERENCES tasks(id), project_id TEXT NOT NULL REFERENCES projects(id)
 );

@@ -265,6 +265,15 @@ func fingerprint(req runtimeapi.Request) string {
 			}
 		}
 		for _, row := range req.ReplanPlanRows {
+			if row.ProductIndependenceReport != "" {
+				add("product-independence-candidate-v1")
+				add(row.Reference)
+				add(row.ProductIndependenceReport)
+				add(row.ProductIndependenceQuestion)
+				add(row.ProductIndependenceAction)
+			}
+		}
+		for _, row := range req.ReplanPlanRows {
 			if len(row.UnresolvedPredecessors) != 0 {
 				add("replan-unresolved-predecessors-v1")
 				add(row.Reference)
@@ -1067,6 +1076,9 @@ func taskPrompt(req runtimeapi.Request) string {
 		return b.String()
 	}
 	var b strings.Builder
+	if initialProjectPlanAllowed(req) && runtimeapi.ProductQuestionAllowed(req) {
+		b.WriteString("For a distinct tracked work item that can proceed independently of a product question you ask in this turn, set independent_product_report_id on that queue_work_item to the exact accepted report cited by the question. Use it only when the item requires neither the answer, the accepted work as a prerequisite, nor its artifacts. For a prior question, also supply an offered plan_predecessor and reproduce the blocked action unchanged. Leave this field empty when reusing any workspace or when independence is unclear.\n")
+	}
 	if schemaActionOffered(req, runtimeapi.RequestProductChoiceAction) {
 		b.WriteString("When the operator must choose among explicit informational alternatives, use one standalone request_product_choice, with a plain title and direct question in body. Put each actual alternative in product_choice with a distinct ID and a label that explains what selecting it means. Use single with both limits set to 1 when exactly one answer is needed. Use multiple and the actual selection limits only when the choices can coexist. Do not repeat the list in chat or make generic Approve and Deny options for these choices. Use the existing approval action for execution authority.\n")
 	}
@@ -1129,6 +1141,11 @@ func taskPrompt(req runtimeapi.Request) string {
 		b.WriteString(" When a new queue_work_item replaces one offered row, set plan_predecessor to that row's exact reference; otherwise use an empty string. Cite only an offered reference, never guess or compose one, and use it on no other action. Prior dependencies do not carry over: declare every prerequisite again in depends_on using plan_key values from this new plan. Do not replay uncertain effects or bypass holds, approvals or stops.\n")
 		for _, row := range req.ReplanPlanRows {
 			fmt.Fprintf(&b, "prior_row reference=%q title=%q external_issue_source=%q external_issue_id=%q external_issue_role=%q\n", row.Reference, row.Title, row.ExternalIssueSource, row.ExternalIssueID, row.ExternalIssueRole)
+			if row.ProductIndependenceReport != "" {
+				fmt.Fprintf(&b, "product_independence_candidate row=%q accepted_report=%q question=%q original_action=%q\n",
+					row.Reference, row.ProductIndependenceReport, row.ProductIndependenceQuestion, row.ProductIndependenceAction)
+				b.WriteString("Only if the original work genuinely does not depend on this question, reproduce original_action exactly and add plan_predecessor and independent_product_report_id using this row and accepted_report. Keep the question and all dependent work open.\n")
+			}
 			for _, ref := range row.UnresolvedPredecessors {
 				fmt.Fprintf(&b, "unresolved_predecessor row=%q reference=%q\n", row.Reference, ref)
 			}

@@ -1596,6 +1596,9 @@ func (s *Service) applyResult(tx *sql.Tx, j job, result runtimeapi.Result, files
 			(a.Type != "queue_work_item" || !j.Request.InitialProjectPlan || j.Request.IsolatedDirectAssignment || j.Request.IndependentParentOutcome) {
 			return fmt.Errorf("%w: saved snapshot overlap requires ordinary tracked planning", errWorkflow)
 		}
+		if a.IndependentProductReportID != "" && (a.Type != "queue_work_item" || !runtimeapi.ProductQuestionAllowed(j.Request) || !clientID.MatchString(a.IndependentProductReportID)) {
+			return workItemPlanning("a product independence attestation requires ordinary tracked planning and an exact report")
+		}
 		if a.TechnicalHold && (a.Type != "hold_task" || !j.Request.TechnicalHoldSelection || j.Request.Role != "po") {
 			return fmt.Errorf("%w: technical hold classification unavailable", errWorkflow)
 		}
