@@ -1558,7 +1558,9 @@ func (r *Runner) Execute(ctx context.Context, req runtimeapi.Request) (runtimeap
 			args = append(args, "--disable", "shell_tool")
 		}
 	}
-	if req.Scratch != "" && !po && !reportPublication {
+	// A local candidate uses scratch only for service-staged, individually
+	// read-only references. Never grant the sandbox its whole directory.
+	if req.Scratch != "" && !po && !reportPublication && !req.LocalCandidateWork {
 		args = append(args, "--add-dir", req.Scratch)
 	}
 	args = append(args, poEvidenceImageArgs(req)...)

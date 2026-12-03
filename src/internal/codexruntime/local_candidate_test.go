@@ -45,9 +45,13 @@ func TestLocalCandidateNativeContract(t *testing.T) {
 	if schemaActionOffered(worker, "post_group") {
 		t.Fatal("candidate work offered a group action")
 	}
-	worker.Scratch = t.TempDir()
+	worker.Scratch = "relative-staging"
 	if validateLocalCandidateRequest(worker) == nil {
-		t.Fatal("candidate work accepted an extra writable scratch root")
+		t.Fatal("candidate work accepted relative scratch metadata")
+	}
+	worker.Scratch = t.TempDir()
+	if err := validateLocalCandidateRequest(worker); err != nil {
+		t.Fatalf("candidate work rejected app-staged reference metadata: %v", err)
 	}
 	jq, err := exec.LookPath("jq")
 	if err != nil {
@@ -77,15 +81,17 @@ func TestManagedLocalCandidatePermissionProfile(t *testing.T) {
 		t.Skip("local candidate execution is verified only on macOS")
 	}
 	workspace, export, state, old := t.TempDir(), t.TempDir(), t.TempDir(), t.TempDir()
-	ref := filepath.Join(t.TempDir(), "selected.txt")
-	for path, content := range map[string]string{filepath.Join(export, "source.txt"): "pinned-source", filepath.Join(old, "sealed.txt"): "prior-scope", ref: "selected-reference"} {
+	scratch := t.TempDir()
+	ref := filepath.Join(scratch, "selected.txt")
+	sibling := filepath.Join(scratch, "unselected.txt")
+	for path, content := range map[string]string{filepath.Join(export, "source.txt"): "pinned-source", filepath.Join(old, "sealed.txt"): "prior-scope", ref: "selected-reference", sibling: "not-selected"} {
 		if err := os.WriteFile(path, []byte(content), 0600); err != nil {
 			t.Fatal(err)
 		}
 	}
 	req := runtimeapi.Request{
 		LocalCandidateWork: true, Role: "worker", Kind: "work", ProjectID: "fixture", TaskID: "case",
-		Workspace: workspace, LocalCandidateSourceRoot: export, LocalCandidateSourceRevision: strings.Repeat("a", 40),
+		Workspace: workspace, Scratch: scratch, LocalCandidateSourceRoot: export, LocalCandidateSourceRevision: strings.Repeat("a", 40),
 		Context: []runtimeapi.Message{{Attachments: []runtimeapi.AttachmentRef{{Path: ref}}}},
 	}
 	args, err := prepareLocalCandidateSandbox(context.Background(), executable, state, req)
@@ -121,8 +127,10 @@ func TestManagedLocalCandidatePermissionProfile(t *testing.T) {
 		! /usr/bin/touch "$3/unwanted" 2>/dev/null || exit 12
 		! /usr/bin/touch "$1/unwanted" 2>/dev/null || exit 13
 		! /usr/bin/nc -z -G 1 127.0.0.1 "$5" 2>/dev/null || exit 14
+		! /bin/cat "$6" >/dev/null 2>&1 || exit 15
+		! (printf x >>"$6") 2>/dev/null || exit 16
 		printf local-proof >"$4/receipt"`,
-		"candidate-boundary", export, ref, old, workspace, port)
+		"candidate-boundary", export, ref, old, workspace, port, sibling)
 	if output, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("managed profile did not enforce the candidate boundary: %v %s", err, output)
 	}

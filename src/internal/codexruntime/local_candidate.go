@@ -29,7 +29,7 @@ func validateLocalCandidateRequest(req runtimeapi.Request) error {
 		return noLaunchError{"Native run was withheld: invalid scoped local candidate intake."}
 	}
 	if req.LocalCandidateWork && (req.Role != "worker" || req.Kind != "work" || req.ProjectID == "" ||
-		req.TaskID == "" || req.Scratch != "" || req.FastHandoff || req.ReportOnly) {
+		req.TaskID == "" || (req.Scratch != "" && !filepath.IsAbs(req.Scratch)) || req.FastHandoff || req.ReportOnly) {
 		return noLaunchError{"Native run was withheld: invalid scoped local candidate worker request."}
 	}
 	if req.LocalCandidateSourceRoot != "" || req.LocalCandidateSourceRevision != "" {
