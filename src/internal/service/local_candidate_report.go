@@ -88,7 +88,22 @@ func (s *Service) publishAcceptedLocalCandidate(tx *sql.Tx, review job) error {
 	if err != nil {
 		return err
 	}
-	return s.enqueue(tx, manager, review.Project, parent, report, "project_report", "Summarize what the accepted local candidate actually produced and verified. Keep any open criteria explicit. Preserve the limits on release, publication and canonical integration.")
+	// The native report turn reads only the pinned event body. Its general
+	// context is intentionally excluded from the operator summary prompt.
+	names, err := querySlice(tx, `SELECT a.name FROM message_attachments link
+		JOIN attachments a ON a.id=link.attachment_id WHERE link.message_id=? ORDER BY a.rowid`,
+		func(row *sql.Rows) (string, error) {
+			var name string
+			err := row.Scan(&name)
+			return snapshotQuote(name, 180), err
+		}, report)
+	if err != nil {
+		return err
+	}
+	if len(names) != 0 {
+		text += "\n\nFiles attached to the operator update: " + strings.Join(names, ", ") + "."
+	}
+	return s.enqueue(tx, manager, review.Project, parent, report, "project_report", text)
 }
 
 // A completed review can truthfully document a failure or blocked attempt.

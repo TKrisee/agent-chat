@@ -51,6 +51,13 @@ func (s *Service) prepareCleanWorkspace(j job) (string, bool, error) {
 		return "", true, err
 	}
 	allowedKind := j.Kind == "work"
+	if j.Request.FencedPOEvidence && j.Kind == "po_evidence" {
+		if err = s.db.QueryRow(`SELECT EXISTS(SELECT 1 FROM fenced_po_evidence WHERE job_id=? AND source_id=?)`,
+			j.ID, j.Source).Scan(&allowedKind); err != nil {
+			return "", true, err
+		}
+	}
+
 	if !allowedKind && j.Request.IndependentReviewIsolation && (j.Kind == "review" || j.Kind == "po_followup") {
 		var marker int
 		if err = s.db.QueryRow(`SELECT count(*) FROM independent_review_workspaces WHERE job_id=? AND project_id=? AND po_id=? AND blocked=0`, j.ID, project, agentID).Scan(&marker); err != nil {
@@ -125,6 +132,13 @@ func (s *Service) verifyCleanWorkspace(tx *sql.Tx, j job) (bool, error) {
 		return true, err
 	}
 	allowedKind := j.Kind == "work"
+	if j.Request.FencedPOEvidence && j.Kind == "po_evidence" {
+		if err = tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM fenced_po_evidence WHERE job_id=? AND source_id=?)`,
+			j.ID, j.Source).Scan(&allowedKind); err != nil {
+			return true, err
+		}
+	}
+
 	if !allowedKind && j.Request.IndependentReviewIsolation && (j.Kind == "review" || j.Kind == "po_followup") {
 		var marker int
 		if err = tx.QueryRow(`SELECT count(*) FROM independent_review_workspaces WHERE job_id=? AND project_id=? AND po_id=? AND blocked=0`, j.ID, project, agentID).Scan(&marker); err != nil {

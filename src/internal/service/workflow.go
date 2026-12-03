@@ -1418,6 +1418,19 @@ func (s *Service) complete(j job, result runtimeapi.Result, uploads []runtimeapi
 			if err = s.publishAcceptedLocalCandidate(tx, j); err != nil {
 				return err
 			}
+			if j.Kind == "review" && j.Request.IndependentReviewIsolation {
+				candidate, err := localCandidateAcceptedReview(tx, j, true)
+				if err != nil {
+					return err
+				}
+				if candidate {
+					settled := j
+					settled.Status = "completed"
+					if err = s.maybeFollowParent(tx, settled); err != nil {
+						return err
+					}
+				}
+			}
 		}
 		if err = s.recordIndependentParentSource(tx, j.ID); err != nil {
 			return err

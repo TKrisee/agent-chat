@@ -107,8 +107,8 @@ func exerciseLocalCandidateLifecycle(t *testing.T, f fastHandoffE2E, report, att
 	if !review.Request.IndependentReviewIsolation || review.Task != work.Task || review.Request.Workspace == oldPath {
 		t.Fatal("candidate receipt did not get its clean scoped review")
 	}
-	reviewText := "Accepted the actual local candidate for review."
-	rootText := "The project owner accepted the local candidate for review."
+	reviewText := "The exit opens once after a successful arrival and stays closed during an incomplete arrival. The source change passed offline tests. A playable build was not made."
+	rootText := "The exit now opens once after a successful arrival in offline tests. Open the attached candidate.txt to inspect the change. A playable build is still pending."
 	if !produceFile {
 		reviewText = blocked
 		rootText = "A playable build was produced and delivered."
@@ -117,15 +117,52 @@ func exerciseLocalCandidateLifecycle(t *testing.T, f fastHandoffE2E, report, att
 		{Type: "accept_result", Recipient: f.worker}, {Type: "report", Body: reviewText},
 	}})
 	reportJob := claimBacklogStep(t, f.s, "project_report")
+	_, source, found := strings.Cut(reportJob.Request.Instructions, "\n\nEvent: project_report\n")
+	if !found || !strings.Contains(source, reviewText) {
+		t.Fatalf("the isolated Root summary event did not include the accepted finding: %q", source)
+	}
+	if produceFile && !strings.Contains(source, `Files attached to the operator update: "candidate.txt".`) {
+		t.Fatalf("the isolated Root summary event did not identify its actual file: %q", source)
+	}
 	completeBacklogStep(t, f.s, reportJob, runtimeapi.Result{Text: rootText})
 	waitProjectPlanCount(t, f.s, 1, `SELECT count(*) FROM jobs j JOIN persistent_workspace_jobs w ON w.job_id=j.id
 		WHERE j.id=? AND j.status='uncertain' AND w.path=?`, oldID, oldPath)
 	waitProjectPlanCount(t, f.s, 1, `SELECT count(*) FROM local_candidate_intents i JOIN jobs j ON j.id=i.assignment_job_id JOIN tasks t ON t.id=j.task_id
 		WHERE i.origin_id=? AND t.status='completed' AND i.worker_job_id=?`, origin, work.ID)
+	waitProjectPlanCount(t, f.s, 0, "SELECT count(*) FROM jobs WHERE task_id=? AND kind='po_followup'", po.Task)
+	if produceFile {
+		var obsolete string
+		if err := f.s.write(func(tx *sql.Tx) error {
+			if err := f.s.enqueueParentOutcomeFollowup(tx, review, po.Task, po.Agent, false); err != nil {
+				return err
+			}
+			return tx.QueryRow("SELECT id FROM jobs WHERE task_id=? AND kind='po_followup' AND status='pending'", po.Task).Scan(&obsolete)
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := f.s.db.Exec("INSERT INTO job_attempt_timing(job_id,ordinal,claimed_at) VALUES(?,1,?)", obsolete, now()); err != nil {
+			t.Fatal(err)
+		}
+		if err := f.s.reconcileFencedParentOutcomes(); err != nil {
+			t.Fatal(err)
+		}
+		waitProjectPlanCount(t, f.s, 1, "SELECT count(*) FROM jobs WHERE id=? AND status='pending'", obsolete)
+		if _, err := f.s.db.Exec("DELETE FROM job_attempt_timing WHERE job_id=?", obsolete); err != nil {
+			t.Fatal(err)
+		}
+		for range 2 {
+			if err := f.s.reconcileFencedParentOutcomes(); err != nil {
+				t.Fatal(err)
+			}
+		}
+		waitProjectPlanCount(t, f.s, 1, `SELECT count(*) FROM jobs j WHERE j.id=? AND j.status='completed' AND j.result IS NULL
+			AND j.diagnostic='Superseded before start by the delivered local candidate outcome.'
+			AND NOT EXISTS(SELECT 1 FROM job_attempt_timing a WHERE a.job_id=j.id)`, obsolete)
+	}
 	if produceFile {
 		waitProjectPlanCount(t, f.s, 1, `SELECT count(*) FROM messages m JOIN message_attachments ma ON ma.message_id=m.id
 		JOIN attachments a ON a.id=ma.attachment_id WHERE m.sender='root' AND m.recipient='operator' AND m.task_id=?
-		AND a.name='candidate.txt' AND a.content=?`, po.Task, []byte(output))
+		AND m.text=? AND a.name='candidate.txt' AND a.content=?`, po.Task, rootText, []byte(output))
 	} else {
 		waitProjectPlanCount(t, f.s, 1, `SELECT count(*) FROM messages m
 			WHERE m.sender='root' AND m.recipient='operator' AND m.task_id=?

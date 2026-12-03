@@ -1030,3 +1030,8 @@ CREATE TABLE IF NOT EXISTS local_candidate_intents (
  assignment_job_id TEXT UNIQUE REFERENCES jobs(id),
  worker_job_id TEXT UNIQUE REFERENCES jobs(id)
 );
+
+CREATE TABLE IF NOT EXISTS fenced_po_evidence (
+ job_id TEXT PRIMARY KEY REFERENCES jobs(id), source_id TEXT NOT NULL UNIQUE REFERENCES po_evidence_wakes(source_id),
+ uncertain_job_id TEXT NOT NULL REFERENCES jobs(id), uncertain_path TEXT NOT NULL
+);

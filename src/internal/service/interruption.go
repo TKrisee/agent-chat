@@ -151,6 +151,24 @@ func (s *Service) startGateForAttempt(ctx context.Context, j job, start func() e
 			return errors.Join(runtimeapi.ErrStartWithheld, err)
 		}
 	}
+	if j.Kind == "po_evidence" {
+		var withheld bool
+		err := s.write(func(tx *sql.Tx) error {
+			bound, valid, err := s.fencedPOEvidenceCurrent(tx, j)
+			if err != nil || !bound {
+				return err
+			}
+			if !valid {
+				withheld = true
+				return blockFencedPOEvidence(tx, j.ID)
+			}
+			return tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM jobs WHERE agent_id=? AND id<>?
+				AND status IN ('submitted','running'))`, j.Agent, j.ID).Scan(&withheld)
+		})
+		if err != nil || withheld {
+			return errors.Join(runtimeapi.ErrStartWithheld, err)
+		}
+	}
 	if j.Kind == "po_hold_investigation" {
 		var bound, valid bool
 		err := s.write(func(tx *sql.Tx) error { var e error; bound, valid, e = s.fallbackAssessmentCurrent(tx, j); return e })
