@@ -25,6 +25,12 @@ func TestProductQuestionRoutesAcceptedEvidenceWithoutBlockingIndependentWork(t *
 	}
 }
 
+func TestProductQuestionAnswerOnCleanBlockedParent(t *testing.T) {
+	for _, scenario := range []string{"clean_block_fresh", "clean_block_legacy", "clean_block_ambiguous"} {
+		t.Run(scenario, func(t *testing.T) { exerciseProductQuestion(t, scenario) })
+	}
+}
+
 func exerciseProductQuestion(t *testing.T, scenario string) {
 	t.Helper()
 	sameIssue := strings.HasPrefix(scenario, "same_issue_")
@@ -174,7 +180,7 @@ func exerciseProductQuestion(t *testing.T, scenario string) {
 		}
 	}
 	actions := []runtimeapi.Action{action, independent}
-	if heldParent {
+	if heldParent || strings.HasPrefix(scenario, "clean_block_") {
 		actions = actions[:1]
 	}
 	completeBacklogStep(t, f.s, ask, runtimeapi.Result{Actions: actions})
@@ -316,6 +322,11 @@ func exerciseProductQuestion(t *testing.T, scenario string) {
 
 	if scenario == "resolved_elsewhere" || scenario == "resolved_elsewhere_race" {
 		exerciseProductQuestionResolution(t, f, ask, shown, report, file, scenario == "resolved_elsewhere_race")
+		return
+	}
+
+	if strings.HasPrefix(scenario, "clean_block_") {
+		exerciseCleanBlockedProductReply(t, f.s, ask, shown, scenario)
 		return
 	}
 
@@ -663,4 +674,103 @@ func exerciseAnswerWhileParentHeld(t *testing.T, f fastHandoffE2E, parent, quest
 	waitProjectPlanCount(t, f.s, 1, "SELECT count(*) FROM po_work_items WHERE parent_task_id=? AND child_task_id=?", parent, child)
 	waitProjectPlanCount(t, f.s, 0, "SELECT count(*) FROM po_work_items WHERE parent_task_id=? AND child_task_id<>?", parent, child)
 	waitProjectPlanCount(t, f.s, 0, "SELECT count(*) FROM po_followups WHERE trigger_id=?", answerJob)
+}
+
+func exerciseCleanBlockedProductReply(t *testing.T, s *Service, ask job, question, scenario string) {
+	t.Helper()
+	answer := newID()
+	const text = "Use neither of the supplied concepts. Review the other references."
+	reply := func(id string) *httptest.ResponseRecorder {
+		return choiceRequest(s, http.MethodPost, "/api/messages", fmt.Sprintf(`{"id":%q,"recipient":"root","reply_to":%q,"text":%q}`, id, question, text))
+	}
+	adopt := func(id string) *httptest.ResponseRecorder {
+		return choiceRequest(s, http.MethodPost, "/api/product-questions/"+question+"/adopt-reply", fmt.Sprintf(`{"reply_message_id":%q}`, id))
+	}
+	legacy := func(id string) {
+		t.Helper()
+		if err := s.write(func(tx *sql.Tx) error {
+			if err := addMessage(tx, id, operator, root, "operator", text, "", ""); err != nil {
+				return err
+			}
+			_, err := tx.Exec("INSERT INTO message_replies(message_id,parent_id) VALUES(?,?)", id, question)
+			return err
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Reproduce a legacy snapshot: assigned-phase PO follow-up persisted a clean
+	// blocked notification after the exact question, without imposing a hold.
+	if err := s.write(func(tx *sql.Tx) error {
+		_, err := tx.Exec("UPDATE tasks SET status='blocked' WHERE id=?", ask.Task)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if rejected := reply(answer); rejected.Code != http.StatusConflict {
+		t.Fatalf("unproven block must reject the quote atomically: %d %s", rejected.Code, rejected.Body)
+	}
+	waitProjectPlanCount(t, s, 0, "SELECT count(*) FROM messages WHERE id=?", answer)
+	if scenario != "clean_block_fresh" {
+		legacy(answer)
+	}
+	if scenario == "clean_block_ambiguous" {
+		legacy(newID())
+	}
+	if err := s.write(func(tx *sql.Tx) error {
+		return workflowNotice(tx, ask.Project, "blocked:"+ask.ID, genericBlockedNotice)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	updateProjectStopped := func(stopped int) {
+		t.Helper()
+		if err := s.write(func(tx *sql.Tx) error {
+			_, err := tx.Exec("UPDATE projects SET stopped=? WHERE id=?", stopped, ask.Project)
+			return err
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if scenario == "clean_block_legacy" {
+		updateProjectStopped(1)
+		if stopped := adopt(answer); stopped.Code != http.StatusConflict {
+			t.Fatalf("adoption accepted on a stopped project: %d %s", stopped.Code, stopped.Body)
+		}
+		updateProjectStopped(0)
+		if wrong := adopt(newID()); wrong.Code != http.StatusConflict {
+			t.Fatalf("adoption replaced the original reply's identity: %d %s", wrong.Code, wrong.Body)
+		}
+	}
+	list := choiceRequest(s, http.MethodGet, "/api/product-questions", "")
+	projected := exec.Command("jq", "-e", "--arg", "id", question, `any(.[]; .message_id==$id and .answerable!=false)`)
+	projected.Stdin = strings.NewReader(list.Body.String())
+	if out, err := projected.CombinedOutput(); list.Code != http.StatusOK || err != nil {
+		t.Fatalf("clean blocker discarded the answer lane: HTTP %d %v %s", list.Code, err, out)
+	}
+	if scenario == "clean_block_ambiguous" {
+		if result := adopt(answer); result.Code != http.StatusConflict {
+			t.Fatalf("ambiguous legacy replies must not be interpreted: %d %s", result.Code, result.Body)
+		}
+		waitProjectPlanCount(t, s, 0, "SELECT count(*) FROM po_product_questions WHERE root_message_id=? AND answer_id IS NOT NULL", question)
+		return
+	}
+	if scenario == "clean_block_legacy" {
+		if rejected := reply(newID()); rejected.Code != http.StatusConflict {
+			t.Fatalf("fresh quote must not replace the historical quote: %d %s", rejected.Code, rejected.Body)
+		}
+		first, retry, wrong := adopt(answer), adopt(answer), adopt(newID())
+		if first.Code != http.StatusOK || retry.Code != http.StatusOK || first.Body.String() != retry.Body.String() || wrong.Code != http.StatusConflict {
+			t.Fatalf("legacy adoption must preserve one exact assessment receipt: %d %s / %d %s / %d", first.Code, first.Body, retry.Code, retry.Body, wrong.Code)
+		}
+	} else if result := reply(answer); result.Code != http.StatusCreated {
+		t.Fatalf("authentic quote did not reach clean blocked lane: %d %s", result.Code, result.Body)
+	}
+	waitProjectPlanCount(t, s, 1, "SELECT count(*) FROM message_replies WHERE parent_id=? AND message_id=?", question, answer)
+	next := claimBacklogStep(t, s, runtimeapi.LocalHoldAnswerAssessmentKind)
+	if next.Task != ask.Task || next.Agent != ask.Agent || len(next.Request.Context) != 1 || !strings.Contains(next.Request.Context[0].Text, text) {
+		t.Fatal("assessment did not receive the exact existing PO, parent, and answer")
+	}
+	completeBacklogStep(t, s, next, runtimeapi.Result{Text: "The answer says to review the other references."})
+	waitProjectPlanCount(t, s, 1, "SELECT count(*) FROM po_product_questions WHERE answer_id=? AND assessment_id IS NOT NULL", answer)
+	waitProjectPlanCount(t, s, 1, "SELECT count(*) FROM tasks WHERE id=? AND status='blocked'", ask.Task)
+	waitProjectPlanCount(t, s, 0, "SELECT count(*) FROM po_followups WHERE trigger_id=?", next.ID)
 }
