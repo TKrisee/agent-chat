@@ -356,7 +356,7 @@ func newJobSchema(req runtimeapi.Request) string {
 	if req.PODecisionAssignment || req.CorrectionPreapplyReport || runtimeapi.IsPlanRowDecisionJob(req.Kind) || len(req.ReviewBatch) > 0 || req.FastHandoff || req.IndependentParentOutcome || req.IsolatedDirectAssignment || req.PlanRetirementOnly || req.Kind == runtimeapi.LocalHoldDecisionReviewKind || req.Kind == runtimeapi.LocalHoldAnswerAssessmentKind {
 		schema = strings.Replace(schema, `"attachments":{"type":"array","items":`, `"attachments":{"type":"array","maxItems":0,"items":`, 1)
 	}
-	if (req.Kind == "root_backlog" || req.Kind == "root_independent_backlog") || req.Kind == "root_coordination" || req.Kind == "po_coordination" || req.Kind == "po_hold_investigation" || req.Kind == "po_uncertain_evidence" {
+	if rootReportPublication(req) || (req.Kind == "root_backlog" || req.Kind == "root_independent_backlog") || req.Kind == "root_coordination" || req.Kind == "po_coordination" || req.Kind == "po_hold_investigation" || req.Kind == "po_uncertain_evidence" {
 		schema = strings.Replace(schema, `"attachments":{"type":"array","items":`, `"attachments":{"type":"array","maxItems":0,"items":`, 1)
 	}
 	if len(allowed) == 0 {
@@ -379,6 +379,9 @@ func newJobSchema(req runtimeapi.Request) string {
 // schemaActionOffered reports whether the action type enum of the job schema
 // includes action for this request.
 func schemaActionOffered(req runtimeapi.Request, action string) bool {
+	if rootReportPublication(req) {
+		return action == "request_approval"
+	}
 	if req.Kind == runtimeapi.RootProductChoiceAnswerKind {
 		return false
 	}
@@ -777,6 +780,9 @@ func (r *Runner) readResult(ctx context.Context, dir string, req runtimeapi.Requ
 			if len(values) != 34 {
 				return result, errors.New("malformed action")
 			}
+			if rootReportPublication(req) && !schemaActionOffered(req, values[0]) {
+				return result, errRoleAction
+			}
 			choice, err := extractedProductChoice(values)
 			if err != nil || (choice != nil && values[0] != runtimeapi.ProductQuestionAction && values[0] != runtimeapi.RequestProductChoiceAction) ||
 				(values[0] == runtimeapi.RequestProductChoiceAction && (choice == nil || !schemaActionOffered(req, values[0]))) {
@@ -1055,7 +1061,7 @@ func (r *Runner) readResult(ctx context.Context, dir string, req runtimeapi.Requ
 			}
 			result.Actions = append(result.Actions, action)
 		case "attachment":
-			if req.ProjectApprovalAnswer || req.Kind == "root_coordination" || req.Kind == "po_coordination" || req.IndependentParentOutcome || req.IsolatedDirectAssignment || req.PlanRetirementOnly {
+			if rootReportPublication(req) || req.ProjectApprovalAnswer || req.Kind == "root_coordination" || req.Kind == "po_coordination" || req.IndependentParentOutcome || req.IsolatedDirectAssignment || req.PlanRetirementOnly {
 				return result, errRoleAction
 			}
 			if len(req.ReviewBatch) > 0 {
