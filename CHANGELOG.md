@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.31.42](https://github.com/TKrisee/agent-chat/compare/v0.31.41...v0.31.42) (2026-12-03)
+
+
+### Bug Fixes
+
+* carry reviewed project files through an isolated worker handoff ([#251](https://github.com/TKrisee/agent-chat/issues/251)) ([67b76dc](https://github.com/TKrisee/agent-chat/commit/67b76dc01fa904365df60dc904edf69fe6800058))
+
 ## [0.31.41](https://github.com/TKrisee/agent-chat/compare/v0.31.40...v0.31.41) (2026-12-03)
 
 
