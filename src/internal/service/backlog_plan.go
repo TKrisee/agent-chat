@@ -256,7 +256,7 @@ func (s *Service) scheduleBacklogPlanTurn(tx *sql.Tx, snapshot, replacedSource s
 
 func (s *Service) applyBacklogPlan(tx *sql.Tx, j job, result runtimeapi.Result, files []attachmentData) error {
 	p := j.Request.BacklogPlan
-	if j.Kind != "po_backlog_plan" || j.Request.Role != "po" || p == nil || len(result.Attachments) != 0 || len(files) != 0 || len(result.Actions) != len(p.Issues) || len(p.Issues) == 0 || len(p.Issues) > 24 {
+	if j.Kind != "po_backlog_plan" || j.Request.Role != "po" || p == nil || len(result.Attachments) != 0 || len(files) != 0 || (len(result.Actions) < len(p.Issues) || len(result.Actions) > 2*len(p.Issues)) || len(p.Issues) == 0 || len(p.Issues) > 24 {
 		return fmt.Errorf("%w: invalid backlog plan chunk", errWorkflow)
 	}
 	var snapshot, parent, project, po string
@@ -282,8 +282,12 @@ func (s *Service) applyBacklogPlan(tx *sql.Tx, j job, result runtimeapi.Result, 
 	if len(allowed) != len(p.Issues) {
 		return fmt.Errorf("%w: duplicate plan input", errWorkflow)
 	}
+	delivery, preparations, prepRequired, err := splitSnapshotPreparation(p, result.Actions)
+	if err != nil {
+		return err
+	}
 	seen := map[string]bool{}
-	for _, a := range result.Actions {
+	for _, a := range delivery {
 		if a.Type != "plan_backlog_issue" || seen[a.BacklogIssueID] || allowed[a.BacklogIssueID] == "" || allowed[a.BacklogIssueID] != a.BacklogIssueRevision || (a.BacklogDisposition != "ready" && a.BacklogDisposition != "blocked" && a.BacklogDisposition != "no_action") || strings.TrimSpace(a.Body) == "" || len(a.Body) > 8192 || a.Project != "" && a.Project != j.Project || a.Task != "" || a.ReplyTo != "" || a.ReuseWorkspaceJob != "" || a.Model != "" || a.Provider != "" || a.Effort != "" || a.Category != "" || a.ModelReason != "" || len(a.ReferenceIDs) != 0 || len(a.DependsOn) > 512 {
 			return fmt.Errorf("%w: invalid plan row", errWorkflow)
 		}
@@ -330,6 +334,9 @@ func (s *Service) applyBacklogPlan(tx *sql.Tx, j job, result runtimeapi.Result, 
 		}
 		deps := map[string]bool{}
 		for _, dep := range a.DependsOn {
+			if dep == runtimeapi.BacklogPreparationDependencyPrefix+a.BacklogIssueID {
+				continue
+			}
 			if dep == a.BacklogIssueID || deps[dep] {
 				return fmt.Errorf("%w: invalid dependency", errWorkflow)
 			}
@@ -339,8 +346,19 @@ func (s *Service) applyBacklogPlan(tx *sql.Tx, j job, result runtimeapi.Result, 
 			}
 		}
 	}
+	if err = saveSnapshotPreparations(tx, snapshot, project, preparations, prepRequired); err != nil {
+		return err
+	}
 	var cycles int
-	if err = tx.QueryRow(`WITH RECURSIVE paths(start,node) AS (SELECT issue_id,prerequisite_id FROM backlog_issue_dependencies WHERE snapshot_id=? UNION SELECT p.start,d.prerequisite_id FROM paths p JOIN backlog_issue_dependencies d ON d.issue_id=p.node AND d.snapshot_id=?) SELECT count(*) FROM paths WHERE start=node`, snapshot, snapshot).Scan(&cycles); err != nil {
+	if err = tx.QueryRow(`WITH RECURSIVE edges(issue_id,prerequisite_id) AS (
+		SELECT issue_id,prerequisite_id FROM backlog_issue_dependencies WHERE snapshot_id=?
+		UNION SELECT p.issue_id,d.prerequisite_id FROM backlog_preparation_dependencies d
+		JOIN backlog_issue_preparations p ON p.snapshot_id=d.snapshot_id AND p.issue_id=d.issue_id
+		WHERE d.snapshot_id=? AND p.required_for_delivery=1
+	), paths(start,node) AS (
+		SELECT issue_id,prerequisite_id FROM edges
+		UNION SELECT p.start,e.prerequisite_id FROM paths p JOIN edges e ON e.issue_id=p.node
+	) SELECT count(*) FROM paths WHERE start=node`, snapshot, snapshot).Scan(&cycles); err != nil {
 		return err
 	}
 	if cycles != 0 {
@@ -366,11 +384,21 @@ func (s *Service) admitBacklogReady(tx *sql.Tx, snapshot string) error {
 	if err != nil {
 		return err
 	}
+	if err = s.admitSnapshotPreparations(tx, snapshot, project, parent, actor); err != nil {
+		return err
+	}
+
 	type item struct {
 		id, worker, title, brief string
 		changedWorkerBound       bool
 	}
-	items, err := querySlice(tx, `SELECT i.issue_id,COALESCE(staff.new_worker_id,i.worker_id),i.work_title,i.brief,EXISTS(SELECT 1 FROM backlog_distinct_scopes d WHERE d.snapshot_id=i.snapshot_id AND d.issue_id=i.issue_id AND d.worker_id<>COALESCE(staff.new_worker_id,i.worker_id)) FROM backlog_snapshot_issues i LEFT JOIN snapshot_staffing_current staff ON staff.snapshot_id=i.snapshot_id AND staff.issue_id=i.issue_id WHERE i.snapshot_id=? AND i.disposition='ready' AND i.child_id IS NULL AND NOT EXISTS(SELECT 1 FROM backlog_issue_dependencies d JOIN backlog_snapshot_issues p ON p.snapshot_id=d.snapshot_id AND p.issue_id=d.prerequisite_id LEFT JOIN tasks t ON t.id=p.child_id WHERE d.snapshot_id=i.snapshot_id AND d.issue_id=i.issue_id AND (NOT (p.disposition='no_action' AND p.state_type='completed') AND (p.disposition!='ready' OR t.status IS NULL OR t.status!='completed'))) ORDER BY i.ordinal LIMIT 512`, func(r *sql.Rows) (item, error) {
+	items, err := querySlice(tx, `SELECT i.issue_id,COALESCE(staff.new_worker_id,i.worker_id),i.work_title,i.brief,EXISTS(SELECT 1 FROM backlog_distinct_scopes d WHERE d.snapshot_id=i.snapshot_id AND d.issue_id=i.issue_id AND d.worker_id<>COALESCE(staff.new_worker_id,i.worker_id)) FROM backlog_snapshot_issues i LEFT JOIN snapshot_staffing_current staff ON staff.snapshot_id=i.snapshot_id AND staff.issue_id=i.issue_id WHERE i.snapshot_id=? AND i.disposition='ready' AND i.child_id IS NULL
+		AND NOT EXISTS(SELECT 1 FROM backlog_issue_preparations prep
+			LEFT JOIN tasks prepared ON prepared.id=prep.child_id
+			LEFT JOIN accepted_task_reports receipt ON receipt.task_id=prepared.id
+			WHERE prep.snapshot_id=i.snapshot_id AND prep.issue_id=i.issue_id AND prep.required_for_delivery=1
+			AND (prepared.id IS NULL OR prepared.status<>'completed' OR receipt.task_id IS NULL))
+		AND NOT EXISTS(SELECT 1 FROM backlog_issue_dependencies d JOIN backlog_snapshot_issues p ON p.snapshot_id=d.snapshot_id AND p.issue_id=d.prerequisite_id LEFT JOIN tasks t ON t.id=p.child_id WHERE d.snapshot_id=i.snapshot_id AND d.issue_id=i.issue_id AND (NOT (p.disposition='no_action' AND p.state_type='completed') AND (p.disposition!='ready' OR t.status IS NULL OR t.status!='completed'))) ORDER BY i.ordinal LIMIT 512`, func(r *sql.Rows) (item, error) {
 		var v item
 		e := r.Scan(&v.id, &v.worker, &v.title, &v.brief, &v.changedWorkerBound)
 		return v, e
@@ -405,7 +433,8 @@ func (s *Service) admitBacklogReady(tx *sql.Tx, snapshot string) error {
 		if _, err = tx.Exec(`SAVEPOINT backlog_admit`); err != nil {
 			return err
 		}
-		e := s.queuePOWorkItem(tx, job{Project: project, Task: parent, Agent: po, Kind: "po_backlog_plan"}, actor, runtimeapi.Action{Type: "queue_work_item", Project: project, Recipient: v.worker, Title: v.title, Body: v.brief})
+		child := newID()
+		e := s.queuePOWorkItem(tx, job{Project: project, Task: parent, Agent: po, Kind: "po_backlog_plan"}, actor, runtimeapi.Action{Type: "queue_work_item", Project: project, Recipient: v.worker, Title: v.title, Body: v.brief}, plannedWorkItem{child: child, preparationSnapshot: snapshot, preparationIssue: v.id})
 		if e != nil {
 			if _, err = tx.Exec(`ROLLBACK TO backlog_admit`); err != nil {
 				return err
@@ -418,7 +447,7 @@ func (s *Service) admitBacklogReady(tx *sql.Tx, snapshot string) error {
 			}
 			continue
 		}
-		if _, err = tx.Exec(`UPDATE backlog_snapshot_issues SET child_id=(SELECT c.id FROM po_work_items i JOIN tasks c ON c.id=i.child_task_id WHERE i.parent_task_id=? AND c.title=? ORDER BY c.rowid DESC LIMIT 1),reason='' WHERE snapshot_id=? AND issue_id=?`, parent, v.title, snapshot, v.id); err != nil {
+		if _, err = tx.Exec(`UPDATE backlog_snapshot_issues SET child_id=?,reason='' WHERE snapshot_id=? AND issue_id=?`, child, snapshot, v.id); err != nil {
 			return err
 		}
 		if _, err = tx.Exec(`RELEASE backlog_admit`); err != nil {
@@ -436,7 +465,9 @@ func backlogPlanActive(tx *sql.Tx, project string) (bool, error) {
 
 func backlogChildCurrent(tx *sql.Tx, task string) (bool, bool, error) {
 	var snapshot, issue string
-	err := tx.QueryRow(`SELECT snapshot_id,issue_id FROM backlog_snapshot_issues WHERE child_id=?`, task).Scan(&snapshot, &issue)
+	var preparation bool
+	err := tx.QueryRow(`SELECT snapshot_id,issue_id,0 FROM backlog_snapshot_issues WHERE child_id=?
+		UNION ALL SELECT snapshot_id,issue_id,1 FROM backlog_issue_preparations WHERE child_id=?`, task, task).Scan(&snapshot, &issue, &preparation)
 	if errors.Is(err, sql.ErrNoRows) {
 		return false, true, nil
 	}
@@ -447,6 +478,10 @@ func backlogChildCurrent(tx *sql.Tx, task string) (bool, bool, error) {
 	if err != nil || !ok {
 		return true, ok, err
 	}
+	if preparation {
+		return true, true, nil
+	}
+
 	var marker int
 	if err = tx.QueryRow(`SELECT count(*) FROM backlog_distinct_scopes WHERE snapshot_id=? AND issue_id=?`, snapshot, issue).Scan(&marker); err != nil {
 		return true, false, err
@@ -458,17 +493,18 @@ func backlogChildCurrent(tx *sql.Tx, task string) (bool, bool, error) {
 }
 
 type backlogPlanViewItem struct {
-	IssueID          string   `json:"issue_id"`
-	Revision         string   `json:"revision"`
-	Title            string   `json:"title"`
-	StateType        string   `json:"state_type"`
-	Disposition      string   `json:"disposition"`
-	Reason           string   `json:"reason,omitempty"`
-	WorkerID         string   `json:"worker_id,omitempty"`
-	OriginalWorkerID string   `json:"original_worker_id,omitempty"`
-	ChildID          string   `json:"child_id,omitempty"`
-	ChildStatus      string   `json:"child_status,omitempty"`
-	Dependencies     []string `json:"dependencies"`
+	IssueID          string                  `json:"issue_id"`
+	Revision         string                  `json:"revision"`
+	Title            string                  `json:"title"`
+	StateType        string                  `json:"state_type"`
+	Disposition      string                  `json:"disposition"`
+	Reason           string                  `json:"reason,omitempty"`
+	WorkerID         string                  `json:"worker_id,omitempty"`
+	OriginalWorkerID string                  `json:"original_worker_id,omitempty"`
+	ChildID          string                  `json:"child_id,omitempty"`
+	ChildStatus      string                  `json:"child_status,omitempty"`
+	Preparation      *backlogPreparationView `json:"preparation,omitempty"`
+	Dependencies     []string                `json:"dependencies"`
 }
 
 func (s *Service) getBacklogSnapshot(w http.ResponseWriter, r *http.Request) {

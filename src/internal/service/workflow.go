@@ -2441,7 +2441,17 @@ func (s *Service) applyActionWithApproval(tx *sql.Tx, a agent, j job, action run
 		if err := tx.QueryRow(`SELECT count(*) FROM backlog_snapshots b JOIN backlog_snapshot_issues i ON i.snapshot_id=b.id LEFT JOIN tasks c ON c.id=i.child_id WHERE b.parent_id=? AND b.status='planning' AND (i.disposition='' OR i.disposition='blocked' OR (i.disposition='ready' AND (c.id IS NULL OR c.status!='completed')))`, j.Task).Scan(&pendingPlan); err != nil {
 			return err
 		}
-		if pendingPlan != 0 {
+		var pendingPreparation bool
+		if err := tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM backlog_snapshots b
+			JOIN backlog_issue_preparations prep ON prep.snapshot_id=b.id
+			LEFT JOIN tasks child ON child.id=prep.child_id
+			LEFT JOIN accepted_task_reports receipt ON receipt.task_id=child.id
+			WHERE b.parent_id=? AND b.status='planning'
+			AND (child.id IS NULL OR child.status<>'completed' OR receipt.task_id IS NULL))`, j.Task).Scan(&pendingPreparation); err != nil {
+			return err
+		}
+
+		if pendingPlan != 0 || pendingPreparation {
 			return fmt.Errorf("%w: pinned backlog has unfinished or blocked items", errWorkflow)
 		}
 		var planned, openPlan int

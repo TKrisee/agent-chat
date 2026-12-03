@@ -621,7 +621,7 @@ func (r *Runner) readResult(ctx context.Context, dir string, req runtimeapi.Requ
 		worker = "yes"
 	}
 	filter := extractFilter
-	selectorMode := false
+	selectorMode, legacyBacklogSchema := false, false
 	if req.Kind == runtimeapi.BacklogPlanKind {
 		if err := validateBacklogPlanInput(req); err != nil {
 			return result, err
@@ -633,6 +633,10 @@ func (r *Runner) readResult(ctx context.Context, dir string, req runtimeapi.Requ
 		}
 		switch string(schema) {
 		case backlogPlanSchema:
+		case withoutBacklogPreparation(backlogPlanSchema):
+			legacyBacklogSchema = true
+		case withoutBacklogPreparation(backlogPlanSelectorSchema(req)):
+			legacyBacklogSchema, selectorMode = true, true
 		case backlogPlanSelectorSchema(req):
 			selectorMode = true
 		default:
@@ -678,6 +682,10 @@ func (r *Runner) readResult(ctx context.Context, dir string, req runtimeapi.Requ
 			if err != nil {
 				return result, err
 			}
+			if legacyBacklogSchema && action.Type == runtimeapi.BacklogPlanPreparationAction {
+				return result, errRoleAction
+			}
+
 			if selectorMode && action.Recipient != "" {
 				id, ok := backlogWorkerID(req, action.Recipient)
 				if !ok {
