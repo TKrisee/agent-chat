@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.31.31](https://github.com/TKrisee/agent-chat/compare/v0.31.30...v0.31.31) (2026-12-03)
+
+
+### Bug Fixes
+
+* scope project decisions and reconcile already delivered backlog work ([#229](https://github.com/TKrisee/agent-chat/issues/229)) ([c0286bc](https://github.com/TKrisee/agent-chat/commit/c0286bca6c437c05daa835dc995ca0d48e12aa25))
+
 ## [0.31.30](https://github.com/TKrisee/agent-chat/compare/v0.31.29...v0.31.30) (2026-12-03)
 
 
