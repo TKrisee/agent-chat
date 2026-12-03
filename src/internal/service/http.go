@@ -219,6 +219,7 @@ func (s *Service) Handler(static http.Handler) http.Handler {
 	mux.HandleFunc("POST /api/messages", s.postMessage)
 	mux.HandleFunc("POST /api/messages/{id}/choose", s.chooseProductOptions)
 	mux.HandleFunc("POST /api/product-questions/{id}/resolve-elsewhere", s.resolveProductQuestionElsewhere)
+	mux.HandleFunc("POST /api/product-questions/{id}/adopt-reply", s.adoptProductQuestionReply)
 	mux.HandleFunc("GET /api/product-questions", s.listProductQuestions)
 	mux.HandleFunc("POST /api/messages/upload", s.postMessageUpload)
 	mux.HandleFunc("POST /api/messages/read", s.postOperatorRead)

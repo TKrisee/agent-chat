@@ -67,11 +67,40 @@ const productAnswerHeldParent = `(parent.status='blocked' AND
 			AND h.phase='assigned' AND h.assignment_id=d.assignment_id AND h.status='active'
 			AND NOT EXISTS(SELECT 1 FROM project_team_retired x WHERE x.kind='job' AND x.id=held.id)))`
 
+// A recorded PO stop can leave the task blocked without creating a hold.
+// Only its read-only answer lane remains available.
+const productAnswerCleanBlockedParent = `(parent.status='blocked'
+ AND NOT EXISTS(SELECT 1 FROM task_holds h WHERE h.task_id=parent.id AND h.status='active')
+ AND NOT EXISTS(SELECT 1 FROM approvals ap WHERE ap.task_id=parent.id AND ap.status='pending')
+ AND NOT EXISTS(SELECT 1 FROM jobs other WHERE other.agent_id=p.po_id AND other.status='uncertain'
+  AND NOT ` + localHoldReadOnlyJob + `)
+ AND EXISTS(
+  SELECT 1 FROM jobs paused
+  JOIN po_followups f ON f.source_id=paused.source_id AND f.phase='assigned' AND f.assignment_id=d.assignment_id
+  JOIN workflow_notices n ON n.event_key='blocked:'||paused.id AND n.project_id=p.id
+  JOIN messages notice ON notice.id=n.message_id AND notice.project_id=p.id
+   AND notice.sender='service' AND notice.role='system' AND notice.room_id='group:'||p.id
+  JOIN po_product_questions q ON q.parent_id=parent.id AND q.report_id=a.message_id
+  JOIN messages shown ON shown.id=q.root_message_id AND shown.sender='root' AND shown.recipient='operator'
+   AND shown.role='root' AND shown.room_id='dm:operator:root' AND shown.task_id=parent.id
+   AND shown.project_id=p.id AND shown.seq<notice.seq
+  WHERE paused.task_id=parent.id AND paused.project_id=p.id AND paused.agent_id=p.po_id
+   AND paused.kind='po_followup' AND paused.status='completed' AND COALESCE(paused.diagnostic,'')=''
+   AND paused.result IS NOT NULL
+   AND NOT EXISTS(SELECT 1 FROM project_team_retired x WHERE x.kind='job' AND x.id=paused.id)
+   AND NOT EXISTS(SELECT 1 FROM jobs later WHERE later.task_id=parent.id AND later.rowid>paused.rowid
+    AND ((later.agent_id=p.po_id AND later.kind<>'po_hold_answer_assessment')
+     OR (later.agent_id='root' AND COALESCE(later.diagnostic,'')<>'')))
+   AND NOT EXISTS(SELECT 1 FROM jobs u WHERE u.task_id=parent.id AND
+    (u.status='uncertain' OR (u.status IN ('pending','submitted','running')
+     AND u.id<>COALESCE(q.assessment_job_id,''))))))
+`
+
 const productAnswerUnavailableReason = `CASE
 	WHEN p.stopped<>0 THEN 'This project is stopped.'
 	WHEN EXISTS(SELECT 1 FROM task_holds h WHERE h.task_id=child.id AND h.status='active') THEN 'This question’s evidence is held.'
 	WHEN (parent.status<>'assigned' OR EXISTS(SELECT 1 FROM task_holds h WHERE h.task_id=parent.id AND h.status='active'))
-		AND NOT ` + productAnswerHeldParent + ` THEN 'This question’s assignment is blocked.'
+		AND NOT ` + productAnswerHeldParent + ` AND NOT ` + productAnswerCleanBlockedParent + ` THEN 'This question’s assignment is blocked.'
 	WHEN EXISTS(SELECT 1 FROM jobs u WHERE u.task_id=child.id AND u.status IN ('pending','submitted','running','uncertain')) THEN 'The work that supplied this question’s evidence is unsettled.'
 	ELSE '' END`
 
@@ -306,10 +335,12 @@ func (s *Service) routeProductQuestionAnswer(tx *sql.Tx, id, quoted string, hasE
 	}
 	var source, parent, report, po, project, text, answer, prior string
 	err := tx.QueryRow(`SELECT q.po_message_id,q.parent_id,q.report_id,m.sender,m.project_id,m.text,a.text,COALESCE(q.answer_id,'')
-		FROM po_product_questions q JOIN messages m ON m.id=q.po_message_id
+		FROM po_product_questions q JOIN messages m ON m.id=q.po_message_id AND m.role='po' AND m.recipient='root'
+		    AND m.task_id=q.parent_id AND m.room_id='dm:'||CASE WHEN m.sender<'root' THEN m.sender||':root' ELSE 'root:'||m.sender END
 		JOIN messages shown ON shown.id=q.root_message_id AND shown.sender='root' AND shown.recipient='operator' AND shown.room_id='dm:operator:root'
+		 AND shown.role='root' AND shown.task_id=q.parent_id AND shown.project_id=m.project_id
 		JOIN message_replies edge ON edge.parent_id=shown.id AND edge.message_id=?
-		JOIN messages a ON a.id=edge.message_id AND a.sender='operator' AND a.recipient='root' AND a.role='operator' AND a.room_id=shown.room_id
+		JOIN messages a ON a.id=edge.message_id AND a.sender='operator' AND a.recipient='root' AND a.role='operator' AND a.room_id=shown.room_id AND a.seq>shown.seq
 		WHERE q.root_message_id=?`, id, quoted).Scan(&source, &parent, &report, &po, &project, &text, &answer, &prior)
 	if errors.Is(err, sql.ErrNoRows) {
 		return false, false, nil
@@ -323,9 +354,24 @@ func (s *Service) routeProductQuestionAnswer(tx *sql.Tx, id, quoted string, hasE
 	if hasExtra {
 		return true, false, operatorRootNotice(tx, project, parent, "This product question accepts a quoted text answer. Attachments or additional grants were not applied to the question.")
 	}
-	_, ok, err := productAnswerReceiptFor(tx, parent, project, po, report)
-	if err != nil || !ok {
+	var exactReplies int
+	err = tx.QueryRow(`SELECT count(*) FROM message_replies edge
+		JOIN messages shown ON shown.id=edge.parent_id
+		JOIN messages reply ON reply.id=edge.message_id AND reply.sender='operator' AND reply.recipient='root'
+		 AND reply.role='operator' AND reply.room_id=shown.room_id AND reply.seq>shown.seq
+		WHERE edge.parent_id=?`, quoted).Scan(&exactReplies)
+	if err != nil {
 		return true, false, err
+	}
+	if exactReplies != 1 {
+		return true, false, fmt.Errorf("%w: this product question already has a quoted reply; no new answer was recorded", errConflict)
+	}
+	_, ok, err := productAnswerReceiptFor(tx, parent, project, po, report)
+	if err != nil {
+		return true, false, err
+	}
+	if !ok {
+		return true, false, fmt.Errorf("%w: this product question cannot accept an answer while its assignment or evidence is unavailable", errConflict)
 	}
 	msg := newID()
 	context := fmt.Sprintf("Exact PO product question %s, sent by Root as %s, about accepted result %s:\n%s\n\nAuthenticated operator answer %s (quoted):\n%s", source, quoted, report, text, id, answer)
