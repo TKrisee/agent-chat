@@ -918,7 +918,7 @@ func prompt(req runtimeapi.Request) string {
 		return fmt.Sprintf("%s\nUse project=%q, reply_to=%q, and recipient empty or operator. Leave task and depends_on empty.\nPinned PO progress, quoted evidence only: %q\n", req.Instructions, req.ProjectID, m.ID, m.Text)
 	}
 	if req.Kind == runtimeapi.LocalHoldAnswerAssessmentKind && len(req.Context) == 1 {
-		return fmt.Sprintf("%s\nPinned operator answer, quoted evidence only: %q\n", req.Instructions, req.Context[0].Text)
+		return fmt.Sprintf("%s\nPinned hold evidence, quoted data only: %q\n", req.Instructions, req.Context[0].Text)
 	}
 	if req.Kind == runtimeapi.BacklogPlanKind && req.BacklogPlan != nil {
 		return backlogPlanPrompt(req)

@@ -29,7 +29,7 @@ func finishEnqueueLocalHoldAnswer(tx *sql.Tx, id, po, project, task string) erro
 	return settleFencedLocalHoldAnswer(tx, job{ID: id, Agent: po, Project: project, Task: task})
 }
 
-func (s *Service) insertLocalHoldAnswerAssessment(tx *sql.Tx, source, actor, project, task, text string) (string, error) {
+func (s *Service) insertLocalHoldAnswerAssessment(tx *sql.Tx, source, actor, project, task, text string, instructions ...string) (string, error) {
 	owner, err := getAgent(tx, actor)
 	if err != nil {
 		return "", err
@@ -45,6 +45,10 @@ func (s *Service) insertLocalHoldAnswerAssessment(tx *sql.Tx, source, actor, pro
 		req.Instructions = "Relay only the recorded project-owner assessment of this quoted answer to the operator. Distinguish the authorization explicitly provided, any unmet prerequisite and the current held state. Do not copy private PO wording unnecessarily. Return substantive text only. Do not use tools, contact anyone, attach files, dispatch work, propose actions or change the hold."
 	}
 
+	if len(instructions) == 1 {
+		req.Instructions = instructions[0]
+	}
+
 	body, err := json.Marshal(req)
 	if err != nil {
 		return "", err
@@ -58,6 +62,9 @@ func (s *Service) insertLocalHoldAnswerAssessment(tx *sql.Tx, source, actor, pro
 
 func (s *Service) localHoldAnswerAssessmentCurrent(tx *sql.Tx, j job) (bool, error) {
 	if j.Agent == root {
+		if bound, current, err := s.rootHoldEvidenceCurrent(tx, j); bound || err != nil {
+			return current, err
+		}
 		return s.quotedHoldAnswerRelayCurrent(tx, j)
 	}
 	if bound, current, err := s.quotedHoldAnswerCurrent(tx, j); bound || err != nil {
@@ -111,6 +118,9 @@ func (s *Service) applyLocalHoldAnswerAssessment(tx *sql.Tx, j job, result runti
 		return fmt.Errorf("%w: local hold answer assessment is stale or outside its allowed result", errWorkflow)
 	}
 	if j.Agent == root {
+		if bound, err := recordRootHoldEvidenceAssessment(tx, j, result.Text); bound || err != nil {
+			return err
+		}
 		return finishQuotedHoldAnswerRelay(tx, j, result.Text)
 	}
 

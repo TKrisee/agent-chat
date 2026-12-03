@@ -822,6 +822,13 @@ func (s *Service) runtimeContextForApplying(tx *sql.Tx, a agent, project, task, 
 		args = append(args, task, project, a.ID, operator, a.ID, directRoom(operator, a.ID))
 		query += ` UNION SELECT ` + privateColumns + ` FROM messages WHERE id IN (SELECT note_id FROM root_hold_decisions WHERE task_id=?) AND sender=? AND recipient=? AND role='root' AND room_id=?`
 		args = append(args, task, root, a.ID, directRoom(root, a.ID))
+		query += ` UNION SELECT ` + privateColumns + ` FROM messages WHERE id IN (
+			SELECT r.po_output_id FROM root_hold_evidence_assessments r
+			JOIN task_holds h ON h.job_id=r.hold_job_id
+			JOIN po_followups follow ON follow.trigger_id=h.job_id AND follow.source_id=?
+			WHERE h.task_id=? AND h.project_id=? AND h.po_id=? AND h.status='resolved')
+			AND sender=? AND recipient=? AND role='root' AND room_id=?`
+		args = append(args, source[0], task, project, a.ID, root, a.ID, directRoom(root, a.ID))
 		query += ` UNION SELECT ` + privateColumns + ` FROM messages WHERE id IN (?,?,?)`
 		args = append(args, f.assignment, f.note, f.review)
 	}
@@ -1011,7 +1018,7 @@ func (s *Service) complete(j job, result runtimeapi.Result, uploads []runtimeapi
 			}
 			if j.Kind == runtimeapi.LocalHoldAnswerAssessmentKind {
 				if invalid != nil {
-					text := "The project owner's answer assessment could not apply a result. Your recorded answer remains available and the assessment did not change the hold."
+					text := "The hold assessment could not apply a result. The assessment did not change the hold."
 					if err := operatorRootNotice(tx, j.Project, j.Task, text); err != nil {
 						return err
 					}

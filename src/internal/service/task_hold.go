@@ -350,8 +350,11 @@ func clearHoldAuthorization(text, task string) bool {
 // resolveRootOwnedHold handles one explicit Root-owned escalation without
 // converting a legacy/operator-owned hold into Root authority.
 func (s *Service) resolveRootOwnedHold(tx *sql.Tx, j job, action runtimeapi.Action) error {
-	if action.Task == "" || action.Task != j.Task || action.Project == "" || action.Project != j.Project || action.Recipient != "" || action.Title != "" || action.ReplyTo != "" || strings.TrimSpace(action.Body) == "" || len(action.Body) > 4096 {
+	if action.Task == "" || action.Task != j.Task || action.Project == "" || action.Project != j.Project || action.Recipient != "" || action.Title != "" || action.ReplyTo != "" || strings.TrimSpace(action.Body) == "" {
 		return fmt.Errorf("%w: Root decision requires the exact held task and project", errWorkflow)
+	}
+	if len(action.Body) > rootHoldDecisionBodyLimit {
+		return fmt.Errorf("%w: %s", errWorkflow, rootHoldDecisionTooLong)
 	}
 	h, found, err := s.activeTaskHold(tx, action.Task)
 	if err != nil {
