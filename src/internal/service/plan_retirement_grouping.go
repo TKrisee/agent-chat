@@ -164,8 +164,13 @@ func (s *Service) handlePlanRetirementGrouping(tx *sql.Tx, j job, invalid error,
 	} else {
 		direct, current, err = groupingOriginCurrent(tx, j)
 	}
-	if err != nil || !current {
+	if err != nil {
+		return true, err
+	}
+	if !current {
 		// Record the rejected attempt without touching a newer or protected task.
+		// A parent left with no other owner gets one read-only disposition.
+		_, err := s.disposeStaleGrouping(tx, j, invalid, result, false)
 		return true, err
 	}
 	// A genuine unfinished-plan report belongs to the existing retirement path.
@@ -234,6 +239,22 @@ func recordGroupingBlocker(tx *sql.Tx, j job, result runtimeapi.Result) error {
 	if err != nil || private {
 		return err
 	}
+	blocker := groupingBlocker(j, result)
+	if blocker == "" {
+		return nil
+	}
+	id := newID()
+	if err := addMessage(tx, id, "service", po.ID, "system", blocker, j.Project, j.Task); err != nil {
+		return err
+	}
+	_, err = tx.Exec("INSERT INTO workflow_notices(event_key,message_id,project_id) VALUES(?,?,?)",
+		"retirement-grouping-blocker:"+j.ID, id, j.Project)
+	return err
+}
+
+// groupingBlocker selects the one hold or progress body that the normal
+// PO-to-Root route could carry. Callers apply the private-input fence.
+func groupingBlocker(j job, result runtimeapi.Result) string {
 	var blocker string
 	for _, action := range result.Actions {
 		if (action.Type != "hold_task" && action.Type != "report_progress") ||
@@ -246,22 +267,134 @@ func recordGroupingBlocker(tx *sql.Tx, j job, result runtimeapi.Result) error {
 			continue
 		}
 		if action.Type == "hold_task" {
-			blocker = body
-			break
+			return body
 		}
 		if blocker == "" {
 			blocker = body
 		}
 	}
-	if blocker == "" {
-		return nil
+	return blocker
+}
+
+// Plain operator wording: no IDs or diagnostics. Root is named only because
+// the same disposition always creates its report turn.
+const (
+	staleGroupingOperatorText   = "The assignment for “%s” changed before the project owner could use that plan. None of its proposed actions were applied. Root is checking what to do next."
+	staleCorrectionOperatorText = "The assignment for “%s” changed before the project owner's planning correction could start, so it did not run. Root is checking what to do next."
+)
+
+// disposeStaleGrouping makes a grouping turn whose origin is no longer
+// current visible once, without touching the task: a rejected result at
+// apply, or (skipped) a pending correction dropped at claim. It acts only
+// when nothing else owns the parent: the task is still assigned to the
+// project's current PO, with no hold, pending approval, later or live job,
+// stop, or retirement. Root gets one taskless text-only report turn on the
+// existing grouping key of this job, so the job stays the parent's latest;
+// the operator gets one plain notice. No action, status, owner or PO work
+// changes. It reports whether it made the disposition.
+func (s *Service) disposeStaleGrouping(tx *sql.Tx, j job, invalid error, result runtimeapi.Result, skipped bool) (bool, error) {
+	if j.Task == "" || j.Project == "" {
+		return false, nil
 	}
+	var title string
+	err := tx.QueryRow(`SELECT t.title FROM tasks t
+		JOIN projects p ON p.id=t.project_id AND p.po_id=t.owner_id AND p.stopped=0
+		JOIN agents po ON po.id=p.po_id AND po.project_id=p.id AND po.role='po'
+		WHERE t.id=? AND t.project_id=? AND t.owner_id=? AND t.status='assigned'
+		AND NOT EXISTS(SELECT 1 FROM workflow_notices WHERE event_key IN (?,?))
+		AND NOT EXISTS(SELECT 1 FROM po_retirement_group_corrections c JOIN workflow_notices n
+			ON n.event_key IN (?||c.rejected_job_id, 'retirement-grouping:'||c.rejected_job_id) WHERE c.source_id=?)
+		AND NOT EXISTS(SELECT 1 FROM po_work_items i WHERE i.child_task_id=t.id)
+		AND NOT EXISTS(SELECT 1 FROM task_holds h WHERE h.task_id=t.id AND h.status='active')
+		AND NOT EXISTS(SELECT 1 FROM approvals a WHERE a.task_id=t.id AND a.status='pending')
+		AND NOT EXISTS(SELECT 1 FROM jobs failed JOIN jobs other ON other.task_id=failed.task_id AND other.id<>failed.id
+			WHERE failed.id=? AND (other.rowid>failed.rowid OR other.status IN ('pending','submitted','running','uncertain')))
+		AND NOT EXISTS(SELECT 1 FROM project_team_retired r WHERE (r.kind='task' AND r.id=t.id) OR (r.kind='agent' AND r.id=po.id)
+			OR (r.kind='job' AND (r.id=?
+				OR r.id IN (SELECT rejected_job_id FROM po_retirement_group_corrections WHERE source_id=?)
+				OR r.id IN (SELECT d.root_job_id FROM direct_root_assignments d WHERE d.task_id=t.id)
+				OR r.id IN (SELECT a.id FROM direct_root_assignments d JOIN jobs a ON a.task_id=d.task_id
+					AND a.source_id=d.assignment_id AND a.kind='assignment' WHERE d.task_id=t.id))))`,
+		j.Task, j.Project, j.Agent, planRetirementGroupingRootKey(j.ID), "retirement-grouping:"+j.ID,
+		planRetirementGroupingRootKey(""), j.Source, j.ID, j.ID, j.Source).Scan(&title)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	po, err := getAgent(tx, j.Agent)
+	if err != nil {
+		return false, err
+	}
+	// The same fence as recordGroupingBlocker and the PO-to-Root output route.
+	private, err := poHasPrivateOperatorInput(tx, j, po)
+	if err != nil {
+		return false, err
+	}
+	var blocker string
+	if !private {
+		blocker = groupingBlocker(j, result)
+		if blocker == "" {
+			err = tx.QueryRow(`SELECT m.text FROM workflow_notices n JOIN messages m ON m.id=n.message_id
+				WHERE n.project_id=? AND m.task_id=? AND m.sender='service' AND m.recipient=?
+				AND n.event_key='retirement-grouping-blocker:'||(SELECT rejected_job_id FROM po_retirement_group_corrections WHERE source_id=?)`,
+				j.Project, j.Task, j.Agent, j.Source).Scan(&blocker)
+			if err != nil && !errors.Is(err, sql.ErrNoRows) {
+				return false, err
+			}
+		}
+	}
+	source := newID()
+	fact := fmt.Sprintf("The app rejected PO planning job %s for task %s before applying any proposed app actions because the task's assignment authority is no longer current. The task's status and owner were left unchanged, and no PO correction or dispatch is queued.", j.ID, j.Task)
+	text := staleGroupingOperatorText
+	if skipped {
+		fact = fmt.Sprintf("The app skipped pending PO planning correction job %s for task %s before it started because the task's assignment authority is no longer current. The task's status and owner were left unchanged, and no PO correction or dispatch is queued.", j.ID, j.Task)
+		text = staleCorrectionOperatorText
+	}
+	switch {
+	case errors.Is(invalid, invalidParentHoldGrouping):
+		fact += " A hold may accompany report_progress. Dispatch and other advancement require a separate eligible turn."
+	case errors.Is(invalid, invalidPlanRetirementGrouping):
+		fact += " Keep row retirement separate from staffing and dispatch."
+	}
+	if blocker != "" {
+		fact += " The appointed PO proposed this blocker in the rejected result, quoted as evidence: " + strconv.Quote(blocker)
+	}
+	if err := addMessage(tx, source, "service", root, "system", fact, j.Project, ""); err != nil {
+		return false, err
+	}
+	if _, err := tx.Exec("INSERT INTO task_internal_wakes(source_id) VALUES(?)", source); err != nil {
+		return false, err
+	}
+	if _, err := tx.Exec("INSERT INTO workflow_notices(event_key,message_id,project_id) VALUES(?,?,?)",
+		planRetirementGroupingRootKey(j.ID), source, j.Project); err != nil {
+		return false, err
+	}
+	owner, err := getAgent(tx, root)
+	if err != nil {
+		return false, err
+	}
+	if err := s.enqueue(tx, owner, j.Project, "", source, "task_blocked",
+		fact+" Tell the operator what failed and that no actions were applied. Use only these pinned facts. Return text only. Do not retry, delegate, request approval, change the task, or claim that a particular route is available now."); err != nil {
+		return false, err
+	}
+	// One plain operator notice in the Root conversation, on this job's
+	// grouping key.
+	if err := bindStaleGroupingNotice(tx, "retirement-grouping:"+j.ID, j.Project, j.Task, strings.Replace(text, "%s", title, 1)); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
+// bindStaleGroupingNotice writes one operator notice through the Root
+// conversation route under a caller-chosen ID and keys it once on that ID.
+func bindStaleGroupingNotice(tx *sql.Tx, key, project, task, text string) error {
 	id := newID()
-	if err := addMessage(tx, id, "service", po.ID, "system", blocker, j.Project, j.Task); err != nil {
+	if err := operatorRootNoticeWithID(tx, id, project, task, text); err != nil {
 		return err
 	}
-	_, err = tx.Exec("INSERT INTO workflow_notices(event_key,message_id,project_id) VALUES(?,?,?)",
-		"retirement-grouping-blocker:"+j.ID, id, j.Project)
+	_, err := tx.Exec("INSERT INTO workflow_notices(event_key,message_id,project_id) VALUES(?,?,?)", key, id, project)
 	return err
 }
 

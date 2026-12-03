@@ -19,8 +19,14 @@ var issueSourcePattern = regexp.MustCompile(`^[a-z0-9][a-z0-9_.:/-]{0,255}$`)
 var issueIDPattern = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_.:/-]{0,255}$`)
 var issueRolePattern = regexp.MustCompile(`^[a-z0-9][a-z0-9_.-]{0,99}$`)
 
-const admittedPlanDiagnostic = `(COALESCE(j.diagnostic,'')='' OR EXISTS(
-	SELECT 1 FROM po_assignment_plan_recoveries r JOIN po_assignment_plans p ON p.job_id=r.job_id
+const recoveredEmptyProductionReport = `EXISTS(
+    SELECT 1 FROM po_empty_production_corrections c JOIN jobs correction ON correction.source_id=c.source_id
+    AND correction.kind='po_followup' AND correction.task_id=j.task_id AND correction.project_id=j.project_id AND correction.agent_id=j.agent_id
+    WHERE c.rejected_job_id=j.id AND correction.status='completed' AND COALESCE(correction.diagnostic,'')=''
+ )`
+
+const admittedPlanDiagnostic = `(COALESCE(j.diagnostic,'')='' OR ` + recoveredEmptyProductionReport + ` OR EXISTS(
+    SELECT 1 FROM po_assignment_plan_recoveries r JOIN po_assignment_plans p ON p.job_id=r.job_id
 	WHERE r.job_id=j.id AND r.original_diagnostic=j.diagnostic AND p.parent_task_id=j.task_id AND p.project_id=j.project_id
 	AND (r.outcome='admitted' OR (r.outcome='rejected' AND r.reason='invalid runtime result: assignment plan requires unique work row keys'
 	AND EXISTS(SELECT 1 FROM po_assignment_plan_row_retries retry WHERE retry.job_id=r.job_id AND retry.first_reason=r.reason AND retry.outcome='admitted')))))`
@@ -88,7 +94,10 @@ func projectPlanCurrentAtStatus(tx *sql.Tx, j job, taskStatus string) (bool, err
 	err := tx.QueryRow(`SELECT j.id,j.agent_id,j.project_id,j.task_id,j.source_id,j.kind,j.request
 		FROM direct_root_assignments d JOIN jobs j ON j.source_id=d.assignment_id AND j.task_id=d.task_id AND j.agent_id=d.po_id AND j.kind='assignment'
 		WHERE d.task_id=? AND d.project_id=? AND d.po_id=?
-		AND (j.id=? OR (j.status='completed' AND `+admittedPlanDiagnostic+`))`, j.Task, j.Project, j.Agent, j.ID).
+		AND (j.id=? OR (j.status='completed' AND (`+admittedPlanDiagnostic+` OR EXISTS(
+            SELECT 1 FROM po_empty_production_corrections c JOIN jobs correction ON correction.source_id=c.source_id
+            AND correction.kind='po_followup' AND correction.task_id=j.task_id AND correction.project_id=j.project_id AND correction.agent_id=j.agent_id
+            WHERE c.rejected_job_id=j.id AND correction.id=?))))`, j.Task, j.Project, j.Agent, j.ID, j.ID).
 		Scan(&assignment.ID, &assignment.Agent, &assignment.Project, &assignment.Task, &assignment.Source, &assignment.Kind, &assignment.request)
 	if errors.Is(err, sql.ErrNoRows) {
 		if taskStatus == "assigned" {

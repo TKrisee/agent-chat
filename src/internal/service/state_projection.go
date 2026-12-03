@@ -39,8 +39,12 @@ func (s *Service) projectState(tx *sql.Tx, selected stateSelection, view *State)
 		     ELSE 'pending' END,
 		CASE WHEN answer.unavailable<>'' THEN answer.unavailable
 		     WHEN answer.delivery_id IS NULL AND answer_job.status IN ('completed','uncertain') THEN 'relay'
-		     ELSE '' END
-		FROM messages m
+		     ELSE '' END,
+		EXISTS(SELECT 1 FROM product_choice_cards choice WHERE choice.message_id=m.id AND m.sender='root' AND m.recipient='operator' AND m.role='root' AND m.room_id='dm:operator:root'),
+        CASE WHEN m.sender='root' AND m.recipient='operator' AND m.role='root' AND m.room_id='dm:operator:root'
+         AND EXISTS(SELECT 1 FROM product_question_external_resolutions r JOIN po_product_questions q ON q.po_message_id=r.question_id
+          WHERE q.root_message_id=m.id AND q.answer_id IS NULL) THEN 'resolved_elsewhere' ELSE '' END
+        FROM messages m
 		LEFT JOIN approval_deliveries delivery ON delivery.message_id=m.id
 		LEFT JOIN message_replies reply ON reply.message_id=m.id
 		LEFT JOIN operator_message_reads receipt ON receipt.message_id=m.id
@@ -60,7 +64,7 @@ func (s *Service) projectState(tx *sql.Tx, selected stateSelection, view *State)
 		var millis int64
 		var readMillis sql.NullInt64
 		err := rows.Scan(&m.Position, &m.ID, &m.Sender, &m.Recipient, &m.Role, &m.Text, &millis,
-			&m.Task, &m.Project, &m.ReplyTo, &readMillis, &m.RoomID, &m.ApprovalID, &command.Kind, &command.Project, &command.Task, &m.ForwardedWorker, &m.ForwardReplyStatus, &m.ForwardReplyReason)
+			&m.Task, &m.Project, &m.ReplyTo, &readMillis, &m.RoomID, &m.ApprovalID, &command.Kind, &command.Project, &command.Task, &m.ForwardedWorker, &m.ForwardReplyStatus, &m.ForwardReplyReason, &m.hasChoice, &m.ProductQuestionStatus)
 		if command.Kind != "" {
 			m.Command = &command
 		}
@@ -115,6 +119,12 @@ func (s *Service) projectState(tx *sql.Tx, selected stateSelection, view *State)
 		byMessage[a.Message] = append(byMessage[a.Message], a.AttachmentRef)
 	}
 	for i := range view.Messages {
+		if view.Messages[i].hasChoice {
+			_, _, _, view.Messages[i].Choice, err = readProductChoice(tx, view.Messages[i].ID)
+			if err != nil {
+				return err
+			}
+		}
 		if scopeEligible[view.Messages[i].ID] {
 			view.Messages[i].NoticeDetail = "scope_request"
 		}

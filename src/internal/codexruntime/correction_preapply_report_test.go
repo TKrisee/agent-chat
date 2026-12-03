@@ -19,7 +19,7 @@ func TestCorrectionPreapplyReportIsTextOnly(t *testing.T) {
 		t.Fatalf("taskless correction assessment: %v", err)
 	}
 	schemaCheck(t, newJobSchema(req), `.properties.actions.maxItems == 0 and .properties.attachments.maxItems == 0`)
-	if got := prompt(req); got != req.Instructions {
+	if got := prompt(req); got != req.Instructions+"\n\n"+rootOperatorLanguage {
 		t.Fatalf("unexpected report prompt %q", got)
 	}
 	if got, err := readRaw(t, req, `{"text":"Assessment.","actions":[],"attachments":[]}`); err != nil || got.Text != "Assessment." {

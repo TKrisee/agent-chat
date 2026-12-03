@@ -245,7 +245,22 @@ func (s *Service) claimLockedMode(active map[string]bool, controlOnly bool) (*jo
 				if _, err := tx.Exec(`UPDATE jobs SET status='completed',diagnostic='Planning correction authority changed before start; no action was taken.' WHERE id=? AND status='pending'`, candidate.ID); err != nil {
 					return err
 				}
+				// A parent left with no other owner gets the one stale
+				// disposition on this correction job's keys instead.
+				if disposed, err := s.disposeStaleGrouping(tx, candidate.job, nil, runtimeapi.Result{}, true); err != nil || disposed {
+					return err
+				}
 				return workflowNotice(tx, candidate.Project, "retirement-grouping:"+candidate.ID, "The planning correction was skipped because the task or its authority changed. No action was taken.")
+			}
+			production, current, err := emptyProductionCorrectionCurrent(tx, candidate.job)
+			if err != nil {
+				return err
+			}
+			if production && !current {
+				if _, err := tx.Exec("UPDATE jobs SET status='completed',diagnostic='Production correction authority changed before start; no action was taken.' WHERE id=? AND status='pending'", candidate.ID); err != nil {
+					return err
+				}
+				return workflowNotice(tx, candidate.Project, "empty-production-stale:"+candidate.ID, "The production correction was skipped because task authority changed or another turn owns the next step.")
 			}
 			bound, current, err := planRetirementCorrectionCurrent(tx, candidate.job)
 			if err != nil {

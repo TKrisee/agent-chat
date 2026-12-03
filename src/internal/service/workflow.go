@@ -1181,6 +1181,12 @@ func (s *Service) complete(j job, result runtimeapi.Result, uploads []runtimeapi
 				}
 			}
 		}
+		if invalid != nil {
+			handled, err := s.handleEmptyProductionCorrection(tx, j, invalid, payload, applyRolledBack)
+			if handled || err != nil {
+				return err
+			}
+		}
 		if invalid != nil && j.Request.Role == "po" && (j.Kind == "assignment" || j.Kind == "po_continue" || j.Kind == "po_followup") {
 			handled, err := s.handlePlanRetirementGrouping(tx, j, invalid, result, applyRolledBack && len(files) == 0 && len(uploads) == 0 && len(result.Attachments) == 0)
 			if err != nil {
@@ -1438,6 +1444,9 @@ func (s *Service) reconcileAfterCompletion(tx *sql.Tx, project string) error {
 }
 
 func (s *Service) applyResult(tx *sql.Tx, j job, result runtimeapi.Result, files []attachmentData) error {
+	if j.Kind == runtimeapi.RootProductChoiceAnswerKind {
+		return s.applyRootProductChoiceAnswer(tx, j, result, files)
+	}
 	if j.Agent == root && j.Kind == "operator_message" {
 		target, err := rootFileHandoffProject(tx, j.Source)
 		if err != nil {
@@ -1449,8 +1458,43 @@ func (s *Service) applyResult(tx *sql.Tx, j job, result runtimeapi.Result, files
 		}
 	}
 
+	for _, action := range result.Actions {
+		if action.Type == runtimeapi.RequestProductChoiceAction {
+			if len(result.Actions) != 1 || len(result.Attachments) != 0 || len(files) != 0 {
+				return workItemPlanning("a Root product choice must be a standalone informational action")
+			}
+			return s.requestRootProductChoice(tx, j, action)
+		}
+		if action.ProductChoice != nil && action.Type != runtimeapi.ProductQuestionAction {
+			return workItemPlanning("choice options are only available on informational product questions")
+		}
+	}
 	if err := validatePODecisionResult(tx, j, result, files); err != nil {
 		return err
+	}
+	productionCorrection, current, err := emptyProductionCorrectionCurrent(tx, j)
+	if err != nil {
+		return err
+	}
+	if productionCorrection {
+		if !current {
+			return fmt.Errorf("%w: production correction authority changed", errWorkflow)
+		}
+		if len(result.Actions) == 0 {
+			return fmt.Errorf("%w: the production correction did not choose a next action", errWorkflow)
+		}
+	}
+	if len(result.Actions) == 1 && result.Actions[0].Type == "report" &&
+		strings.TrimSpace(result.Actions[0].Body) != "" &&
+		(result.Actions[0].Recipient == "" || result.Actions[0].Recipient == root) &&
+		len(result.Attachments) == 0 && len(files) == 0 {
+		eligible, err := emptyProductionReportOrigin(tx, j)
+		if err != nil {
+			return err
+		}
+		if eligible {
+			return invalidEmptyProductionReport
+		}
 	}
 	if err := ordinaryGroupingRejection(tx, j, result); err != nil {
 		return err
@@ -2216,6 +2260,9 @@ func (s *Service) applyResult(tx *sql.Tx, j job, result runtimeapi.Result, files
 		if correction != 0 {
 			return nil
 		}
+	}
+	if productionCorrection && len(result.Actions) == 1 && result.Actions[0].Type == "report_progress" {
+		return nil
 	}
 	if j.Request.BlockedParentReceiptReview {
 		return nil

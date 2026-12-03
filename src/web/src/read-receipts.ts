@@ -17,7 +17,7 @@ export class ReadReceipts {
   private markingRoom = false;
   private readonly scrolledVisible = new Set<string>();
   private userScrollUntil = 0;
-  private pausedForJump = false;
+  private jumpTop: number | undefined;
   constructor(private readonly options: Options) {
     window.addEventListener('focus', () => { this.attempted.clear(); this.schedule(); });
     document.addEventListener('visibilitychange', () => {
@@ -25,19 +25,27 @@ export class ReadReceipts {
     });
     const userScroll = (event: Event) => {
       const viewport = document.querySelector<HTMLElement>('#chat-scroll');
-      if (event.isTrusted && viewport && event.target instanceof Node && viewport.contains(event.target)) { this.pausedForJump = false; this.userScrollUntil = Date.now() + 600; }
+      if (event.isTrusted && viewport && event.target instanceof Node && viewport.contains(event.target)) { this.jumpTop = undefined; this.attempted.clear(); this.userScrollUntil = Date.now() + 600; }
     };
     document.addEventListener('wheel', userScroll, {capture:true,passive:true});
     document.addEventListener('touchmove', userScroll, {capture:true,passive:true});
     document.addEventListener('keydown', event => { if (['ArrowUp','ArrowDown','PageUp','PageDown','Home','End',' '].includes(event.key)) userScroll(event); }, true);
-    document.addEventListener('scroll', () => this.onScroll(), {capture:true,passive:true});
+    document.addEventListener('scroll', event => {
+      const viewport = document.querySelector<HTMLElement>('#chat-scroll');
+      if (viewport && event.target === viewport) this.onScroll(viewport);
+    }, {capture:true,passive:true});
     document.addEventListener('close', () => this.schedule(), true);
     window.addEventListener('resize', () => this.schedule());
     window.visualViewport?.addEventListener('resize', () => this.schedule());
     window.visualViewport?.addEventListener('scroll', () => this.onScroll(), {passive:true});
   }
-  private onScroll() {
-    if (this.pausedForJump) return;
+  private onScroll(viewport?: HTMLElement) {
+    if (this.jumpTop !== undefined) {
+      // The jump positions the transcript without acknowledging it. Any later
+      // movement, including a scrollbar drag, resumes normal observation.
+      if (!viewport || Math.abs(viewport.scrollTop - this.jumpTop) < 1) return;
+      this.jumpTop = undefined;
+    }
     if (Date.now() <= this.userScrollUntil) this.collectScrolledVisible();
     const target = this.options.recipient();
     window.clearTimeout(this.scrollTimer);
@@ -48,11 +56,11 @@ export class ReadReceipts {
       this.schedule();
     }, 180);
   }
-  contextChanged() { window.clearTimeout(this.scrollTimer); this.scrollTimer = undefined; this.refreshAfterScroll = false; this.scrolledVisible.clear(); this.userScrollUntil = 0; this.pausedForJump = false; this.attempted.clear(); this.schedule(); }
-  pauseForJump() { window.clearTimeout(this.scrollTimer); this.scrollTimer = undefined; this.scrolledVisible.clear(); this.userScrollUntil = 0; this.pausedForJump = true; }
+  contextChanged() { window.clearTimeout(this.scrollTimer); this.scrollTimer = undefined; this.refreshAfterScroll = false; this.scrolledVisible.clear(); this.userScrollUntil = 0; this.jumpTop = undefined; this.attempted.clear(); this.schedule(); }
+  pauseForJump(viewport: HTMLElement) { window.clearTimeout(this.scrollTimer); this.scrollTimer = undefined; this.scrolledVisible.clear(); this.userScrollUntil = 0; this.jumpTop = viewport.scrollTop; }
   async markCurrentRoomRead() {
     const target = this.options.recipient();
-    if (!target.startsWith('group:') || this.options.obstructed() || this.markingRoom) return;
+    if (this.options.obstructed() || this.markingRoom) return;
     this.markingRoom = true;
     const ids = this.options.messages().filter(m => this.options.eligible(m) && !m.operator_read_at && !this.inFlight.has(m.id)).map(m => m.id);
     try {
@@ -70,7 +78,7 @@ export class ReadReceipts {
     return fetch('/api/messages/read', {method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({message_ids:ids})});
   }
   schedule() {
-    if (this.pausedForJump || this.scheduled || this.scrollTimer !== undefined) return;
+    if (this.jumpTop !== undefined || this.scheduled || this.scrollTimer !== undefined) return;
     this.scheduled = true;
     requestAnimationFrame(() => { this.scheduled = false; void this.observe(); });
   }
@@ -97,7 +105,7 @@ export class ReadReceipts {
     });
   }
   private async observe() {
-    if (this.pausedForJump || this.markingRoom || this.scrollTimer !== undefined || document.hidden || !document.hasFocus() || this.options.obstructed()) return;
+    if (this.jumpTop !== undefined || this.markingRoom || this.scrollTimer !== undefined || document.hidden || !document.hasFocus() || this.options.obstructed()) return;
     const viewport = document.querySelector<HTMLElement>('#chat-scroll');
     if (!viewport) return;
     const target = this.options.recipient();

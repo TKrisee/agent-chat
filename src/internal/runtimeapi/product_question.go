@@ -20,6 +20,7 @@ func ProductQuestionShape(a Action) bool {
 	}
 	a.Type, a.Project, a.ReplyTo, a.Title, a.Body, a.Recipient = "", "", "", "", "", ""
 	a.ReferenceIDs = nil
+	a.ProductChoice = nil
 	if len(a.DependsOn) == 0 {
 		a.DependsOn = nil
 	}

@@ -616,7 +616,7 @@ func (s *Service) markOperatorRead(ids []string) error {
 	if len(ids) == 0 {
 		return nil
 	}
-	args := []any{operator, operator, groupPrefix}
+	args := []any{operator, operator, directRoom(operator, root), groupPrefix}
 	seen := make(map[string]bool, len(ids))
 	for _, id := range ids {
 		if !seen[id] {
@@ -625,6 +625,7 @@ func (s *Service) markOperatorRead(ids []string) error {
 		}
 	}
 	scope := ` FROM messages m WHERE ((m.recipient=? AND m.sender<>? AND m.room_id='dm:'||CASE WHEN m.sender<m.recipient THEN m.sender||':'||m.recipient ELSE m.recipient||':'||m.sender END) OR
+		(m.sender='service' AND m.recipient='operator' AND m.role='system' AND m.room_id=?) OR
 		(m.task_id IS NULL AND m.room_id=?||m.project_id AND m.recipient=m.room_id AND (` + groupMemberSender + ` OR ` + archivedGroupMemberSender + ` OR ` + groupNoticeSender + `)))
 		AND m.id IN (` + strings.Repeat("?,", len(seen)-1) + "?)"
 	return s.write(func(tx *sql.Tx) error {

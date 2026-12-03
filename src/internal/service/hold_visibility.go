@@ -13,6 +13,49 @@ import (
 
 const genericBlockedNotice = "A task could not continue and needs attention."
 
+// The group gets only facts about the pause. A title can be reused there
+// only when the exact task already shared that title in the project room.
+func poFollowupPauseNotice(tx *sql.Tx, j job, po agent, rootQueued bool) error {
+	protected, err := poHasPrivateOperatorInput(tx, j, po)
+	if err != nil {
+		return err
+	}
+	var title string
+	var decision, publicTitle bool
+	err = tx.QueryRow(`SELECT t.title,
+        EXISTS(SELECT 1 FROM po_decision_assignments d WHERE d.task_id=t.id),
+        EXISTS(SELECT 1 FROM messages m WHERE m.task_id=t.id AND m.project_id=t.project_id
+          AND m.room_id=? AND m.recipient=m.room_id AND instr(m.text,t.title)>0
+          AND ((m.sender='operator' AND m.role='operator') OR `+groupMemberSender+`))
+        FROM tasks t WHERE t.id=? AND t.project_id=? AND t.owner_id=?`,
+		groupPrefix+j.Project, j.Task, j.Project, po.ID).Scan(&title, &decision, &publicTitle)
+	if err != nil {
+		return err
+	}
+
+	what := "a task"
+	if decision {
+		what = "a decision check"
+	}
+	if publicTitle && !protected {
+		what = snapshotQuote(title, 160)
+	}
+	detail := fmt.Sprintf("The project owner's automatic follow-ups ended, so %s is paused. Any recorded work is still saved.", what)
+	switch {
+	case rootQueued:
+		detail += " Root has a follow-up queued."
+	case publicTitle && !protected:
+		detail += " See the task in the work panel."
+	default:
+		private := fmt.Sprintf("The project owner's automatic follow-ups ended for %s. The task is paused and its work is still recorded. No Root follow-up was scheduled.", snapshotQuote(title, 160))
+		if err := operatorRootNotice(tx, j.Project, j.Task, private); err != nil {
+			return err
+		}
+		detail += " See the private notice in your Root conversation."
+	}
+	return workflowNotice(tx, j.Project, "blocked:"+j.ID, detail)
+}
+
 // recordHoldSupervisionNoAction makes a clean zero-action local hold
 // supervision visible once per hold. It schedules nothing and changes no state.
 func recordHoldSupervisionNoAction(tx *sql.Tx, j job, result runtimeapi.Result) error {

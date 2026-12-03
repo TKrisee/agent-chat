@@ -87,7 +87,7 @@ func (s *Service) wakeRootForInvalidParentResult(tx *sql.Tx, j job, diagnostic s
 	}
 	err = func() error {
 		notice := newID()
-		if err := addMessage(tx, notice, "service", operator, "system", strings.Replace(invalidResultOperatorText, "%s", title, 1)+next, j.Project, j.Task); err != nil {
+		if err := operatorRootNoticeWithID(tx, notice, j.Project, j.Task, strings.Replace(invalidResultOperatorText, "%s", title, 1)+next); err != nil {
 			return err
 		}
 		if _, err := tx.Exec(`INSERT INTO workflow_notices(event_key,message_id,project_id) VALUES(?,?,?)`, invalidResultRootPrefix+j.ID, notice, j.Project); err != nil {
@@ -123,7 +123,7 @@ func (s *Service) wakeRootForInvalidParentResult(tx *sql.Tx, j job, diagnostic s
 	return err == nil, err
 }
 
-const invalidRootResultText = "Root could not act on your message: Agent Chat rejected Root's response because %s and applied none of its proposed workflow actions. No follow-up has been scheduled; send the request again if you still need it."
+const invalidRootResultText = "Root could not complete your request because %s. Agent Chat did not carry out the proposed actions. No follow-up is scheduled. If you still need help, send a new request."
 
 // invalidResultReason restates a rejection in plain words. Attachment
 // rejections name agent-supplied files, so they get no detail line; any other
@@ -167,5 +167,5 @@ func explainInvalidRootResult(tx *sql.Tx, j job, diagnostic string) (bool, error
 	if detail != "" {
 		text += "\nTechnical detail: " + detail
 	}
-	return true, addMessage(tx, id, "service", operator, "system", text, j.Project, j.Task)
+	return true, operatorRootNoticeWithID(tx, id, j.Project, j.Task, text)
 }

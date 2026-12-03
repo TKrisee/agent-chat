@@ -131,8 +131,11 @@ func TestDecisionOnlyAssignment(t *testing.T) {
 			diagnostic := jobDiagnostic(t, stallFixture{fastHandoffE2E: f}, decided.ID)
 			waitProjectPlanCount(t, f.s, 0, "SELECT count(*) FROM po_work_items WHERE parent_task_id=?", assignment.Task)
 			if scenario != "decision" && scenario != "direct" {
-				if diagnostic == "" || (scenario == "production" && !strings.Contains(diagnostic, "task owner or status changed")) {
+				if diagnostic == "" || (scenario == "production" && diagnostic != invalidEmptyProductionReport.Error()) {
 					t.Fatal(diagnostic)
+				}
+				if scenario == "production" {
+					waitProjectPlanCount(t, f.s, 1, "SELECT count(*) FROM po_empty_production_corrections WHERE rejected_job_id=?", decided.ID)
 				}
 				waitProjectPlanCount(t, f.s, 0, "SELECT count(*) FROM accepted_task_reports WHERE task_id=?", assignment.Task)
 				return

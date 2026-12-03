@@ -1,0 +1,32 @@
+.debug-page {
+ padding: clamp(1rem, 3vw, 2rem);
+ max-width: 62rem;
+ overflow: auto;
+ flex: 1;
+ width: 100%;
+}
+.debug-controls {
+ display: flex;
+ flex-wrap: wrap;
+ align-items: end;
+ gap: 1rem;
+ margin-block-end: 1.5rem;
+}
+.debug-controls label { display: grid; gap: .35rem; min-width: min(13rem, 100%); }
+.debug-controls select, .debug-controls button, .debug-page > button, .debug-job button {
+ border: 1px solid #cad7cc;
+ border-radius: .45rem;
+ padding: .5rem .7rem;
+ background: #fff;
+ color: #284b38;
+}
+.debug-job { border-block-end: 1px solid #dfe7df; padding: .65rem 0; }
+.debug-job summary { cursor: pointer; }
+.debug-job summary small { margin-inline-start: 1rem; }
+.debug-job ol { padding-inline-start: 1.5rem; }
+.debug-job li { margin-block: .5rem; }
+.debug-job code { white-space: pre-wrap; overflow-wrap: anywhere; }
+.debug-job small { display: block; overflow-wrap: anywhere; color: #53675b; }
+.debug-page > button { margin-block-start: 1rem; }
+.debug-link { margin-block: .35rem; }
+#debug-content { min-height: 0; overflow: auto; flex: 1; }

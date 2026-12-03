@@ -1,4 +1,4 @@
-import {bindCommandHistory, commandHistory} from './job-command-history';
+import {DebugPage} from './debug-page';
 import './style.css';
 import {ReadReceipts} from './read-receipts';
 import {isPreviewableImage, previewAttachment} from './attachment-preview';
@@ -8,9 +8,10 @@ import {renderMessageMarkdown, mentionsOperator} from './message-markdown';
 import {modelPreferencesDirty, mountModelPreferences} from './model-preferences';
 import {concurrencySettingsDirty, mountConcurrencySettings} from './concurrency-settings';
 import {agentPath, groupPath, routeAt, settingsPath, settingsSections, type AppRoute, type SettingsSection} from './routes';
+import {approvalBusy, approvalDrafts, approvalErrors, choiceMarkup, decisionPanelBusy, decisionQuote, decisionStateRefreshed, initDecisionPanel, mountDecisionPanel, setApprovalNote, submitApproval} from './decision-panel';
 type Attachment = {id:string; name:string; media_type:string; url:string};
 type MessageCommand = {kind:'backlog'|'recover_report'; project_id?:string; task_id?:string};
-type Message = {forwarded_worker?:string; forward_reply_status?:'pending'|'delivered'|'unavailable'; forward_reply_reason?:string; id:string; position?:number; room_id:string; notice_detail?:'scope_request'; sender:string; recipient:string; role:string; text:string; at:string; task_id?:string; project_id?:string; attachments?:Attachment[]; reply_to?:string; operator_read_at?:string; mention_ids?:string[]; approval_id?:string; command?:MessageCommand};
+type Message = {forwarded_worker?:string; forward_reply_status?:'pending'|'delivered'|'unavailable'; forward_reply_reason?:string; id:string; position?:number; room_id:string; notice_detail?:'scope_request'; sender:string; recipient:string; role:string; text:string; at:string; task_id?:string; project_id?:string; attachments?:Attachment[]; reply_to?:string; operator_read_at?:string; mention_ids?:string[]; approval_id?:string; command?:MessageCommand; choice?:unknown};
 type Project = ActivityProject & {status:string};
 type Task = {id:string; position?:number; project_id:string; title:string; status:string; owner_id:string; waiting_on_dependencies?:boolean; waiting_on_approval?:boolean; retry_handoff_eligible?:boolean; continue_po_eligible?:boolean; resolve_hold_eligible?:boolean; retired?:boolean};
 type Job = ActivityJob & {position?:number};
@@ -18,6 +19,8 @@ type Agent = {id:string; position?:number; name:string; role:string; project_id:
 type Approval = {id:string; position?:number;status:string;decision_note?:string;retired?:boolean};
 type State = {messages:Message[]; projects:Project[]; tasks:Task[]; agents:Agent[]; jobs:Job[]; approvals:Approval[]};
 const app = document.querySelector<HTMLDivElement>('#app')!;
+const debugPage = new DebugPage();
+let debugOpen=false;
 let state:State = {messages:[],projects:[],tasks:[],agents:[],jobs:[],approvals:[]};
 const workspaceBudgetEditors = new Map<string,WorkspaceBudgetEditor>();
 type UpdateInfo={available:boolean;current:string;version:string;state:string;error:string};
@@ -67,7 +70,7 @@ async function updateRequest(action=''):Promise<void>{
 }
 function hasUnsentWork():boolean {
  if(sending || stopSending || settingsDirty || savingGuard || modelPreferencesDirty() || concurrencySettingsDirty() || commandSending || [...filesByChannel.values()].some(files=>files.length>0) || [...drafts.values()].some(text=>text.trim().length>0))return true;
- if(approvalBusy.size || state.approvals.some(a=>a.status==='pending' && !a.retired && approvalDrafts.get(a.id)?.trim()))return true;
+ if(approvalBusy.size || decisionPanelBusy() || state.approvals.some(a=>a.status==='pending' && !a.retired && approvalDrafts.get(a.id)?.trim()))return true;
  if([...workspaceBudgetEditors.values()].some(editor=>editor.saving || editor.draft!==undefined))return true;
  try {for(let i=0;i<sessionStorage.length;i++){const key=sessionStorage.key(i);if(key && (key.startsWith('draft-text:') || key.startsWith('pending-id:') || key.startsWith('draft-reply:')) && sessionStorage.getItem(key)?.trim())return true;}}
  catch{return true;}
@@ -240,6 +243,7 @@ function applyLocation(restoreStoredChat=false):void {
  if(!setupReady)return;
  const route=routeAt(location.pathname);
  const nextSettings=route.kind==='settings';
+ const nextDebug=route.kind==='debug';
  const pending=!selectionReady && (route.kind==='legacy' || route.kind==='group' || route.kind==='agent');
  let target:ChatSelection|undefined;
  if(route.kind==='settings'){
@@ -249,7 +253,7 @@ function applyLocation(restoreStoredChat=false):void {
    const page=app.querySelector<HTMLElement>('.settings-page');
    if(page)page.scrollTop=0;
   }
- } else if(!pending){
+ } else if(!pending && !nextDebug){
   target=route.kind==='legacy'?storedChat():chatForRoute(route);
   if(!target){
    target=rootSelection;
@@ -260,17 +264,19 @@ function applyLocation(restoreStoredChat=false):void {
   }
  }
  const chatChanged=!!target && (target.recipient!==recipient || target.projectId!==selectedProjectId);
- const contextChanged=chatChanged || nextSettings!==settingsOpen || pending!==routePending;
+ const contextChanged=chatChanged || nextSettings!==settingsOpen || nextDebug!==debugOpen || pending!==routePending;
  if(contextChanged){
-  if(!settingsOpen && !routePending && renderedRecipient===recipient){
+  if(!settingsOpen && !debugOpen && !routePending && renderedRecipient===recipient){
    const scroll=app.querySelector<HTMLElement>('#chat-scroll');
    if(scroll)scrollByRecipient.set(recipient,scroll.scrollTop);
   }
-  if(settingsOpen || pending)renderedRecipient='';
+  if(settingsOpen || nextDebug || pending)renderedRecipient='';
  closeMentionPicker();
   selectionEpoch++;
  }
  settingsOpen=nextSettings;
+ if(debugOpen!==nextDebug)debugPage.activate(nextDebug);
+ debugOpen=nextDebug;
  routePending=pending;
  if(target){
   recipient=target.recipient;
@@ -418,7 +424,7 @@ let stopReceipt = '';
 const roomFor = (target:string) => target.startsWith('group:') ? target : 'dm:'+['operator',target].sort().join(':');
 const unread = (target:string) => state.messages.filter(m=>m.room_id===roomFor(target) && m.sender!=='operator' && !m.operator_read_at).length;
 const unreadBadge = (target:string) => unread(target) ? `<span class="unread" aria-label="${unread(target)} unread messages">${unread(target)}</span>` : '';
-const quote = (id:string, messages:Message[]) => {const m=messages.find(x=>x.id===id);return m ? `<strong>${esc(name(m.sender))}</strong><span>${esc(Array.from(messageDisplayText(m)).slice(0,160).join(''))}</span>` : '<span>Earlier message unavailable</span>';};
+const quote = (id:string, messages:Message[]) => {const m=messages.find(x=>x.id===id);return m ? `<strong>${esc(name(m.sender))}</strong><span>${esc(Array.from(messageDisplayText(m)).slice(0,160).join(''))}</span>` : decisionQuote(id) || '<span>Earlier message unavailable</span>';};
 const replyQuote = (id:string, messages:Message[]) => messages.some(m=>m.id===id) ? `<button type="button" class="reply-quote" data-jump-reply="${esc(id)}" aria-label="Go to replied message">${quote(id,messages)}</button>` : `<blockquote class="reply-quote">${quote(id,messages)}</blockquote>`;
 const retryReady = new Set<string>();
 const conflicts = new Set<string>();
@@ -440,16 +446,14 @@ function restoreResizeAnchor():void {
 let sendScrollIntent:{target:string;id:string;epoch:number;confirmed:boolean}|null=null;
 function confirmSendScroll(target:string,id:string):void {if(sendScrollIntent?.target===target && sendScrollIntent.id===id)sendScrollIntent.confirmed=true;}
 const esc = (s:unknown) => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]!));
-const approvalBusy=new Set<string>();
-const approvalErrors=new Map<string,string>();
-const approvalDrafts=new Map<string,string>();
 function linkedApproval(m:Message):Approval|undefined {
  if(recipient!=='root' || m.room_id!==roomFor('root') || m.sender!=='root' || m.recipient!=='operator' || !m.approval_id) return undefined;
  return state.approvals.find(a=>a.id===m.approval_id);
 }
 function approvalMarkup(m:Message):string {
+ const choice=m.room_id===roomFor('root')?choiceMarkup(m):'';
  const approval=linkedApproval(m);
- if(!approval) return '';
+ if(!approval) return choice;
  if(approval.status==='approved' || approval.status==='denied') return `<div class="approval-status" role="status">${approval.status==='approved'?'Approved':'Denied'}${approval.decision_note?`<p>${esc(approval.decision_note)}</p>`:''}</div>`;
  if(approval.status!=='pending') return '';
  if(approval.retired) return '<div class="approval-status" role="status">Archived approval request</div>';
@@ -627,6 +631,88 @@ function renderCommandMessage(m:Message, command:NonNullable<ReturnType<typeof c
  </div></article>`;
 }
 
+function bindRouteNavigation():void {
+ app.querySelectorAll<HTMLAnchorElement>('a[data-route]').forEach(link=>link.addEventListener('click',event=>{
+  if(event.defaultPrevented || event.button!==0 || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey)return;
+  event.preventDefault();
+  navigate(link.pathname,link.hasAttribute('data-settings-tab')?link.id:undefined);
+ }));
+}
+function railToggleMarkup():string {
+ const expanded=narrowLayout.matches ? mobileNav : !railCollapsed;
+ const label=`${expanded?'Collapse':'Expand'} conversations`;
+ return `<button type="button" class="rail-toggle" id="rail-toggle" aria-label="${label}" title="${label}" aria-expanded="${expanded}" aria-controls="conversation-panel">${panelToggleIcon}</button>`;
+}
+function bindRailNavigation():void {
+ const rail=app.querySelector<HTMLButtonElement>('#rail-toggle')!;
+ rail.onclick=()=>{
+  const panel=app.querySelector<HTMLElement>('#conversation-panel')!;
+  let expanded:boolean;
+  if(narrowLayout.matches){
+   mobileNav=!mobileNav;
+   panel.classList.toggle('open',mobileNav);
+   panel.inert=!mobileNav;
+   expanded=mobileNav;
+   readReceipts.contextChanged();
+  }else{
+   railCollapsed=!railCollapsed;
+   panel.classList.toggle('rail-collapsed',railCollapsed);
+   expanded=!railCollapsed;
+   try{localStorage.setItem(railKey,String(railCollapsed));}catch{}
+  }
+  const label=`${expanded?'Collapse':'Expand'} conversations`;
+  rail.setAttribute('aria-expanded',String(expanded));
+  rail.setAttribute('aria-label',label);
+  rail.title=label;
+ };
+}
+
+function bindWorkPanelToggle(toggleFocused:boolean):void {
+ const toggle = app.querySelector<HTMLButtonElement>('#work-toggle')!;
+ toggle.onclick=()=>{workPanelVisible=!workPanelVisible;try{localStorage.setItem(workPanelKey,workPanelVisible?'visible':'hidden');}catch{};toggle.setAttribute('aria-expanded',String(workPanelVisible));const label=workPanelVisible?'Collapse work panel':'Expand work panel';toggle.setAttribute('aria-label',label);toggle.title=label;const panel=app.querySelector<HTMLElement>('#work-panel')!;panel.classList.toggle('collapsed',!workPanelVisible);panel.inert=!workPanelVisible;};
+ if(toggleFocused) toggle.focus({preventScroll:true});
+}
+
+function syncChannelAttributes(current:Element, next:Element):void {
+ for(const {name,value} of Array.from(next.attributes)){
+  if(current.getAttribute(name)!==value)current.setAttribute(name,value);
+ }
+ for(const name of current.getAttributeNames()){
+  if(!next.hasAttribute(name) && name!=='aria-describedby')current.removeAttribute(name);
+ }
+}
+
+function renderChannel(markup:string):void {
+ const template=document.createElement('template');
+ template.innerHTML=markup;
+ const path='.shell > .main > .content > .chat > .channel-header';
+ const currentHeader=app.querySelector(path);
+ const nextHeader=template.content.querySelector(path);
+ if(!currentHeader || !nextHeader){app.replaceChildren(template.content);return;}
+
+ // Keep the header and its ancestors connected so a background refresh does
+ // not cancel a running CSS transition or disconnect the focused control.
+ let current:Element=currentHeader;
+ let next:Element=nextHeader;
+ while(current!==app){
+  syncChannelAttributes(current,next);
+  const nextSiblings=Array.from(next.parentNode!.childNodes);
+  const index=nextSiblings.indexOf(next);
+  while(current.previousSibling)current.previousSibling.remove();
+  while(current.nextSibling)current.nextSibling.remove();
+  current.before(...nextSiblings.slice(0,index));
+  current.after(...nextSiblings.slice(index+1));
+  current=current.parentElement!;
+  next=next.parentElement!;
+ }
+ for(const id of ['#rail-toggle','h1','#work-toggle']){
+  const control=currentHeader.querySelector(id)!;
+  const replacement=nextHeader.querySelector(id)!;
+  syncChannelAttributes(control,replacement);
+  if(id==='h1' && control.textContent!==replacement.textContent)control.textContent=replacement.textContent;
+ }
+}
+
 function render() {
  // A resize can render before the native disclosure's queued toggle event.
  const archive=app.querySelector<HTMLDetailsElement>('details.archived-agents[data-diagnostic]');
@@ -655,9 +741,9 @@ function render() {
  const oldInput = app.querySelector<HTMLTextAreaElement>('#message');
  const selection = focused ? [oldInput?.selectionStart || 0, oldInput?.selectionEnd || 0] : null;
  const p=project(); const group=inGroup(); const msgs=routePending ? [] : state.messages.filter(m => m.room_id===roomFor(recipient)); const agents=p?activeProjectAgents(p.id):[]; const subagents=agents.filter(a=>!!a.parent_id && agents.some(parent=>parent.id===a.parent_id));
- const groupUnread = group ? msgs.filter(m=>readable(m) && !m.operator_read_at) : [];
- const firstUnread = groupUnread[0];
- const latestRead = group ? msgs.filter(m=>readable(m) && !!m.operator_read_at).at(-1) : undefined;
+ const roomUnread = msgs.filter(m=>readable(m) && !m.operator_read_at);
+ const firstUnread = roomUnread[0];
+ const latestRead = msgs.filter(m=>readable(m) && !!m.operator_read_at).at(-1);
  const baseActivity=agentActivity(recipient);
  const groupRunning=!loading && !stateStale && group && p ? new Set(state.jobs.filter(j=>j.project_id===p.id && j.status==='running' && agents.some(a=>a.id===j.agent_id)).map(j=>j.agent_id)).size : 0;
  const activity=group ? (groupRunning ? {label:`${groupRunning} ${groupRunning===1?'agent':'agents'} running`,busy:true,active:true} : baseActivity.guidance ? {...baseActivity,active:false} : {label:'',busy:false,active:false}) : (()=>{const active=!loading && !stateStale && !retiredConversation() && state.jobs.some(j=>j.agent_id===recipient && j.status==='running');return {...baseActivity,label:active && baseActivity.label==='Idle'?'Working':baseActivity.label,active};})();
@@ -670,7 +756,21 @@ function render() {
  const slashOptions=slashPrefix && slashDismissed!==recipient+':'+slashPrefix && !pendingId(recipient)?slashCommands.filter(c=>c.name.startsWith(slashPrefix)):[];
  slashIndex=Math.max(0,Math.min(slashIndex,slashOptions.length-1));
  const tasks=state.tasks.filter(t=>!t.retired && (!p||t.project_id===p.id)).slice(-5).reverse();
- app.innerHTML=`<div class="shell"><aside id="conversation-panel" class="sidebar ${mobileNav?'open':''} ${railCollapsed?'rail-collapsed':''}" aria-label="Conversations" ${narrowLayout.matches && !mobileNav?'inert':''}><div class="brand"><span class="brandmark">✳</span><div><b>Agent Chat</b><small>YOUR WORKSPACE</small></div></div><div class="conversation-navigation" ${setupReady?'':'hidden'}><div class="side-heading">CONVERSATIONS</div><a class="conversation ${!settingsOpen && !routePending && recipient==='root'?'selected':''}" href="/root" data-route data-recipient="root" ${!settingsOpen && !routePending && recipient==='root'?'aria-current="page"':''} aria-label="Root conversation, ${unread('root')} unread"><span class="avatar root-avatar">✳</span><span><b>Root</b><small>General conversation</small></span>${unreadBadge('root')}<span class="chevron">›</span></a><div class="side-heading projects-heading">PROJECTS <span>${state.projects.length}</span></div><div class="project-list">${state.projects.length ? state.projects.map(x=>`<a class="conversation ${selectedProjectId===x.id?'selected':''}" href="${esc(groupPath(x))}" data-route data-project="${esc(x.id)}" ${!settingsOpen && inGroup() && selectedProjectId===x.id?'aria-current="page"':''} aria-label="${esc(x.name)} project, ${projectUnread(x.id)} unread"><span class="avatar project-avatar">${esc(x.name.slice(0,1).toUpperCase())}</span><span><b>${esc(x.name)}</b><small>${esc(x.status || 'Project')}</small></span>${projectBadge(x.id)}<span class="chevron">›</span></a>${selectedProjectId===x.id?`<div class="project-agents"><div class="agent-count">${activeProjectAgents(x.id).length} agents · ${activeProjectAgents(x.id).filter(a=>!!a.parent_id && activeProjectAgents(x.id).some(parent=>parent.id===a.parent_id)).length} subagents</div>${agentChoices(x.id)}</div>`:''}`).join('') : '<p class="side-empty">Projects will appear here.</p>'}</div></div><div class="sidebar-tools"><a href="/settings/usage" data-route id="weekly-control" ${setupReady?'':'hidden'} aria-label="${esc(weeklyLabel())}, open settings" aria-describedby="weekly-tooltip"><span aria-hidden="true"><svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.7"><circle cx="12" cy="12" r="8.5"></circle><path d="M12 3.5v8.5h8.5" stroke-linejoin="round"></path><path d="M12 3.5a8.5 8.5 0 0 1 8.5 8.5H12z" fill="currentColor" stroke="none" opacity=".45"></path></svg></span></a><a href="/settings" data-route id="open-settings" aria-label="Settings"><span aria-hidden="true"><svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><circle cx="12" cy="12" r="5.5"></circle><circle cx="12" cy="12" r="2"></circle><path d="M12 3.5v3M12 17.5v3M3.5 12h3M17.5 12h3M6 6l2.1 2.1m7.8 7.8L18 18M18 6l-2.1 2.1m-7.8 7.8L6 18"></path></svg></span></a></div></aside><main class="main"><div class="content"><section class="chat" aria-label="Conversation with ${esc(group?p?.name || 'project':name(recipient))}"><header class="channel-header"><button type="button" class="rail-toggle" id="rail-toggle" aria-label="${(narrowLayout.matches ? mobileNav : !railCollapsed)?'Collapse':'Expand'} conversations" aria-expanded="${narrowLayout.matches ? mobileNav : !railCollapsed}" aria-controls="conversation-panel">${panelToggleIcon}</button><h1 tabindex="-1">${settingsOpen?'Settings':routePending?'Conversation':esc(group?p?.name || 'Project':name(recipient))}</h1><button id="work-toggle" class="work-toggle" type="button" aria-controls="work-panel-content" aria-expanded="${workPanelVisible}" aria-label="${workPanelVisible ? 'Collapse work panel' : 'Expand work panel'}" title="${workPanelVisible ? 'Collapse work panel' : 'Expand work panel'}" ${settingsOpen || routePending?'hidden':''}>${panelToggleIcon}</button></header>${settingsMarkup()}${routeNotice && !settingsOpen?`<p class="notice route-notice" role="status">${esc(routeNotice)}</p>` : ''}${!settingsOpen && firstUnread ? `<div class="group-unread-banner" role="status"><button type="button" id="jump-group-read" aria-label="${latestRead ? 'Jump to latest read message' : 'Jump to first unread message'}">${groupUnread.length} unread · since ${esc(date(firstUnread.at))}</button><button type="button" id="mark-group-read">Mark as read</button></div>` : ''}<div class="chat-scroll" id="chat-scroll" ${settingsOpen?'hidden':''}>${!routePending && recipient==='root' && stopReceipt?`<p class="notice" role="status">${esc(stopReceipt)}</p>`:''}${(loading || routePending) && !error?'<p class="notice" role="status">Loading conversation…</p>':''}${error?`<div class="notice error" role="alert">${esc(error)} <button id="retry">Try again</button></div>`:''}${!routePending&&!loading&&!error&&!msgs.length?'<div class="empty">No messages yet. Start the conversation below.</div>':''}<div class="messages">${msgs.map(m=>{const command=commandPresentation(m);return (m.id===firstUnread?.id ? `<div class="unread-divider" role="separator" aria-label="First unread message"><span>Unread messages</span></div>` : '') + (command ? renderCommandMessage(m,command,msgs) : m.sender==='service' && m.role==='system' && m.room_id.startsWith('group:') ? `<article class="workflow-notice" data-message-id="${esc(m.id)}" aria-label="Agent Chat workflow notice"><div><strong>Agent Chat</strong><span>${esc(date(m.at))}</span></div><p>${esc(m.text)}</p>${m.notice_detail==='scope_request'?`<button type="button" class="scope-toggle" data-scope="${esc(m.id)}" aria-expanded="${openScopes.has(m.id)}" aria-controls="scope-${esc(m.id)}">${openScopes.has(m.id)?'Hide scope request':'View scope request'}</button><div id="scope-${esc(m.id)}" class="scope-detail" ${openScopes.has(m.id)?'':'hidden'}>${scopeDetails.get(m.id)?.loading?'<span role="status">Loading scope request…</span>':scopeDetails.get(m.id)?.error?`<span role="alert">${esc(scopeDetails.get(m.id)?.error)}</span>`:`<pre>${esc(scopeDetails.get(m.id)?.text || '')}</pre>`}</div>`:''}</article>` : `<article class="message ${linkedApproval(m)?.status==='pending' ? 'pending-approval ' : ''}${group && m.sender!=='operator' && m.sender!=='service' && m.role!=='system' && ((m.mention_ids||[]).includes('operator') || mentionsOperator(m.text) || (!!m.reply_to && state.messages.some(parent=>parent.id===m.reply_to && parent.room_id===m.room_id && parent.sender==='operator')))?'operator-mention':''}" data-message-id="${esc(m.id)}"><div class="message-avatar ${m.sender==='root'?'root-avatar':''}">${esc(name(m.sender).slice(0,1).toUpperCase())}</div><div class="message-body"><div class="message-meta"><strong>${esc(name(m.sender))}</strong>${group?`<span>→ ${esc(name(m.recipient))}</span>`:''}<span>${esc(date(m.at))}</span></div>${m.reply_to?replyQuote(m.reply_to,msgs):''}${renderForwarding(m)}<div class="message-text" data-markdown-id="${esc(m.id)}">${esc(m.text)}</div>${messageActions(m)}${approvalMarkup(m)}${m.attachments?.length?`<div class="attachments">${attachments(m.attachments)}</div>`:''}</div></article>`);}).join('')}</div></div>${commandReceipts.get(recipient)?`<p class="notice command-receipt ${commandReceipts.get(recipient)?.fading?'fading':''}" role="status">${esc(commandReceipts.get(recipient)?.text)}</p>`:''}<form class="composer" id="composer" ${settingsOpen || routePending || retiredConversation()?'hidden':''} aria-busy="${(sending&&recipient===sendTarget)||(stopSending&&recipient==='root')}">${activity.label?`<div class="composer-heading"><div class="agent-activity" role="status" aria-live="polite"><span class="activity-dot ${activity.active?'busy':''}" aria-hidden="true"></span>${esc(activity.label)}</div></div>`:''}${group&&selectedMentions.length?`<div class="mention-selected" aria-label="Selected mentions">${selectedMentions.map(m=>`<button type="button" data-unmention="${esc(m.id)}" aria-label="Remove mention ${esc(m.label)}" ${pendingId(recipient)?'disabled':''}>@${esc(m.label)} ×</button>`).join('')}</div>`:''}${slashOptions.length?`<div class="mention-options" role="listbox" aria-label="Slash commands">${slashOptions.map((c,i)=>`<button type="button" role="option" aria-selected="${i===slashIndex}" data-slash-choice="${esc(c.name)}"><strong>${esc(c.usage)}</strong><small>${esc(c.description)}</small></button>`).join('')}</div>`:''}${mentionOpen?mentionOptions.length?`<div id="mention-options" class="mention-options" role="listbox" aria-label="Choose a project agent">${mentionOptions.map((a,i)=>`<button type="button" id="mention-option-${i}" role="option" tabindex="-1" aria-selected="${i===mentionIndex}" data-mention-choice="${esc(a.id)}" aria-label="Mention ${esc(a.name)}, ${esc(a.role)}, ${esc(a.id)}"><strong>${esc(a.name)}</strong><small>${esc(a.role)} · ${esc(a.id)}</small></button>`).join('')}</div>`:`<div class="mention-options" role="status"><span>${selectedMentions.length>=32?'Up to 32 agents per message.':'No matching agents.'}</span></div>`:''}${activity.guidance?`<div class="status-guidance"><span>${esc(activity.guidance)}</span>${activity.detail?`<details id="status-details" data-diagnostic="status:${esc(activity.key || '')}" ${activity.key && openDetails.has('status:'+activity.key)?'open':''}><summary id="status-details-summary">Details</summary><p>${esc(activity.detail)}</p></details>`:''}</div>`:''}${(pendingId(recipient)?pendingReply(recipient):draftReply(recipient))?`<div class="compose-reply"><div><small>Replying to</small>${quote(pendingId(recipient)?pendingReply(recipient):draftReply(recipient),msgs)}</div><button type="button" id="cancel-reply" aria-label="Cancel reply" ${pendingId(recipient)?'disabled':''}>×</button></div>`:''}<div role="status" aria-live="polite" class="copy-feedback">${esc(copyFeedback)}</div><div class="compose-box">${fileErrors.has(recipient)?`<p class="notice" role="alert">${esc(fileErrors.get(recipient)!)}</p>`:''}${draftFiles(recipient).length?`<div class="file-list" role="region" aria-label="Attachments" tabindex="0">${draftFiles(recipient).map((f,i)=>draftFileCard(f,i,!!pendingId(recipient))).join('')}</div>`:''}${rootFileProjectField()}<div class="compose-entry"><div class="attachment-control"><button type="button" id="attach-files" class="attach-button" aria-label="Add attachment" aria-expanded="${attachmentOpen}" aria-controls="attachment-menu" title="Add attachment" ${pendingId(recipient)&&!missingPendingFiles(recipient)?'disabled':''}>＋</button><div id="attachment-menu" class="attachment-menu" ${attachmentOpen?'':'hidden'}><button type="button" id="upload-file">Upload a file</button></div></div><span class="sr-only" id="composer-help">Press Enter to send or retry delivery. Press Shift and Enter for a new line.</span><textarea id="message" aria-describedby="composer-help" ${mentionOptions.length?`aria-autocomplete="list" aria-controls="mention-options" aria-activedescendant="mention-option-${mentionIndex}"`:''} enterkeyhint="send" rows="1" aria-label="${group?`Message ${esc(p?.name || 'project')} chat`:`Message ${esc(p?name(recipient):'Root')}`}" placeholder="${group?`Message ${esc(p?.name || 'project')} chat`:`Message ${esc(p?name(recipient):'Root')}`}" ${group&&pendingId(recipient)?'readonly':''}>${esc(group&&pendingId(recipient)?pendingText(recipient):pendingId(recipient) && !draft() ? pendingText(recipient) : draft())}</textarea></div><span class="sr-only" role="status" aria-live="polite">${composeNotice || (pendingId(recipient)?conflicts.has(recipient)?'The message could not be retried because its ID conflicts with another request.':retryReady.has(recipient)?'Press Enter to retry the saved message.':'Checking the saved message.':'')}</span></div></form></section><aside id="work-panel" class="context ${workPanelVisible ? '' : 'collapsed'}" aria-label="Work context" ${settingsOpen || routePending?'hidden':''} ${workPanelVisible ? '' : 'inert'}><div id="work-panel-content" class="context-body">${commandHistory(state.jobs.filter(j=>!j.retired && (group && p ? j.project_id===p.id : j.agent_id===recipient)),recipient,openDetails,name)}${p?activityMarkup(p.id):`<div class="context-top"><span class="eyebrow">AT A GLANCE</span><h2>Your work</h2><p>Recent work across your workspace.</p></div><div class="context-heading"><h3>Recent work</h3><span>${tasks.length}</span></div>${tasks.length?tasks.map(t=>`<div class="task"><span class="task-dot"></span><div><strong>${esc(t.title)}</strong><small>${esc(t.status)} · ${esc(name(t.owner_id))}</small>${taskDiagnostics(t)}</div></div>`).join(''):'<p class="context-empty">No recent work to show yet.</p>'}`}</div></aside></div></main></div><div id="weekly-tooltip" class="weekly-tooltip" role="tooltip" hidden>${esc(weeklyLabel())}</div>`;
+ const sidebar=`<aside id="conversation-panel" class="sidebar ${mobileNav?'open':''} ${railCollapsed?'rail-collapsed':''}" aria-label="Conversations" ${narrowLayout.matches && !mobileNav?'inert':''}><div class="brand"><span class="brandmark">✳</span><div><b>Agent Chat</b><small>YOUR WORKSPACE</small></div></div><div class="conversation-navigation" ${setupReady?'':'hidden'}><div class="side-heading">CONVERSATIONS</div><a class="conversation ${!settingsOpen && !debugOpen && !routePending && recipient==='root'?'selected':''}" href="/root" data-route data-recipient="root" ${!settingsOpen && !debugOpen && !routePending && recipient==='root'?'aria-current="page"':''} aria-label="Root conversation, ${unread('root')} unread"><span class="avatar root-avatar">✳</span><span><b>Root</b><small>General conversation</small></span>${unreadBadge('root')}<span class="chevron">›</span></a><a class="conversation debug-link ${debugOpen?'selected':''}" href="/debug" data-route ${debugOpen?'aria-current="page"':''} aria-label="Debug"><span class="avatar project-avatar" aria-hidden="true">⌘</span><span><b>Debug</b></span><span class="chevron">›</span></a><div class="side-heading projects-heading">PROJECTS <span>${state.projects.length}</span></div><div class="project-list">${state.projects.length ? state.projects.map(x=>`<a class="conversation ${!debugOpen && selectedProjectId===x.id?'selected':''}" href="${esc(groupPath(x))}" data-route data-project="${esc(x.id)}" ${!settingsOpen && !debugOpen && inGroup() && !debugOpen && selectedProjectId===x.id?'aria-current="page"':''} aria-label="${esc(x.name)} project, ${projectUnread(x.id)} unread"><span class="avatar project-avatar">${esc(x.name.slice(0,1).toUpperCase())}</span><span><b>${esc(x.name)}</b><small>${esc(x.status || 'Project')}</small></span>${projectBadge(x.id)}<span class="chevron">›</span></a>${!debugOpen && selectedProjectId===x.id?`<div class="project-agents"><div class="agent-count">${activeProjectAgents(x.id).length} agents · ${activeProjectAgents(x.id).filter(a=>!!a.parent_id && activeProjectAgents(x.id).some(parent=>parent.id===a.parent_id)).length} subagents</div>${agentChoices(x.id)}</div>`:''}`).join('') : '<p class="side-empty">Projects will appear here.</p>'}</div></div><div class="sidebar-tools"><a href="/settings/usage" data-route id="weekly-control" ${setupReady?'':'hidden'} aria-label="${esc(weeklyLabel())}, open settings" aria-describedby="weekly-tooltip"><span aria-hidden="true"><svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.7"><circle cx="12" cy="12" r="8.5"></circle><path d="M12 3.5v8.5h8.5" stroke-linejoin="round"></path><path d="M12 3.5a8.5 8.5 0 0 1 8.5 8.5H12z" fill="currentColor" stroke="none" opacity=".45"></path></svg></span></a><a href="/settings" data-route id="open-settings" aria-label="Settings"><span aria-hidden="true"><svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><circle cx="12" cy="12" r="5.5"></circle><circle cx="12" cy="12" r="2"></circle><path d="M12 3.5v3M12 17.5v3M3.5 12h3M17.5 12h3M6 6l2.1 2.1m7.8 7.8L18 18M18 6l-2.1 2.1m-7.8 7.8L6 18"></path></svg></span></a></div></aside>`;
+ const workToggle=`<button id="work-toggle" class="work-toggle" type="button" aria-controls="work-panel-content" aria-expanded="${workPanelVisible}" aria-label="${workPanelVisible ? 'Collapse work panel' : 'Expand work panel'}" title="${workPanelVisible ? 'Collapse work panel' : 'Expand work panel'}" ${settingsOpen || routePending?'hidden':''}>${panelToggleIcon}</button>`;
+ if(debugOpen){
+  renderChannel(`<div class="shell">${sidebar}<main class="main"><div class="content debug-layout">
+  <section class="chat" aria-label="Debug"><header class="channel-header">${railToggleMarkup()}<h1 tabindex="-1">Debug</h1>${workToggle}</header><div id="debug-content"></div></section>
+  <aside id="work-panel" class="context ${workPanelVisible ? '' : 'collapsed'}" aria-label="Work context" ${workPanelVisible ? '' : 'inert'}><div id="work-panel-content" class="context-body"></div></aside></div></main></div>`);
+  debugPage.setProjects(state.projects);
+  app.querySelector('#debug-content')!.append(debugPage.element);
+  bindRouteNavigation();
+  bindRailNavigation();
+  bindWorkPanelToggle(toggleFocused);
+  mountDecisionPanel(app.querySelector<HTMLElement>('#work-panel-content'));
+  return;
+ }
+ renderChannel(`<div class="shell">${sidebar}<main class="main"><div class="content"><section class="chat" aria-label="Conversation with ${esc(group?p?.name || 'project':name(recipient))}"><header class="channel-header">${railToggleMarkup()}<h1 tabindex="-1">${settingsOpen?'Settings':routePending?'Conversation':esc(group?p?.name || 'Project':name(recipient))}</h1>${workToggle}</header>${settingsMarkup()}${routeNotice && !settingsOpen?`<p class="notice route-notice" role="status">${esc(routeNotice)}</p>` : ''}${!settingsOpen && firstUnread ? `<div class="group-unread-banner" role="status"><button type="button" id="jump-group-read" aria-label="${latestRead ? 'Jump to latest read message' : 'Jump to first unread message'}">${roomUnread.length} unread · since ${esc(date(firstUnread.at))}</button><button type="button" id="mark-group-read">Mark as read</button></div>` : ''}<div class="chat-scroll" id="chat-scroll" ${settingsOpen?'hidden':''}>${!routePending && recipient==='root' && stopReceipt?`<p class="notice" role="status">${esc(stopReceipt)}</p>`:''}${(loading || routePending) && !error?'<p class="notice" role="status">Loading conversation…</p>':''}${error?`<div class="notice error" role="alert">${esc(error)} <button id="retry">Try again</button></div>`:''}${!routePending&&!loading&&!error&&!msgs.length?'<div class="empty">No messages yet. Start the conversation below.</div>':''}<div class="messages">${msgs.map(m=>{const command=commandPresentation(m);return (m.id===firstUnread?.id ? `<div class="unread-divider" role="separator" aria-label="First unread message"><span>Unread messages</span></div>` : '') + (command ? renderCommandMessage(m,command,msgs) : m.sender==='service' && m.role==='system' && m.room_id.startsWith('group:') ? `<article class="workflow-notice" data-message-id="${esc(m.id)}" aria-label="Agent Chat workflow notice"><div><strong>Agent Chat</strong><span>${esc(date(m.at))}</span></div><p>${esc(m.text)}</p>${m.notice_detail==='scope_request'?`<button type="button" class="scope-toggle" data-scope="${esc(m.id)}" aria-expanded="${openScopes.has(m.id)}" aria-controls="scope-${esc(m.id)}">${openScopes.has(m.id)?'Hide scope request':'View scope request'}</button><div id="scope-${esc(m.id)}" class="scope-detail" ${openScopes.has(m.id)?'':'hidden'}>${scopeDetails.get(m.id)?.loading?'<span role="status">Loading scope request…</span>':scopeDetails.get(m.id)?.error?`<span role="alert">${esc(scopeDetails.get(m.id)?.error)}</span>`:`<pre>${esc(scopeDetails.get(m.id)?.text || '')}</pre>`}</div>`:''}</article>` : `<article class="message ${linkedApproval(m)?.status==='pending' ? 'pending-approval ' : ''}${group && m.sender!=='operator' && m.sender!=='service' && m.role!=='system' && ((m.mention_ids||[]).includes('operator') || mentionsOperator(m.text) || (!!m.reply_to && state.messages.some(parent=>parent.id===m.reply_to && parent.room_id===m.room_id && parent.sender==='operator')))?'operator-mention':''}" data-message-id="${esc(m.id)}"><div class="message-avatar ${m.sender==='root'?'root-avatar':''}">${esc(name(m.sender).slice(0,1).toUpperCase())}</div><div class="message-body"><div class="message-meta"><strong>${esc(name(m.sender))}</strong>${group?`<span>→ ${esc(name(m.recipient))}</span>`:''}<span>${esc(date(m.at))}</span></div>${m.reply_to?replyQuote(m.reply_to,msgs):''}${renderForwarding(m)}<div class="message-text" data-markdown-id="${esc(m.id)}">${esc(m.text)}</div>${messageActions(m)}${approvalMarkup(m)}${m.attachments?.length?`<div class="attachments">${attachments(m.attachments)}</div>`:''}</div></article>`);}).join('')}</div></div>${commandReceipts.get(recipient)?`<p class="notice command-receipt ${commandReceipts.get(recipient)?.fading?'fading':''}" role="status">${esc(commandReceipts.get(recipient)?.text)}</p>`:''}<form class="composer" id="composer" ${settingsOpen || routePending || retiredConversation()?'hidden':''} aria-busy="${(sending&&recipient===sendTarget)||(stopSending&&recipient==='root')}">${activity.label?`<div class="composer-heading"><div class="agent-activity" role="status" aria-live="polite"><span class="activity-dot ${activity.active?'busy':''}" aria-hidden="true"></span>${esc(activity.label)}</div></div>`:''}${group&&selectedMentions.length?`<div class="mention-selected" aria-label="Selected mentions">${selectedMentions.map(m=>`<button type="button" data-unmention="${esc(m.id)}" aria-label="Remove mention ${esc(m.label)}" ${pendingId(recipient)?'disabled':''}>@${esc(m.label)} ×</button>`).join('')}</div>`:''}${slashOptions.length?`<div class="mention-options" role="listbox" aria-label="Slash commands">${slashOptions.map((c,i)=>`<button type="button" role="option" aria-selected="${i===slashIndex}" data-slash-choice="${esc(c.name)}"><strong>${esc(c.usage)}</strong><small>${esc(c.description)}</small></button>`).join('')}</div>`:''}${mentionOpen?mentionOptions.length?`<div id="mention-options" class="mention-options" role="listbox" aria-label="Choose a project agent">${mentionOptions.map((a,i)=>`<button type="button" id="mention-option-${i}" role="option" tabindex="-1" aria-selected="${i===mentionIndex}" data-mention-choice="${esc(a.id)}" aria-label="Mention ${esc(a.name)}, ${esc(a.role)}, ${esc(a.id)}"><strong>${esc(a.name)}</strong><small>${esc(a.role)} · ${esc(a.id)}</small></button>`).join('')}</div>`:`<div class="mention-options" role="status"><span>${selectedMentions.length>=32?'Up to 32 agents per message.':'No matching agents.'}</span></div>`:''}${activity.guidance?`<div class="status-guidance"><span>${esc(activity.guidance)}</span>${activity.detail?`<details id="status-details" data-diagnostic="status:${esc(activity.key || '')}" ${activity.key && openDetails.has('status:'+activity.key)?'open':''}><summary id="status-details-summary">Details</summary><p>${esc(activity.detail)}</p></details>`:''}</div>`:''}${(pendingId(recipient)?pendingReply(recipient):draftReply(recipient))?`<div class="compose-reply"><div><small>Replying to</small>${quote(pendingId(recipient)?pendingReply(recipient):draftReply(recipient),msgs)}</div><button type="button" id="cancel-reply" aria-label="Cancel reply" ${pendingId(recipient)?'disabled':''}>×</button></div>`:''}<div role="status" aria-live="polite" class="copy-feedback">${esc(copyFeedback)}</div><div class="compose-box">${fileErrors.has(recipient)?`<p class="notice" role="alert">${esc(fileErrors.get(recipient)!)}</p>`:''}${draftFiles(recipient).length?`<div class="file-list" role="region" aria-label="Attachments" tabindex="0">${draftFiles(recipient).map((f,i)=>draftFileCard(f,i,!!pendingId(recipient))).join('')}</div>`:''}${rootFileProjectField()}<div class="compose-entry"><div class="attachment-control"><button type="button" id="attach-files" class="attach-button" aria-label="Add attachment" aria-expanded="${attachmentOpen}" aria-controls="attachment-menu" title="Add attachment" ${pendingId(recipient)&&!missingPendingFiles(recipient)?'disabled':''}>＋</button><div id="attachment-menu" class="attachment-menu" ${attachmentOpen?'':'hidden'}><button type="button" id="upload-file">Upload a file</button></div></div><span class="sr-only" id="composer-help">Press Enter to send or retry delivery. Press Shift and Enter for a new line.</span><textarea id="message" aria-describedby="composer-help" ${mentionOptions.length?`aria-autocomplete="list" aria-controls="mention-options" aria-activedescendant="mention-option-${mentionIndex}"`:''} enterkeyhint="send" rows="1" aria-label="${group?`Message ${esc(p?.name || 'project')} chat`:`Message ${esc(p?name(recipient):'Root')}`}" placeholder="${group?`Message ${esc(p?.name || 'project')} chat`:`Message ${esc(p?name(recipient):'Root')}`}" ${group&&pendingId(recipient)?'readonly':''}>${esc(group&&pendingId(recipient)?pendingText(recipient):pendingId(recipient) && !draft() ? pendingText(recipient) : draft())}</textarea></div><span class="sr-only" role="status" aria-live="polite">${composeNotice || (pendingId(recipient)?conflicts.has(recipient)?'The message could not be retried because its ID conflicts with another request.':retryReady.has(recipient)?'Press Enter to retry the saved message.':'Checking the saved message.':'')}</span></div></form></section><aside id="work-panel" class="context ${workPanelVisible ? '' : 'collapsed'}" aria-label="Work context" ${settingsOpen || routePending?'hidden':''} ${workPanelVisible ? '' : 'inert'}><div id="work-panel-content" class="context-body">${p?activityMarkup(p.id):`<div class="context-top"><span class="eyebrow">AT A GLANCE</span><h2>Your work</h2><p>Recent work across your workspace.</p></div><div class="context-heading"><h3>Recent work</h3><span>${tasks.length}</span></div>${tasks.length?tasks.map(t=>`<div class="task"><span class="task-dot"></span><div><strong>${esc(t.title)}</strong><small>${esc(t.status)} · ${esc(name(t.owner_id))}</small>${taskDiagnostics(t)}</div></div>`).join(''):'<p class="context-empty">No recent work to show yet.</p>'}`}</div></aside></div></main></div><div id="weekly-tooltip" class="weekly-tooltip" role="tooltip" hidden>${esc(weeklyLabel())}</div>`);
  renderUpdate();
  mountModelPreferences(app.querySelector<HTMLElement>('#model-preferences'), app.querySelector<HTMLElement>('#local-model-provider-settings'), setupReady && settingsOpen);
  mountConcurrencySettings(app.querySelector<HTMLElement>('#concurrency-settings'), setupReady && settingsOpen && selectedSettingsSection==='usage');
@@ -682,11 +782,7 @@ function render() {
  }
  app.querySelector<HTMLButtonElement>('#setup-retry')?.addEventListener('click',()=>void checkSetup(true));
  app.querySelector<HTMLButtonElement>('#setup-source')?.addEventListener('click',e=>void checkSetup(false,(e.currentTarget as HTMLButtonElement).dataset.source as 'managed'|'override'));
- app.querySelectorAll<HTMLAnchorElement>('a[data-route]').forEach(link=>link.addEventListener('click',event=>{
-  if(event.defaultPrevented || event.button!==0 || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey)return;
-  event.preventDefault();
-  navigate(link.pathname,link.hasAttribute('data-settings-tab')?link.id:undefined);
- }));
+ bindRouteNavigation();
  app.querySelector<HTMLButtonElement>('#mark-group-read')?.addEventListener('click', event => { (event.currentTarget as HTMLButtonElement).disabled=true; void readReceipts.markCurrentRoomRead(); });
  app.querySelector<HTMLButtonElement>('#jump-group-read')?.addEventListener('click', () => {
   const scroll=app.querySelector<HTMLElement>('#chat-scroll');
@@ -694,8 +790,8 @@ function render() {
   if (!scroll || !target) return;
   const element=Array.from(scroll.querySelectorAll<HTMLElement>('[data-message-id]')).find(el=>el.dataset.messageId===target.id);
   if (!element) return;
-  readReceipts.pauseForJump();
   scroll.scrollTop += element.getBoundingClientRect().top-scroll.getBoundingClientRect().top;
+  readReceipts.pauseForJump(scroll);
   scrollByRecipient.set(recipient,scroll.scrollTop);
   rememberScroll(scroll);
  });
@@ -705,8 +801,8 @@ function render() {
   if(!scroll || !target || !msgs.some(m=>m.id===target))return;
   const element=Array.from(scroll.querySelectorAll<HTMLElement>('[data-message-id]')).find(el=>el.dataset.messageId===target);
   if(!element)return;
-  readReceipts.pauseForJump();
   scroll.scrollTop+=element.getBoundingClientRect().top-scroll.getBoundingClientRect().top;
+  readReceipts.pauseForJump(scroll);
   scrollByRecipient.set(recipient,scroll.scrollTop);rememberScroll(scroll);
  }));
  const weeklyButton=app.querySelector<HTMLAnchorElement>('#weekly-control')!;
@@ -722,13 +818,10 @@ function render() {
  });
  guardForm?.addEventListener('submit',e=>{e.preventDefault();if(savingGuard)return;savingGuard=true;const body=new URLSearchParams({enabled:String(guardEnabled),warn_percent:guardWarn,reserve_percent:guardReserve});void loadWeeklyUsage(body).finally(()=>{savingGuard=false;render();});render();});
  app.querySelectorAll<HTMLElement>('[data-markdown-id]').forEach(el=>{const message=msgs.find(m=>m.id===el.dataset.markdownId);if(message)renderMessageMarkdown(el,message.text,['operator','Root',...state.agents.filter(a=>!message.project_id || a.project_id===message.project_id).map(a=>a.name)]);});
- const rail=app.querySelector<HTMLButtonElement>('#rail-toggle')!;
- rail.onclick=()=>{const panel=app.querySelector<HTMLElement>('#conversation-panel')!;let expanded:boolean;if(narrowLayout.matches){mobileNav=!mobileNav;panel.classList.toggle('open',mobileNav);panel.inert=!mobileNav;expanded=mobileNav;readReceipts.contextChanged();}else{railCollapsed=!railCollapsed;panel.classList.toggle('rail-collapsed',railCollapsed);expanded=!railCollapsed;try{localStorage.setItem(railKey,String(railCollapsed));}catch{}}rail.setAttribute('aria-expanded',String(expanded));rail.setAttribute('aria-label',`${expanded?'Collapse':'Expand'} conversations`);};
- const toggle = app.querySelector<HTMLButtonElement>('#work-toggle')!;
- toggle.onclick=()=>{workPanelVisible=!workPanelVisible;try{localStorage.setItem(workPanelKey,workPanelVisible?'visible':'hidden');}catch{};toggle.setAttribute('aria-expanded',String(workPanelVisible));const label=workPanelVisible?'Collapse work panel':'Expand work panel';toggle.setAttribute('aria-label',label);toggle.title=label;const panel=app.querySelector<HTMLElement>('#work-panel')!;panel.classList.toggle('collapsed',!workPanelVisible);panel.inert=!workPanelVisible;};
- if(toggleFocused) toggle.focus({preventScroll:true});
+ bindRailNavigation();
+ bindWorkPanelToggle(toggleFocused);
  bindPanelDetails();
- bindCommandHistory(app,openDetails);if(detailsFocused)app.querySelector<HTMLDetailsElement>(`details[data-diagnostic="${CSS.escape(detailsFocused)}"]`)?.querySelector<HTMLElement>('summary')?.focus({preventScroll:true});
+ if(detailsFocused)app.querySelector<HTMLDetailsElement>(`details[data-diagnostic="${CSS.escape(detailsFocused)}"]`)?.querySelector<HTMLElement>('summary')?.focus({preventScroll:true});
  if(p && !settingsOpen){
   bindWorkspaceBudget(p);
   if(workspaceBudgetFocus===p.id && activeAction?.id)document.getElementById(activeAction.id)?.focus({preventScroll:true});
@@ -743,25 +836,10 @@ function render() {
    scopeDetails.set(id,{loading:false,text:await response.text()});
   }).catch(()=>scopeDetails.set(id,{loading:false,error:'Could not load the scope request.'})).finally(()=>render());
  });
- app.querySelectorAll<HTMLTextAreaElement>('[data-approval-note]').forEach(input=>input.oninput=()=>{const id=input.dataset.approvalNote;if(id)approvalDrafts.set(id,input.value);});
+ app.querySelectorAll<HTMLTextAreaElement>('[data-approval-note]').forEach(input=>input.oninput=()=>{const id=input.dataset.approvalNote;if(id)setApprovalNote(id,input.value,input);});
  if(focusedApproval) { const input=Array.from(app.querySelectorAll<HTMLTextAreaElement>('[data-approval-note]')).find(el=>el.dataset.approvalNote===focusedApproval);if(input && !input.disabled){input.focus({preventScroll:true});if(approvalSelection)input.setSelectionRange(approvalSelection[0],approvalSelection[1]);} }
- app.querySelectorAll<HTMLButtonElement>('[data-approval]').forEach(b=>b.onclick=()=>{
-  const id=b.dataset.approval, decision=b.dataset.decision;
-  if(!id || (decision!=='approved' && decision!=='denied') || approvalBusy.has(id) || !state.approvals.some(a=>a.id===id && a.status==='pending' && !a.retired)) return;
-  const note=(approvalDrafts.get(id)||'').trim();
-  if(new TextEncoder().encode(note).length>4096){approvalErrors.set(id,'The note must be at most 4096 UTF-8 bytes.');render();return;}
-  approvalBusy.add(id);approvalErrors.delete(id);render();
-  void (async()=>{
-   try {
-    const body=note?JSON.stringify({decision,note}):(decision==='approved'?'{"decision":"approved"}':'{"decision":"denied"}');
-    const response=await fetch(`/api/approvals/${encodeURIComponent(id)}`,{method:'POST',headers:{'Content-Type':'application/json'},body});
-    if(!response.ok) throw new Error('decision failed');
-    approvalDrafts.delete(id);
-    await refresh();
-   } catch { approvalErrors.set(id,'Could not record the decision. Please try again.'); }
-   finally { approvalBusy.delete(id);render(); }
-  })();
- });
+ app.querySelectorAll<HTMLButtonElement>('[data-approval]').forEach(b=>b.onclick=()=>{if(b.dataset.approval)submitApproval(b.dataset.approval,b.dataset.decision||'');});
+ mountDecisionPanel(app.querySelector<HTMLElement>('#work-panel-content'));
  app.querySelectorAll<HTMLButtonElement>('[data-reply]').forEach(b=>b.onclick=()=>{
   const message=msgs.find(m=>m.id===b.dataset.reply);
   const target=recipient;
@@ -1012,17 +1090,27 @@ function refresh():Promise<void> {
   } finally {
    loading=false;
    if(needsRender && (!settingsOpen || initialSelection))render();
+   decisionStateRefreshed(!stateStale);
   }
  })();
  return refreshInFlight.finally(()=>{refreshInFlight=null;});
 }
+function startReply(id:string):boolean {
+ if(!setupReady || pendingId('root'))return false;
+ sessionStorage.setItem(replyKey('root'),id);
+ if(narrowLayout.matches && workPanelVisible)app.querySelector<HTMLButtonElement>('#work-toggle')?.click();
+ if(recipient!=='root' || settingsOpen || routePending)navigate('/root','message');
+ else {render();app.querySelector<HTMLTextAreaElement>('#message')?.focus();}
+ return true;
+}
+initDecisionPanel({messages:()=>state.messages,approvals:()=>state.approvals,projectName:id=>state.projects.find(p=>p.id===id)?.name||'',startReply,refreshState:async()=>{if(refreshInFlight)await refreshInFlight;await refresh();},rerender:()=>render(),openPanel:()=>{if(!workPanelVisible)app.querySelector<HTMLButtonElement>('#work-toggle')?.click();}});
 let commandSending=false;
 type CommandReceipt={text:string; fading:boolean; timer?:number};
 const commandReceipts=new Map<string,CommandReceipt>();
 function clearCommandReceipt(target:string):void {const previous=commandReceipts.get(target);if(previous?.timer)window.clearInterval(previous.timer);commandReceipts.delete(target);}
 function setCommandReceipt(target:string,text:string,success=false):void {
  clearCommandReceipt(target);const receipt:CommandReceipt={text,fading:false};commandReceipts.set(target,receipt);
- if(success){let visibleMs=0,last=Date.now();receipt.timer=window.setInterval(()=>{const now=Date.now();if(recipient===target && !settingsOpen && !document.hidden)visibleMs+=now-last;last=now;if(visibleMs<5000)return;window.clearInterval(receipt.timer);receipt.fading=true;if(recipient===target)render();window.setTimeout(()=>{if(commandReceipts.get(target)!==receipt)return;clearCommandReceipt(target);if(recipient===target)render();},250);},100);}
+ if(success){let visibleMs=0,last=Date.now();receipt.timer=window.setInterval(()=>{const now=Date.now();if(recipient===target && !settingsOpen && !debugOpen && !document.hidden)visibleMs+=now-last;last=now;if(visibleMs<5000)return;window.clearInterval(receipt.timer);receipt.fading=true;if(recipient===target)render();window.setTimeout(()=>{if(commandReceipts.get(target)!==receipt)return;clearCommandReceipt(target);if(recipient===target)render();},250);},100);}
  if(recipient===target)render();
 }
 async function workspaceCommand(target:string, projectId:string, text:string):Promise<void>{
@@ -1107,7 +1195,7 @@ async function stopFromComposer(text:string):Promise<void> {
  } catch {stopReceipt=`Could not confirm the stop request for ${id}. The command remains in your draft.`;}
  finally {stopSending=false;render();}
 }
-async function send(){if(!setupReady || retiredConversation())return;const target=recipient;const command=draft().trim();if(target==='root' && !pendingId(target) && /^\/stop(?:\s|$)/.test(command)){if(!stopSending)await stopFromComposer(command);return;}if(!pendingId(target) && state.agents.some(a=>a.id===target && a.role==='worker') && /^\/previews(?:\s|$)/.test(command)){await previewsCommand(target,command);return;}const groupProject=state.projects.find(p=>'group:'+p.id===target);if(target.startsWith('group:')&&!groupProject)return;if(groupProject && !pendingId(target) && /^\/resolve-hold(?:\s|$)/.test(command)){await resolveHoldCommand(target,groupProject.id,command);return;}if(groupProject && !pendingId(target) && /^\/workspace(?:\s|$)/.test(command)){await workspaceCommand(target,groupProject.id,command);return;}if(groupProject && !pendingId(target) && /^\/(?:continue|retry-handoff)(?:\s|$)/.test(command)){await projectCommand(target,groupProject.id,command);return;}const prior=pendingId(target);const text=prior ? pendingText(target) : draft().trim();if((!text && !draftFiles(target).length && !prior)||sending||stopSending)return;if(prior&&!retryReady.has(target)){await refresh();if(!retryReady.has(target))return;}const files=draftFiles(target);if(prior && missingPendingFiles(target)){composeNotice='Reattach the files before retrying the saved message.';render();app.querySelector<HTMLButtonElement>('#attach-files')?.focus();return;}const id=prior || crypto.randomUUID();const reply=prior ? pendingReply(target) : draftReply(target);const fileProject=target==='root' && files.length && !reply ? (prior ? sessionStorage.getItem(pendingFileProjectKey(target)) || '' : rootFileProject) : '';if(fileProject && !prior && !rootFileProjects().some(p=>p.id===fileProject)){composeNotice='Choose an available project before sending files to its owner.';render();return;}const savedMentions=prior && groupProject ? pendingMentions(target) : [];if(prior && groupProject && savedMentions===null){error='Saved mention targets are unavailable. Check the outcome before retrying.';render();return;}const mentions=prior ? savedMentions! : groupProject ? mentionIds(target) : [];if(groupProject && !prior && !validMentionDraft(target,channelDraft(target),groupProject.id)){error='A selected mention is no longer valid. Remove it and choose the agent again.';render();return;}sendScrollIntent={target,id,epoch:selectionEpoch,confirmed:false};retryReady.delete(target);sessionStorage.setItem('pending-id:'+target,id);sessionStorage.setItem('pending-text:'+target,text);sessionStorage.setItem('pending-reply:'+target,reply);if(!prior){sessionStorage.setItem('pending-mentions:'+target,encodeIds(mentions));sessionStorage.setItem('pending-files:'+target,files.length?'yes':'no');if(fileProject)sessionStorage.setItem(pendingFileProjectKey(target),fileProject);else sessionStorage.removeItem(pendingFileProjectKey(target));}closeMentionPicker();composeNotice='';sending=true;sendTarget=target;render();try{const form=new FormData();form.set('id',id);form.set('text',text);form.set(groupProject?'project_id':'recipient',groupProject?groupProject.id:target);if(reply)form.set('reply_to',reply);if(fileProject)form.set('handoff_project',fileProject);for(const mention of mentions)form.append('mention_id',mention);for(const file of files)form.append('files',file);const r=await fetch('/api/messages/upload',{method:'POST',body:form});if(!r.ok){if(r.status===400 || r.status===404 || (fileProject && (r.status===413 || r.status===422))){for(const key of ['pending-id:','pending-text:','pending-reply:','pending-mentions:','pending-files:','pending-file-project:'])sessionStorage.removeItem(key+target);retryReady.delete(target);conflicts.delete(target);if(sendScrollIntent?.id===id)sendScrollIntent=null;if(r.status===413){fileErrors.set(target,'Forward up to 32 files and 32 MiB total, including at most 16 images. Split larger sets into separate messages.');}else if(r.status===422){fileErrors.set(target,'The project is unavailable. Choose another project or keep the files in Root chat.');await refresh();}else composeNotice=`Message rejected (${r.status}). Edit it and try again.`;return;}if(r.status===409){conflicts.add(target);if(sendScrollIntent?.id===id)sendScrollIntent=null;}throw new Error(`Delivery not confirmed (${r.status}). Check status before trying again.`);}confirmSendScroll(target,id);if(channelDraft(target).trim()===text) clearDraft(target);sessionStorage.removeItem('pending-id:'+target);sessionStorage.removeItem('pending-text:'+target);if(draftReply(target)===reply)sessionStorage.removeItem(replyKey(target));sessionStorage.removeItem('pending-reply:'+target);sessionStorage.removeItem('pending-mentions:'+target);sessionStorage.removeItem('pending-files:'+target);sessionStorage.removeItem(pendingFileProjectKey(target));setDraftFiles(target,[]);if(refreshInFlight)await refreshInFlight;await refresh();}catch{await refresh();}finally{sending=false;sendTarget='';render();}}
+async function send(){if(!setupReady || retiredConversation())return;const target=recipient;const command=draft().trim();if(target==='root' && !pendingId(target) && /^\/stop(?:\s|$)/.test(command)){if(!stopSending)await stopFromComposer(command);return;}if(!pendingId(target) && state.agents.some(a=>a.id===target && a.role==='worker') && /^\/previews(?:\s|$)/.test(command)){await previewsCommand(target,command);return;}const groupProject=state.projects.find(p=>'group:'+p.id===target);if(target.startsWith('group:')&&!groupProject)return;if(groupProject && !pendingId(target) && /^\/resolve-hold(?:\s|$)/.test(command)){await resolveHoldCommand(target,groupProject.id,command);return;}if(groupProject && !pendingId(target) && /^\/workspace(?:\s|$)/.test(command)){await workspaceCommand(target,groupProject.id,command);return;}if(groupProject && !pendingId(target) && /^\/(?:continue|retry-handoff)(?:\s|$)/.test(command)){await projectCommand(target,groupProject.id,command);return;}const prior=pendingId(target);const text=prior ? pendingText(target) : draft().trim();if((!text && !draftFiles(target).length && !prior)||sending||stopSending)return;if(prior&&!retryReady.has(target)){await refresh();if(!retryReady.has(target))return;}const files=draftFiles(target);if(prior && missingPendingFiles(target)){composeNotice='Reattach the files before retrying the saved message.';render();app.querySelector<HTMLButtonElement>('#attach-files')?.focus();return;}const id=prior || crypto.randomUUID();const reply=prior ? pendingReply(target) : draftReply(target);const fileProject=target==='root' && files.length && !reply ? (prior ? sessionStorage.getItem(pendingFileProjectKey(target)) || '' : rootFileProject) : '';if(fileProject && !prior && !rootFileProjects().some(p=>p.id===fileProject)){composeNotice='Choose an available project before sending files to its owner.';render();return;}const savedMentions=prior && groupProject ? pendingMentions(target) : [];if(prior && groupProject && savedMentions===null){error='Saved mention targets are unavailable. Check the outcome before retrying.';render();return;}const mentions=prior ? savedMentions! : groupProject ? mentionIds(target) : [];if(groupProject && !prior && !validMentionDraft(target,channelDraft(target),groupProject.id)){error='A selected mention is no longer valid. Remove it and choose the agent again.';render();return;}sendScrollIntent={target,id,epoch:selectionEpoch,confirmed:false};retryReady.delete(target);sessionStorage.setItem('pending-id:'+target,id);sessionStorage.setItem('pending-text:'+target,text);sessionStorage.setItem('pending-reply:'+target,reply);if(!prior){sessionStorage.setItem('pending-mentions:'+target,encodeIds(mentions));sessionStorage.setItem('pending-files:'+target,files.length?'yes':'no');if(fileProject)sessionStorage.setItem(pendingFileProjectKey(target),fileProject);else sessionStorage.removeItem(pendingFileProjectKey(target));}closeMentionPicker();composeNotice='';sending=true;sendTarget=target;render();try{const form=new FormData();form.set('id',id);form.set('text',text);form.set(groupProject?'project_id':'recipient',groupProject?groupProject.id:target);if(reply)form.set('reply_to',reply);if(fileProject)form.set('handoff_project',fileProject);for(const mention of mentions)form.append('mention_id',mention);for(const file of files)form.append('files',file);const r=await fetch('/api/messages/upload',{method:'POST',body:form});if(!r.ok){const quotedChoiceConflict=target==='root' && !!reply && r.status===409 && (await r.text()).trim()===JSON.stringify({error:'conflicting state: select an offered option on this product question'});if(quotedChoiceConflict || r.status===400 || r.status===404 || (fileProject && (r.status===413 || r.status===422))){for(const key of ['pending-id:','pending-text:','pending-reply:','pending-mentions:','pending-files:','pending-file-project:'])sessionStorage.removeItem(key+target);retryReady.delete(target);conflicts.delete(target);if(sendScrollIntent?.id===id)sendScrollIntent=null;if(r.status===413){fileErrors.set(target,'Forward up to 32 files and 32 MiB total, including at most 16 images. Split larger sets into separate messages.');}else if(r.status===422){fileErrors.set(target,'The project is unavailable. Choose another project or keep the files in Root chat.');await refresh();}else if(quotedChoiceConflict){composeNotice='Choose an option in Decisions. You can add your message there as a comment.';}else composeNotice=`Message rejected (${r.status}). Edit it and try again.`;return;}if(r.status===409){conflicts.add(target);if(sendScrollIntent?.id===id)sendScrollIntent=null;}throw new Error(`Delivery not confirmed (${r.status}). Check status before trying again.`);}confirmSendScroll(target,id);if(channelDraft(target).trim()===text) clearDraft(target);sessionStorage.removeItem('pending-id:'+target);sessionStorage.removeItem('pending-text:'+target);if(draftReply(target)===reply)sessionStorage.removeItem(replyKey(target));sessionStorage.removeItem('pending-reply:'+target);sessionStorage.removeItem('pending-mentions:'+target);sessionStorage.removeItem('pending-files:'+target);sessionStorage.removeItem(pendingFileProjectKey(target));setDraftFiles(target,[]);if(refreshInFlight)await refreshInFlight;await refresh();}catch{await refresh();}finally{sending=false;sendTarget='';render();}}
 function resizeComposer(input:HTMLTextAreaElement):void {
  input.style.height='auto';
  input.style.height=`${input.scrollHeight}px`;
@@ -1123,7 +1211,7 @@ function closeAttachmentMenu(restoreFocus=false):void {
 }
 document.addEventListener('pointerdown',e=>{if(!(e.target instanceof Node) || !app.querySelector('.attachment-control')?.contains(e.target))closeAttachmentMenu();});
 document.addEventListener('keydown',e=>{const menu=app.querySelector<HTMLElement>('#attachment-menu');if(e.key==='Escape' && menu && !menu.hidden){e.preventDefault();e.stopPropagation();closeAttachmentMenu(true);}},true);
-const readReceipts = new ReadReceipts({messages:()=>state.messages,recipient:()=>recipient,obstructed:()=>!setupReady || settingsOpen || !selectionReady || mobileNav || !!document.querySelector('dialog.attachment-preview[open]'),eligible:m=>readable(m as Message),refresh});
+const readReceipts = new ReadReceipts({messages:()=>state.messages,recipient:()=>recipient,obstructed:()=>!setupReady || settingsOpen || debugOpen || !selectionReady || mobileNav || !!document.querySelector('dialog.attachment-preview[open]'),eligible:m=>readable(m as Message),refresh});
 window.addEventListener('popstate',()=>showLocation());
 render(); void checkSetup();
 window.setInterval(()=>{if(!document.hidden && (!setupReady || pendingSourceReload))void checkSetup();},2000);

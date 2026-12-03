@@ -15,6 +15,7 @@ var oneShotCorrectionTables = []struct{ table, label string }{
 	{"po_retirement_group_corrections", "parent action-grouping correction"},
 	{"po_plan_retirement_corrections", "plan-retirement correction"},
 	{"po_artifact_rejection_corrections", "artifact-rejection correction"},
+	{emptyProductionCorrectionTable, "production report correction"},
 	{"po_assignment_corrections", "assignment correction"},
 	{"po_child_receipt_corrections", "child-receipt correction"},
 	{"po_parent_attachment_corrections", "parent-attachment correction"},
@@ -71,6 +72,12 @@ func (s *Service) escalatePreapplyPORejection(tx *sql.Tx, id string) error {
 		table, ok, err := oneShotCorrectionSource(tx, raw.job)
 		if err != nil || !ok {
 			return err
+		}
+		if table == emptyProductionCorrectionTable {
+			bound, current, err := emptyProductionCorrectionCurrent(tx, raw.job)
+			if err != nil || !bound || !current {
+				return err
+			}
 		}
 		for _, correction := range oneShotCorrectionTables {
 			if correction.table == table {
@@ -306,7 +313,7 @@ func (s *Service) wakeRootForPreapplyCorrection(tx *sql.Tx, j job, facts preappl
 		if err != nil {
 			return err
 		}
-		if bound && table == "po_retirement_group_corrections" {
+		if bound && (table == "po_retirement_group_corrections" || table == emptyProductionCorrectionTable) {
 			task = ""
 		}
 		return s.enqueue(tx, manager, j.Project, task, source, "task_blocked", facts.rootInstruction(protected))
@@ -353,6 +360,9 @@ func (s *Service) deliverPreapplyCorrectionReport(tx *sql.Tx, a agent, j job, re
 		return true, fmt.Errorf("%w: correction report must be a bound text-only Root result", errWorkflow)
 	}
 	correction := strings.TrimPrefix(key, correctionPreapplyRootPrefix)
+	if strings.HasPrefix(correction, emptyProductionRootClass) {
+		return true, deliverEmptyProductionRootReport(tx, a, j, result.Text, strings.TrimPrefix(correction, emptyProductionRootClass))
+	}
 	if strings.HasPrefix(correction, planRetirementGroupingRootClass) {
 		return true, deliverPlanRetirementGroupingRootReport(tx, a, j, result.Text, strings.TrimPrefix(correction, planRetirementGroupingRootClass))
 	}
@@ -374,7 +384,7 @@ func (s *Service) deliverPreapplyCorrectionReport(tx *sql.Tx, a agent, j job, re
 		if err != nil {
 			return true, err
 		}
-		if !bound || table != "po_retirement_group_corrections" || raw.Status != "uncertain" || raw.Project != j.Project {
+		if !bound || (table != "po_retirement_group_corrections" && table != emptyProductionCorrectionTable) || raw.Status != "uncertain" || raw.Project != j.Project {
 			return true, fmt.Errorf("%w: a taskless correction report requires a bound uncertain grouping correction", errWorkflow)
 		}
 	}

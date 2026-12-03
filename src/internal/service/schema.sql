@@ -223,6 +223,10 @@ CREATE TABLE IF NOT EXISTS po_denial_followthrough (
  followup_source_id TEXT UNIQUE REFERENCES po_followups(source_id)
 );
 
+CREATE TABLE IF NOT EXISTS po_empty_production_corrections (
+ source_id TEXT PRIMARY KEY REFERENCES messages(id),
+ rejected_job_id TEXT NOT NULL UNIQUE REFERENCES jobs(id)
+);
 CREATE TABLE IF NOT EXISTS po_assignment_corrections (
  source_id TEXT PRIMARY KEY REFERENCES po_followups(source_id)
 );
@@ -953,6 +957,19 @@ CREATE TABLE IF NOT EXISTS po_product_questions (
  assessment_id TEXT UNIQUE REFERENCES messages(id),
  UNIQUE(parent_id,report_id)
 );
+CREATE TABLE IF NOT EXISTS product_question_external_resolutions (
+ question_id TEXT PRIMARY KEY REFERENCES po_product_questions(po_message_id),
+ evidence_message_id TEXT NOT NULL UNIQUE REFERENCES messages(id),
+ actor TEXT NOT NULL CHECK(actor='operator'),
+ reason TEXT NOT NULL,
+ notice_id TEXT NOT NULL UNIQUE REFERENCES messages(id)
+);
+CREATE TRIGGER IF NOT EXISTS state_feed_product_question_resolution AFTER INSERT ON product_question_external_resolutions
+BEGIN
+ INSERT INTO state_feed(kind,entity)
+ SELECT 'message',root_message_id FROM po_product_questions WHERE po_message_id=NEW.question_id AND root_message_id IS NOT NULL
+ ON CONFLICT(kind,entity) DO UPDATE SET version=excluded.version;
+END;
 -- Typed, forward-only provenance of a PO task approval: the job that requested
 -- it and, once decided, the operator decision message that its decision turn
 -- is sourced from. Neither is rewritten after it is set.
@@ -963,3 +980,33 @@ CREATE TABLE IF NOT EXISTS approval_origins (
  po_id TEXT NOT NULL REFERENCES agents(id),
  decision_id TEXT UNIQUE REFERENCES messages(id)
 );
+
+CREATE TABLE IF NOT EXISTS product_choice_cards (
+ origin_id TEXT PRIMARY KEY REFERENCES messages(id),
+ message_id TEXT UNIQUE REFERENCES messages(id),
+ mode TEXT NOT NULL CHECK(mode IN ('single','multiple')),
+ minimum INTEGER NOT NULL,
+ maximum INTEGER NOT NULL,
+ answer_id TEXT UNIQUE REFERENCES messages(id),
+ note TEXT NOT NULL DEFAULT ''
+);
+CREATE TABLE IF NOT EXISTS product_choice_options (
+ origin_id TEXT NOT NULL REFERENCES product_choice_cards(origin_id),
+ id TEXT NOT NULL,
+ ordinal INTEGER NOT NULL,
+ label TEXT NOT NULL,
+ PRIMARY KEY(origin_id,id),
+ UNIQUE(origin_id,ordinal)
+);
+CREATE TABLE IF NOT EXISTS product_choice_selections (
+ origin_id TEXT NOT NULL,
+ option_id TEXT NOT NULL,
+ PRIMARY KEY(origin_id,option_id),
+ FOREIGN KEY(origin_id,option_id) REFERENCES product_choice_options(origin_id,id)
+);
+CREATE TRIGGER IF NOT EXISTS state_feed_product_choice_answer AFTER UPDATE OF answer_id ON product_choice_cards
+WHEN NEW.message_id IS NOT NULL AND OLD.answer_id IS NOT NEW.answer_id
+BEGIN
+ INSERT INTO state_feed(kind,entity) VALUES('message',NEW.message_id)
+ ON CONFLICT(kind,entity) DO UPDATE SET version=excluded.version;
+END;

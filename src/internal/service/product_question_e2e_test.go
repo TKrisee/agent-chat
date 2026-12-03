@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -15,7 +16,7 @@ import (
 )
 
 func TestProductQuestionRoutesAcceptedEvidenceWithoutBlockingIndependentWork(t *testing.T) {
-	for _, scenario := range []string{"after_idle_followups", "while_child_running", "root_relay_delayed", "root_relay_failed", "root_relay_uncertain"} {
+	for _, scenario := range []string{"after_idle_followups", "while_child_running", "root_relay_delayed", "root_relay_failed", "root_relay_uncertain", "structured_multiple"} {
 		t.Run(scenario, func(t *testing.T) { exerciseProductQuestion(t, scenario) })
 	}
 }
@@ -81,7 +82,19 @@ func exerciseProductQuestion(t *testing.T, scenario string) {
 	if !runtimeapi.ProductQuestionAllowed(ask.Request) || !strings.Contains(ask.Request.Instructions, report) || !strings.Contains(ask.Request.Instructions, file) {
 		t.Fatal("ordinary PO planning did not offer accepted question evidence")
 	}
-	action := runtimeapi.Action{Type: runtimeapi.ProductQuestionAction, Project: "alpha", ReplyTo: report, Title: "Choose the candidate", Body: "Should the reviewed candidate use choice A or B?", ReferenceIDs: []string{file}}
+	title := "Authoritative final-exit extraction credit"
+	original := "Should the server award a passenger their own extraction credit when it confirms they were carried through the final exit? A. Award the passenger their own extraction credit. B. Require them to cross on their own."
+	plain := "If a teammate carries a player through the exit, should it count as that player escaping? A. Yes, when the server confirms the player went through the exit. B. No, the player must cross on their own to get credit."
+	action := runtimeapi.Action{Type: runtimeapi.ProductQuestionAction, Project: "alpha", ReplyTo: report, Title: title, Body: original, ReferenceIDs: []string{file}}
+	structured := scenario == "structured_multiple"
+	if structured {
+		title = "Orthographic preview adjustments"
+		original = "Which proposed lighting, focus or background adjustments should the reviewed preview use? Choose one or two."
+		plain = "Which changes should we make to the preview? Choose one or two."
+		action.Title, action.Body = title, original
+		action.ProductChoice = &runtimeapi.ProductChoice{Mode: "multiple", MinSelections: 1, MaxSelections: 2,
+			Options: []runtimeapi.ProductChoiceOption{{ID: "a", Label: "Softer light"}, {ID: "b", Label: "Sharper focus"}, {ID: "c", Label: "Neutral background"}}}
+	}
 	for _, invalid := range []runtimeapi.Action{
 		{Type: runtimeapi.ProductQuestionAction, Project: "alpha", ReplyTo: work.Source, Title: action.Title, Body: action.Body},
 		{Type: runtimeapi.ProductQuestionAction, Project: "foreign", ReplyTo: report, Title: action.Title, Body: action.Body},
@@ -98,13 +111,23 @@ func exerciseProductQuestion(t *testing.T, scenario string) {
 	}})
 	var poSource string
 	if err = f.s.db.QueryRow("SELECT po_message_id FROM po_product_questions WHERE report_id=?", report).Scan(&poSource); err != nil {
-		t.Fatal(err)
+		var diagnostic string
+		_ = f.s.db.QueryRow("SELECT COALESCE(diagnostic,'') FROM jobs WHERE id=?", ask.ID).Scan(&diagnostic)
+		t.Fatalf("question unavailable: %v (%s)", err, diagnostic)
 	}
 	relay, err := f.s.claim(map[string]bool{f.po: true, f.worker: true})
 	if err != nil || relay == nil || relay.Kind != runtimeapi.RootWorkerQuestionKind || relay.Source != poSource {
 		t.Fatalf("Root did not receive the exact PO question: %v", err)
 	}
+	if strings.Contains(relay.Request.Instructions, "Agent Chat displays the recorded option labels separately") != structured {
+		t.Fatal("Root's question presentation did not distinguish typed choices from a legacy text question")
+	}
 	forward := runtimeapi.Action{Type: runtimeapi.ForwardWorkerQuestionAction, Project: "alpha", ReplyTo: poSource}
+	visible := title + "\n\n" + original
+	if !delayed {
+		forward.Body = plain
+		visible = plain
+	}
 	if err = f.s.write(func(tx *sql.Tx) error {
 		if _, e := tx.Exec(`UPDATE jobs SET diagnostic='superseded review' WHERE id=(SELECT job_id FROM accepted_task_reports WHERE message_id=?)`, report); e != nil {
 			return e
@@ -124,8 +147,24 @@ func exerciseProductQuestion(t *testing.T, scenario string) {
 		completeBacklogStep(t, f.s, *relay, runtimeapi.Result{Actions: []runtimeapi.Action{forward}})
 		if err = f.s.db.QueryRow(`SELECT q.root_message_id FROM po_product_questions q JOIN messages m ON m.id=q.root_message_id
   JOIN message_attachments f ON f.message_id=m.id AND f.attachment_id=?
-  WHERE q.report_id=? AND m.sender='root' AND m.recipient='operator' AND m.task_id=? AND instr(m.text,?)>0`, file, report, owner.Task, action.Body).Scan(&shown); err != nil {
+  WHERE q.report_id=? AND m.sender='root' AND m.recipient='operator' AND m.task_id=? AND m.text=?`, file, report, owner.Task, visible).Scan(&shown); err != nil {
 			t.Fatal(err)
+		}
+		waitProjectPlanCount(t, f.s, 1, "SELECT count(*) FROM po_product_questions q JOIN messages saved ON saved.id=q.po_message_id WHERE q.root_message_id=? AND saved.text=? AND q.report_id=?", shown, title+"\n\n"+original, report)
+		response := httptest.NewRecorder()
+		f.s.Handler(nil).ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/api/state", nil))
+		if response.Code != 200 {
+			t.Fatalf("operator state: %d", response.Code)
+		}
+		jq, err := exec.LookPath("jq")
+		if err != nil {
+			t.Fatal(err)
+		}
+		cmd := exec.Command(jq, "-e", "--arg", "id", shown, "--arg", "visible", visible, "--arg", "source", poSource,
+			`.messages | (any(.[]; .id==$id and .text==$visible)) and (all(.[]; .id!=$source))`)
+		cmd.Stdin = response.Body
+		if data, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("operator state question copy or privacy changed: %v %s", err, data)
 		}
 		dl := httptest.NewRecorder()
 		f.s.Handler(nil).ServeHTTP(dl, httptest.NewRequest(http.MethodGet, "/api/attachments/"+file, nil))
@@ -154,6 +193,11 @@ func exerciseProductQuestion(t *testing.T, scenario string) {
 		t.Fatal("exact receipt-dependent work was not gated")
 	}
 
+	if scenario == "resolved_elsewhere" || scenario == "resolved_elsewhere_race" {
+		exerciseProductQuestionResolution(t, f, ask, shown, report, file, scenario == "resolved_elsewhere_race")
+		return
+	}
+
 	separate, err := f.s.claim(map[string]bool{f.po: true})
 	if err != nil || separate == nil || separate.Kind != "work" || separate.Task == work.Task {
 		t.Fatalf("independent child could not claim: %v", err)
@@ -161,6 +205,91 @@ func exerciseProductQuestion(t *testing.T, scenario string) {
 	answer := newID()
 	text := "Select B for the existing concept only."
 	postAnswer := func() {
+		if structured {
+			list := choiceRequest(f.s, http.MethodGet, "/api/product-questions", "")
+			if list.Code != 200 || !strings.Contains(list.Body.String(), shown) || !strings.Contains(list.Body.String(), "Softer light") {
+				t.Fatalf("forwarded choice missing in public list: %d %s", list.Code, list.Body)
+			}
+			projection := exec.Command("jq", "-e", "--arg", "id", shown, "--arg", "plain", visible,
+				`any(.[]; .message_id==$id and .title=="Project decision" and .body==$plain)`)
+			projection.Stdin = strings.NewReader(list.Body.String())
+			if out, err := projection.CombinedOutput(); err != nil {
+				t.Fatalf("structured sidebar did not use visible plain copy: %v %s", err, out)
+			}
+			path := "/api/messages/" + shown + "/choose"
+			parentStatus := func(status string) {
+				t.Helper()
+				if err := f.s.write(func(tx *sql.Tx) error {
+					_, err := tx.Exec("UPDATE tasks SET status=? WHERE id=?", status, owner.Task)
+					return err
+				}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			parentStatus("blocked")
+			blocked := choiceRequest(f.s, http.MethodGet, "/api/product-questions", "")
+			if blocked.Code != 200 || !strings.Contains(blocked.Body.String(), shown) ||
+				!strings.Contains(blocked.Body.String(), `"answerable":false`) ||
+				!strings.Contains(blocked.Body.String(), `"unavailable_reason":`) {
+				t.Fatalf("temporarily blocked question disappeared: %d %s", blocked.Code, blocked.Body)
+			}
+			if attempted := choiceRequest(f.s, http.MethodPost, path, `{"selected_ids":["a"]}`); attempted.Code != 409 {
+				t.Fatalf("stale answer used unavailable parent: %d", attempted.Code)
+			}
+			waitProjectPlanCount(t, f.s, 1, "SELECT count(*) FROM product_choice_cards WHERE message_id=? AND answer_id IS NULL", shown)
+			parentStatus("assigned")
+			write := func(query string, args ...any) {
+				t.Helper()
+				if err := f.s.write(func(tx *sql.Tx) error { _, err := tx.Exec(query, args...); return err }); err != nil {
+					t.Fatal(err)
+				}
+			}
+			write("INSERT INTO task_holds(job_id,task_id,project_id,po_id,phase,assignment_id,root_source_id,status) VALUES(?,?,'alpha',?,'assigned',?,?,'active')",
+				separate.ID, separate.Task, f.po, separate.Source, separate.Source)
+			independent := choiceRequest(f.s, http.MethodGet, "/api/product-questions", "")
+			if independent.Code != 200 || !strings.Contains(independent.Body.String(), shown) || strings.Contains(independent.Body.String(), `"answerable":false`) {
+				t.Fatalf("unrelated child hold affected question: %d %s", independent.Code, independent.Body)
+			}
+			retirement := newID()
+			write("INSERT INTO operator_task_retirements(request_id,task_id,uncertain_job_id,note,retired_at) VALUES(?,?,?,?,?)", retirement, work.Task, work.ID, "fixture retirement", now())
+			write("INSERT INTO project_team_retired(kind,id,task_retirement_id) VALUES('task',?,?)", work.Task, retirement)
+			retired := choiceRequest(f.s, http.MethodGet, "/api/product-questions", "")
+			if retired.Code != 200 || strings.Contains(retired.Body.String(), shown) {
+				t.Fatalf("retired evidence left an actionable question: %d %s", retired.Code, retired.Body)
+			}
+			if attempted := choiceRequest(f.s, http.MethodPost, path, `{"selected_ids":["a"]}`); attempted.Code != 409 {
+				t.Fatalf("retired receipt accepted a selection: %d", attempted.Code)
+			}
+			write("DELETE FROM project_team_retired WHERE kind='task' AND id=?", work.Task)
+			write("DELETE FROM operator_task_retirements WHERE request_id=?", retirement)
+			for _, ids := range []string{`["a","a"]`, `["a","b","c"]`, `["foreign"]`} {
+				invalid := choiceRequest(f.s, http.MethodPost, path, `{"selected_ids":`+ids+`}`)
+				if invalid.Code != 400 {
+					t.Fatalf("invalid multiple choice: %d", invalid.Code)
+				}
+			}
+			freeTextID := newID()
+			ordinary := make(chan *httptest.ResponseRecorder, 1)
+			go func() {
+				ordinary <- choiceRequest(f.s, http.MethodPost, "/api/messages", fmt.Sprintf(`{"id":%q,"recipient":"root","reply_to":%q,"text":"Choose another option."}`, freeTextID, shown))
+			}()
+			first := choiceRequest(f.s, http.MethodPost, path, `{"selected_ids":["b","a"]}`)
+			rejected := <-ordinary
+			if rejected.Code != http.StatusConflict {
+				t.Fatalf("free-text submit won against structured card: %d %s", rejected.Code, rejected.Body)
+			}
+			waitProjectPlanCount(t, f.s, 0, "SELECT count(*) FROM messages WHERE id=?", freeTextID)
+			retry := choiceRequest(f.s, http.MethodPost, path, `{"selected_ids":["a","b"]}`)
+			if first.Code != 200 || retry.Code != 200 || first.Body.String() != retry.Body.String() ||
+				!strings.Contains(first.Body.String(), `"selected_ids":["a","b"]`) {
+				t.Fatalf("multiple choice canonical receipt: %d %s and %d %s", first.Code, first.Body, retry.Code, retry.Body)
+			}
+			if err := f.s.db.QueryRow("SELECT answer_id FROM product_choice_cards WHERE message_id=?", shown).Scan(&answer); err != nil {
+				t.Fatal(err)
+			}
+			text = "Softer light (a)"
+			return
+		}
 		for _, id := range []string{answer, answer, newID()} {
 			req := httptest.NewRequest(http.MethodPost, "/api/messages", strings.NewReader(fmt.Sprintf(`{"id":%q,"recipient":"root","reply_to":%q,"text":%q}`, id, shown, text)))
 			req.Header.Set("Content-Type", "application/json")

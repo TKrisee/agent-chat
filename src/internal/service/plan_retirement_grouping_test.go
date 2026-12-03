@@ -146,7 +146,14 @@ func testPOGroupingCorrection(t *testing.T, hold bool, scenarios ...string) {
 			if stale {
 				waitProjectPlanCount(t, f.s, 1, "SELECT count(*) FROM tasks WHERE id=? AND status='assigned'", assignment.Task)
 				waitProjectPlanCount(t, f.s, 0, "SELECT count(*) FROM po_retirement_group_corrections")
-				waitProjectPlanCount(t, f.s, 0, "SELECT count(*) FROM workflow_notices WHERE event_key IN (?,?)", "retirement-grouping:"+first.ID, planRetirementGroupingRootKey(first.ID))
+				// Only a parent left with no other owner gets the one stale
+				// disposition; retired, replaced or fenced parents stay silent.
+				notices := 0
+				if scenario == "stale_goal" {
+					notices = 2
+				}
+				waitProjectPlanCount(t, f.s, notices, "SELECT count(*) FROM workflow_notices WHERE event_key IN (?,?)", "retirement-grouping:"+first.ID, planRetirementGroupingRootKey(first.ID))
+				waitProjectPlanCount(t, f.s, notices/2, "SELECT count(*) FROM jobs WHERE agent_id='root' AND kind='task_blocked' AND task_id IS NULL")
 				return
 			}
 			if scenario == "ordinal_two" || scenario == "no_direct_assignment" || strings.HasPrefix(scenario, "terminal_") {

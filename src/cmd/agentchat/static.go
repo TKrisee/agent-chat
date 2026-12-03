@@ -12,7 +12,7 @@ var browserAgentID = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$`)
 // browserRoute recognizes navigable app paths, not API or asset paths.
 func browserRoute(path string) bool {
 	switch path {
-	case "/", "/root", "/settings", "/settings/models", "/settings/providers", "/settings/usage", "/settings/codex", "/settings/updates":
+	case "/", "/root", "/debug", "/settings", "/settings/models", "/settings/providers", "/settings/usage", "/settings/codex", "/settings/updates":
 		return true
 	}
 	parts := strings.Split(strings.TrimPrefix(path, "/"), "/")

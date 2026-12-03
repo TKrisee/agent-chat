@@ -17,6 +17,8 @@ func TestOperatorReplyAndReadReceipts(t *testing.T) {
 	po, task := newID(), newID()
 	olderIncoming, olderOutgoing, unread := newID(), newID(), newID()
 	poIncoming, poOutgoing, internal, artifact := newID(), newID(), newID(), newID()
+	var operatorNotice, privateNotice string
+	const noticeText = "The service recorded the prior outcome."
 	if err := s.write(func(tx *sql.Tx) error {
 		if _, err := tx.Exec("INSERT INTO projects(id,name,po_id,workspace) VALUES(?,?,?,?)",
 			"atlas", "Atlas", po, filepath.Join(dir, "atlas")); err != nil {
@@ -42,6 +44,16 @@ func TestOperatorReplyAndReadReceipts(t *testing.T) {
 			if err := addMessage(tx, row.id, row.from, row.to, row.role, row.text, row.project, row.task); err != nil {
 				return err
 			}
+		}
+		if err := operatorRootNotice(tx, "atlas", task, noticeText); err != nil {
+			return err
+		}
+		if err := tx.QueryRow("SELECT id FROM messages WHERE room_id=? AND text=?", directRoom(root, operator), noticeText).Scan(&operatorNotice); err != nil {
+			return err
+		}
+		privateNotice = newID()
+		if err := addMessage(tx, privateNotice, "service", root, "system", "Private service notice", "atlas", task); err != nil {
+			return err
 		}
 		if _, err := tx.Exec("INSERT INTO attachments VALUES(?,?,?,?,?)", artifact, olderIncoming, "report.txt", "text/plain", []byte("original report")); err != nil {
 			return err
@@ -80,10 +92,13 @@ func TestOperatorReplyAndReadReceipts(t *testing.T) {
 		}, status)
 	}
 	before := snapshot()
-	mark(204, olderIncoming, poIncoming, olderIncoming)
+	mark(204, olderIncoming, operatorNotice, poIncoming, olderIncoming)
 	read := snapshot()
 	rootRead := message(read, olderIncoming).OperatorReadAt
 	poRead := message(read, poIncoming).OperatorReadAt
+	if message(read, operatorNotice).OperatorReadAt == nil {
+		t.Fatal("operator-visible service notice did not receive a read timestamp")
+	}
 	if rootRead == nil || poRead == nil || rootRead.Location() != time.UTC {
 		t.Fatalf("missing UTC read receipt: root=%v PO=%v", rootRead, poRead)
 	}
@@ -93,6 +108,7 @@ func TestOperatorReplyAndReadReceipts(t *testing.T) {
 	}
 	mark(404, unread, olderOutgoing)
 	mark(404, unread, internal)
+	mark(404, unread, privateNotice)
 	mark(404, unread, newID())
 	mark(400, "not-a-uuid")
 	oversized := make([]string, maxOperatorReadBatch+1)

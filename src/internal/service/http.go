@@ -1,6 +1,7 @@
 package service
 
 import (
+	"agentchat/src/internal/runtimeapi"
 	"bytes"
 	"database/sql"
 	"encoding/json"
@@ -29,6 +30,8 @@ type MessageCommand struct {
 }
 
 type Message struct {
+	Choice             *runtimeapi.ProductChoice `json:"choice,omitempty"`
+	hasChoice          bool
 	ForwardedWorker    string          `json:"forwarded_worker,omitempty"`
 	ForwardReplyStatus string          `json:"forward_reply_status,omitempty"`
 	ForwardReplyReason string          `json:"forward_reply_reason,omitempty"`
@@ -49,6 +52,8 @@ type Message struct {
 	MentionIDs         []string        `json:"mention_ids,omitempty"`
 	ReplyTo            string          `json:"reply_to,omitempty"`
 	OperatorReadAt     *time.Time      `json:"operator_read_at,omitempty"`
+
+	ProductQuestionStatus string `json:"product_question_status,omitempty"`
 }
 
 type Project struct {
@@ -168,6 +173,7 @@ func (s *Service) Handler(static http.Handler) http.Handler {
 	mux.HandleFunc("POST /api/agents/{id}/operator-previews", s.setOperatorPreviews)
 	mux.HandleFunc("GET /api/usage", s.usageStatus)
 	mux.HandleFunc("GET /api/jobs/{id}/timing", s.jobTiming)
+	mux.HandleFunc("GET /api/debug/command-jobs", s.debugCommandJobs)
 	mux.HandleFunc("POST /api/tasks/{id}/recover-review-batch-member", s.recoverReviewBatchMember)
 	mux.HandleFunc("POST /api/usage/settings", s.usageSettings)
 	mux.HandleFunc("GET /api/concurrency/settings", s.getConcurrencySettings)
@@ -208,6 +214,9 @@ func (s *Service) Handler(static http.Handler) http.Handler {
 	mux.HandleFunc("POST /api/projects/{id}/team-reset", s.resetProjectTeam)
 	mux.HandleFunc("POST /api/projects/{id}/archive-duplicate-staffing", s.archiveDuplicateStaffing)
 	mux.HandleFunc("POST /api/messages", s.postMessage)
+	mux.HandleFunc("POST /api/messages/{id}/choose", s.chooseProductOptions)
+	mux.HandleFunc("POST /api/product-questions/{id}/resolve-elsewhere", s.resolveProductQuestionElsewhere)
+	mux.HandleFunc("GET /api/product-questions", s.listProductQuestions)
 	mux.HandleFunc("POST /api/messages/upload", s.postMessageUpload)
 	mux.HandleFunc("POST /api/messages/read", s.postOperatorRead)
 	mux.HandleFunc("GET /api/attachments/{id}", func(w http.ResponseWriter, r *http.Request) {

@@ -92,6 +92,21 @@ func (f stallFixture) invalidWakeNotice(t *testing.T, tail string) string {
 	return "The project owner's decision for “" + title + "” could not be applied: Agent Chat rejected it and applied none of its proposed workflow actions. " + tail
 }
 
+func requireInvalidWakeInRoot(t *testing.T, s *Service, id, text string) {
+	t.Helper()
+	state, err := s.state()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, message := range state.Messages {
+		if message.ID == id && message.Text == text && message.RoomID == directRoom(root, operator) &&
+			message.Sender == "service" && message.Recipient == operator && message.Role == "system" {
+			return
+		}
+	}
+	t.Fatal("keyed app notice missing from the operator's Root transcript")
+}
+
 func (f stallFixture) invalidWakeLedger(t *testing.T, id, tail string) invalidWakeLedger {
 	t.Helper()
 	return invalidWakeLedger{
@@ -133,6 +148,11 @@ func TestInvalidParentResultWakesRootOnce(t *testing.T) {
 	if got.rootWakes != want.rootWakes || got.keys != want.keys || got.plain != want.plain || got.raw != 0 || got.queued != 0 {
 		t.Fatalf("rejection visibility %+v, want one Root wake, one key, one plain message, no raw text and no replay", got)
 	}
+	var notice string
+	if err := f.s.db.QueryRow("SELECT message_id FROM workflow_notices WHERE event_key=?", invalidResultRootPrefix+decided.ID).Scan(&notice); err != nil {
+		t.Fatal(err)
+	}
+	requireInvalidWakeInRoot(t, f.s, notice, f.invalidWakeNotice(t, invalidWakeWoken))
 	if n := stallCount(t, f.s, `SELECT count(*) FROM jobs j JOIN messages m ON m.id=j.source_id WHERE j.agent_id=? AND j.task_id=?
 		AND j.kind='task_blocked' AND j.status='pending' AND m.sender='service' AND m.recipient=? AND instr(m.text,?)>0 AND instr(m.text,?)>0`,
 		root, f.parent, root, decided.ID, diagnostic); n != 1 {
@@ -302,18 +322,8 @@ func TestInvalidParentWakeLeavesUncertainDisposition(t *testing.T) {
 func TestInvalidRootOperatorResultExplainsOnce(t *testing.T) {
 	s := openTest(t, t.TempDir())
 	defer s.Close()
-	source := newID()
-	if err := s.write(func(tx *sql.Tx) error {
-		if err := addMessage(tx, source, operator, root, "operator", "Show the option B concept.", "", ""); err != nil {
-			return err
-		}
-		manager, err := getAgent(tx, root)
-		if err != nil {
-			return err
-		}
-		return s.enqueue(tx, manager, "", "", source, "operator_message", "Show the option B concept.")
-	}); err != nil {
-		t.Fatal(err)
+	if status := postBacklogIntake(s, newID(), "Show the option B concept."); status != http.StatusCreated {
+		t.Fatalf("operator ingress returned %d", status)
 	}
 	turn, err := s.claim(nil)
 	if err != nil || turn == nil || turn.Kind != "operator_message" || turn.Agent != root {
@@ -332,7 +342,7 @@ func TestInvalidRootOperatorResultExplainsOnce(t *testing.T) {
 		}
 		return n
 	}
-	const plain = "Root could not act on your message: Agent Chat rejected Root's response because a file it tried to attach was outside its workspace and applied none of its proposed workflow actions. No follow-up has been scheduled; send the request again if you still need it."
+	const plain = "Root could not complete your request because a file it tried to attach was outside its workspace. Agent Chat did not carry out the proposed actions. No follow-up is scheduled. If you still need help, send a new request."
 	check := func(stage string) {
 		t.Helper()
 		if n := count(`SELECT count(*) FROM jobs WHERE id=? AND diagnostic LIKE 'invalid runtime result: attachment %'`, turn.ID); n != 1 {
@@ -341,6 +351,11 @@ func TestInvalidRootOperatorResultExplainsOnce(t *testing.T) {
 		if n := count(`SELECT count(*) FROM messages WHERE sender='service' AND recipient=? AND text=?`, operator, plain); n != 1 {
 			t.Fatalf("%s: plain operator messages = %d, want 1", stage, n)
 		}
+		var notice string
+		if err := s.db.QueryRow(`SELECT id FROM messages WHERE sender='service' AND recipient=? AND text=?`, operator, plain).Scan(&notice); err != nil {
+			t.Fatal(err)
+		}
+		requireInvalidWakeInRoot(t, s, notice, plain)
 		if n := count(`SELECT count(*) FROM messages WHERE recipient=? AND (instr(text,'invalid runtime result')>0 OR instr(text,'Grasper')>0)`, operator); n != 0 {
 			t.Fatalf("%s: the operator received the raw diagnostic", stage)
 		}
@@ -436,6 +451,11 @@ func TestInvalidParentResultNamesActiveHold(t *testing.T) {
 			if got.plain != 1 || got.notices != 1 || got.keys != 1 || got.rootJobs != 0 || got.raw != 0 || got.queued != 0 {
 				t.Fatalf("held task visibility %+v, want one exact notice and no Root job", got)
 			}
+			var notice string
+			if err := f.s.db.QueryRow("SELECT message_id FROM workflow_notices WHERE event_key=?", invalidResultRootPrefix+decided.ID).Scan(&notice); err != nil {
+				t.Fatal(err)
+			}
+			requireInvalidWakeInRoot(t, f.s, notice, f.invalidWakeNotice(t, c.tail))
 		})
 	}
 }
