@@ -37,7 +37,7 @@ var errValidationUnavailable = errors.New("native output validator was unavailab
 // actionTypes is the single role allowlist used for new schemas and decoding.
 var actionTypes = map[string][]string{
 	"root":   {"create_project", "delegate", "fast_delegate", "stop_project", "resume_project", "set_project_goal", "set_project_goal_status", "request_approval", "resolve_hold", "handoff_evidence", "investigate_hold", "answer_po_decision", runtimeapi.ForwardWorkerQuestionAction},
-	"po":     {runtimeapi.TransferSnapshotWorkAction, "queue_worker", "create_worker", "create_one_shot_worker", "queue_work_item", "accept_result", "report", "report_progress", "request_approval", "post_group", "hold_task", "propose_work", "request_root_decision", "request_artifact", "retire_plan_row", runtimeapi.PlanDecisionAction, runtimeapi.ForwardWorkerQuestionAction, runtimeapi.RelayWorkerAnswerAction},
+	"po":     {runtimeapi.FulfillSnapshotScopeAction, runtimeapi.TransferSnapshotWorkAction, "queue_worker", "create_worker", "create_one_shot_worker", "queue_work_item", "accept_result", "report", "report_progress", "request_approval", "post_group", "hold_task", "propose_work", "request_root_decision", "request_artifact", "retire_plan_row", runtimeapi.PlanDecisionAction, runtimeapi.ForwardWorkerQuestionAction, runtimeapi.RelayWorkerAnswerAction},
 	"worker": {"post_group", "send_operator_previews", "share_with_po"},
 }
 
@@ -280,6 +280,15 @@ func newJobSchema(req runtimeapi.Request) string {
 		}
 		schema = strings.Replace(schema, `"depends_on":{"type":"array"`, `"external_issue_source":{"type":"string"},"external_issue_id":{"type":"string"},"external_issue_role":{"type":"string"},"plan_key":{"type":"string"},"plan_blocked_reason":{"type":"string"},"depends_on":{"type":"array"`, 1)
 	}
+	if initialProjectPlanAllowed(req) && !req.IsolatedDirectAssignment && !req.IndependentParentOutcome {
+		schema = addRequiredStringProperty(schema, "saved_snapshot_id")
+		schema = addRequiredStringProperty(schema, "saved_snapshot_revision")
+		schema = addRequiredStringProperty(schema, "saved_snapshot_evidence")
+		schema = addRequiredStringProperty(schema, "saved_snapshot_identity")
+		schema = addRequiredStringProperty(schema, "saved_snapshot_criteria")
+		schema = strings.Replace(schema, `"saved_snapshot_evidence":{"type":"string"}`,
+			`"saved_snapshot_evidence":{"type":"string","enum":["","implementation","validation"]}`, 1)
+	}
 	if schemaActionOffered(req, runtimeapi.PlanDecisionAction) {
 		schema = addRequiredStringProperty(schema, "plan_decision_evidence")
 		schema = strings.Replace(schema, `"plan_decision_evidence":{"type":"string"}`,
@@ -348,6 +357,9 @@ func newJobSchema(req runtimeapi.Request) string {
 func schemaActionOffered(req runtimeapi.Request, action string) bool {
 	if runtimeapi.WorkerQuestionConversation(req.Kind) || action == runtimeapi.ForwardWorkerQuestionAction || action == runtimeapi.RelayWorkerAnswerAction {
 		return runtimeapi.WorkerQuestionActionAllowed(req, action)
+	}
+	if action == runtimeapi.FulfillSnapshotScopeAction {
+		return runtimeapi.SnapshotFulfillmentAllowed(req)
 	}
 	if action == runtimeapi.TransferSnapshotWorkAction {
 		return runtimeapi.SnapshotTransferAllowed(req)
@@ -447,10 +459,10 @@ const extractFilter = `
  def exact($keys): type == "object" and (keys | sort) == ($keys | sort);
  def strings_for($keys): . as $v | all($keys[]; ($v[.] | type) == "string");
  if ((exact(["text","actions","attachments"]) or ($worker=="yes" and exact(["text","attachments"]))) and (.text|type)=="string" and ((has("actions") and (.actions|type)=="array") or ($worker=="yes" and (has("actions")|not))) and (.attachments|type)=="array" and
-     all((.actions // [])[]; ((keys - ["type","project","title","body","recipient","task","reply_to","depends_on","model","category","model_reason","provider","effort","reuse_workspace_job","reference_ids","external_issue_source","external_issue_id","external_issue_role","plan_key","plan_blocked_reason","clean_workspace","technical_hold","replan_from_task","plan_predecessor","plan_decision_evidence"]) == []) and (. as $v | all(["external_issue_source","external_issue_id","external_issue_role","plan_key","plan_blocked_reason","replan_from_task","plan_predecessor","plan_decision_evidence"][]; . as $k | ($v|has($k)|not) or ($v[$k]|type)=="string")) and ((has("clean_workspace")|not) or (.clean_workspace|type)=="boolean") and ((has("technical_hold")|not) or (.technical_hold|type)=="boolean") and strings_for(["type","project","title","body","recipient"]) and ((has("task")|not) or (.task|type)=="string") and ((has("reply_to")|not) or (.reply_to|type)=="string") and ((has("reuse_workspace_job")|not) or (.reuse_workspace_job|type)=="string") and ((has("effort")|not) or (.effort|type)=="string") and ((has("provider")|not) or (.provider|type)=="string") and ((has("model")|not) or (.model|type)=="string") and ((has("category")|not) or (.category|type)=="string") and ((has("model_reason")|not) or (.model_reason|type)=="string") and ((has("depends_on")|not) or ((.depends_on|type)=="array" and all(.depends_on[]; type=="string" and length>0))) and ((has("reference_ids")|not) or ((.reference_ids|type)=="array" and all(.reference_ids[]; type=="string")))) and
+     all((.actions // [])[]; ((keys - ["type","project","title","body","recipient","task","reply_to","depends_on","model","category","model_reason","provider","effort","reuse_workspace_job","reference_ids","external_issue_source","external_issue_id","external_issue_role","plan_key","plan_blocked_reason","clean_workspace","technical_hold","replan_from_task","plan_predecessor","plan_decision_evidence","saved_snapshot_id","saved_snapshot_revision","saved_snapshot_evidence","saved_snapshot_identity","saved_snapshot_criteria"]) == []) and (. as $v | all(["external_issue_source","external_issue_id","external_issue_role","plan_key","plan_blocked_reason","replan_from_task","plan_predecessor","plan_decision_evidence","saved_snapshot_id","saved_snapshot_revision","saved_snapshot_evidence","saved_snapshot_identity","saved_snapshot_criteria"][]; . as $k | ($v|has($k)|not) or ($v[$k]|type)=="string")) and ((has("clean_workspace")|not) or (.clean_workspace|type)=="boolean") and ((has("technical_hold")|not) or (.technical_hold|type)=="boolean") and strings_for(["type","project","title","body","recipient"]) and ((has("task")|not) or (.task|type)=="string") and ((has("reply_to")|not) or (.reply_to|type)=="string") and ((has("reuse_workspace_job")|not) or (.reuse_workspace_job|type)=="string") and ((has("effort")|not) or (.effort|type)=="string") and ((has("provider")|not) or (.provider|type)=="string") and ((has("model")|not) or (.model|type)=="string") and ((has("category")|not) or (.category|type)=="string") and ((has("model_reason")|not) or (.model_reason|type)=="string") and ((has("depends_on")|not) or ((.depends_on|type)=="array" and all(.depends_on[]; type=="string" and length>0))) and ((has("reference_ids")|not) or ((.reference_ids|type)=="array" and all(.reference_ids[]; type=="string")))) and
      all(.attachments[]; exact(["path","name","media_type"]) and strings_for(["path","name","media_type"])))
  then (["text",(.text|@base64)]|@tsv),
-      ((.actions // [])[] | ["action",(.type|@base64),(.project|@base64),(.title|@base64),(.body|@base64),(.recipient|@base64),((.task // "")|@base64),((.reply_to // "")|@base64),(((.depends_on // [])|map(@base64)|join(","))|@base64),((.model // "")|@base64),((.category // "")|@base64),((.model_reason // "")|@base64),((.provider // "")|@base64),((.effort // "")|@base64),((.reuse_workspace_job // "")|@base64),(((.reference_ids // [])|map(@base64)|join(","))|@base64),((.external_issue_source // "")|@base64),((.external_issue_id // "")|@base64),((.external_issue_role // "")|@base64),((.plan_key // "")|@base64),((.plan_blocked_reason // "")|@base64),((if has("clean_workspace") then (.clean_workspace|tostring) else "" end)|@base64),((.replan_from_task // "")|@base64),((.plan_predecessor // "")|@base64),((if has("technical_hold") then (.technical_hold|tostring) else "" end)|@base64),((.plan_decision_evidence // "")|@base64)]|@tsv),
+      ((.actions // [])[] | ["action",(.type|@base64),(.project|@base64),(.title|@base64),(.body|@base64),(.recipient|@base64),((.task // "")|@base64),((.reply_to // "")|@base64),(((.depends_on // [])|map(@base64)|join(","))|@base64),((.model // "")|@base64),((.category // "")|@base64),((.model_reason // "")|@base64),((.provider // "")|@base64),((.effort // "")|@base64),((.reuse_workspace_job // "")|@base64),(((.reference_ids // [])|map(@base64)|join(","))|@base64),((.external_issue_source // "")|@base64),((.external_issue_id // "")|@base64),((.external_issue_role // "")|@base64),((.plan_key // "")|@base64),((.plan_blocked_reason // "")|@base64),((if has("clean_workspace") then (.clean_workspace|tostring) else "" end)|@base64),((.replan_from_task // "")|@base64),((.plan_predecessor // "")|@base64),((if has("technical_hold") then (.technical_hold|tostring) else "" end)|@base64),((.plan_decision_evidence // "")|@base64),((.saved_snapshot_id // "")|@base64),((.saved_snapshot_revision // "")|@base64),((.saved_snapshot_evidence // "")|@base64),((.saved_snapshot_identity // "")|@base64),((.saved_snapshot_criteria // "")|@base64)]|@tsv),
       (.attachments[] | ["attachment",(.path|@base64),(.name|@base64),(.media_type|@base64)]|@tsv)
  else error("invalid structured result") end`
 
@@ -602,7 +614,7 @@ func extractedAction(values []string, dependencies, references []string) runtime
 		Model: values[8], Category: values[9], ModelReason: values[10], Provider: values[11], Effort: values[12],
 		ReuseWorkspaceJob: values[13], ReferenceIDs: references, ExternalIssueSource: values[15], ExternalIssueID: values[16], ExternalIssueRole: values[17],
 		PlanKey: values[18], PlanBlockedReason: values[19], CleanWorkspace: values[20] == "true",
-		ReplanFromTask: values[21], PlanPredecessor: values[22], TechnicalHold: values[23] == "true", PlanDecisionEvidence: values[24],
+		ReplanFromTask: values[21], PlanPredecessor: values[22], TechnicalHold: values[23] == "true", PlanDecisionEvidence: values[24], SavedSnapshotID: values[25], SavedSnapshotRevision: values[26], SavedSnapshotEvidence: values[27], SavedSnapshotIdentity: values[28], SavedSnapshotCriteria: values[29],
 	}
 }
 
@@ -710,7 +722,7 @@ func (r *Runner) readResult(ctx context.Context, dir string, req runtimeapi.Requ
 			if req.Kind == "project_report_recovery" || (req.Kind == "po_hold_investigation" && !technicalHoldResolutionAllowed(req)) || req.Kind == "po_uncertain_evidence" {
 				return result, errRoleAction
 			}
-			if len(values) != 25 {
+			if len(values) != 30 {
 				return result, errors.New("malformed action")
 			}
 			if values[0] == runtimeapi.TransferSnapshotWorkAction {
@@ -728,6 +740,23 @@ func (r *Runner) readResult(ctx context.Context, dir string, req runtimeapi.Requ
 				}
 				result.Actions = append(result.Actions, action)
 				continue
+			}
+			if values[0] == runtimeapi.FulfillSnapshotScopeAction {
+				reports, err := decodeExtractedActionList(values[7])
+				if err != nil {
+					return result, err
+				}
+				action := extractedAction(values, reports, nil)
+				if values[14] != "" || !runtimeapi.SnapshotFulfillmentAllowed(req) || values[1] != req.ProjectID || !runtimeapi.SnapshotFulfillmentShape(action) {
+					return result, errRoleAction
+				}
+				result.Actions = append(result.Actions, action)
+				continue
+			}
+			if values[25] != "" || values[26] != "" || values[27] != "" || values[28] != "" || values[29] != "" {
+				if values[25] == "" || values[26] == "" || len(values[28]) != 64 || values[29] != "" || !runtimeapi.SnapshotEvidenceKind(values[27]) || values[0] != "queue_work_item" || !initialProjectPlanAllowed(req) || req.IsolatedDirectAssignment || req.IndependentParentOutcome {
+					return result, errRoleAction
+				}
 			}
 			if values[0] == runtimeapi.PlanDecisionAction {
 				if !schemaActionOffered(req, values[0]) {

@@ -601,10 +601,14 @@ func (s *Service) admitProjectPlanRow(tx *sql.Tx, j job, po agent, ordinal int, 
 	} else if !allowed {
 		return "blocked", "", "Unresolved earlier scope or missing exact tracker identity; no work started.", nil
 	}
+	oldSnapshotJob, err := savedScopeOriginalJob(tx, j, action)
+	if err != nil {
+		return "", "", "", err
+	}
 	if issue != (trackedIssueRole{}) {
 		err = tx.QueryRow(`SELECT child_task_id FROM project_tracked_issue_work WHERE project_id=? AND source=? AND issue_id=? AND work_role=?`, j.Project, issue.source, issue.issue, issue.role).Scan(&child)
 		if err == nil {
-			return "applied", child, "Existing tracked role assignment retained.", nil
+			return "applied", child, "Existing tracked role assignment retained.", linkSavedScope(tx, j, action, oldSnapshotJob, child, false)
 		}
 		if !errors.Is(err, sql.ErrNoRows) {
 			return "", "", "", err
@@ -653,6 +657,9 @@ func (s *Service) admitProjectPlanRow(tx *sql.Tx, j job, po agent, ordinal int, 
 		if _, err = tx.Exec(`INSERT INTO project_tracked_issue_work(project_id,source,issue_id,work_role,child_task_id) VALUES(?,?,?,?,?)`, j.Project, issue.source, issue.issue, issue.role, child); err != nil {
 			return "", "", "", err
 		}
+	}
+	if err = linkSavedScope(tx, j, action, oldSnapshotJob, child, true); err != nil {
+		return "", "", "", err
 	}
 	if predecessor.plan != "" {
 		if _, err = tx.Exec(`INSERT INTO po_plan_supersessions(prior_plan_id,prior_ordinal,plan_id,ordinal,child_task_id) VALUES(?,?,?,?,?)`, predecessor.plan, predecessor.ordinal, j.ID, ordinal, child); err != nil {

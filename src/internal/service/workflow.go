@@ -1394,7 +1394,19 @@ func (s *Service) applyResult(tx *sql.Tx, j job, result runtimeapi.Result, files
 			return fmt.Errorf("%w: reconsidered parent authority changed", errWorkflow)
 		}
 	}
+	for _, action := range result.Actions {
+		if action.Type == runtimeapi.FulfillSnapshotScopeAction {
+			if len(result.Actions) != 1 || len(files) != 0 || len(result.Attachments) != 0 {
+				return workItemPlanning("saved snapshot fulfillment must be the only action")
+			}
+			return s.fulfillSnapshotScope(tx, j, action)
+		}
+	}
 	for _, a := range result.Actions {
+		if (a.SavedSnapshotID != "" || a.SavedSnapshotRevision != "" || a.SavedSnapshotEvidence != "" || a.SavedSnapshotIdentity != "" || a.SavedSnapshotCriteria != "") &&
+			(a.Type != "queue_work_item" || !j.Request.InitialProjectPlan || j.Request.IsolatedDirectAssignment || j.Request.IndependentParentOutcome) {
+			return fmt.Errorf("%w: saved snapshot overlap requires ordinary tracked planning", errWorkflow)
+		}
 		if a.TechnicalHold && (a.Type != "hold_task" || !j.Request.TechnicalHoldSelection || j.Request.Role != "po") {
 			return fmt.Errorf("%w: technical hold classification unavailable", errWorkflow)
 		}

@@ -259,6 +259,12 @@ type Action struct {
 	Title                string   `json:"title"`
 	Body                 string   `json:"body"`
 	Recipient            string   `json:"recipient"`
+
+	SavedSnapshotID       string `json:"saved_snapshot_id,omitempty"`
+	SavedSnapshotRevision string `json:"saved_snapshot_revision,omitempty"`
+	SavedSnapshotEvidence string `json:"saved_snapshot_evidence,omitempty"`
+	SavedSnapshotIdentity string `json:"saved_snapshot_identity,omitempty"`
+	SavedSnapshotCriteria string `json:"saved_snapshot_criteria,omitempty"`
 }
 
 type Attachment struct {

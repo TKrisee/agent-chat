@@ -29,6 +29,26 @@ issue snapshot through `POST /api/projects/<project-id>/backlog-snapshot` to
 start project-owner planning. Use `/backlog <project-id>` without the option
 when Root should choose the first assignment for continuing work.
 
+To reconcile overlapping later work with an unstarted saved assignment, submit
+one operator form to `POST /api/projects/<project-id>/backlog-snapshot/identity`.
+Use a fresh client UUID in `id`, the saved `snapshot` UUID, its original `grant`
+UUID, and the verified tracker `provider`, `namespace`, and `external_project`
+matching the stored source project. Repeat `issue_id`, `revision`, and the stable
+tracker `issue_uid` in matching order for the selected rows. For an existing
+accepted implementation, also repeat `implementation_child` and
+`implementation_report` with that exact child and PO-accepted report UUID.
+Leave both values empty for any row in the same form without legacy evidence.
+Use the original snapshot's `source_project` value verbatim, and submit the
+tracker's stable project ID separately as `external_project`. Set `provider`
+to the tracked identity source. Supply `namespace` when the trusted source
+establishes it or its project and issue IDs are namespace-local. It can be
+omitted for globally unique IDs when that record does not establish a namespace.
+The PO can pair the exact accepted implementation, commission separate
+validation after it is accepted, and attest full fulfillment of the original
+scope using the two exact reports. The snapshot API records this as
+`po_attested_fulfillment`. This is the PO's acceptance decision. The app does
+not independently qualify the work or replay the original worker.
+
 After the appointed PO has registered the specialists, send Root
 `/backlog-staff <project-id> <snapshot-id> <grant-origin-id>` to confirm once
 that the original operator grant permits the PO to redistribute untouched
