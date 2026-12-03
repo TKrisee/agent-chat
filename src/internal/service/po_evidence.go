@@ -32,6 +32,25 @@ func (s *Service) queuePOEvidence(tx *sql.Tx, project string) error {
 	if err != nil || len(items) == 0 {
 		return err
 	}
+	var budget evidenceBudget
+	for i, item := range items {
+		files, err := rootEvidenceFiles(tx, item.id, project, po)
+		if err != nil {
+			return err
+		}
+		next := budget
+		for _, f := range files {
+			next.add(f.size, f.extension != "")
+		}
+		if !next.fits() {
+			if i == 0 {
+				return fmt.Errorf("%w: individual PO evidence handoff exceeds the file handoff budget", errWorkflow)
+			}
+			items = items[:i]
+			break
+		}
+		budget = next
+	}
 	source := newID()
 	if err := addMessage(tx, source, "service", po, "system", "Review the newly shared project evidence.", project, ""); err != nil {
 		return err
@@ -61,7 +80,7 @@ func rejectPOEvidence(tx *sql.Tx, j job) error {
 	return err
 }
 
-func poEvidenceContext(tx *sql.Tx, a agent, project, task, source string) ([]runtimeapi.Message, error) {
+func (s *Service) poEvidenceContext(tx *sql.Tx, a agent, project, task, source string) ([]runtimeapi.Message, error) {
 	if a.Role != "po" || a.Project != project || task != "" || source == "" {
 		return nil, fmt.Errorf("%w: evidence context unavailable", errWorkflow)
 	}
@@ -76,6 +95,15 @@ func poEvidenceContext(tx *sql.Tx, a agent, project, task, source string) ([]run
 	}
 	if len(items) == 0 {
 		return nil, fmt.Errorf("%w: evidence context unavailable", errWorkflow)
+	}
+	var budget evidenceBudget
+	for i := range items {
+		if err := s.pinRootEvidenceFiles(tx, &items[i], project, a.ID, &budget); err != nil {
+			return nil, err
+		}
+	}
+	if err := pinPOAttachmentText(tx, items); err != nil {
+		return nil, err
 	}
 	return items, nil
 }

@@ -3,6 +3,7 @@ package service
 import (
 	"bytes"
 	"database/sql"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -27,7 +28,7 @@ func (s *Service) postMessageUpload(w http.ResponseWriter, r *http.Request) {
 	defer r.MultipartForm.RemoveAll()
 	vals := r.MultipartForm.Value
 	for k, v := range vals {
-		if k != "mention_id" && (k != "id" && k != "recipient" && k != "project_id" && k != "text" && k != "reply_to" || len(v) != 1) {
+		if k != "mention_id" && (k != "id" && k != "recipient" && k != "project_id" && k != "text" && k != "reply_to" && k != "handoff_project" || len(v) != 1) {
 			httpFailure(w, fmt.Errorf("%w: invalid field", errInvalid))
 			return
 		}
@@ -78,7 +79,26 @@ func (s *Service) postMessageUpload(w http.ResponseWriter, r *http.Request) {
 		httpFailure(w, err)
 		return
 	}
-	created, err := s.userMessageWithFiles(r.Context(), id, to, project, text, reply, mentions, files)
+	handoffProject := r.FormValue("handoff_project")
+	if _, present := vals["handoff_project"]; present && (to != root || reply != "" || !projectID.MatchString(handoffProject) || len(files) == 0) {
+		httpFailure(w, fmt.Errorf("%w: a project-scoped file handoff requires files in a standalone message to Root", errInvalid))
+		return
+	}
+	if handoffProject != "" {
+		var budget evidenceBudget
+		for _, file := range files {
+			budget.add(len(file.Content), evidenceImageExtension(file.Content) != "")
+		}
+		if !budget.fits() {
+			respond(w, http.StatusRequestEntityTooLarge, map[string]string{"error": rootHandoffLimit})
+			return
+		}
+	}
+	created, err := s.storeOperatorMessage(r.Context(), id, to, project, text, reply, mentions, files, nil, handoffProject)
+	if errors.Is(err, errRootFileProjectUnavailable) {
+		respond(w, http.StatusUnprocessableEntity, map[string]string{"error": errRootFileProjectUnavailable.Error()})
+		return
+	}
 	if err != nil {
 		httpFailure(w, err)
 		return
