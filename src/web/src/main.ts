@@ -8,7 +8,7 @@ import {renderMessageMarkdown, mentionsOperator} from './message-markdown';
 import {modelPreferencesDirty, mountModelPreferences} from './model-preferences';
 import {concurrencySettingsDirty, mountConcurrencySettings} from './concurrency-settings';
 import {agentPath, groupPath, routeAt, settingsPath, settingsSections, type AppRoute, type SettingsSection} from './routes';
-import {approvalBusy, approvalDrafts, approvalErrors, choiceMarkup, decisionPanelBusy, decisionQuote, decisionStateRefreshed, initDecisionPanel, mountDecisionPanel, setApprovalNote, submitApproval} from './decision-panel';
+import {approvalBusy, approvalDrafts, approvalErrors, captureChatChoiceFocus, restoreChatChoiceFocus, choiceMarkup, decisionPanelBusy, decisionQuote, decisionStateRefreshed, initDecisionPanel, mountDecisionPanel, setApprovalNote, submitApproval} from './decision-panel';
 type Attachment = {id:string; name:string; media_type:string; url:string};
 type MessageCommand = {kind:'backlog'|'recover_report'; project_id?:string; task_id?:string};
 type Message = {forwarded_worker?:string; forward_reply_status?:'pending'|'delivered'|'unavailable'; forward_reply_reason?:string; id:string; position?:number; room_id:string; notice_detail?:'scope_request'; sender:string; recipient:string; role:string; text:string; at:string; task_id?:string; project_id?:string; attachments?:Attachment[]; reply_to?:string; operator_read_at?:string; mention_ids?:string[]; approval_id?:string; command?:MessageCommand; choice?:unknown};
@@ -297,6 +297,49 @@ function navigate(path:string, focus?:string):void {
  if(location.pathname!==path)history.pushState(null,'',path);
  showLocation(focus);
 }
+
+type DecisionTarget = {messageId:string;roomId:string};
+let highlightedDecision:DecisionTarget|undefined;
+let decisionJump=0;
+function decisionChat(room:string):ChatSelection|undefined {
+ if(room===roomFor('root'))return rootSelection;
+ const project=state.projects.find(p=>room==='group:'+p.id);
+ if(project)return {recipient:room,projectId:project.id};
+ const agent=state.agents.find(a=>a.id!=='root' && !!a.project_id && roomFor(a.id)===room &&
+  state.projects.some(p=>p.id===a.project_id));
+ return agent ? {recipient:agent.id,projectId:agent.project_id} : undefined;
+}
+function decisionAnchor(target:DecisionTarget):HTMLElement|undefined {
+ if(settingsOpen || debugOpen || routePending || roomFor(recipient)!==target.roomId)return;
+ const viewport=app.querySelector('#chat-scroll');
+ return viewport?.querySelector<HTMLElement>(`[data-message-id="${CSS.escape(target.messageId)}"]`)||undefined;
+}
+async function jumpToDecision(target:DecisionTarget):Promise<boolean> {
+ if(!target.messageId || !target.roomId)return false;
+ const jump=++decisionJump, epoch=selectionEpoch, before=location.pathname;
+ const matches=()=>state.messages.some(m=>m.id===target.messageId && m.room_id===target.roomId);
+ if(!matches()){
+  await refresh();
+  if(jump!==decisionJump || epoch!==selectionEpoch || before!==location.pathname || !matches())return false;
+ }
+ const chat=decisionChat(target.roomId);
+ if(!chat)return false;
+ highlightedDecision=target;
+ if(settingsOpen || debugOpen || routePending || recipient!==chat.recipient)navigate(pathForChat(chat));
+ if(narrowLayout.matches && workPanelVisible)app.querySelector<HTMLButtonElement>('#work-toggle')?.click();
+ const viewport=app.querySelector<HTMLElement>('#chat-scroll');
+ const anchor=decisionAnchor(target);
+ if(!viewport || !anchor){highlightedDecision=undefined;return false;}
+ app.querySelector('.decision-jump-target')?.classList.remove('decision-jump-target');
+ anchor.classList.add('decision-jump-target');
+ viewport.scrollTop+=anchor.getBoundingClientRect().top-viewport.getBoundingClientRect().top;
+ readReceipts.pauseForJump(viewport);
+ scrollByRecipient.set(recipient,viewport.scrollTop);
+ rememberScroll(viewport);
+ anchor.tabIndex=-1;
+ anchor.focus({preventScroll:true});
+ return true;
+}
 const railKey='agent-chat.sidebar-collapsed';
 const narrowLayout=window.matchMedia('(max-width: 760px)');
 let railCollapsed=false; try {railCollapsed=localStorage.getItem(railKey)==='true';} catch {} let loading = true; let error = ''; let sending = false; let stopSending = false; let sendTarget = ''; let mobileNav = false;
@@ -528,7 +571,7 @@ const quote = (id:string, messages:Message[]) => {const m=messages.find(x=>x.id=
 const replyQuote = (id:string, messages:Message[]) => messages.some(m=>m.id===id) ? `<button type="button" class="reply-quote" data-jump-reply="${esc(id)}" aria-label="Go to replied message">${quote(id,messages)}</button>` : `<blockquote class="reply-quote">${quote(id,messages)}</blockquote>`;
 const retryReady = new Set<string>();
 const conflicts = new Set<string>();
-const choiceReplyNotice = 'Choose an option in Decisions. You can add your message there as a comment.';
+const choiceReplyNotice = 'Choose an option on the question in chat. You can add your message there as a comment.';
 
 function clearPendingComposer(target:string,id:string):void {
  for(const key of ['pending-id:','pending-text:','pending-reply:','pending-mentions:','pending-files:','pending-file-project:','dismissed-pending-reply:'])sessionStorage.removeItem(key+target);
@@ -850,6 +893,8 @@ function renderChannel(markup:string):void {
 
 function render() {
  // A resize can render before the native disclosure's queued toggle event.
+ const choiceFocus=captureChatChoiceFocus();
+ const restoreDecisionFocus=document.activeElement?.classList.contains('decision-jump-target');
  const archive=app.querySelector<HTMLDetailsElement>('details.archived-agents[data-diagnostic]');
  if(archive){const key=archive.dataset.diagnostic!;if(archive.open)openDetails.add(key);else openDetails.delete(key);}
  if(attachmentMenuTarget && (attachmentMenuTarget!==recipient || settingsOpen || !setupReady))attachmentMenuTarget='';
@@ -1128,6 +1173,12 @@ function render() {
  else if(same && attachmentFocus && (attachmentFocus==='toggle' || attachmentOpen))app.querySelector<HTMLButtonElement>(attachmentFocus==='upload'?'#upload-file':'#attach-files')?.focus({preventScroll:true});
  else if(same && actionFocus) {const replacement=Array.from(app.querySelectorAll<HTMLElement>('[data-reply],[data-copy],[data-attachment-preview],[data-download],[data-scope]')).find(el=>el.dataset[actionFocus.key]===actionFocus.value && el.closest<HTMLElement>('[data-message-id]')?.dataset.messageId===actionMessage);replacement?.focus({preventScroll:true});}
  app.querySelector<HTMLFormElement>('#composer')!.onsubmit=e=>{e.preventDefault();void send();};
+ if(highlightedDecision){
+  const anchor=decisionAnchor(highlightedDecision);
+  anchor?.classList.add('decision-jump-target');
+  if(anchor && restoreDecisionFocus){anchor.tabIndex=-1;anchor.focus({preventScroll:true});}
+ }
+ if(same)restoreChatChoiceFocus(choiceFocus);
  readReceipts.schedule();
 }
 type StatePage = Partial<State> & {
@@ -1251,15 +1302,7 @@ function refresh():Promise<void> {
  })();
  return refreshInFlight.finally(()=>{refreshInFlight=null;});
 }
-function startReply(id:string):boolean {
- if(!setupReady || pendingId('root'))return false;
- sessionStorage.setItem(replyKey('root'),id);
- if(narrowLayout.matches && workPanelVisible)app.querySelector<HTMLButtonElement>('#work-toggle')?.click();
- if(recipient!=='root' || settingsOpen || routePending)navigate('/root','message');
- else {render();app.querySelector<HTMLTextAreaElement>('#message')?.focus();}
- return true;
-}
-initDecisionPanel({messages:()=>state.messages,activeRoom:()=>selectionReady && !settingsOpen && !debugOpen && !routePending ? roomFor(recipient) : '',renderAttachments:attachments,openAttachment:(file,button,files)=>{previewAttachment(file,button,files);document.querySelector('dialog.attachment-preview')?.addEventListener('close',()=>readReceipts.schedule(),{once:true});readReceipts.schedule();},approvals:()=>state.approvals,projectName:id=>state.projects.find(p=>p.id===id)?.name||'',startReply,refreshState:async()=>{if(refreshInFlight)await refreshInFlight;await refresh();},rerender:()=>render(),openPanel:()=>{if(!workPanelVisible)app.querySelector<HTMLButtonElement>('#work-toggle')?.click();}});
+initDecisionPanel({messages:()=>state.messages,activeRoom:()=>selectionReady && !settingsOpen && !debugOpen && !routePending ? roomFor(recipient) : '',approvals:()=>state.approvals,projectName:id=>state.projects.find(p=>p.id===id)?.name||'',jumpToDecision,refreshState:async()=>{if(refreshInFlight)await refreshInFlight;await refresh();},rerender:()=>render()});
 let commandSending=false;
 type CommandReceipt={text:string; fading:boolean; timer?:number};
 const commandReceipts=new Map<string,CommandReceipt>();

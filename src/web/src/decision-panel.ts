@@ -7,27 +7,23 @@ import './decision-panel.css';
 
 export type ChoiceOption = {id:string; label:string};
 export type Choice = {mode:'single'|'multiple'; options:ChoiceOption[]; min_selections:number; max_selections:number; selected_ids?:string[]};
-type DecisionAttachment = {id:string; name:string; media_type:string; url:string};
-type DecisionMessage = {id:string; room_id?:string; approval_id?:string; at?:string; attachments?:DecisionAttachment[]};
-export type ProductQuestion = {message_id:string; project_id:string; task_id:string; sender:string; room_id?:string; attachments?:DecisionAttachment[]; title:string; body:string; choice?:Choice; answerable:boolean; unavailable_reason:string};
-export type PanelApproval = {id:string; status:string; retired?:boolean; title?:string; body?:string; project_id?:string; position?:number; room_id?:string; message_id?:string; attachments?:DecisionAttachment[]};
+type DecisionMessage = {id:string; room_id?:string; approval_id?:string; at?:string;};
+export type ProductQuestion = {message_id:string; project_id:string; task_id:string; sender:string; room_id?:string; title:string; body:string; choice?:Choice; answerable:boolean; unavailable_reason:string};
+export type PanelApproval = {id:string; status:string; retired?:boolean; title?:string; body?:string; project_id?:string; position?:number; room_id?:string; message_id?:string;};
 
 export type DecisionHost = {
  messages:()=>DecisionMessage[];
  activeRoom:()=>string;
- renderAttachments:(files:DecisionAttachment[])=>string;
- openAttachment:(file:DecisionAttachment,button:HTMLButtonElement,files:DecisionAttachment[])=>void;
  approvals:()=>PanelApproval[];
  projectName:(id:string)=>string;
- startReply:(messageId:string)=>boolean;
+ jumpToDecision:(target:{messageId:string;roomId:string})=>boolean|Promise<boolean>;
  refreshState:()=>Promise<void>;
  rerender:()=>void;
- openPanel:()=>void;
 };
 
 type ChoicePayload = {selected_ids:string[]; note?:string};
 type ChoiceDraft = {selected:string[]; note:string};
-type Notice = {kind:'answered'|'gone'; title:string; text:string; createdGen:number; room:string};
+type Notice = {text:string; createdGen:number; room:string};
 
 const esc = (s:unknown) => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]!));
 const domId = (prefix:string, id:string) => prefix + '-' + id.replace(/[^A-Za-z0-9_-]/g, '_');
@@ -94,7 +90,6 @@ const availability = new Map<string,string>();
 const choiceErrors = new Map<string,string>();
 const notices = new Map<string,Notice>();
 const localChoices = new Map<string,Choice>();
-const openBodies = new Set<string>();
 let knownApprovals = new Map<string,string>();
 let lastMessages:unknown; let lastApprovals:unknown; let lastOk = false;
 let lastMarkup = '';
@@ -142,12 +137,10 @@ function normalizeQuestions(raw:unknown):ProductQuestion[] {
   const q = item as Record<string,unknown>|null;
   if(!q || typeof q.message_id!=='string' || !q.message_id || seen.has(q.message_id))return [];
   seen.add(q.message_id);
-  const attachments = Array.isArray(q.attachments) ? q.attachments.filter((a):a is DecisionAttachment =>
-   !!a && typeof a.id==='string' && typeof a.name==='string' && typeof a.media_type==='string' && typeof a.url==='string') : undefined;
   const str = (x:unknown) => typeof x==='string' ? x : '';
   const choice = normalizeChoice(q.choice);
   const answerable = q.answerable!==false;
-  return [{message_id:q.message_id, project_id:str(q.project_id), task_id:str(q.task_id), sender:str(q.sender), room_id:str(q.room_id), attachments, title:str(q.title), body:str(q.body), ...(choice?{choice}:{}), answerable, unavailable_reason:answerable ? '' : str(q.unavailable_reason).trim() || 'This question cannot be answered right now.'}];
+  return [{message_id:q.message_id, project_id:str(q.project_id), task_id:str(q.task_id), sender:str(q.sender), room_id:str(q.room_id), title:str(q.title), body:str(q.body), ...(choice?{choice}:{}), answerable, unavailable_reason:answerable ? '' : str(q.unavailable_reason).trim() || 'This question cannot be answered right now.'}];
  });
 }
 async function errorText(response:Response):Promise<string> {
@@ -193,15 +186,10 @@ function visibleQuestions(room:string):ProductQuestion[] {
  return room ? questions.filter(q=>questionRoom(q)===room && !notices.has('question:'+q.message_id)) : [];
 }
 function visibleApprovals(room:string):PanelApproval[] {
- return room ? loadApprovals().filter(a=>approvalRoom(a)===room && !notices.has('approval:'+a.id)) : [];
-}
-function questionFiles(q:ProductQuestion):DecisionAttachment[] {
- return q.attachments || host?.messages().find(m=>m.id===q.message_id)?.attachments || [];
-}
-function approvalFiles(a:PanelApproval):DecisionAttachment[] {
- return a.attachments || approvalMessage(a)?.attachments || [];
+ return room ? loadApprovals().filter(a=>!!(a.message_id || approvalMessage(a)?.id) && approvalRoom(a)===room && !notices.has('approval:'+a.id)) : [];
 }
 const collapsedDecisionRooms = new Set<string>();
+let jumpFailureRoom = '';
 function messageAt(id:string):string {
  const list = host?.messages();
  const found = Array.isArray(list) ? (list as {id?:unknown; at?:unknown}[]).find(m=>m?.id===id) : undefined;
@@ -238,7 +226,6 @@ function distinguishHints(list:ProductQuestion[]):Map<string,string> {
  }
  return hints;
 }
-let hints = new Map<string,string>();
 const pendingQuestion = (id:string) => questions.find(q=>q.message_id===id);
 export function decisionCount():number {
  const room = host?.activeRoom() || '';
@@ -255,6 +242,7 @@ export function fetchQuestions():Promise<void> {
 }
 async function loadQuestionsOnce():Promise<void> {
  const before = new Set(questions.map(q=>q.message_id));
+ const oldQuestions = questions;
  let next:ProductQuestion[];
  try {
   const response = await fetch('/api/product-questions',{cache:'no-store',signal:AbortSignal.timeout(8000)});
@@ -294,19 +282,17 @@ async function loadQuestionsOnce():Promise<void> {
   }
  }
  expireNotices();
- const changed = before.size!==pending.size || [...before].some(id=>!pending.has(id));
+ const changed = JSON.stringify(oldQuestions)!==JSON.stringify(next);
  if(changed)host?.rerender(); else renderPanel();
 }
-function noteGone(key:string, id:string, title?:string):void {
- const q = key.startsWith('question:') ? pendingQuestion(id) : undefined;
- notices.set(key,{kind:'gone', title:title || (q?questionTitle(q):previousTitles.get(key) || 'Decision'), text:key.startsWith('approval:')?'This approval is no longer pending.':'This question is no longer pending.', createdGen:completedGen, room:previousRooms.get(key)||''});
+function noteGone(key:string, id:string):void {
+ notices.set(key,{text:key.startsWith('approval:')?'This approval is no longer pending.':'This question is no longer pending.', createdGen:completedGen, room:previousRooms.get(key)||''});
  if(key.startsWith('question:'))clearChoice(id);
  if(previousRooms.get(key)===host?.activeRoom())announce(key.startsWith('approval:')?'This approval is no longer pending.':'This question is no longer pending.');
 }
 function expireNotices():void {
  for(const [key,notice] of notices)if(completedGen>=notice.createdGen+2)notices.delete(key);
 }
-const previousTitles = new Map<string,string>();
 
 // ---- Approvals -----------------------------------------------------------------
 export function setApprovalNote(id:string, value:string, source?:HTMLTextAreaElement):void {
@@ -354,24 +340,24 @@ function ruleText(choice:Choice):string {
 }
 function submitChoice(id:string):void {
  const q = pendingQuestion(id);
- if(!host || !q?.choice || !q.answerable || choiceBusy.has(id) || notices.has('question:'+id))return;
+ if(!host || !q?.choice || questionRoom(q)!==host.activeRoom() || !q.answerable || choiceBusy.has(id) || notices.has('question:'+id))return;
  let payload = frozenPayload(id);
  if(!payload){
   const draft = choiceDraft(id);
   const ids = selectedIn(q.choice, draft.selected);
   if(ids.length<q.choice.min_selections || ids.length>q.choice.max_selections){
    const message = ruleText(q.choice);
-   choiceErrors.set(id, message);announce(message);renderPanel();
-   panel.querySelector<HTMLInputElement>(`[data-card="${CSS.escape('question:'+id)}"] input:not(:disabled)`)?.focus();
+   choiceErrors.set(id, message);announce(message);host?.rerender();
+   document.querySelector<HTMLInputElement>(`.chat-choice[data-choice-form="${CSS.escape(id)}"] input:not(:disabled)`)?.focus();
    return;
   }
   const note = draft.note.trim();
-  if(bytes(note)>4096){choiceErrors.set(id,'The comment must be at most 4096 UTF-8 bytes.');announce('The comment must be at most 4096 UTF-8 bytes.');renderPanel();return;}
+  if(bytes(note)>4096){choiceErrors.set(id,'The comment must be at most 4096 UTF-8 bytes.');announce('The comment must be at most 4096 UTF-8 bytes.');host?.rerender();return;}
   payload = note ? {selected_ids:ids, note} : {selected_ids:ids};
   setFrozen(id, payload);
  }
  const frozen = payload;
- choiceBusy.add(id);choiceErrors.delete(id);renderPanel();
+ choiceBusy.add(id);choiceErrors.delete(id);host?.rerender();
  const currentHost = host;
  void (async()=>{
   let outcome:'ok'|'conflict'|'rejected'|'uncertain' = 'uncertain'; let text = ''; let canonical:Choice|undefined;
@@ -386,7 +372,7 @@ function submitChoice(id:string):void {
    localChoices.set(id, choice);
    clearChoice(id);
    const labels = labelsFor(choice);
-   notices.set('question:'+id,{kind:'answered', title:questionTitle(q), text:`Answered: ${labels}`, createdGen:completedGen, room:questionRoom(q)});
+   notices.set('question:'+id,{text:`Answered: ${labels}`, createdGen:completedGen, room:questionRoom(q)});
    if(questionRoom(q)===host?.activeRoom())announce(`Answer recorded: ${labels}.`);
    choiceBusy.delete(id);
    currentHost.rerender();
@@ -395,19 +381,19 @@ function submitChoice(id:string):void {
   }
   if(outcome==='rejected'){
    setFrozen(id, undefined);choiceErrors.set(id, text);announce(text);
-   choiceBusy.delete(id);renderPanel();
+   choiceBusy.delete(id);host?.rerender();
    return;
   }
   // Conflict or unknown outcome: refetch before showing the result.
   await Promise.all([currentHost.refreshState().catch(()=>undefined), fetchQuestions()]);
   choiceBusy.delete(id);
-  if(!questionsError && !pendingQuestion(id)){noteGone('question:'+id, id, questionTitle(q));renderPanel();return;}
+  if(!questionsError && !pendingQuestion(id)){noteGone('question:'+id, id);host?.rerender();return;}
   if(outcome==='conflict'){setFrozen(id, undefined);choiceErrors.set(id, text);announce(text);}
   else {
    const message = 'Could not confirm the answer. Retry sends the same answer.';
    choiceErrors.set(id, message);announce(message);
   }
-  renderPanel();
+  host?.rerender();
  })();
 }
 function labelsFor(choice:Choice):string {
@@ -415,15 +401,18 @@ function labelsFor(choice:Choice):string {
  return ids.map(id=>choice.options.find(o=>o.id===id)?.label || id).join(', ') || 'No options selected';
 }
 
-/** Inline summary for a Root message that carries a structured choice. */
-export function choiceMarkup(message:{id:string; choice?:unknown}):string {
+/** Render controls only inside the exact operator-visible source message. */
+export function choiceMarkup(message:{id:string; room_id?:string; choice?:unknown}):string {
  const choice = normalizeChoice(message.choice);
- const local = localChoices.get(message.id);
- const resolved = choice?.selected_ids?.length ? choice : local;
+ const resolved = choice?.selected_ids!==undefined ? choice : localChoices.get(message.id);
  if(resolved)return `<div class="choice-summary" role="status">Selected: ${esc(labelsFor(resolved))}</div>`;
+ const q = pendingQuestion(message.id);
+ const room = message.room_id || host?.activeRoom();
+ if(q?.choice && room && questionRoom(q)===room && !notices.has('question:'+message.id))return chatChoiceForm(q);
+ const notice = notices.get('question:'+message.id);
+ if(notice && notice.room===room)return `<p class="decision-outcome" role="status">${esc(notice.text)}</p>`;
  if(!choice)return '';
- const pending = !!pendingQuestion(message.id);
- return `<div class="choice-summary pending"><span>Options: ${choice.options.map(o=>esc(o.label)).join(' · ')}</span>${pending?`<button type="button" data-decision-show="${esc('question:'+message.id)}">Answer in Decisions</button>`:''}</div>`;
+ return `<div class="choice-summary pending">Options: ${choice.options.map(o=>esc(o.label)).join(' · ')}</div>`;
 }
 /** Composer quote fallback for a reply to a question that is not loaded in the chat. */
 export function decisionQuote(id:string):string {
@@ -432,33 +421,9 @@ export function decisionQuote(id:string):string {
 }
 
 // ---- Rendering -------------------------------------------------------------------
-function bodyMarkup(key:string, title:string, body:string):string {
- const text = body.trim();
- if(!text || text===title.trim())return '';
- if(text.length<=280)return `<p class="decision-body">${esc(text)}</p>`;
- return `<details class="decision-more" data-body="${esc(key)}" ${openBodies.has(key)?'open':''}><summary data-fk="${esc(key)}|more">Show full text</summary><p class="decision-body">${esc(text)}</p></details><p class="decision-body decision-preview" ${openBodies.has(key)?'hidden':''}>${esc(Array.from(text).slice(0,240).join(''))}…</p>`;
-}
-function metaMarkup(projectId?:string, at = ''):string {
- const name = projectId ? host?.projectName(projectId) || '' : '';
- const asked = relativeTime(at);
- const parts = [name ? esc(name) : '', asked ? `<time datetime="${esc(at)}" title="${esc(new Date(at).toLocaleString())}">asked ${esc(asked)}</time>` : ''].filter(Boolean);
- return parts.length ? `<p class="decision-meta">${parts.join(' · ')}</p>` : '';
-}
-function approvalCard(a:PanelApproval):string {
- const key = 'approval:'+a.id, base = domId('da', a.id), busy = approvalBusy.has(a.id), error = approvalErrors.get(a.id);
- const title = a.title?.trim() || 'Approval request';
- previousTitles.set(key, title);
- return `<li><article class="decision-card" data-card="${esc(key)}" tabindex="-1" aria-labelledby="${base}-legend" aria-busy="${busy}"><fieldset ${busy?'disabled':''}><legend id="${base}-legend"><span class="decision-kind">Approval</span>${esc(title)}</legend>${metaMarkup(a.project_id)}${bodyMarkup(key,title,a.body||'')}<label class="decision-note">Decision note (optional)<textarea data-panel-approval-note="${esc(a.id)}" data-fk="${esc(key)}|note" maxlength="4096" rows="2">${esc(approvalDrafts.get(a.id)||'')}</textarea></label></fieldset>${host?.renderAttachments(approvalFiles(a))||''}<div class="decision-actions"><button type="button" data-panel-approval="${esc(a.id)}" data-decision="approved" data-fk="${esc(key)}|approve" ${busy?'disabled':''} ${error?`aria-describedby="${base}-error"`:''}>Approve</button><button type="button" data-panel-approval="${esc(a.id)}" data-decision="denied" data-fk="${esc(key)}|deny" ${busy?'disabled':''} ${error?`aria-describedby="${base}-error"`:''}>Deny</button>${busy?'<span class="decision-progress">Submitting…</span>':''}</div>${error?`<p class="decision-error" id="${base}-error">${esc(error)}</p>`:''}</article></li>`;
-}
-function questionCard(q:ProductQuestion):string {
- const key = 'question:'+q.message_id, base = domId('dq', q.message_id), title = questionTitle(q), at = messageAt(q.message_id);
- const hint = hints.get(q.message_id);
- const heading = `<span class="decision-kind">Question</span>${esc(title)}${hint?`<span class="decision-hint"> · ${esc(hint)}</span>`:''}`;
- previousTitles.set(key, hint ? `${title} · ${hint}` : title);
- if(!q.choice){
-  return `<li><article class="decision-card" data-card="${esc(key)}" tabindex="-1" aria-labelledby="${base}-title"><h3 id="${base}-title">${heading}</h3>${metaMarkup(q.project_id, at)}${bodyMarkup(key,title,q.body)}${host?.renderAttachments(questionFiles(q))||''}<div class="decision-actions"><button type="button" data-decision-reply="${esc(q.message_id)}" data-fk="${esc(key)}|reply" aria-label="Reply to ${esc(title)}" ${q.answerable?'':`disabled aria-describedby="${base}-unavailable"`}>Reply</button></div>${q.answerable?'':`<p class="decision-unavailable" id="${base}-unavailable">${esc(q.unavailable_reason)}</p>`}${choiceErrors.has(q.message_id)?`<p class="decision-error">${esc(choiceErrors.get(q.message_id))}</p>`:''}</article></li>`;
- }
- const choice = q.choice, busy = choiceBusy.has(q.message_id), frozen = frozenPayload(q.message_id), error = choiceErrors.get(q.message_id);
+function chatChoiceForm(q:ProductQuestion):string {
+ const key = 'question:'+q.message_id, base = domId('dq', q.message_id);
+ const choice = q.choice!, busy = choiceBusy.has(q.message_id), frozen = frozenPayload(q.message_id), error = choiceErrors.get(q.message_id);
  const draft = choiceDraft(q.message_id);
  const selected = frozen ? frozen.selected_ids : draft.selected;
  const note = frozen ? frozen.note || '' : draft.note;
@@ -467,10 +432,10 @@ function questionCard(q:ProductQuestion):string {
  const type = choice.mode==='single' ? 'radio' : 'checkbox';
  const describedBy = `${base}-rule${unavailable?` ${base}-unavailable`:''}${error?` ${base}-error`:''}`;
  const submitDescribedBy = [unavailable?`${base}-unavailable`:'', error?`${base}-error`:''].filter(Boolean).join(' ');
- return `<li><article class="decision-card" data-card="${esc(key)}" tabindex="-1" aria-labelledby="${base}-legend" aria-busy="${busy}"><form data-choice-form="${esc(q.message_id)}" novalidate><fieldset ${locked?'disabled':''} aria-describedby="${describedBy}"><legend id="${base}-legend">${heading}</legend>${metaMarkup(q.project_id, at)}${bodyMarkup(key,title,q.body)}<p class="decision-rule" id="${base}-rule">${esc(ruleText(choice))}</p><div class="decision-options">${choice.options.map(o=>`<label class="decision-option"><input type="${type}" name="${base}-choice" value="${esc(o.id)}" data-choice-option="${esc(q.message_id)}" data-fk="${esc(key)}|opt|${esc(o.id)}" ${selected.includes(o.id)?'checked':''}><span>${esc(o.label)}</span></label>`).join('')}</div><label class="decision-note">Comment (optional)<textarea data-choice-note="${esc(q.message_id)}" data-fk="${esc(key)}|note" maxlength="4096" rows="2">${esc(note)}</textarea></label></fieldset><div class="decision-actions"><button type="submit" data-fk="${esc(key)}|submit" ${busy || unavailable?'disabled':''} ${submitDescribedBy?`aria-describedby="${submitDescribedBy}"`:''}>${busy?'Submitting…':frozen?'Retry same answer':'Submit answer'}</button>${frozen && !busy && !unavailable?`<button type="button" data-choice-edit="${esc(q.message_id)}" data-fk="${esc(key)}|edit">Change answer</button>`:''}</div>${unavailable?`<p class="decision-unavailable" id="${base}-unavailable">${esc(q.unavailable_reason)}</p>`:''}${error?`<p class="decision-error" id="${base}-error">${esc(error)}</p>`:''}</form>${host?.renderAttachments(questionFiles(q))||''}</article></li>`;
+ return `<form class="chat-choice" data-choice-form="${esc(q.message_id)}" aria-busy="${busy}" novalidate><fieldset ${locked?'disabled':''} aria-describedby="${describedBy}"><legend id="${base}-legend">${esc(questionTitle(q))}</legend><p class="decision-rule" id="${base}-rule">${esc(ruleText(choice))}</p><div class="decision-options">${choice.options.map(o=>`<label class="decision-option"><input type="${type}" name="${base}-choice" value="${esc(o.id)}" data-choice-option="${esc(q.message_id)}" data-fk="${esc(key)}|opt|${esc(o.id)}" ${selected.includes(o.id)?'checked':''}><span>${esc(o.label)}</span></label>`).join('')}</div><label class="decision-note">Comment (optional)<textarea data-choice-note="${esc(q.message_id)}" data-fk="${esc(key)}|note" maxlength="4096" rows="2">${esc(note)}</textarea></label></fieldset><div class="decision-actions"><button type="submit" data-fk="${esc(key)}|submit" ${busy || unavailable?'disabled':''} ${submitDescribedBy?`aria-describedby="${submitDescribedBy}"`:''}>${busy?'Submitting…':frozen?'Retry same answer':'Submit answer'}</button>${frozen && !busy && !unavailable?`<button type="button" data-choice-edit="${esc(q.message_id)}" data-fk="${esc(key)}|edit">Change answer</button>`:''}</div>${unavailable?`<p class="decision-unavailable" id="${base}-unavailable">${esc(q.unavailable_reason)}</p>`:''}${error?`<p class="decision-error" id="${base}-error">${esc(error)}</p>`:''}</form>`;
 }
-function noticeCard(key:string, notice:Notice):string {
- return `<li><article class="decision-card resolved ${notice.kind}" data-card="${esc(key)}" tabindex="-1" aria-label="${esc(notice.title)}"><p class="decision-resolved-title">${esc(notice.title)}</p><p class="decision-outcome">${esc(notice.text)}</p><div class="decision-actions"><button type="button" data-decision-dismiss="${esc(key)}" data-fk="${esc(key)}|dismiss" aria-label="Dismiss ${esc(notice.title)}">Dismiss</button></div></article></li>`;
+function decisionLink(key:string, messageId:string, title:string, kind:string):string {
+ return `<li><a class="decision-link" href="#message-${encodeURIComponent(messageId)}" data-fk="${esc(key)}" data-decision-target="${esc(messageId)}"><span>${esc(title)}</span><small>${esc(kind)}</small></a></li>`;
 }
 function panelMarkup():string {
  const room = host?.activeRoom() || '';
@@ -481,12 +446,17 @@ function panelMarkup():string {
  const expanded = !collapsedDecisionRooms.has(room);
  const heading = `<div class="decision-head"><h2><button type="button" id="decision-panel-heading" data-fk="decision-heading" aria-controls="decision-panel-items" aria-expanded="${expanded}">Waiting for you (${count})</button></h2></div>`;
  if(!expanded)return heading+'<div id="decision-panel-items" hidden></div>';
- const cards:string[] = [];
- for(const [key,notice] of notices)if(notice.room===room)cards.push(noticeCard(key,notice));
- for(const a of approvals)cards.push(approvalCard(a));
- hints = distinguishHints(questions);
- for(const q of questions)cards.push(questionCard(q));
- return `${heading}<div id="decision-panel-items">${!cards.length?'<p class="decision-empty">Nothing is waiting for you.</p>':''}${questionsError?`<p class="decision-load-error">${esc(questionsError)}</p>`:''}${cards.length?`<ul class="decision-list">${cards.join('')}</ul>`:''}</div>`;
+ const hints = distinguishHints(questions);
+ const links = approvals.map(a=>{
+  const messageId = a.message_id || approvalMessage(a)?.id || '';
+  return decisionLink('approval:'+a.id, messageId, leadLine(a.title || '') || 'Approval request', 'Approval');
+ });
+ for(const q of questions){
+  const hint = hints.get(q.message_id);
+  const title = questionTitle(q)+(hint ? ' · '+hint : '');
+  links.push(decisionLink('question:'+q.message_id, q.message_id, title, 'Question'));
+ }
+ return `${heading}<div id="decision-panel-items">${room===jumpFailureRoom?'<p class="decision-load-error" role="status">The original message is unavailable.</p>':''}${count?'':'<p class="decision-empty">Nothing is waiting for you.</p>'}${questionsError?`<p class="decision-load-error">${esc(questionsError)}</p>`:''}${links.length?`<ul class="decision-list">${links.join('')}</ul>`:''}</div>`;
 }
 function renderPanel():void {
  if(!host)return;
@@ -506,8 +476,7 @@ function renderPanel():void {
 function restoreFocus(key:string, selection?:number[]):void {
  if(!key)return;
  const target = Array.from(panel.querySelectorAll<HTMLElement>('[data-fk]')).find(el=>el.dataset.fk===key && !(el as HTMLButtonElement).disabled);
- const card = key.split('|')[0];
- const fallback = Array.from(panel.querySelectorAll<HTMLElement>('[data-card]')).find(el=>el.dataset.card===card) || panel.querySelector<HTMLElement>('#decision-panel-heading');
+ const fallback = panel.querySelector<HTMLElement>('#decision-panel-heading');
  const next = target || fallback;
  if(!next)return;
  next.focus({preventScroll:true});
@@ -526,42 +495,50 @@ function syncBadge():void {
 }
 
 // ---- Events ----------------------------------------------------------------------
-function focusCard(key:string):void {
- const room = host?.activeRoom();
- if(!room)return;
- collapsedDecisionRooms.delete(room);
- host?.openPanel();
- renderPanel();
- const card = Array.from(panel.querySelectorAll<HTMLElement>('[data-card]')).find(el=>el.dataset.card===key);
- if(!card)return;
- const input = card.querySelector<HTMLElement>('input:checked:not(:disabled),input:not(:disabled),textarea:not(:disabled),button:not(:disabled)');
- (input || card).focus();
- card.scrollIntoView({block:'nearest'});
+type ChatChoiceFocus = {key:string; selection?:[number,number]};
+export function captureChatChoiceFocus():ChatChoiceFocus|undefined {
+ const active = document.activeElement;
+ if(!(active instanceof HTMLElement) || !active.closest('.chat-choice') || !active.dataset.fk)return;
+ return {key:active.dataset.fk, ...(active instanceof HTMLTextAreaElement ? {selection:[active.selectionStart,active.selectionEnd]} : {})};
 }
+export function restoreChatChoiceFocus(snapshot?:ChatChoiceFocus):void {
+ if(!snapshot)return;
+ const target = document.querySelector<HTMLElement>(`.chat-choice [data-fk="${CSS.escape(snapshot.key)}"]:not(:disabled)`);
+ if(!target)return;
+ target.focus({preventScroll:true});
+ if(snapshot.selection && target instanceof HTMLTextAreaElement)target.setSelectionRange(...snapshot.selection);
+}
+
 function bindPanel():void {
- panel.addEventListener('focusin', event=>{const el = event.target as HTMLElement;focusKey = el.dataset.fk || '';});
- panel.addEventListener('focusout', event=>{
-  // Blur also fires when a re-render detaches the panel; only forget the
-  // focus if, after the re-render, nothing in the panel regained it.
-  if(event.relatedTarget)return;
-  const key = focusKey, target = event.target as HTMLButtonElement;
-  window.setTimeout(()=>{if(focusKey===key && !target.disabled && !panel.contains(document.activeElement))focusKey = '';},0);
- });
+ panel.addEventListener('focusin', event=>{focusKey = (event.target as HTMLElement).dataset.fk || '';});
  document.addEventListener('focusin', event=>{if(!panel.contains(event.target as Node))focusKey = '';});
- panel.addEventListener('toggle', event=>{
-  const details = event.target as HTMLElement;
-  if(!(details instanceof HTMLDetailsElement) || !details.dataset.body)return;
-  if(details.open)openBodies.add(details.dataset.body); else openBodies.delete(details.dataset.body);
-  const preview = details.nextElementSibling;
-  if(preview instanceof HTMLElement && preview.classList.contains('decision-preview'))preview.hidden = details.open;
-  lastMarkup = panelMarkup();
- }, true);
- panel.addEventListener('change', event=>{
-  const input = event.target as HTMLInputElement;
+ panel.addEventListener('click', event=>{
+  const control = (event.target as HTMLElement).closest<HTMLElement>('button,a');
+  const room = host?.activeRoom();
+  if(!control || !room)return;
+  if(control.id==='decision-panel-heading'){
+   if(collapsedDecisionRooms.has(room))collapsedDecisionRooms.delete(room); else collapsedDecisionRooms.add(room);
+   renderPanel();
+   return;
+  }
+  if(control.dataset.decisionTarget){
+   event.preventDefault();
+   jumpFailureRoom = '';
+   renderPanel();
+   void Promise.resolve(host?.jumpToDecision({messageId:control.dataset.decisionTarget,roomId:room})).then(found=>{
+    if(!found && room===host?.activeRoom()){jumpFailureRoom=room;renderPanel();}
+   }, ()=>{
+    if(room===host?.activeRoom()){jumpFailureRoom=room;renderPanel();}
+   });
+  }
+ });
+ document.addEventListener('change', event=>{
+  const input = event.target;
+  if(!(input instanceof HTMLInputElement) || !input.form?.classList.contains('chat-choice'))return;
   const id = input.dataset.choiceOption;
   const q = id ? pendingQuestion(id) : undefined;
   if(!id || !q?.choice || !q.answerable || frozenPayload(id) || choiceBusy.has(id))return;
-  const inputs = Array.from(panel.querySelectorAll<HTMLInputElement>('input[data-choice-option]')).filter(el=>el.dataset.choiceOption===id);
+  const inputs = Array.from(input.form.querySelectorAll<HTMLInputElement>('input[data-choice-option]'));
   let selected = inputs.filter(el=>el.checked).map(el=>el.value);
   if(q.choice.mode==='multiple' && selected.length>q.choice.max_selections){
    input.checked = false;
@@ -569,55 +546,27 @@ function bindPanel():void {
    announce(`You can choose at most ${q.choice.max_selections} options.`);
   }
   saveChoiceDraft(id,{...choiceDraft(id), selected:selectedIn(q.choice, selected)});
-  if(choiceErrors.delete(id))renderPanel(); else lastMarkup = panelMarkup();
+  if(choiceErrors.delete(id))host?.rerender();
  });
- panel.addEventListener('input', event=>{
-  const el = event.target as HTMLTextAreaElement;
-  if(el.dataset.choiceNote){const id = el.dataset.choiceNote;if(frozenPayload(id) || pendingQuestion(id)?.answerable===false)return;saveChoiceDraft(id,{...choiceDraft(id), note:el.value});lastMarkup = panelMarkup();}
-  else if(el.dataset.panelApprovalNote){setApprovalNote(el.dataset.panelApprovalNote, el.value, el);lastMarkup = panelMarkup();}
+ document.addEventListener('input', event=>{
+  const el = event.target;
+  if(!(el instanceof HTMLTextAreaElement) || !el.form?.classList.contains('chat-choice'))return;
+  const id = el.dataset.choiceNote;
+  if(!id || frozenPayload(id) || pendingQuestion(id)?.answerable===false)return;
+  saveChoiceDraft(id,{...choiceDraft(id), note:el.value});
  });
- panel.addEventListener('submit', event=>{
-  const form = event.target as HTMLFormElement;
-  if(!form.dataset.choiceForm)return;
+ document.addEventListener('submit', event=>{
+  const form = event.target;
+  if(!(form instanceof HTMLFormElement) || !form.classList.contains('chat-choice') || !form.dataset.choiceForm)return;
   event.preventDefault();
   submitChoice(form.dataset.choiceForm);
  });
- panel.addEventListener('click', event=>{
-  const button = (event.target as HTMLElement).closest<HTMLButtonElement>('button');
-  if(!button || button.disabled)return;
-  if(button.id==='decision-panel-heading'){
-   const room = host?.activeRoom();
-   if(!room)return;
-   if(collapsedDecisionRooms.has(room))collapsedDecisionRooms.delete(room); else collapsedDecisionRooms.add(room);
-   renderPanel();
-   return;
-  }
-  if(button.dataset.attachmentPreview){
-   const room = host?.activeRoom() || '';
-   const card = button.closest<HTMLElement>('[data-card]')?.dataset.card;
-   const q = visibleQuestions(room).find(item=>'question:'+item.message_id===card);
-   const a = visibleApprovals(room).find(item=>'approval:'+item.id===card);
-   const files = q ? questionFiles(q) : a ? approvalFiles(a) : [];
-   const file = files.find(item=>item.id===button.dataset.attachmentPreview);
-   if(file)host?.openAttachment(file,button,files);
-   return;
-  }
-  if(button.dataset.panelApproval){submitApproval(button.dataset.panelApproval, button.dataset.decision || '');return;}
-  if(button.dataset.choiceEdit){const id = button.dataset.choiceEdit;if(choiceBusy.has(id))return;setFrozen(id, undefined);choiceErrors.delete(id);renderPanel();restoreFocus('question:'+id+'|submit');return;}
-  if(button.dataset.decisionDismiss){
-   const key = button.dataset.decisionDismiss;notices.delete(key);renderPanel();
-   (panel.querySelector<HTMLElement>('[data-card]') || panel.querySelector<HTMLElement>('#decision-panel-heading'))?.focus();
-   host?.rerender();return;
-  }
-  if(button.dataset.decisionReply){
-   const id = button.dataset.decisionReply;
-   if(host?.startReply(id))choiceErrors.delete(id);
-   else {choiceErrors.set(id,'Finish or clear the pending message before replying.');announce('Finish or clear the pending message before replying.');renderPanel();}
-  }
- });
  document.addEventListener('click', event=>{
-  const button = (event.target as HTMLElement).closest<HTMLButtonElement>('button[data-decision-show]');
-  if(button)focusCard(button.dataset.decisionShow!);
+  const button = (event.target as HTMLElement).closest<HTMLButtonElement>('.chat-choice [data-choice-edit]');
+  const id = button?.dataset.choiceEdit;
+  if(!id || choiceBusy.has(id))return;
+  setFrozen(id, undefined);choiceErrors.delete(id);host?.rerender();
+  restoreChatChoiceFocus({key:'question:'+id+'|submit'});
  });
 }
 

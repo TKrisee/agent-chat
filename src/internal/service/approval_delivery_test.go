@@ -144,3 +144,69 @@ func TestPendingApprovalMediaDoesNotBorrowPrivateDelivery(t *testing.T) {
 		t.Fatalf("private delivery exposed or incorrectly replaced: %+v", a)
 	}
 }
+
+func TestRootApprovalDeliveryAnchorsNewAndPreviouslyUnlinkedApprovals(t *testing.T) {
+	f := newFastHandoffE2E(t)
+	defer f.s.Close()
+	if code := postBacklogIntake(f.s, newID(), "Compare the two fixture options."); code != 201 {
+		t.Fatal(code)
+	}
+	j := claimBacklogStep(t, f.s, "operator_message")
+	completeBacklogStep(t, f.s, j, runtimeapi.Result{Actions: []runtimeapi.Action{{
+		Type: "request_approval", Title: "Choose a launch day", Body: "Choose Tuesday or Friday.",
+	}}})
+	var newApproval, newMessage string
+	if err := f.s.db.QueryRow(`SELECT a.id,d.message_id FROM approvals a JOIN approval_deliveries d ON d.approval_id=a.id
+		WHERE a.requested_by='root' AND a.title='Choose a launch day'`).Scan(&newApproval, &newMessage); err != nil {
+		t.Fatal(err)
+	}
+	legacy, historical, decided := newID(), newID(), newID()
+	if err := f.s.write(func(tx *sql.Tx) error {
+		if _, err := tx.Exec(`INSERT INTO approvals(id,requested_by,title,body,status) VALUES
+			(?,'root','Choose archive size','Choose short or full.','pending'),
+			(?,'root','Past choice','Previously answered.','approved')`, legacy, decided); err != nil {
+			return err
+		}
+		return addMessage(tx, historical, root, operator, "root", "Choose archive size", "", "")
+	}); err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 2; i++ {
+		if err := f.s.write(deliverPendingApprovals); err != nil {
+			t.Fatal(err)
+		}
+	}
+	view, err := f.s.state()
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]string{newApproval: "Choose Tuesday or Friday.", legacy: "Choose short or full."}
+	anchors := map[string]string{}
+	for _, a := range view.Approvals {
+		if a.ID == decided && a.MessageID != "" {
+			t.Fatal("already decided historical approval was backfilled")
+		}
+		if _, ok := want[a.ID]; !ok {
+			continue
+		}
+		if a.RoomID != directRoom(root, operator) || a.MessageID == "" || a.MessageID == historical {
+			t.Fatalf("incorrect approval anchor: %+v", a)
+		}
+		anchors[a.ID] = a.MessageID
+	}
+	if len(anchors) != 2 || anchors[newApproval] != newMessage {
+		t.Fatalf("anchors changed or missing: %v", anchors)
+	}
+	for _, m := range view.Messages {
+		if anchors[m.ApprovalID] != m.ID {
+			continue
+		}
+		if !strings.HasPrefix(m.Text, "Root requests your decision:") || !strings.Contains(m.Text, want[m.ApprovalID]) {
+			t.Fatalf("incorrect canonical delivery: %q", m.Text)
+		}
+		delete(want, m.ApprovalID)
+	}
+	if len(want) != 0 {
+		t.Fatalf("canonical messages missing: %v", want)
+	}
+}
