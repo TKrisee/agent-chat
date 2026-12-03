@@ -389,6 +389,7 @@ test('a chat reply rejected by a structured question preserves the draft and poi
   json:{error:'conflicting state: select an offered option on this product question'},
  }));
  await page.goto(serviceURL+'/root');
+ await page.locator(`[data-message-id="${Q1}"]`).hover();
  await page.locator(`[data-reply="${Q1}"]`).click();
  await page.locator('#message').fill('Keep the migration small.');
  await page.locator('#message').press('Enter');
