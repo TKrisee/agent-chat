@@ -82,6 +82,17 @@ func TestManagedLocalCandidatePermissionProfile(t *testing.T) {
 	}
 	workspace, export, state, old := t.TempDir(), t.TempDir(), t.TempDir(), t.TempDir()
 	scratch := t.TempDir()
+	shared, err := os.CreateTemp("/private/tmp", "agentchat-synthetic-negative-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer os.Remove(shared.Name())
+	if _, err = shared.WriteString("unrelated synthetic temporary input"); err != nil {
+		t.Fatal(err)
+	}
+	if err = shared.Close(); err != nil {
+		t.Fatal(err)
+	}
 	ref := filepath.Join(scratch, "selected.txt")
 	sibling := filepath.Join(scratch, "unselected.txt")
 	for path, content := range map[string]string{filepath.Join(export, "source.txt"): "pinned-source", filepath.Join(old, "sealed.txt"): "prior-scope", ref: "selected-reference", sibling: "not-selected"} {
@@ -129,8 +140,10 @@ func TestManagedLocalCandidatePermissionProfile(t *testing.T) {
 		! /usr/bin/nc -z -G 1 127.0.0.1 "$5" 2>/dev/null || exit 14
 		! /bin/cat "$6" >/dev/null 2>&1 || exit 15
 		! (printf x >>"$6") 2>/dev/null || exit 16
+		! /bin/cat "$7" >/dev/null 2>&1 || exit 17
+		! (printf x >>"$7") 2>/dev/null || exit 18
 		printf local-proof >"$4/receipt"`,
-		"candidate-boundary", export, ref, old, workspace, port, sibling)
+		"candidate-boundary", export, ref, old, workspace, port, sibling, shared.Name())
 	if output, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("managed profile did not enforce the candidate boundary: %v %s", err, output)
 	}

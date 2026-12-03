@@ -87,8 +87,15 @@ func candidateWithin(root, path string) bool {
 	return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
 }
 
+// Codex's macOS minimal runtime profile includes shared temporary roots.
+// Keep these out of the candidate's visible and writable filesystem.
+var candidateSharedTempRoots = []string{"/private/tmp", "/private/var/tmp"}
+
 func candidatePathRules(req runtimeapi.Request, workspace string) (string, []string, error) {
 	rules := map[string]string{":minimal": "read", workspace: "write"}
+	for _, temp := range candidateSharedTempRoots {
+		rules[temp] = "deny"
+	}
 	for _, path := range []string{
 		"/Library/Developer/CommandLineTools", "/Applications/Xcode.app", "/Applications/Unity/Hub/Editor",
 		"/usr/local/share/dotnet", "/usr/local/bin", "/opt/homebrew", "/opt/dotnet",
@@ -154,6 +161,16 @@ func prepareLocalCandidateSandbox(ctx context.Context, executable, stateDir stri
 	}
 	blocked.Close()
 	defer os.Remove(blocked.Name())
+	var tempProbes []string
+	for _, temp := range candidateSharedTempRoots {
+		probe, err := os.CreateTemp(temp, ".agentchat-candidate-boundary-")
+		if err != nil {
+			return nil, noLaunchError{"Native run was withheld: could not verify shared temporary storage isolation."}
+		}
+		probe.Close()
+		defer os.Remove(probe.Name())
+		tempProbes = append(tempProbes, probe.Name())
+	}
 	marker := filepath.Join(home, "boundary-test")
 	defer os.Remove(marker)
 	network := "permissions." + candidateProfile + ".network={enabled=false}"
@@ -161,8 +178,9 @@ func prepareLocalCandidateSandbox(ctx context.Context, executable, stateDir stri
 	defer cancel()
 	args := []string{"sandbox", "-c", rules, "-c", network, "-P", candidateProfile,
 		"--cd", workspace, "--", "/bin/sh", "-c",
-		`set -e; ! /bin/cat "$1" >/dev/null 2>&1 || exit 1; ! (printf x >>"$1") 2>/dev/null || exit 1; printf ok >"$2"; shift 2; for path do [ -r "$path" ] || exit 1; done`,
+		`set -e; deny() { ! /bin/cat "$1" >/dev/null 2>&1 || exit 1; ! (printf x >>"$1") 2>/dev/null || exit 1; }; deny "$1"; deny "$3"; deny "$4"; printf ok >"$2"; shift 4; for path do [ -r "$path" ] || exit 1; done`,
 		"agentchat-candidate-boundary", blocked.Name(), marker}
+	args = append(args, tempProbes...)
 	cmd := exec.CommandContext(probe, executable, append(args, inputs...)...)
 	cmd.Dir = home
 	if err := cmd.Run(); err != nil {
