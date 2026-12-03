@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.31.36](https://github.com/TKrisee/agent-chat/compare/v0.31.35...v0.31.36) (2026-12-03)
+
+
+### Bug Fixes
+
+* make operator decisions, read receipts, and agent recovery reliable ([#239](https://github.com/TKrisee/agent-chat/issues/239)) ([b98f86f](https://github.com/TKrisee/agent-chat/commit/b98f86fc7a3844451ea26e39fd855ef2a564d329))
+
 ## [0.31.35](https://github.com/TKrisee/agent-chat/compare/v0.31.34...v0.31.35) (2026-12-03)
 
 
