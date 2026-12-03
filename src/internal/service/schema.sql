@@ -1044,3 +1044,17 @@ CREATE TABLE IF NOT EXISTS local_candidate_source_manifests (
  file_count INTEGER NOT NULL,
  released INTEGER NOT NULL DEFAULT 0 CHECK(released IN (0,1))
 );
+
+CREATE TABLE IF NOT EXISTS local_candidate_batch_grants (
+ origin_id TEXT PRIMARY KEY REFERENCES local_candidate_intents(origin_id),
+ backlog_origin TEXT NOT NULL REFERENCES root_backlog_grants(origin_id)
+);
+CREATE TABLE IF NOT EXISTS local_candidate_issue_rows (
+ origin_id TEXT NOT NULL REFERENCES local_candidate_batch_grants(origin_id),
+ ordinal INTEGER NOT NULL, row_key TEXT NOT NULL UNIQUE,
+ tracker_source TEXT NOT NULL, issue_id TEXT NOT NULL, revision TEXT NOT NULL,
+ title TEXT NOT NULL, brief TEXT NOT NULL,
+ disposition TEXT NOT NULL CHECK(disposition IN ('offered','conflict','assigned','deferred','reviewed')),
+ reason TEXT NOT NULL DEFAULT '', worker_job_id TEXT UNIQUE REFERENCES jobs(id), published_id TEXT UNIQUE REFERENCES messages(id),
+ PRIMARY KEY(origin_id,ordinal), UNIQUE(origin_id,issue_id)
+);

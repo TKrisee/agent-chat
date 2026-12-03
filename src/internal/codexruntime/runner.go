@@ -256,6 +256,9 @@ func fingerprint(req runtimeapi.Request) string {
 	for _, report := range req.LocalCandidateReportIDs {
 		add(report)
 	}
+	for _, key := range req.LocalCandidateIssueKeys {
+		add(key)
+	}
 	if req.IsolatedDirectAssignment {
 		add("isolated-direct-assignment")
 	}
@@ -492,6 +495,9 @@ func validate(req runtimeapi.Request) error {
 	}
 	if len(req.LocalCandidateReportIDs) != 0 && (!req.IsolatedOperatorIntake || len(req.LocalCandidateReportIDs) > 8) {
 		return errors.New("candidate evidence requires a bounded isolated intake")
+	}
+	if len(req.LocalCandidateIssueKeys) != 0 && (!req.IsolatedOperatorIntake || len(req.LocalCandidateIssueKeys) > runtimeapi.LocalCandidateRowLimit) {
+		return errors.New("invalid supplemental candidate issue offer")
 	}
 	if req.IsolatedOperatorIntake && (!req.IsolatedDirectAssignment || req.InitialProjectPlan || len(req.Context) < 4 || len(req.Context) > 67 || len(req.IsolatedReadyActions) != 0) {
 		return errors.New("invalid isolated operator intake")
@@ -1052,6 +1058,9 @@ func taskPrompt(req runtimeapi.Request) string {
 		b.WriteString("\nOnly choose an offered registered worker:")
 		for _, worker := range req.Context[3:] {
 			fmt.Fprintf(&b, "\nworker id=%q name=%q", worker.ID, worker.Text)
+		}
+		if len(req.LocalCandidateIssueKeys) != 0 {
+			return b.String()
 		}
 		fmt.Fprintf(&b, "\nFor the one optional action set type=queue_work_item and project=%q, with recipient set to the exact worker UUID. Leave title, body, task, reply_to and depends_on empty.\n", req.ProjectID)
 		if len(req.LocalCandidateReportIDs) != 0 {

@@ -152,6 +152,10 @@ func (s *Service) queuePOWorkItem(tx *sql.Tx, j job, po agent, action runtimeapi
 	if err := guardBacklogFallbackWork(tx, j, action); err != nil {
 		return err
 	}
+	if err := guardSupplementalCandidateReservation(tx, j, action.ExternalIssueID); err != nil {
+		return err
+	}
+
 	var prerequisites []string
 	var child string
 	if len(planned) != 0 {
@@ -354,6 +358,17 @@ func (s *Service) maybeFollowParent(tx *sql.Tx, j job) error {
 	if err != nil {
 		return err
 	}
+	// A finite supplemental intake publishes each exact review through its own
+	// receipt, so an ordinary parent refill would create an extra work turn.
+	var supplemental bool
+	if err = tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM local_candidate_issue_rows row
+	 JOIN local_candidate_intents intent ON intent.origin_id=row.origin_id
+	 JOIN jobs assignment ON assignment.id=intent.assignment_job_id AND assignment.task_id=?
+	 JOIN jobs work ON work.id=row.worker_job_id AND work.task_id=? AND work.project_id=intent.project_id
+	 WHERE intent.project_id=? AND row.disposition IN ('assigned','reviewed'))`, parent, j.Task, j.Project).Scan(&supplemental); err != nil || supplemental {
+		return err
+	}
+
 	var childStatus string
 	if err = tx.QueryRow(`SELECT status FROM tasks WHERE id=? AND project_id=?`, j.Task, j.Project).Scan(&childStatus); err != nil {
 		return err

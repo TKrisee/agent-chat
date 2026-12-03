@@ -1431,6 +1431,10 @@ func (s *Service) complete(j job, result runtimeapi.Result, uploads []runtimeapi
 					}
 				}
 			}
+			if err = s.publishSupplementalCandidateReview(tx, j); err != nil {
+				return err
+			}
+
 		}
 		if err = s.recordIndependentParentSource(tx, j.ID); err != nil {
 			return err
@@ -1471,7 +1475,7 @@ func (s *Service) applyResult(tx *sql.Tx, j job, result runtimeapi.Result, files
 	if j.Request.LocalCandidateIntake {
 		return s.applyLocalCandidateRoot(tx, j, result, files)
 	}
-	if len(j.Request.LocalCandidateReportIDs) != 0 {
+	if len(j.Request.LocalCandidateReportIDs) != 0 || len(j.Request.LocalCandidateIssueKeys) != 0 {
 		return s.applyLocalCandidateAssignment(tx, j, result, files)
 	}
 	if j.Request.LocalCandidateWork && len(result.Actions) != 0 {

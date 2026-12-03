@@ -16,9 +16,10 @@ import (
 )
 
 type localCandidateInput struct {
-	Project string               `json:"project_id"`
-	Reports []string             `json:"report_ids"`
-	Source  localCandidateSource `json:"source,omitempty"`
+	Project string                   `json:"project_id"`
+	Reports []string                 `json:"report_ids"`
+	Source  localCandidateSource     `json:"source,omitempty"`
+	Rows    []localCandidateRowInput `json:"issue_rows,omitempty"`
 }
 
 type localCandidateIntent struct {
@@ -40,7 +41,7 @@ func scanLocalCandidateIntent(row *sql.Row) (localCandidateIntent, error) {
 	var reports string
 	err := row.Scan(&intent.origin, &intent.project, &intent.po, &intent.uncertain, &intent.goalStatus, &intent.goalRevision,
 		&intent.rootJob, &intent.assignmentJob, &intent.workerJob, &reports, &intent.sourceBinding, &intent.sourceExport, &intent.sourceRevision)
-	if err == nil {
+	if err == nil && reports != "" {
 		intent.reportIDs = strings.Split(reports, ",")
 	}
 	return intent, err
@@ -67,7 +68,10 @@ func (s *Service) storeLocalCandidate(ctx context.Context, id, text string, inpu
 	if err := ctx.Err(); err != nil {
 		return false, err
 	}
-	if !projectID.MatchString(input.Project) || len(input.Reports) == 0 || len(input.Reports) > 8 || len(text) > 8192 {
+	if err := validateLocalCandidateRows(input.Rows); err != nil {
+		return false, err
+	}
+	if !projectID.MatchString(input.Project) || (len(input.Reports) == 0 && len(input.Rows) == 0) || len(input.Reports) > 8 || len(text) > 8192 {
 		return false, fmt.Errorf("%w: a local candidate requires one project, up to eight accepted reports, and a short brief", errInvalid)
 	}
 	for i, report := range input.Reports {
@@ -118,6 +122,17 @@ func (s *Service) storeLocalCandidate(ctx context.Context, id, text string, inpu
 			if saved.project != input.Project || priorText != text || !slices.Equal(saved.reportIDs, input.Reports) || saved.sourceBinding != binding {
 				return errConflict
 			}
+			rows, err := localCandidateRows(tx, id)
+			if err != nil {
+				return err
+			}
+			previous := make([]localCandidateRowInput, 0, len(rows))
+			for _, row := range rows {
+				previous = append(previous, row.localCandidateRowInput)
+			}
+			if !slices.Equal(previous, input.Rows) {
+				return errConflict
+			}
 			return nil
 		}
 		if !errors.Is(err, sql.ErrNoRows) {
@@ -148,11 +163,13 @@ func (s *Service) storeLocalCandidate(ctx context.Context, id, text string, inpu
 		if count != 1 {
 			return fmt.Errorf("%w: there is no single current project-owner workspace fence to isolate from", errConflict)
 		}
-		if _, err = candidateReportReferences(tx, input.Project, po, input.Reports); err != nil {
-			if errors.Is(err, errWorkflow) || errors.Is(err, errAbsent) {
-				return fmt.Errorf("%w: %v", errConflict, err)
+		if len(input.Reports) != 0 {
+			if _, err = candidateReportReferences(tx, input.Project, po, input.Reports); err != nil {
+				if errors.Is(err, errWorkflow) || errors.Is(err, errAbsent) {
+					return fmt.Errorf("%w: %v", errConflict, err)
+				}
+				return err
 			}
-			return err
 		}
 		if err = addMessage(tx, id, operator, root, "operator", text, "", ""); err != nil {
 			return err
@@ -175,6 +192,9 @@ func (s *Service) storeLocalCandidate(ctx context.Context, id, text string, inpu
 			VALUES(?,?,?,?,?,?,?,?,?,?,?)`, id, req.ID, input.Project, po, uncertain, status, revision, strings.Join(input.Reports, ","), binding, exported, input.Source.Revision)
 		if err == nil && input.Source.HydrateLFS {
 			err = storeCandidateSourceManifest(tx, id, exported)
+		}
+		if err == nil {
+			err = recordLocalCandidateRows(tx, localCandidateIntent{origin: id, project: input.Project, po: po}, input.Rows)
 		}
 		created = err == nil
 		return err
@@ -202,6 +222,9 @@ func (s *Service) applyLocalCandidateRoot(tx *sql.Tx, j job, result runtimeapi.R
 		return workItemPlanning("local candidate authority changed or Root returned other actions")
 	}
 	if len(result.Actions) == 0 {
+		if _, err = tx.Exec("UPDATE local_candidate_issue_rows SET disposition='deferred',reason='Root did not delegate this execution request.' WHERE origin_id=? AND disposition='offered'", in.origin); err != nil {
+			return err
+		}
 		return operatorRootNotice(tx, in.project, "", strings.TrimSpace(result.Text))
 	}
 	action := result.Actions[0]
@@ -258,9 +281,26 @@ func (s *Service) bindLocalCandidateAssignment(tx *sql.Tx, rootJob job, project,
 	if err != nil {
 		return err
 	}
-	offer, err := candidateReportReferenceOffer(tx, project, po, in.reportIDs)
+	rows, err := localCandidateRows(tx, in.origin)
 	if err != nil {
 		return err
+	}
+	offer := ""
+	if len(in.reportIDs) != 0 {
+		if len(rows) == 0 {
+			offer, err = candidateReportReferenceOffer(tx, project, po, in.reportIDs)
+		} else {
+			_, offer, err = supplementalCandidateReferences(tx, j, in.reportIDs)
+		}
+		if err != nil {
+			return err
+		}
+	}
+	keys := make([]string, 0, len(rows))
+	for _, row := range rows {
+		keys = append(keys, row.key)
+		offer += fmt.Sprintf("\nIssue %s at %s, plan_key=%s, status=%s. Title=%s. Authorized scope=%s",
+			snapshotQuote(row.Issue, 128), snapshotQuote(row.Revision, 128), row.key, row.disposition, snapshotQuote(row.Title, 250), snapshotQuote(row.Brief, 4096))
 	}
 	workers, err := querySlice(tx, `SELECT id,name FROM agents a WHERE project_id=? AND role='worker'
 		AND NOT EXISTS(SELECT 1 FROM project_team_retired x WHERE x.kind='agent' AND x.id=a.id)
@@ -282,7 +322,7 @@ func (s *Service) bindLocalCandidateAssignment(tx *sql.Tx, rootJob job, project,
 		ID: j.ID, AgentID: po, Role: "po", Kind: "assignment", ProjectID: project, TaskID: task,
 		Workspace: filepath.Join(workspaceRoot, "clean", j.ID), Model: j.Request.Model, Effort: j.Request.Effort,
 		Provider: j.Request.Provider, ProviderID: j.Request.ProviderID, ProviderPort: j.Request.ProviderPort,
-		IsolatedDirectAssignment: true, IsolatedOperatorIntake: true, LocalCandidateReportIDs: slices.Clone(in.reportIDs),
+		IsolatedDirectAssignment: true, IsolatedOperatorIntake: true, LocalCandidateReportIDs: slices.Clone(in.reportIDs), LocalCandidateIssueKeys: keys,
 		Context: append([]runtimeapi.Message{
 			{ID: assignment, Sender: root, Role: "root", Text: brief},
 			{ID: in.origin, Sender: operator, Role: "operator", Text: operatorText},
@@ -290,6 +330,10 @@ func (s *Service) bindLocalCandidateAssignment(tx *sql.Tx, rootJob job, project,
 		}, workers...),
 		Instructions: "Choose one offered worker for the exact local candidate. Set only type, project, recipient and exact reference_ids from the accepted report offer. The service supplies the original brief and a separate writable workspace. Do not run tools, retry earlier effects, publish, push, deploy, change external tickets or use earlier workspaces. If the required immutable inputs are absent, return text only and identify what is missing.\n\n" + offer,
 	}
+	if len(keys) != 0 {
+		req.Instructions = "Select eligible registered staff for these exact immutable supplemental rows. Use queue_work_item with the exact plan_key and worker UUID. Select only exact eligible file references, if needed. Leave other fields empty except depends_on, where a genuine prerequisite can name an earlier offered plan_key. Emit prerequisites first. Skip and explain conflicts or rows that cannot safely be assigned. Use clean local workspaces only. Do not start work yourself, replay effects or expand the supplied scope.\n" + offer
+	}
+
 	data, err := json.Marshal(req)
 	if err != nil {
 		return err
@@ -340,6 +384,22 @@ func localCandidateAssignmentValid(tx *sql.Tx, j job) (bool, bool, error) {
 	if err != nil || !clean {
 		return true, false, err
 	}
+	rows, err := localCandidateRows(tx, in.origin)
+	if err != nil {
+		return true, false, err
+	}
+	var keys []string
+	for _, row := range rows {
+		keys = append(keys, row.key)
+	}
+	if !slices.Equal(keys, j.Request.LocalCandidateIssueKeys) {
+		return true, false, nil
+	}
+	if len(keys) != 0 {
+		ok, err := supplementalCandidateGrantCurrent(tx, in)
+		return true, ok, err
+	}
+
 	_, err = candidateReportReferences(tx, in.project, in.po, in.reportIDs)
 	if errors.Is(err, errConflict) || errors.Is(err, errWorkflow) || errors.Is(err, errAbsent) {
 		return true, false, nil
@@ -358,6 +418,9 @@ func (s *Service) applyLocalCandidateAssignment(tx *sql.Tx, j job, result runtim
 	in, err := scanLocalCandidateIntent(tx.QueryRow("SELECT "+localCandidateColumns+" FROM local_candidate_intents WHERE assignment_job_id=?", j.ID))
 	if err != nil {
 		return err
+	}
+	if len(j.Request.LocalCandidateIssueKeys) != 0 {
+		return s.applySupplementalCandidateRows(tx, j, in, result)
 	}
 	if len(result.Actions) == 0 {
 		return operatorRootNotice(tx, j.Project, j.Task, strings.TrimSpace(result.Text))
@@ -398,23 +461,32 @@ func (s *Service) applyLocalCandidateAssignment(tx *sql.Tx, j job, result runtim
 	if err != nil {
 		return err
 	}
-	child := newID()
-	action := runtimeapi.Action{Type: "queue_work_item", Project: j.Project, Recipient: a.Recipient, Title: title,
-		Body: brief, CleanWorkspace: true, ReferenceIDs: a.ReferenceIDs}
-	j.Request.CleanWorkspaceSelection = true
-	if err = s.queuePOWorkItem(tx, j, po, action, plannedWorkItem{child: child}); err != nil {
-		return err
-	}
-	raw, err := scanJob(tx.QueryRow("SELECT "+jobColumns+" FROM jobs WHERE task_id=? AND kind='work' AND status='pending'", child))
+	jobID, err := s.queueLocalCandidateWorker(tx, j, in, po, a.Recipient, title, brief, a.ReferenceIDs, nil, "", "")
 	if err != nil {
 		return err
 	}
+	_, err = tx.Exec("UPDATE local_candidate_intents SET worker_job_id=? WHERE assignment_job_id=? AND worker_job_id IS NULL", jobID, j.ID)
+	return err
+}
+
+func (s *Service) queueLocalCandidateWorker(tx *sql.Tx, j job, in localCandidateIntent, po agent, recipient, title, brief string, refs, prerequisites []string, tracker, issue string) (string, error) {
+	child := newID()
+	action := runtimeapi.Action{Type: "queue_work_item", Project: j.Project, Recipient: recipient, Title: title,
+		Body: brief, CleanWorkspace: true, ReferenceIDs: refs, ExternalIssueSource: tracker, ExternalIssueID: issue}
+	j.Request.CleanWorkspaceSelection = true
+	if err := s.queuePOWorkItem(tx, j, po, action, plannedWorkItem{child: child, prerequisites: prerequisites}); err != nil {
+		return "", err
+	}
+	raw, err := scanJob(tx.QueryRow("SELECT "+jobColumns+" FROM jobs WHERE task_id=? AND kind='work' AND status='pending'", child))
+	if err != nil {
+		return "", err
+	}
 	if err = raw.decodeRequest(); err != nil {
-		return err
+		return "", err
 	}
 	req := raw.job.Request
-	if err = tx.QueryRow("SELECT path FROM clean_workspace_jobs WHERE job_id=? AND project_id=? AND agent_id=? AND blocked=0", req.ID, j.Project, a.Recipient).Scan(&req.Workspace); err != nil {
-		return err
+	if err = tx.QueryRow("SELECT path FROM clean_workspace_jobs WHERE job_id=? AND project_id=? AND agent_id=? AND blocked=0", req.ID, j.Project, recipient).Scan(&req.Workspace); err != nil {
+		return "", err
 	}
 	var pinned []runtimeapi.Message
 	for _, message := range req.Context {
@@ -423,28 +495,38 @@ func (s *Service) applyLocalCandidateAssignment(tx *sql.Tx, j job, result runtim
 		}
 	}
 	if len(pinned) != 1 {
-		return workItemPlanning("the exact candidate assignment message could not be pinned")
+		return "", workItemPlanning("the exact candidate assignment message could not be pinned")
 	}
 	req.Context = pinned
 	req.LocalCandidateWork = true
 	req.LocalCandidateSourceRoot, req.LocalCandidateSourceRevision = in.sourceExport, in.sourceRevision
 	req.Instructions = "Build an isolated review candidate in the assigned writable workspace with the staged inputs only. Preserve originals. Do not publish, push, deploy, update trackers, contact external services or use previous workspaces. Return only a bounded report and actual new artifacts from this workspace. If required source or tooling is unavailable, state that accurately. Do not claim a build or test without running it here.\n\nAuthorized brief:\n" + brief
+	if tracker != "" {
+		req.Instructions = "Work only on the exact authorized issue in this local checkout. Follow any narrower instruction in the authenticated operator brief. Use only staged inputs and your own writable workspace. Do not publish, push, deploy, alter tracker records, use desktop tools or network access, or reuse another workspace. Return the actual result and any new files; distinguish work completed from any unrun build or missing prerequisite.\n\n" + brief
+	}
 	if in.sourceExport != "" {
 		req.Instructions += "\n\nRead-only source export at " + in.sourceExport + " is pinned to commit " + in.sourceRevision + ". Copy only needed tracked files into your writable workspace."
 	}
 	data, err := json.Marshal(req)
 	if err != nil {
-		return err
+		return "", err
 	}
 	if _, err = tx.Exec("UPDATE jobs SET request=? WHERE id=? AND status='pending'", data, req.ID); err != nil {
-		return err
+		return "", err
 	}
-	_, err = tx.Exec("UPDATE local_candidate_intents SET worker_job_id=? WHERE assignment_job_id=? AND worker_job_id IS NULL", req.ID, j.ID)
-	return err
+	if issue != "" {
+		if _, err = tx.Exec("INSERT INTO project_tracked_issues(project_id,source,issue_id) VALUES(?,?,?) ON CONFLICT DO NOTHING", j.Project, tracker, issue); err != nil {
+			return "", err
+		}
+		if _, err = tx.Exec("INSERT INTO project_tracked_issue_work(project_id,source,issue_id,work_role,child_task_id) VALUES(?,?,?,'supplemental-local',?)", j.Project, tracker, issue, child); err != nil {
+			return "", err
+		}
+	}
+	return req.ID, nil
 }
 
 func localCandidateWorkCurrent(tx *sql.Tx, j job) (bool, bool, error) {
-	in, err := scanLocalCandidateIntent(tx.QueryRow("SELECT "+localCandidateColumns+" FROM local_candidate_intents WHERE worker_job_id=?", j.ID))
+	in, err := scanLocalCandidateIntent(tx.QueryRow("SELECT "+localCandidateColumns+" FROM local_candidate_intents WHERE worker_job_id=? OR origin_id=(SELECT origin_id FROM local_candidate_issue_rows WHERE worker_job_id=? AND disposition='assigned')", j.ID, j.ID))
 	if errors.Is(err, sql.ErrNoRows) {
 		return j.Request.LocalCandidateWork, false, nil
 	}
@@ -479,6 +561,20 @@ func localCandidateWorkCurrent(tx *sql.Tx, j job) (bool, bool, error) {
 		 AND NOT EXISTS(SELECT 1 FROM project_team_retired x WHERE (x.kind='task' AND x.id=child.id)
 		  OR (x.kind='agent' AND x.id=child.owner_id) OR (x.kind='job' AND x.id=c.job_id)))`,
 		j.Source, in.po, j.ID, j.Request.Workspace, raw.Request.Workspace, raw.Task, j.Task, j.Project, j.Agent).Scan(&ready)
+	if err != nil || !ready || in.workerJob == j.ID {
+		return true, ready, err
+	}
+	err = tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM local_candidate_issue_rows row
+	  JOIN project_tracked_issue_work claim ON claim.project_id=? AND claim.source=row.tracker_source
+	   AND claim.issue_id=row.issue_id AND claim.child_task_id=? AND claim.work_role='supplemental-local'
+	  WHERE row.origin_id=? AND row.worker_job_id=? AND row.disposition='assigned'
+	   AND NOT EXISTS(SELECT 1 FROM project_tracked_issue_work other WHERE other.project_id=claim.project_id
+	    AND upper(other.issue_id)=upper(row.issue_id) AND other.child_task_id<>claim.child_task_id)
+	   AND NOT EXISTS(SELECT 1 FROM backlog_snapshot_issues issue JOIN backlog_snapshots snap ON snap.id=issue.snapshot_id
+	    WHERE snap.project_id=claim.project_id AND snap.status='planning' AND upper(issue.issue_id)=upper(row.issue_id) AND issue.disposition<>'no_action'
+	     AND NOT EXISTS(SELECT 1 FROM project_team_retired retire WHERE retire.kind='task' AND retire.id=snap.parent_id)))`,
+		j.Project, j.Task, in.origin, j.ID).Scan(&ready)
+
 	return true, ready, err
 }
 

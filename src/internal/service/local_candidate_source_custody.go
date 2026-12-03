@@ -170,7 +170,15 @@ func (s *Service) cleanupOneCandidateSourceLocked() error {
 			OR (parent.status='completed' AND assignment.status='completed' AND work.status='completed'
 				AND EXISTS(SELECT 1 FROM accepted_task_reports accepted WHERE accepted.task_id=parent.id)
 				AND NOT EXISTS(SELECT 1 FROM jobs active
-				 WHERE active.task_id=work.task_id AND active.status IN ('pending','submitted','running','uncertain'))))
+				 WHERE active.task_id=work.task_id AND active.status IN ('pending','submitted','running','uncertain')))
+			OR (assignment.status='completed' AND COALESCE(assignment.diagnostic,'')='' AND EXISTS(
+				 SELECT 1 FROM local_candidate_batch_grants batch WHERE batch.origin_id=grant.origin_id)
+				AND NOT EXISTS(SELECT 1 FROM local_candidate_issue_rows row
+				    LEFT JOIN jobs leaf ON leaf.id=row.worker_job_id
+					WHERE row.origin_id=grant.origin_id AND (row.disposition='offered'
+					 OR (row.disposition IN ('assigned','reviewed') AND (row.published_id IS NULL OR leaf.status<>'completed'
+					 OR EXISTS(SELECT 1 FROM jobs pending WHERE pending.task_id=leaf.task_id AND pending.kind<>'project_report'
+						AND pending.status IN ('pending','submitted','running','uncertain'))))))))
 		ORDER BY m.rowid LIMIT 1`).Scan(&origin, &export)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil

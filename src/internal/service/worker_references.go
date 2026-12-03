@@ -162,7 +162,11 @@ func (s *Service) shareWorkerReferences(tx *sql.Tx, j job, po agent, childSource
 			return workItemPlanning("candidate reference authority is unavailable")
 		}
 		var err error
-		candidateIDs, err = candidateReportReferences(tx, j.Project, po.ID, j.Request.LocalCandidateReportIDs)
+		if len(j.Request.LocalCandidateIssueKeys) != 0 {
+			candidateIDs, _, err = supplementalCandidateReferences(tx, j, j.Request.LocalCandidateReportIDs)
+		} else {
+			candidateIDs, err = candidateReportReferences(tx, j.Project, po.ID, j.Request.LocalCandidateReportIDs)
+		}
 		if err != nil {
 			return err
 		}
@@ -211,7 +215,7 @@ func (s *Service) shareWorkerReferences(tx *sql.Tx, j job, po agent, childSource
 		if len(content) > maxAttachment || total > maxAttachmentBytes {
 			return workItemPlanning("worker references exceed attachment size limits")
 		}
-		if len(candidateIDs) != 0 && !slices.Contains(candidateIDs, id) {
+		if len(j.Request.LocalCandidateReportIDs) != 0 && !slices.Contains(candidateIDs, id) {
 			return workItemPlanning("reference is outside the exact accepted candidate reports")
 		}
 		allowed := false

@@ -251,7 +251,11 @@ func newJobSchema(req runtimeapi.Request) string {
 		for _, field := range []string{"title", "body", "task", "reply_to"} {
 			schema = strings.Replace(schema, `"`+field+`":{"type":"string"}`, `"`+field+`":{"type":"string","enum":[""]}`, 1)
 		}
-		schema = strings.Replace(schema, `"depends_on":{"type":"array"`, `"depends_on":{"type":"array","maxItems":0`, 1)
+		if len(req.LocalCandidateIssueKeys) == 0 {
+			schema = strings.Replace(schema, `"depends_on":{"type":"array"`, `"depends_on":{"type":"array","maxItems":0`, 1)
+		} else {
+			schema = addRequiredStringProperty(schema, "plan_key")
+		}
 	}
 	if req.PlanRetirementOnly {
 		for _, field := range []string{"task", "reply_to"} {
@@ -264,7 +268,13 @@ func newJobSchema(req runtimeapi.Request) string {
 	}
 	if req.IsolatedOperatorIntake && len(req.LocalCandidateReportIDs) != 0 {
 		schema = strings.Replace(schema, `"depends_on":{"type":"array"`, `"reference_ids":{"type":"array","minItems":1,"maxItems":32,"items":{"type":"string","pattern":"^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"}},"depends_on":{"type":"array"`, 1)
-		schema = strings.Replace(schema, `"reply_to","depends_on"]`, `"reply_to","depends_on","reference_ids"]`, 1)
+		if len(req.LocalCandidateIssueKeys) == 0 {
+			schema = strings.Replace(schema, `"reply_to","depends_on"]`, `"reply_to","depends_on","reference_ids"]`, 1)
+		} else {
+			schema = strings.Replace(schema, `"reply_to","depends_on","plan_key"]`, `"reply_to","depends_on","plan_key","reference_ids"]`, 1)
+			schema = strings.Replace(schema, `"reference_ids":{"type":"array","minItems":1`, `"reference_ids":{"type":"array","minItems":0`, 1)
+		}
+
 	}
 	if referenceSelectionAllowed(req) {
 		schema = strings.Replace(schema, `"depends_on":{"type":"array"`, `"reference_ids":{"type":"array","maxItems":32,"items":{"type":"string","pattern":"^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"}},"depends_on":{"type":"array"`, 1)
@@ -385,7 +395,7 @@ func newJobSchema(req runtimeapi.Request) string {
 		return schema
 	}
 	if req.PODecisionAssignment || req.IsolatedOperatorIntake || runtimeapi.IsPlanRowDecisionJob(req.Kind) || technicalHoldResolutionAllowed(req) || req.POIntake || req.FastHandoff || req.Kind == runtimeapi.LocalHoldDecisionReviewKind || req.Kind == "root_coordination" || req.Kind == "po_coordination" || (req.Role == "root" && (req.Kind == "task_blocked" || (req.Kind == "root_backlog" || req.Kind == "root_independent_backlog"))) || (req.Role == "worker" && req.Kind == "operator_message") {
-		schema = strings.Replace(schema, `"actions":{"type":"array","items":`, `"actions":{"type":"array","maxItems":1,"items":`, 1)
+		schema = strings.Replace(schema, `"actions":{"type":"array","items":`, `"actions":{"type":"array","maxItems":`+strconv.Itoa(max(1, len(req.LocalCandidateIssueKeys)))+`,"items":`, 1)
 	}
 	if schemaActionOffered(req, runtimeapi.RequestProductChoiceAction) || runtimeapi.ProductQuestionAllowed(req) {
 		first := strings.Index(schema, `"required":["type","project"`)
