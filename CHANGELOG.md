@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.31.37](https://github.com/TKrisee/agent-chat/compare/v0.31.36...v0.31.37) (2026-12-03)
+
+
+### Bug Fixes
+
+* write Root completion updates for the operator ([#241](https://github.com/TKrisee/agent-chat/issues/241)) ([174bac8](https://github.com/TKrisee/agent-chat/commit/174bac85bbe18beb502deca962b325039a52d058))
+
 ## [0.31.36](https://github.com/TKrisee/agent-chat/compare/v0.31.35...v0.31.36) (2026-12-03)
 
 
