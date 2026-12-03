@@ -166,18 +166,26 @@ func TestRootHoldEvidenceRefreshOnExactSavedPlan(t *testing.T) {
 			completeBacklogStep(t, f.s, assigned, runtimeapi.Result{Actions: []runtimeapi.Action{{
 				Type: "hold_task", Project: "alpha", Recipient: root, Body: "Review the pending evidence on this exact saved plan.",
 			}}})
-			initial := claimBacklogStep(t, f.s, "task_blocked")
+			// The independently claimed worker and the project owner occupy
+			// their lanes while Root handles this hold. Coarse clocks may give
+			// other eligible jobs the same queue timestamp as the Root turn.
+			claimRoot := func(kind string) job {
+				t.Helper()
+				next, err := f.s.claim(map[string]bool{f.worker: true, f.po: true})
+				if err != nil || next == nil {
+					t.Fatalf("claim %s on the exact Root hold: %v", kind, err)
+				}
+				if next.Kind != kind || next.Agent != root || next.Task != parent {
+					t.Fatalf("want Root %s on %s, got %s on %s", kind, parent, next.Kind, next.Task)
+				}
+				return *next
+			}
+			initial := claimRoot("task_blocked")
 			completeBacklogStep(t, f.s, initial, runtimeapi.Result{Actions: []runtimeapi.Action{{
 				Type: "resolve_hold", Project: "alpha", Task: parent, Body: strings.Repeat("x", 4133),
 			}}})
-			first, err := f.s.claim(map[string]bool{f.worker: true, f.po: true})
-			if err != nil || first == nil || first.Kind != runtimeapi.LocalHoldAnswerAssessmentKind {
-				var held, diag string
-				_ = f.s.db.QueryRow("SELECT COALESCE(diagnostic,'') FROM jobs WHERE id=?", initial.ID).Scan(&diag)
-				_ = f.s.db.QueryRow("SELECT status FROM task_holds WHERE job_id=?", assigned.ID).Scan(&held)
-				t.Fatalf("initial exact assessment unavailable: err=%v kind=%v held=%s diagnostic=%s", err, first != nil, held, diag)
-			}
-			completeBacklogStep(t, f.s, *first, runtimeapi.Result{Text: "The linked worker has yet to return evidence."})
+			first := claimRoot(runtimeapi.LocalHoldAnswerAssessmentKind)
+			completeBacklogStep(t, f.s, first, runtimeapi.Result{Text: "The linked worker has yet to return evidence."})
 			refresh := "/api/tasks/" + parent + "/refresh-root-hold-evidence"
 			exact := url.Values{"hold": {assigned.ID}, "review": {initial.ID}}
 			if _, err := f.s.db.Exec("UPDATE jobs SET diagnostic='Transient job note' WHERE id=?", work.ID); err != nil {
@@ -225,7 +233,7 @@ func TestRootHoldEvidenceRefreshOnExactSavedPlan(t *testing.T) {
 						t.Fatalf("material evidence refresh status on attempt %d: %d", i, status)
 					}
 				}
-				second := claimBacklogStep(t, f.s, runtimeapi.LocalHoldAnswerAssessmentKind)
+				second := claimRoot(runtimeapi.LocalHoldAnswerAssessmentKind)
 				if second.ID == first.ID || !strings.Contains(second.Request.Context[0].Text, "status=completed") {
 					t.Fatalf("assessment did not receive material linked evidence: %+v", second.Request.Context)
 				}
