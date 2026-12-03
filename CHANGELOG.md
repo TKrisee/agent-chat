@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.31.32](https://github.com/TKrisee/agent-chat/compare/v0.31.31...v0.31.32) (2026-12-03)
+
+
+### Bug Fixes
+
+* offer reviewed files from reports cited in a new PO assignment ([8afdcb4](https://github.com/TKrisee/agent-chat/commit/8afdcb4a36875c1f1f67fc66e35825c02250aa13))
+
 ## [0.31.31](https://github.com/TKrisee/agent-chat/compare/v0.31.30...v0.31.31) (2026-12-03)
 
 
