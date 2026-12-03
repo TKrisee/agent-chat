@@ -309,6 +309,16 @@ func uncertainPOJobEffects(tx *sql.Tx, jobID, po string) (bool, error) {
 			}
 			continue
 		}
+		if r.table == "fenced_po_evidence" && r.column == "uncertain_job_id" {
+			ok, e := finalizedFencedPOEvidence(tx, jobID, po)
+			if e != nil {
+				return false, e
+			}
+			if !ok {
+				return false, errHistoricalCustodyConflict
+			}
+			continue
+		}
 		if uncertainPOJobCustody[r.table+"."+r.column] {
 			continue
 		}

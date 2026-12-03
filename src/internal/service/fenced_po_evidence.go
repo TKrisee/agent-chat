@@ -146,3 +146,66 @@ func blockFencedPOEvidence(tx *sql.Tx, id string) error {
 	_, err := tx.Exec("UPDATE jobs SET diagnostic='Isolated evidence scope changed; no execution started.' WHERE id=?", id)
 	return err
 }
+
+// A finished, positively scoped evidence callback belongs to its own job.
+// It is not evidence that the earlier uncertain run had any particular effects.
+func finalizedFencedPOEvidence(tx *sql.Tx, old, po string) (bool, error) {
+	ids, err := querySlice(tx, `SELECT job_id FROM fenced_po_evidence WHERE uncertain_job_id=?`,
+		func(r *sql.Rows) (string, error) {
+			var id string
+			err := r.Scan(&id)
+			return id, err
+		}, old)
+	if err != nil {
+		return false, err
+	}
+	for _, id := range ids {
+		var path string
+		err := tx.QueryRow(`SELECT c.path FROM fenced_po_evidence f
+			JOIN jobs uncertain ON uncertain.id=f.uncertain_job_id AND uncertain.agent_id=? AND uncertain.status='uncertain'
+			JOIN persistent_workspace_jobs prior ON prior.job_id=uncertain.id AND prior.path=f.uncertain_path
+			JOIN projects p ON p.id=prior.project_id AND p.po_id=prior.agent_id
+			JOIN jobs j ON j.id=f.job_id AND j.agent_id=p.po_id AND j.project_id=p.id AND j.source_id=f.source_id
+			 AND j.kind='po_evidence' AND j.task_id IS NULL AND j.status='completed' AND j.result IS NOT NULL AND COALESCE(j.diagnostic,'')=''
+			JOIN clean_workspace_jobs c ON c.job_id=j.id AND c.project_id=p.id AND c.agent_id=p.po_id
+			 AND c.path<>prior.path AND c.blocked=0 AND c.identity<>'' AND c.identity NOT LIKE 'pending:%'
+			JOIN po_evidence_wakes w ON w.source_id=j.source_id AND w.project_id=p.id AND w.po_id=p.po_id
+			JOIN po_evidence_assessments assessed ON assessed.job_id=j.id
+			JOIN messages m ON m.id=assessed.message_id AND m.project_id=p.id AND m.task_id IS NULL AND m.role='po'
+			 AND m.sender=p.po_id AND m.recipient=p.po_id AND m.room_id=? AND length(trim(m.text))>0
+			JOIN job_attempt_timing attempt ON attempt.job_id=j.id AND attempt.ordinal=1 AND attempt.invoked_at IS NOT NULL
+			 AND attempt.returned_at>=attempt.invoked_at AND attempt.settled_at>=attempt.returned_at AND attempt.outcome='completed'
+			WHERE f.job_id=? AND f.uncertain_job_id=?
+			AND (SELECT count(*) FROM job_attempt_timing a WHERE a.job_id=j.id)=1
+			AND NOT EXISTS(SELECT 1 FROM persistent_workspace_jobs own WHERE own.job_id=j.id)
+			AND NOT EXISTS(SELECT 1 FROM message_attachments a WHERE a.message_id=assessed.message_id)
+			AND EXISTS(SELECT 1 FROM po_evidence_wake_items i WHERE i.source_id=w.source_id AND i.consumed_job_id=j.id)
+			AND NOT EXISTS(SELECT 1 FROM po_evidence_wake_items i WHERE i.source_id=w.source_id AND (
+			 i.consumed_job_id IS NOT j.id OR NOT EXISTS(
+			  SELECT 1 FROM root_evidence_handoffs h JOIN messages dm ON dm.id=h.message_id
+			  JOIN messages operator ON operator.id=h.source_id AND operator.sender='operator' AND operator.recipient='root'
+			   AND operator.role='operator' AND operator.room_id='dm:operator:root'
+			  WHERE h.message_id=i.message_id AND h.project_id=p.id AND dm.project_id=p.id AND dm.role='root'
+			   AND dm.sender='root' AND dm.recipient=p.po_id AND dm.room_id=?)))`,
+			po, directRoom(po, po), id, old, directRoom(root, po)).Scan(&path)
+		if errors.Is(err, sql.ErrNoRows) {
+			return false, nil
+		}
+		if err != nil {
+			return false, err
+		}
+		raw, err := scanJob(tx.QueryRow(`SELECT `+jobColumns+` FROM jobs WHERE id=?`, id))
+		if err != nil {
+			return false, err
+		}
+		if err = raw.decodeRequest(); err != nil {
+			return false, nil
+		}
+		req := raw.Request
+		if !req.FencedPOEvidence || req.ID != id || req.Kind != "po_evidence" || req.Role != "po" ||
+			req.AgentID != po || req.ProjectID != raw.Project || req.TaskID != "" || req.Workspace != path {
+			return false, nil
+		}
+	}
+	return true, nil
+}
