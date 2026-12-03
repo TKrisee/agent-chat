@@ -457,10 +457,30 @@ func (s *Service) admitBacklogReady(tx *sql.Tx, snapshot string) error {
 	return nil
 }
 
+// A clean blocked parent cannot admit its saved rows. Keep other snapshots'
+// ownership intact, including partial plans and any protected or uncertain parent.
+const owningBacklogPlan = ` FROM backlog_snapshots b
+ JOIN authorized_root_backlog_intakes a ON a.origin_id=b.grant_origin AND a.project_id=b.project_id AND a.po_id=b.po_id
+ JOIN root_backlog_grants g ON g.origin_id=a.origin_id AND g.goal_revision=b.goal_revision
+ JOIN projects project ON project.id=b.project_id AND project.po_id=b.po_id AND project.stopped=0
+ JOIN tasks parent ON parent.id=b.parent_id AND parent.project_id=b.project_id AND parent.owner_id=b.po_id
+ WHERE b.status='planning'
+ AND NOT EXISTS(SELECT 1 FROM project_goals goal WHERE goal.project_id=project.id AND goal.status<>'active')
+ AND NOT EXISTS(SELECT 1 FROM project_goal_revisions rev WHERE rev.project_id=project.id AND rev.revision<>b.goal_revision)
+ AND NOT EXISTS(SELECT 1 FROM project_team_retired x WHERE (x.kind='task' AND x.id=b.parent_id) OR (x.kind='agent' AND x.id=b.po_id))
+ AND NOT (
+  parent.status='blocked'
+  AND NOT EXISTS(SELECT 1 FROM task_holds h WHERE h.task_id=parent.id AND h.status='active')
+  AND NOT EXISTS(SELECT 1 FROM approvals ap WHERE ap.task_id=parent.id AND ap.status='pending')
+  AND NOT EXISTS(SELECT 1 FROM jobs active WHERE active.task_id=parent.id AND active.status IN ('pending','submitted','running','uncertain'))
+  AND EXISTS(SELECT 1 FROM backlog_snapshot_issues i WHERE i.snapshot_id=b.id)
+  AND NOT EXISTS(SELECT 1 FROM backlog_snapshot_issues i WHERE i.snapshot_id=b.id AND i.disposition='')
+ )`
+
 func backlogPlanActive(tx *sql.Tx, project string) (bool, error) {
-	var n int
-	err := tx.QueryRow(`SELECT count(*) FROM backlog_snapshots b JOIN authorized_root_backlog_intakes a ON a.origin_id=b.grant_origin AND a.project_id=b.project_id AND a.po_id=b.po_id JOIN root_backlog_grants g ON g.origin_id=a.origin_id AND g.goal_revision=b.goal_revision WHERE b.project_id=? AND b.status='planning' AND NOT EXISTS(SELECT 1 FROM project_team_retired x WHERE (x.kind='task' AND x.id=b.parent_id) OR (x.kind='agent' AND x.id=b.po_id))`, project).Scan(&n)
-	return n > 0, err
+	var active bool
+	err := tx.QueryRow("SELECT EXISTS(SELECT 1"+owningBacklogPlan+" AND b.project_id=?)", project).Scan(&active)
+	return active, err
 }
 
 func backlogChildCurrent(tx *sql.Tx, task string) (bool, bool, error) {

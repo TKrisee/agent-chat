@@ -274,7 +274,7 @@ func TestOperatorArtifactReplyStartsOnlyItsBlockedPlanItem(t *testing.T) {
 			assignments.Add(1)
 			return runtimeapi.Result{Actions: []runtimeapi.Action{
 				{Type: "queue_work_item", Project: "alpha", Recipient: f.worker, Title: "Use original evidence", Body: "Use only the replacement evidence for this assignment.", PlanKey: "needs-evidence", PlanBlockedReason: "The original evidence was missing."},
-				{Type: "request_artifact", Project: "alpha", ReplyTo: source, PlanKey: "needs-evidence", Body: "Please reattach the evidence for this exact task."},
+				{Type: "request_artifact", Project: "alpha", ReplyTo: source, PlanKey: "needs-evidence", Title: "Missing review file", Body: "Please reattach the evidence for this exact task."},
 			}}, nil
 		case "work":
 			var supplied int
@@ -306,10 +306,15 @@ func TestOperatorArtifactReplyStartsOnlyItsBlockedPlanItem(t *testing.T) {
 	defer stop()
 	waitProjectPlanCount(t, f.s, 1, `SELECT count(*) FROM po_artifact_requests WHERE item_key='needs-evidence' AND replacement_attachment_id IS NULL`)
 	waitProjectPlanCount(t, f.s, 0, `SELECT count(*) FROM jobs WHERE kind='work'`)
-	var parent string
-	if err := f.s.db.QueryRow(`SELECT request_message_id FROM po_artifact_requests`).Scan(&parent); err != nil {
+	var parent, text string
+	if err := f.s.db.QueryRow(`SELECT r.request_message_id,m.text FROM po_artifact_requests r
+		JOIN messages m ON m.id=r.request_message_id`).Scan(&parent, &text); err != nil {
 		t.Fatal(err)
 	}
+	if text != "Missing review file\n\nPlease reattach the evidence for this exact task." {
+		t.Fatalf("artifact request omitted its title or exact body: %q", text)
+	}
+	waitProjectPlanCount(t, f.s, 1, "SELECT count(*) FROM message_replies WHERE parent_id=?", source)
 	var payload bytes.Buffer
 	mw := multipart.NewWriter(&payload)
 	for key, value := range map[string]string{"id": newID(), "recipient": f.po, "text": "Here is the original evidence.", "reply_to": parent} {

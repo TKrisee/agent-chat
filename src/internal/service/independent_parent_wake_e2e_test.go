@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"fmt"
 	"path/filepath"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -160,12 +161,14 @@ func independentParentWakeStartsWorker(t *testing.T, goal, exhausted bool) {
 }
 
 func TestIndependentBacklogFallbackThroughWorkerStart(t *testing.T) {
-	for _, mode := range []string{"no_grant", "delegate", "no_action", "resolve_pending", "resolve_uncertain", "during_root"} {
+	for _, mode := range []string{"no_grant", "delegate", "no_action", "resolve_pending", "resolve_uncertain", "during_root", "dormant_snapshot", "dormant_overlap", "dormant_worker_overlap", "dormant_worker_unbound", "active_snapshot"} {
 		t.Run(mode, func(t *testing.T) {
 			grant := mode != "no_grant"
+			dormant := strings.HasPrefix(mode, "dormant_")
 			f := newFastHandoffE2E(t)
 			source := addFastHandoffAssignment(t, f, "Held source", "assigned")
 			retiredTask := newID()
+			snapshotParent := newID()
 			rootPath, err := filepath.EvalSymlinks(t.TempDir())
 			if err != nil {
 				t.Fatal(err)
@@ -203,6 +206,28 @@ func TestIndependentBacklogFallbackThroughWorkerStart(t *testing.T) {
 						}
 					}
 				}
+				if mode == "active_snapshot" || dormant {
+					status := "blocked"
+					if mode == "active_snapshot" {
+						status = "assigned"
+					}
+					if _, err := tx.Exec("INSERT INTO tasks(id,project_id,title,status,owner_id) VALUES(?,'alpha','Saved plan parent',?,?)", snapshotParent, status, f.po); err != nil {
+						return err
+					}
+					assignment := newID()
+					if err := addMessage(tx, assignment, root, f.po, "root", "Saved plan assignment.", "alpha", snapshotParent); err != nil {
+						return err
+					}
+					if _, err := tx.Exec(`INSERT INTO backlog_snapshots(id,project_id,parent_id,po_id,grant_origin,goal_revision,assignment_id,source_project)
+						VALUES(?,'alpha',?,?,?,?,?,'fixture')`, f.priorOrigin, snapshotParent, f.po, f.priorOrigin, f.revision, assignment); err != nil {
+						return err
+					}
+					if _, err := tx.Exec(`INSERT INTO backlog_snapshot_issues(snapshot_id,issue_id,revision,title,source_status,state_type,description,ordinal,disposition,worker_id,work_title,brief)
+						VALUES(?,'FIX-99','fixture-revision','Original reserved issue','Open','started','Original source',0,'ready',?,'Original reserved issue','Exact saved brief.')`, f.priorOrigin, f.worker); err != nil {
+						return err
+					}
+				}
+
 				return nil
 			})
 			if err != nil {
@@ -215,9 +240,9 @@ func TestIndependentBacklogFallbackThroughWorkerStart(t *testing.T) {
 			if err = f.s.db.QueryRow(`SELECT count(*) FROM jobs WHERE kind='root_independent_backlog' AND status='pending'`).Scan(&count); err != nil {
 				t.Fatal(err)
 			}
-			if !grant {
+			if !grant || mode == "active_snapshot" {
 				if count != 0 {
-					t.Fatal("no-grant fallback queued")
+					t.Fatal("fallback queued despite absent grant or assigned snapshot")
 				}
 				f.s.Close()
 				return
@@ -261,6 +286,9 @@ func TestIndependentBacklogFallbackThroughWorkerStart(t *testing.T) {
 			}
 			delegate := runtimeapi.Action{Type: "delegate", Project: "alpha", Title: "Distinct fixture", Body: "Inspect another authorized fixture."}
 			var dispatched atomic.Bool
+			if mode == "dormant_overlap" {
+				delegate.Body = "Reimplement the saved tracked issue FIX-99 under another title."
+			}
 			runner := fastHandoffTestRunner(func(ctx context.Context, req runtimeapi.Request) (runtimeapi.Result, error) {
 				switch req.Kind {
 				case "root_independent_backlog":
@@ -283,7 +311,16 @@ func TestIndependentBacklogFallbackThroughWorkerStart(t *testing.T) {
 				case "scope_review":
 					return runtimeapi.Result{Text: "Ready for bounded review."}, nil
 				case "assignment":
-					return runtimeapi.Result{Actions: []runtimeapi.Action{{Type: "queue_work_item", Project: "alpha", Recipient: f.worker, Title: "Independent work", Body: "Inspect fixture."}}}, nil
+					work := runtimeapi.Action{Type: "queue_work_item", Project: "alpha", Recipient: f.worker, Title: "Independent work", Body: "Inspect fixture."}
+					if mode == "dormant_snapshot" || mode == "dormant_worker_overlap" {
+						work.PlanKey = "independent-inspection"
+						work.ExternalIssueSource, work.ExternalIssueID, work.ExternalIssueRole = "tracker", "FIX-88", "inspection"
+						if mode == "dormant_worker_overlap" {
+							work.ExternalIssueID = "fix-99"
+						}
+					}
+					return runtimeapi.Result{Actions: []runtimeapi.Action{work}}, nil
+
 				case "work":
 					if e := runtimeapi.StartThroughGate(ctx, func() error { return nil }); e != nil {
 						return runtimeapi.Result{}, e
@@ -297,6 +334,26 @@ func TestIndependentBacklogFallbackThroughWorkerStart(t *testing.T) {
 			stop := runTest(t, f.s, runner)
 			defer stop()
 			until := time.Now().Add(15 * time.Second)
+			if mode == "dormant_overlap" {
+				waitProjectPlanCount(t, f.s, 1, `SELECT count(*) FROM jobs WHERE kind='root_independent_backlog'
+					AND status='completed' AND diagnostic LIKE '%reserved by a saved backlog plan%'`)
+				waitProjectPlanCount(t, f.s, 0, "SELECT count(*) FROM tasks WHERE title='Distinct fixture'")
+				return
+			}
+
+			if mode == "dormant_worker_overlap" {
+				waitProjectPlanCount(t, f.s, 1, `SELECT count(*) FROM po_assignment_plan_rows WHERE status='blocked' AND reason LIKE '%reserved by a saved backlog plan%'`)
+				waitProjectPlanCount(t, f.s, 0, "SELECT count(*) FROM tasks WHERE title='Independent work'")
+				return
+			}
+
+			if mode == "dormant_worker_unbound" {
+				waitProjectPlanCount(t, f.s, 1, `SELECT count(*) FROM jobs WHERE kind='assignment' AND status='completed'
+					AND diagnostic LIKE '%requires the exact tracker identity%'`)
+				waitProjectPlanCount(t, f.s, 0, "SELECT count(*) FROM tasks WHERE title='Independent work'")
+				return
+			}
+
 			if mode == "no_action" {
 				for {
 					if err = f.s.db.QueryRow(`SELECT count(*) FROM jobs WHERE kind='root_independent_backlog' AND status='completed'`).Scan(&count); err != nil {
@@ -330,6 +387,20 @@ func TestIndependentBacklogFallbackThroughWorkerStart(t *testing.T) {
 				}
 				time.Sleep(20 * time.Millisecond)
 			}
+			if mode == "dormant_snapshot" {
+				waitProjectPlanCount(t, f.s, 1, `SELECT count(*) FROM project_tracked_issue_work w JOIN tasks t ON t.id=w.child_task_id
+					WHERE w.source='tracker' AND w.issue_id='FIX-88' AND t.title='Independent work'`)
+				for i := 0; i < 2; i++ {
+					if err := f.s.write(func(tx *sql.Tx) error { return f.s.reconcileProjectWakes(tx, "alpha") }); err != nil {
+						t.Fatal(err)
+					}
+				}
+				waitProjectPlanCount(t, f.s, 1, "SELECT count(*) FROM jobs WHERE kind='root_independent_backlog'")
+				waitProjectPlanCount(t, f.s, 1, `SELECT count(*) FROM backlog_snapshots b JOIN tasks t ON t.id=b.parent_id
+					JOIN backlog_snapshot_issues i ON i.snapshot_id=b.id WHERE t.id=? AND t.status='blocked'
+					AND b.status='planning' AND i.child_id IS NULL`, snapshotParent)
+			}
+
 			var held int
 			if mode == "during_root" {
 				var target, outcome string

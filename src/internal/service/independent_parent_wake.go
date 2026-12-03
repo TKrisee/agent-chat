@@ -46,9 +46,9 @@ func (s *Service) tryDispatchIndependentParent(tx *sql.Tx, id string) error {
 }
 
 func (s *Service) dispatchIndependentParent(tx *sql.Tx, jobID string) error {
-	var project, po, revision, sourceTask string
+	var project, po, revision, sourceTask, sourceKind string
 	var active bool
-	err := tx.QueryRow(`SELECT w.project_id,w.po_id,w.goal_revision,w.source_task_id,EXISTS(SELECT 1 FROM projects p LEFT JOIN project_goals g ON g.project_id=p.id LEFT JOIN project_goal_revisions r ON r.project_id=p.id WHERE p.id=w.project_id AND p.po_id=w.po_id AND p.stopped=0 AND `+independentGoalCurrent+`) FROM independent_parent_wakes w WHERE w.source_job_id=? AND w.outcome='pending' AND w.wake_source_id IS NULL`, jobID).Scan(&project, &po, &revision, &sourceTask, &active)
+	err := tx.QueryRow(`SELECT w.project_id,w.po_id,w.goal_revision,w.source_task_id,source.kind,EXISTS(SELECT 1 FROM projects p LEFT JOIN project_goals g ON g.project_id=p.id LEFT JOIN project_goal_revisions r ON r.project_id=p.id WHERE p.id=w.project_id AND p.po_id=w.po_id AND p.stopped=0 AND `+independentGoalCurrent+`) FROM independent_parent_wakes w JOIN jobs source ON source.id=w.source_job_id WHERE w.source_job_id=? AND w.outcome='pending' AND w.wake_source_id IS NULL`, jobID).Scan(&project, &po, &revision, &sourceTask, &sourceKind, &active)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil
 	}
@@ -67,8 +67,19 @@ func (s *Service) dispatchIndependentParent(tx *sql.Tx, jobID string) error {
 		return err
 	}
 	var sourceCurrent int
-	if err = tx.QueryRow(`SELECT count(*) FROM jobs j JOIN tasks t ON t.id=j.task_id AND t.project_id=j.project_id AND t.status='blocked' WHERE j.id=? AND j.project_id=? AND (j.status='uncertain' OR (j.status='completed' AND (COALESCE(j.diagnostic,'') LIKE 'invalid runtime result:%' OR EXISTS(SELECT 1 FROM task_holds h WHERE h.job_id=j.id AND h.status='active'))))`, jobID, project).Scan(&sourceCurrent); err != nil {
-		return err
+	fromAssessment := sourceKind == runtimeapi.LocalHoldAnswerAssessmentKind
+	if fromAssessment {
+		current, err := independentProductAssessmentCurrent(tx, jobID, sourceTask, project, po)
+		if err != nil {
+			return err
+		}
+		if current {
+			sourceCurrent = 1
+		}
+	} else {
+		if err = tx.QueryRow(`SELECT count(*) FROM jobs j JOIN tasks t ON t.id=j.task_id AND t.project_id=j.project_id AND t.status='blocked' WHERE j.id=? AND j.project_id=? AND (j.status='uncertain' OR (j.status='completed' AND (COALESCE(j.diagnostic,'') LIKE 'invalid runtime result:%' OR EXISTS(SELECT 1 FROM task_holds h WHERE h.job_id=j.id AND h.status='active'))))`, jobID, project).Scan(&sourceCurrent); err != nil {
+			return err
+		}
 	}
 	if sourceCurrent != 1 {
 		_, err = tx.Exec(`UPDATE independent_parent_wakes SET outcome='unavailable' WHERE source_job_id=? AND outcome='pending'`, jobID)
@@ -133,6 +144,12 @@ func (s *Service) dispatchIndependentParent(tx *sql.Tx, jobID string) error {
 		}
 		return s.enqueue(tx, owner, project, selected.task, source, "po_followup", "Consider only this existing assignment. Dispatch independently ready work through normal gates; do not repeat prior work or change other task holds.")
 	}
+	if fromAssessment {
+		// An answer can wake a distinct existing assignment only. A new
+		// delegation requires its own authority and triggering event.
+		_, err = tx.Exec(`UPDATE independent_parent_wakes SET outcome='unavailable',root_disposition='no distinct authorized PO assignment ready' WHERE source_job_id=? AND outcome='pending'`, jobID)
+		return err
+	}
 	if revision == "" {
 		_, err = tx.Exec(`UPDATE independent_parent_wakes SET outcome='unavailable' WHERE source_job_id=? AND outcome='pending'`, jobID)
 		return err
@@ -183,7 +200,7 @@ func (s *Service) dispatchIndependentParent(tx *sql.Tx, jobID string) error {
 	if err != nil {
 		return err
 	}
-	if err = s.enqueue(tx, manager, project, "", source, "root_independent_backlog", fmt.Sprintf("Use only the exact operator-authorized backlog scope: %q. Choose at most one distinct ready assignment, or defer. Preserve every hold, stop and uncertain effect; do not repeat work.", scope)); err != nil {
+	if err = s.enqueue(tx, manager, project, "", source, "root_independent_backlog", fmt.Sprintf("Use only the exact operator-authorized backlog scope: %q. Choose at most one distinct ready assignment, or defer. Preserve every hold, stop and uncertain effect. Do not repeat work or propose issues reserved by a saved backlog plan.", scope)); err != nil {
 		return err
 	}
 	_, err = tx.Exec(`UPDATE independent_parent_wakes SET root_job_id=(SELECT id FROM jobs WHERE source_id=? AND agent_id='root' AND kind='root_independent_backlog') WHERE source_job_id=?`, source, jobID)
@@ -260,6 +277,9 @@ func (s *Service) applyIndependentBacklog(tx *sql.Tx, a agent, j job, result run
 	if err = validateBacklogTitle(tx, j.Project, action.Title, ""); err != nil {
 		return err
 	}
+	if err := guardBacklogReservations(tx, j.Project, action); err != nil {
+		return err
+	}
 	delegation := j
 	delegation.Source = origin
 	if err = s.rootAssignment(tx, a, delegation, action); err != nil {
@@ -276,8 +296,10 @@ func (s *Service) applyIndependentBacklog(tx *sql.Tx, a agent, j job, result run
 // independentWakeValid rechecks both the durable source transition and the
 // separately authorized destination at claim, native start and result commit.
 func independentWakeValid(tx *sql.Tx, j job) (bool, bool, error) {
-	var kind string
-	err := tx.QueryRow(`SELECT outcome FROM independent_parent_wakes WHERE wake_source_id=?`, j.Source).Scan(&kind)
+	var kind, sourceID, sourceTask, sourceKind, po string
+	err := tx.QueryRow(`SELECT w.outcome,w.source_job_id,w.source_task_id,source.kind,w.po_id
+		FROM independent_parent_wakes w JOIN jobs source ON source.id=w.source_job_id WHERE w.wake_source_id=?`, j.Source).
+		Scan(&kind, &sourceID, &sourceTask, &sourceKind, &po)
 	if errors.Is(err, sql.ErrNoRows) {
 		return false, true, nil
 	}
@@ -287,8 +309,18 @@ func independentWakeValid(tx *sql.Tx, j job) (bool, bool, error) {
 	if (kind != "po" || j.Kind != "po_followup") && (kind != "root" || j.Kind != "root_independent_backlog") {
 		return true, false, nil
 	}
+	fromAssessment := sourceKind == runtimeapi.LocalHoldAnswerAssessmentKind
+	if fromAssessment {
+		if kind != "po" {
+			return true, false, nil
+		}
+		current, err := independentProductAssessmentCurrent(tx, sourceID, sourceTask, j.Project, po)
+		if err != nil || !current {
+			return true, false, err
+		}
+	}
 	var n int
-	err = tx.QueryRow(`SELECT count(*) FROM independent_parent_wakes w JOIN jobs source ON source.id=w.source_job_id JOIN tasks blocked ON blocked.id=source.task_id AND blocked.project_id=w.project_id AND blocked.status='blocked' JOIN agents actor ON actor.id=source.agent_id AND actor.project_id=w.project_id AND actor.role IN ('po','worker') JOIN tasks parent ON parent.id=w.source_task_id AND parent.project_id=w.project_id AND parent.owner_id=w.po_id AND (parent.id=blocked.id OR EXISTS(SELECT 1 FROM po_work_items i WHERE i.parent_task_id=parent.id AND i.child_task_id=blocked.id)) JOIN projects p ON p.id=w.project_id AND p.po_id=w.po_id AND p.stopped=0 LEFT JOIN project_goals g ON g.project_id=p.id LEFT JOIN project_goal_revisions r ON r.project_id=p.id WHERE w.wake_source_id=? AND w.project_id=? AND `+independentGoalCurrent+` AND (source.status='uncertain' OR (source.status='completed' AND (COALESCE(source.diagnostic,'') LIKE 'invalid runtime result:%' OR EXISTS(SELECT 1 FROM task_holds h WHERE h.job_id=source.id AND h.status='active')))) AND NOT EXISTS(SELECT 1 FROM project_team_retired x WHERE (x.kind='job' AND x.id=source.id) OR (x.kind='task' AND x.id=blocked.id) OR (x.kind='agent' AND x.id IN (w.po_id,source.agent_id)))`, j.Source, j.Project).Scan(&n)
+	err = tx.QueryRow(`SELECT count(*) FROM independent_parent_wakes w JOIN jobs source ON source.id=w.source_job_id JOIN tasks blocked ON blocked.id=source.task_id AND blocked.project_id=w.project_id AND blocked.status='blocked' JOIN agents actor ON actor.id=source.agent_id AND actor.project_id=w.project_id AND actor.role IN ('po','worker') JOIN tasks parent ON parent.id=w.source_task_id AND parent.project_id=w.project_id AND parent.owner_id=w.po_id AND (parent.id=blocked.id OR EXISTS(SELECT 1 FROM po_work_items i WHERE i.parent_task_id=parent.id AND i.child_task_id=blocked.id)) JOIN projects p ON p.id=w.project_id AND p.po_id=w.po_id AND p.stopped=0 LEFT JOIN project_goals g ON g.project_id=p.id LEFT JOIN project_goal_revisions r ON r.project_id=p.id WHERE w.wake_source_id=? AND w.project_id=? AND `+independentGoalCurrent+` AND (? OR source.status='uncertain' OR (source.status='completed' AND (COALESCE(source.diagnostic,'') LIKE 'invalid runtime result:%' OR EXISTS(SELECT 1 FROM task_holds h WHERE h.job_id=source.id AND h.status='active')))) AND NOT EXISTS(SELECT 1 FROM project_team_retired x WHERE (x.kind='job' AND x.id=source.id) OR (x.kind='task' AND x.id=blocked.id) OR (x.kind='agent' AND x.id IN (w.po_id,source.agent_id)))`, j.Source, j.Project, fromAssessment).Scan(&n)
 	if err != nil || n != 1 {
 		return true, false, err
 	}

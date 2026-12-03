@@ -1038,7 +1038,10 @@ func (r *Runner) readResult(ctx context.Context, dir string, req runtimeapi.Requ
 			if (values[15] != "" || values[16] != "" || values[17] != "" || values[18] != "" || values[19] != "") && (!initialProjectPlanAllowed(req) || (values[0] != "queue_work_item" && values[0] != "request_artifact")) {
 				return result, errRoleAction
 			}
-			if values[0] == "request_artifact" && (!artifactRecoveryAllowed(req) || values[1] != req.ProjectID || values[2] != "" || strings.TrimSpace(values[3]) == "" || values[4] != "" || values[5] != "" || values[6] == "" || values[7] != "" || values[13] != "" || values[14] != "" || values[15] != "" || values[16] != "" || values[17] != "" || values[18] == "" || values[19] != "") {
+			if values[0] == "request_artifact" && len(values[2]) > 250 {
+				return result, errResultShape
+			}
+			if values[0] == "request_artifact" && (!artifactRecoveryAllowed(req) || values[1] != req.ProjectID || strings.TrimSpace(values[3]) == "" || values[4] != "" || values[5] != "" || values[6] == "" || values[7] != "" || values[13] != "" || values[14] != "" || values[15] != "" || values[16] != "" || values[17] != "" || values[18] == "" || values[19] != "") {
 				return result, errRoleAction
 			}
 			if (values[15] != "" || values[16] != "" || values[17] != "") && (values[15] == "" || values[16] == "" || values[17] == "") {

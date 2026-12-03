@@ -20,7 +20,7 @@ import (
 )
 
 func TestProductQuestionRoutesAcceptedEvidenceWithoutBlockingIndependentWork(t *testing.T) {
-	for _, scenario := range []string{"after_idle_followups", "while_child_running", "root_relay_delayed", "root_relay_failed", "root_relay_uncertain", "structured_multiple", "structured_held_parent", "same_issue_independent", "same_issue_unattested", "same_issue_artifact", "same_issue_reuse", "same_issue_auto_assessed", "same_issue_auto_unrelated", "same_issue_auto_stale"} {
+	for _, scenario := range []string{"after_idle_followups", "while_child_running", "root_relay_delayed", "root_relay_failed", "root_relay_uncertain", "structured_multiple", "structured_held_parent", "structured_held_parent_independent_wake", "same_issue_independent", "same_issue_unattested", "same_issue_artifact", "same_issue_reuse", "same_issue_auto_assessed", "same_issue_auto_unrelated", "same_issue_auto_stale"} {
 		t.Run(scenario, func(t *testing.T) { exerciseProductQuestion(t, scenario) })
 	}
 }
@@ -104,7 +104,7 @@ func exerciseProductQuestion(t *testing.T, scenario string) {
 	original := "Should the server award a passenger their own extraction credit when it confirms they were carried through the final exit? A. Award the passenger their own extraction credit. B. Require them to cross on their own."
 	plain := "If a teammate carries a player through the exit, should it count as that player escaping? A. Yes, when the server confirms the player went through the exit. B. No, the player must cross on their own to get credit."
 	action := runtimeapi.Action{Type: runtimeapi.ProductQuestionAction, Project: "alpha", ReplyTo: report, Title: title, Body: original, ReferenceIDs: []string{file}}
-	heldParent := scenario == "structured_held_parent"
+	heldParent := strings.HasPrefix(scenario, "structured_held_parent")
 	structured := scenario == "structured_multiple" || heldParent
 	if structured {
 		title = "Orthographic preview adjustments"
@@ -300,7 +300,7 @@ func exerciseProductQuestion(t *testing.T, scenario string) {
 	}
 
 	if heldParent {
-		exerciseAnswerWhileParentHeld(t, f, owner.Task, shown, work.Task)
+		exerciseAnswerWhileParentHeld(t, f, owner.Task, shown, work.Task, scenario == "structured_held_parent_independent_wake")
 		return
 	}
 	waitProjectPlanCount(t, f.s, 0, "SELECT count(*) FROM approvals WHERE task_id=?", owner.Task)
@@ -590,7 +590,7 @@ func exerciseProductQuestion(t *testing.T, scenario string) {
   JOIN message_replies edge ON edge.message_id=m.id AND edge.parent_id=q.po_message_id WHERE q.answer_id=? AND m.sender=? AND m.recipient='root'`, answer, f.po)
 }
 
-func exerciseAnswerWhileParentHeld(t *testing.T, f fastHandoffE2E, parent, question, child string) {
+func exerciseAnswerWhileParentHeld(t *testing.T, f fastHandoffE2E, parent, question, child string, independentTarget bool) {
 	t.Helper()
 	if code := postContinuation(f.s, parent, "Keep implementation paused while the already delivered question is answered."); code != http.StatusAccepted {
 		t.Fatalf("ordinary PO planning continuation HTTP %d", code)
@@ -598,6 +598,11 @@ func exerciseAnswerWhileParentHeld(t *testing.T, f fastHandoffE2E, parent, quest
 	planning := claimBacklogStep(t, f.s, "po_continue")
 	completeBacklogStep(t, f.s, planning, runtimeapi.Result{Actions: []runtimeapi.Action{{Type: "hold_task", Body: "Wait for the operator's recorded choice before any implementation."}}})
 	waitProjectPlanCount(t, f.s, 1, "SELECT count(*) FROM task_holds WHERE job_id=? AND task_id=? AND status='active'", planning.ID, parent)
+	var target string
+	if independentTarget {
+		target = addFastHandoffAssignment(t, f, "Separately authorized independent work", "assigned")
+		waitProjectPlanCount(t, f.s, 0, "SELECT count(*) FROM jobs WHERE task_id=? AND status IN ('pending','submitted','running')", target)
+	}
 
 	setStopped := func(stopped int) {
 		t.Helper()
@@ -674,6 +679,46 @@ func exerciseAnswerWhileParentHeld(t *testing.T, f fastHandoffE2E, parent, quest
 	waitProjectPlanCount(t, f.s, 1, "SELECT count(*) FROM po_work_items WHERE parent_task_id=? AND child_task_id=?", parent, child)
 	waitProjectPlanCount(t, f.s, 0, "SELECT count(*) FROM po_work_items WHERE parent_task_id=? AND child_task_id<>?", parent, child)
 	waitProjectPlanCount(t, f.s, 0, "SELECT count(*) FROM po_followups WHERE trigger_id=?", answerJob)
+	waitProjectPlanCount(t, f.s, 0, "SELECT count(*) FROM jobs WHERE kind='root_independent_backlog'")
+	if target == "" {
+		waitProjectPlanCount(t, f.s, 0, "SELECT count(*) FROM independent_parent_wakes WHERE source_job_id=? AND wake_source_id IS NOT NULL", answerJob)
+		return
+	}
+	var planJob string
+	if err := f.s.db.QueryRow(`SELECT j.id FROM independent_parent_wakes w
+	 JOIN jobs j ON j.source_id=w.wake_source_id AND j.task_id=w.target_task_id AND j.kind='po_followup'
+	 WHERE w.source_job_id=? AND w.target_task_id=? AND w.outcome='po'`, answerJob, target).Scan(&planJob); err != nil {
+		t.Fatalf("the exact assessment did not wake the distinct authorized parent: %v", err)
+	}
+	if err := f.s.write(func(tx *sql.Tx) error { return f.s.wakeIndependentAfterProductAssessment(tx, *assessment) }); err != nil {
+		t.Fatal(err)
+	}
+	waitProjectPlanCount(t, f.s, 1, "SELECT count(*) FROM jobs WHERE task_id=? AND kind='po_followup'", target)
+	plan := claimBacklogStep(t, f.s, "po_followup")
+	if plan.ID != planJob && plan.Task == f.task {
+		completeBacklogStep(t, f.s, plan, runtimeapi.Result{Text: "No further work on the original independent assignment."})
+		plan = claimBacklogStep(t, f.s, "po_followup")
+	}
+	if plan.ID != planJob || plan.Task != target || strings.Contains(plan.Request.Instructions, "Reviewed visual direction only.") {
+		t.Fatalf("unexpected claimed follow-up: job %s, task %s", plan.ID, plan.Task)
+	}
+	completeBacklogStep(t, f.s, plan, runtimeapi.Result{Actions: []runtimeapi.Action{{
+		Type: "queue_work_item", Project: "alpha", Recipient: f.worker, Title: "Independent inventory", Body: "Inspect only the separately authorized fixture.",
+	}}})
+	worker := claimBacklogStep(t, f.s, "work")
+	runner := fastHandoffTestRunner(func(ctx context.Context, req runtimeapi.Request) (runtimeapi.Result, error) {
+		if err := runtimeapi.StartThroughGate(ctx, func() error { return nil }); err != nil {
+			return runtimeapi.Result{}, err
+		}
+		runtimeapi.NotifyStart(ctx)
+		return runtimeapi.Result{Text: "Completed independent inventory."}, nil
+	})
+	if err := f.s.runJob(context.Background(), runner, worker); err != nil {
+		t.Fatal(err)
+	}
+	waitProjectPlanCount(t, f.s, 1, `SELECT count(*) FROM po_work_items i JOIN jobs j ON j.task_id=i.child_task_id
+	 JOIN job_attempt_timing t ON t.job_id=j.id AND t.invoked_at IS NOT NULL WHERE i.parent_task_id=? AND j.id=?`, target, worker.ID)
+	waitProjectPlanCount(t, f.s, 1, "SELECT count(*) FROM task_holds h JOIN tasks t ON t.id=h.task_id WHERE h.job_id=? AND h.status='active' AND t.status='blocked'", planning.ID)
 }
 
 func exerciseCleanBlockedProductReply(t *testing.T, s *Service, ask job, question, scenario string) {

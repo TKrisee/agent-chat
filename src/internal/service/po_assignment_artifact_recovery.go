@@ -13,7 +13,7 @@ import (
 // The source must already be visible to this exact PO turn and in a direct
 // conversation with its original sender. No locator supplies authority.
 func (s *Service) applyAssignmentArtifactRequest(tx *sql.Tx, j job, po agent, a runtimeapi.Action) error {
-	if !j.Request.ArtifactRecovery || !j.Request.InitialProjectPlan || po.Role != "po" || po.ID != j.Agent || a.Type != "request_artifact" || a.Project != j.Project || !planKeyPattern.MatchString(a.PlanKey) || !continuationID.MatchString(a.ReplyTo) || strings.TrimSpace(a.Body) == "" || len(a.Body) > 64*1024 || a.Title != "" || a.Recipient != "" || a.Task != "" || len(a.DependsOn) != 0 || len(a.ReferenceIDs) != 0 || a.ReuseWorkspaceJob != "" || a.ExternalIssueSource != "" || a.ExternalIssueID != "" || a.ExternalIssueRole != "" || a.PlanBlockedReason != "" {
+	if !j.Request.ArtifactRecovery || !j.Request.InitialProjectPlan || po.Role != "po" || po.ID != j.Agent || a.Type != "request_artifact" || a.Project != j.Project || !planKeyPattern.MatchString(a.PlanKey) || !continuationID.MatchString(a.ReplyTo) || strings.TrimSpace(a.Body) == "" || len(a.Body) > 64*1024 || len(a.Title) > 250 || a.Recipient != "" || a.Task != "" || len(a.DependsOn) != 0 || len(a.ReferenceIDs) != 0 || a.ReuseWorkspaceJob != "" || a.ExternalIssueSource != "" || a.ExternalIssueID != "" || a.ExternalIssueRole != "" || a.PlanBlockedReason != "" {
 		return workItemPlanning("artifact request requires a specific visible source and blocked work item")
 	}
 	if err := parentTaskOwned(tx, j, po); err != nil {
@@ -75,7 +75,11 @@ func (s *Service) applyAssignmentArtifactRequest(tx *sql.Tx, j job, po agent, a 
 		return err
 	}
 	id := newID()
-	if err = addMessage(tx, id, po.ID, sender, "po", a.Body, j.Project, j.Task); err != nil {
+	text := a.Body
+	if title := strings.TrimSpace(a.Title); title != "" {
+		text = title + "\n\n" + text
+	}
+	if err = addMessage(tx, id, po.ID, sender, "po", text, j.Project, j.Task); err != nil {
 		return err
 	}
 	if _, err = tx.Exec(`INSERT INTO message_replies(message_id,parent_id) VALUES(?,?)`, id, a.ReplyTo); err != nil {
