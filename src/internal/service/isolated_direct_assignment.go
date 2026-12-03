@@ -105,6 +105,9 @@ func (s *Service) rehomeIsolatedDirectAssignments(tx *sql.Tx, project string) er
 }
 
 func validIsolatedDirectAssignment(tx *sql.Tx, j job) (bool, bool, error) {
+	if bound, valid, err := localCandidateAssignmentValid(tx, j); bound || err != nil {
+		return bound, valid, err
+	}
 	var bound, current bool
 	if err := tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM isolated_direct_assignments WHERE job_id=?)`, j.ID).Scan(&bound); err != nil {
 		return false, false, err
@@ -148,6 +151,9 @@ func validIsolatedDirectAssignment(tx *sql.Tx, j job) (bool, bool, error) {
 }
 
 func isolatedChildAllowed(tx *sql.Tx, j job) (bool, bool, error) {
+	if bound, valid, err := localCandidateWorkCurrent(tx, j); bound || err != nil {
+		return bound, valid, err
+	}
 	if bound, ready, err := isolatedOperatorIntakeChild(tx, j); bound || err != nil {
 		return bound, ready, err
 	}

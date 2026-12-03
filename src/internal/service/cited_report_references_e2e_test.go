@@ -14,6 +14,19 @@ import (
 )
 
 func TestCitedAcceptedReportOffersOnlyEligibleMetadataAndStagesSelection(t *testing.T) {
+	exerciseCitedAcceptedReport(t, "")
+}
+
+func TestLocalCandidateStartsAndDeliversWhileOldPOWorkspaceRemainsFenced(t *testing.T) {
+	exerciseCitedAcceptedReport(t, "files")
+}
+
+func TestLocalCandidateWithoutFilesPreservesBlockedOutcome(t *testing.T) {
+	exerciseCitedAcceptedReport(t, "no-files")
+}
+
+func exerciseCitedAcceptedReport(t *testing.T, localCandidate string) {
+	t.Helper()
 	f := newFastHandoffE2E(t)
 	defer f.s.Close()
 
@@ -106,6 +119,10 @@ func TestCitedAcceptedReportOffersOnlyEligibleMetadataAndStagesSelection(t *test
 	const historicalSummary = "private historical acceptance prose outside the new assignment"
 	selectedReport, file, receipt, oldChild := accepted("evidence.txt", proof, historicalSummary)
 	unmentioned, unrelatedFile, _, _ := accepted("unrelated.txt", "unrelated file bytes", "Unrelated acceptance.")
+	if localCandidate != "" {
+		exerciseLocalCandidateLifecycle(t, f, selectedReport, file, proof, localCandidate == "files")
+		return
+	}
 	reportOnlyFile := newID()
 	if err := f.s.write(func(tx *sql.Tx) error {
 		// A file linked only to the PO report is outside the reviewed-worker ACL.
@@ -115,6 +132,27 @@ func TestCitedAcceptedReportOffersOnlyEligibleMetadataAndStagesSelection(t *test
 		}
 		// A project-group citation is visible but is not the pinned assignment.
 		return addMessage(tx, newID(), f.po, groupPrefix+"alpha", "po", "Unrelated receipt "+unmentioned, "alpha", "")
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.s.write(func(tx *sql.Tx) error {
+		pinned, offer, err := candidateReportEvidence(tx, "alpha", f.po, []string{selectedReport})
+		if err != nil {
+			return err
+		}
+		if len(pinned) != 1 || pinned[0] != file || !strings.Contains(offer, historicalSummary) ||
+			strings.Contains(offer, unrelatedFile) || strings.Contains(offer, reportOnlyFile) || strings.Contains(offer, proof) {
+			return fmt.Errorf("incorrect exact evidence scope: refs=%v offer=%q", pinned, offer)
+		}
+		for _, invalid := range [][]string{{receipt}, {selectedReport, selectedReport}} {
+			if _, err := candidateReportReferences(tx, "alpha", f.po, invalid); err == nil {
+				return fmt.Errorf("invalid report selection accepted: %v", invalid)
+			}
+		}
+		if _, err := candidateReportReferences(tx, "another-project", f.po, []string{selectedReport}); err == nil {
+			return fmt.Errorf("cross-project evidence offered")
+		}
+		return nil
 	}); err != nil {
 		t.Fatal(err)
 	}

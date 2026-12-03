@@ -319,6 +319,13 @@ func (s *Service) storeOperatorMessage(ctx context.Context, id, to, project, tex
 			FROM messages m LEFT JOIN message_replies reply ON reply.message_id=m.id WHERE m.id=?`, id).
 			Scan(&oldSender, &oldRecipient, &oldText, &oldParent)
 		if err == nil {
+			var candidate bool
+			if err = tx.QueryRow("SELECT EXISTS(SELECT 1 FROM local_candidate_intents WHERE origin_id=?)", id).Scan(&candidate); err != nil {
+				return err
+			}
+			if candidate {
+				return errConflict
+			}
 			if oldSender != operator || oldRecipient != to || oldText != text || oldParent != parent {
 				return fmt.Errorf("%w: message ID already used", errConflict)
 			}

@@ -54,6 +54,11 @@ func (s *Service) relayProjectReport(tx *sql.Tx, a agent, j job, text string, fi
 	if err := verifyProjectReportSource(tx, j); err != nil {
 		return err
 	}
+	if outcome, noFiles, err := localCandidateReportWithoutFiles(tx, j); err != nil {
+		return err
+	} else if noFiles {
+		text, files = outcome, nil
+	}
 	if strings.TrimSpace(text) == "" {
 		return fmt.Errorf("%w: report relay requires an operator-facing summary", errWorkflow)
 	}
@@ -211,6 +216,11 @@ func (s *Service) relayRecoveredProjectReport(tx *sql.Tx, a agent, j job, text s
 	}
 	if err := verifyProjectReportSource(tx, original); err != nil {
 		return err
+	}
+	if outcome, noFiles, err := localCandidateReportWithoutFiles(tx, original); err != nil {
+		return err
+	} else if noFiles {
+		text, refs = outcome, nil
 	}
 	if strings.TrimSpace(text) == "" {
 		return fmt.Errorf("%w: report recovery requires an operator-facing summary", errWorkflow)

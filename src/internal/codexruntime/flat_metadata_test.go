@@ -141,7 +141,7 @@ func TestStrayAuthorityFieldsAndUnofferedMetadataStayStrict(t *testing.T) {
 		"no model selection":  {runtimeapi.Request{Role: "po", Kind: "review", ProjectID: "alpha", TaskID: "child", Workspace: dir}, flatRow("report", map[string]any{"body": "Reviewed.", "category": "reasoning"})},
 		"review without plan": {runtimeapi.Request{Role: "po", Kind: "review", ProjectID: "alpha", TaskID: "child", Workspace: dir, ModelSelection: true}, flatRow("report", map[string]any{"body": "Reviewed.", "plan_key": "x"})},
 		"root":                {runtimeapi.Request{Role: "root", Kind: "operator_message", Workspace: dir}, flatRow("delegate", map[string]any{"title": "T", "body": "B", "plan_key": "x"})},
-		"request_artifact":    {planningAssignment(dir), flatRow("request_artifact", map[string]any{"body": "Need it.", "reply_to": "m", "plan_key": "step-0", "external_issue_id": "ENG-1"})},
+		"request_artifact":    {withoutArtifactRecovery(planningAssignment(dir)), flatRow("request_artifact", map[string]any{"body": "Need it.", "reply_to": "m", "plan_key": "step-0", "external_issue_id": "ENG-1"})},
 	} {
 		t.Run("unoffered "+name, func(t *testing.T) {
 			writeRoutingResult(t, dir, []map[string]any{tc.row})
@@ -221,4 +221,12 @@ func TestFlatMetadataSchemaAndDecoderShareOnePredicate(t *testing.T) {
 			t.Fatalf("%s changed its per-row decoding: %v %+v", name, err, result.Actions)
 		}
 	}
+}
+
+// withoutArtifactRecovery withholds request_artifact, so none of its fields are
+// offered. With recovery offered, the decoder clears the work-row fields a
+// request_artifact never reads; see TestArtifactRequestIgnoresUnusedWorkRowFields.
+func withoutArtifactRecovery(req runtimeapi.Request) runtimeapi.Request {
+	req.ArtifactRecovery = false
+	return req
 }

@@ -147,16 +147,24 @@ func workerRoutingAccepted(req runtimeapi.Request, action string) bool {
 // selects a worker, model, provider, workspace, reference, prerequisite,
 // predecessor or replan, and none chooses between the plan and direct paths.
 // The strict schema requires every offered field on every row, so a row of
-// another type can carry a stray copy. request_artifact keeps its own strict
-// shape checks.
+// another type can carry a stray copy. request_artifact rows are normalized
+// separately by artifactRequestIgnoredColumns.
 var flatMetadataReaders = map[string][]string{
 	"technical_hold":        {"hold_task"},
-	"category":              {"queue_work_item", "request_artifact"},
-	"model_reason":          {"queue_work_item", "request_artifact"},
-	"external_issue_source": {"queue_work_item", "request_artifact"},
-	"external_issue_id":     {"queue_work_item", "request_artifact"},
-	"external_issue_role":   {"queue_work_item", "request_artifact"},
+	"category":              {"queue_work_item"},
+	"model_reason":          {"queue_work_item"},
+	"external_issue_source": {"queue_work_item"},
+	"external_issue_id":     {"queue_work_item"},
+	"external_issue_role":   {"queue_work_item"},
 }
+
+// artifactRequestIgnoredColumns lists the extracted columns a request_artifact
+// never reads: depends_on, category, model_reason, reuse_workspace_job, the
+// tracker identity and plan_blocked_reason. The strict schema requires them on
+// every row, so a copy from the companion work row is cleared instead of
+// failing the result. Its plan_key already selects the plan path, and the
+// project, recipient, task, reply_to, body and references stay strict.
+var artifactRequestIgnoredColumns = []int{7, 9, 10, 13, 15, 16, 17, 19}
 
 // flatMetadataOffered reports whether newJobSchema offers, and so requires,
 // field on every action row of an ordinary request. It derives from the same
@@ -206,6 +214,12 @@ func technicalHoldResolutionAllowed(req runtimeapi.Request) bool {
 }
 
 func newJobSchema(req runtimeapi.Request) string {
+	if req.LocalCandidateWork {
+		return strings.Replace(workerOutputSchema, `"actions":{"type":"array","items":`, `"actions":{"type":"array","maxItems":0,"items":`, 1)
+	}
+	if req.LocalCandidateIntake {
+		return localCandidateIntakeSchema(req.ProjectID)
+	}
 	if req.Role == "po" && req.Kind == runtimeapi.SnapshotStaffingKind {
 		return snapshotStaffingSchema(req.ProjectID)
 	}
@@ -247,6 +261,10 @@ func newJobSchema(req runtimeapi.Request) string {
 	if req.Role == "po" && !req.IsolatedDirectAssignment {
 		schema = strings.Replace(schema, `"depends_on":{"type":"array"`, `"reuse_workspace_job":{"type":"string"},"depends_on":{"type":"array"`, 1)
 		schema = strings.Replace(schema, `"reply_to","depends_on"]`, `"reply_to","depends_on","reuse_workspace_job"]`, 1)
+	}
+	if req.IsolatedOperatorIntake && len(req.LocalCandidateReportIDs) != 0 {
+		schema = strings.Replace(schema, `"depends_on":{"type":"array"`, `"reference_ids":{"type":"array","minItems":1,"maxItems":32,"items":{"type":"string","pattern":"^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"}},"depends_on":{"type":"array"`, 1)
+		schema = strings.Replace(schema, `"reply_to","depends_on"]`, `"reply_to","depends_on","reference_ids"]`, 1)
 	}
 	if referenceSelectionAllowed(req) {
 		schema = strings.Replace(schema, `"depends_on":{"type":"array"`, `"reference_ids":{"type":"array","maxItems":32,"items":{"type":"string","pattern":"^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"}},"depends_on":{"type":"array"`, 1)
@@ -382,6 +400,12 @@ func newJobSchema(req runtimeapi.Request) string {
 // schemaActionOffered reports whether the action type enum of the job schema
 // includes action for this request.
 func schemaActionOffered(req runtimeapi.Request, action string) bool {
+	if req.LocalCandidateWork {
+		return false
+	}
+	if req.LocalCandidateIntake {
+		return action == "delegate"
+	}
 	if rootReportPublication(req) {
 		return action == "request_approval"
 	}
@@ -986,6 +1010,11 @@ func (r *Runner) readResult(ctx context.Context, dir string, req runtimeapi.Requ
 			if values[0] == "resolve_hold" && req.Kind == "task_blocked" && (req.TaskID == "" || values[5] != req.TaskID || values[1] != req.ProjectID || values[2] != "" || strings.TrimSpace(values[3]) == "" || values[4] != "") {
 				return result, errRoleAction
 			}
+			if values[0] == "request_artifact" && artifactRecoveryAllowed(req) {
+				for _, column := range artifactRequestIgnoredColumns {
+					values[column] = ""
+				}
+			}
 			for column, field := range flatMetadataColumns {
 				if values[column] != "" && strayMetadataIgnored(req, values[0], field) {
 					strayTracker = strayTracker || column >= 15
@@ -1038,10 +1067,9 @@ func (r *Runner) readResult(ctx context.Context, dir string, req runtimeapi.Requ
 			if (values[15] != "" || values[16] != "" || values[17] != "" || values[18] != "" || values[19] != "") && (!initialProjectPlanAllowed(req) || (values[0] != "queue_work_item" && values[0] != "request_artifact")) {
 				return result, errRoleAction
 			}
-			if values[0] == "request_artifact" && len(values[2]) > 250 {
-				return result, errResultShape
-			}
-			if values[0] == "request_artifact" && (!artifactRecoveryAllowed(req) || values[1] != req.ProjectID || strings.TrimSpace(values[3]) == "" || values[4] != "" || values[5] != "" || values[6] == "" || values[7] != "" || values[13] != "" || values[14] != "" || values[15] != "" || values[16] != "" || values[17] != "" || values[18] == "" || values[19] != "") {
+			// An oversized title is a row-scoped planning rejection in the
+			// service, as for queue_work_item.
+			if values[0] == "request_artifact" && (!artifactRecoveryAllowed(req) || values[1] != req.ProjectID || strings.TrimSpace(values[3]) == "" || values[4] != "" || values[5] != "" || values[6] == "" || values[14] != "" || values[18] == "") {
 				return result, errRoleAction
 			}
 			if (values[15] != "" || values[16] != "" || values[17] != "") && (values[15] == "" || values[16] == "" || values[17] == "") {
@@ -1103,6 +1131,12 @@ func (r *Runner) readResult(ctx context.Context, dir string, req runtimeapi.Requ
 		default:
 			return result, errors.New("unknown structured result row")
 		}
+	}
+	if req.LocalCandidateWork && len(result.Actions) != 0 {
+		return result, errRoleAction
+	}
+	if req.LocalCandidateIntake && !validLocalCandidateIntakeResult(req, result) {
+		return result, errRoleAction
 	}
 	// Tracker fields also select the durable plan path for the whole result.
 	// Clear a stray copy only when a work row already makes the result a plan,
