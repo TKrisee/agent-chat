@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.31.41](https://github.com/TKrisee/agent-chat/compare/v0.31.40...v0.31.41) (2026-12-03)
+
+
+### Bug Fixes
+
+* allow independent planning beside dormant backlog assignments ([#249](https://github.com/TKrisee/agent-chat/issues/249)) ([bf48226](https://github.com/TKrisee/agent-chat/commit/bf48226dfbd8f8b677c66b5b0c59131db61ba879))
+
 ## [0.31.40](https://github.com/TKrisee/agent-chat/compare/v0.31.39...v0.31.40) (2026-12-03)
 
 
