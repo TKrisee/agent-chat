@@ -120,6 +120,33 @@ func (s *Service) carryWorkerReferences(tx *sql.Tx, current job, po agent, worke
 	return nil
 }
 
+// reviewedWorkerReferenceEligible is the shared entitlement for a privately
+// delivered reviewed worker file. Discovery additionally pins the exact review
+// and worker receipt; ordinary selection retains its existing behavior.
+func reviewedWorkerReferenceEligible(tx *sql.Tx, file, project, po, receipt, review string) (bool, error) {
+	var n int
+	err := tx.QueryRow(`
+		SELECT count(*) FROM messages m
+		JOIN message_attachments link ON link.message_id=m.id AND link.attachment_id=?
+		JOIN agents w ON w.id=m.sender AND w.role='worker' AND w.project_id=m.project_id
+		JOIN tasks t ON t.id=m.task_id AND t.project_id=m.project_id AND t.status='completed'
+		JOIN projects p ON p.id=m.project_id AND p.po_id=m.recipient
+		JOIN jobs work ON work.task_id=t.id AND work.project_id=p.id AND work.agent_id=w.id
+			AND work.kind='work' AND work.status='completed' AND COALESCE(work.diagnostic,'')='' AND work.result IS NOT NULL
+		JOIN messages input ON input.id=work.source_id AND input.task_id=t.id AND input.project_id=p.id AND m.seq>input.seq
+		JOIN jobs review ON review.source_id=m.id AND review.task_id=t.id AND review.project_id=p.id AND review.agent_id=p.po_id
+			AND review.kind='review' AND review.status='completed' AND COALESCE(review.diagnostic,'')='' AND review.rowid>work.rowid
+		WHERE p.id=? AND p.po_id=? AND (?='' OR (m.id=? AND review.id=?))
+			AND m.role='worker' AND m.room_id='dm:'||CASE WHEN m.sender<m.recipient
+				THEN m.sender||':'||m.recipient ELSE m.recipient||':'||m.sender END
+			AND (SELECT count(*) FROM jobs x WHERE x.task_id=t.id AND x.kind='work')=1
+			AND (SELECT count(*) FROM messages x WHERE x.task_id=t.id AND x.sender=w.id AND x.recipient=p.po_id AND x.role='worker')=1
+			AND NOT EXISTS(SELECT 1 FROM project_team_retired r WHERE (r.kind='task' AND r.id=t.id)
+				OR (r.kind='agent' AND r.id IN (w.id,p.po_id)) OR (r.kind='job' AND r.id IN (work.id,review.id)))`,
+		file, project, po, receipt, receipt, review).Scan(&n)
+	return n == 1, err
+}
+
 // shareWorkerReferences authorizes only explicit immutable attachment IDs. The
 // child source is the durable sharing boundary; no source message text is copied.
 func (s *Service) shareWorkerReferences(tx *sql.Tx, j job, po agent, childSource string, ids []string, store bool) error {
@@ -198,12 +225,11 @@ func (s *Service) shareWorkerReferences(tx *sql.Tx, j job, po agent, childSource
 			}
 		}
 		if !allowed {
-			var n int
-			err := tx.QueryRow(`SELECT count(*) FROM messages m JOIN message_attachments link ON link.message_id=m.id AND link.attachment_id=? JOIN agents w ON w.id=m.sender AND w.role='worker' AND w.project_id=m.project_id JOIN tasks t ON t.id=m.task_id AND t.project_id=m.project_id AND t.status='completed' JOIN projects p ON p.id=m.project_id AND p.po_id=m.recipient JOIN jobs work ON work.task_id=t.id AND work.project_id=p.id AND work.agent_id=w.id AND work.kind='work' AND work.status='completed' AND COALESCE(work.diagnostic,'')='' AND work.result IS NOT NULL JOIN messages input ON input.id=work.source_id AND input.task_id=t.id AND input.project_id=p.id AND m.seq>input.seq JOIN jobs review ON review.source_id=m.id AND review.task_id=t.id AND review.project_id=p.id AND review.agent_id=p.po_id AND review.kind='review' AND review.status='completed' AND COALESCE(review.diagnostic,'')='' AND review.rowid>work.rowid WHERE p.id=? AND p.po_id=? AND m.role='worker' AND m.room_id=('dm:'||CASE WHEN m.sender<m.recipient THEN m.sender||':'||m.recipient ELSE m.recipient||':'||m.sender END) AND (SELECT count(*) FROM jobs x WHERE x.task_id=t.id AND x.kind='work')=1 AND (SELECT count(*) FROM messages x WHERE x.task_id=t.id AND x.sender=w.id AND x.recipient=p.po_id AND x.role='worker')=1 AND NOT EXISTS(SELECT 1 FROM project_team_retired r WHERE (r.kind='task' AND r.id=t.id) OR (r.kind='agent' AND r.id IN (w.id,p.po_id)) OR (r.kind='job' AND r.id IN (work.id,review.id)))`, id, j.Project, po.ID).Scan(&n)
+			eligible, err := reviewedWorkerReferenceEligible(tx, id, j.Project, po.ID, "", "")
 			if err != nil {
 				return err
 			}
-			allowed = n == 1
+			allowed = eligible
 		}
 		if !allowed {
 			if j.Request.ArtifactRecovery {
