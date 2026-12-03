@@ -44,6 +44,7 @@ func snapshotTransferCandidates(tx *sql.Tx, po, project, parent string) ([]snaps
 		AND NOT EXISTS(SELECT 1 FROM project_workspace_jobs workspace WHERE workspace.job_id=old.id AND workspace.created=1)
 		AND NOT EXISTS(SELECT 1 FROM workspace_receipt_recoveries recovery WHERE recovery.job_id=old.id)
 		AND NOT EXISTS(SELECT 1 FROM worker_reference_inputs reference WHERE reference.source_id=old.source_id)
+		AND NOT EXISTS(SELECT 1 FROM backlog_preparation_delivery_inputs evidence WHERE evidence.child_id=child.id)
 		AND NOT EXISTS(SELECT 1 FROM one_shot_workers once WHERE once.agent_id=worker.id)
 		AND NOT EXISTS(SELECT 1 FROM task_holds h WHERE h.task_id IN (parent.id,child.id) AND h.status='active')
 		AND NOT EXISTS(SELECT 1 FROM approvals a WHERE a.task_id IN (parent.id,child.id) AND a.status='pending')

@@ -437,10 +437,17 @@ func (s *Service) verifyWorkerReferencesAtStart(tx *sql.Tx, worker job) error {
 	if err = rows.Close(); err != nil {
 		return err
 	}
+	preparation, err := verifyBacklogPreparationEvidence(tx, worker, groups)
+	if err != nil {
+		return err
+	}
 	if len(ids) == 0 {
 		return nil
 	}
 	for poJob, groupIDs := range groups {
+		if preparation {
+			break
+		}
 		original, err := referenceAuthorizingJob(tx, poJob)
 		if errors.Is(err, sql.ErrNoRows) {
 			return invalidWorkerReference("authorizing turn unavailable")
