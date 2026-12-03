@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.31.34](https://github.com/TKrisee/agent-chat/compare/v0.31.33...v0.31.34) (2026-12-03)
+
+
+### Bug Fixes
+
+* forward selected operator files from Root to the project owner ([#235](https://github.com/TKrisee/agent-chat/issues/235)) ([d7df0e1](https://github.com/TKrisee/agent-chat/commit/d7df0e12b4c92651211724e823fbeac9754af59c))
+
 ## [0.31.33](https://github.com/TKrisee/agent-chat/compare/v0.31.32...v0.31.33) (2026-12-03)
 
 
