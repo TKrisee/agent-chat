@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -91,11 +92,22 @@ func TestCandidateSourceCustodyKeepsActiveAndReleasesTerminalWithManifest(t *tes
 			t.Fatal(err)
 		}
 		fi, statErr := os.Stat(filepath.Join(source, "Assets"))
-		if status != "completed" && (statErr != nil || fi.Mode().Perm() != 0500) {
-			t.Fatalf("%s source was removed or unsealed: %v", status, statErr)
+		if status == "completed" {
+			if !os.IsNotExist(statErr) {
+				t.Fatalf("terminal source not reclaimed: %v", statErr)
+			}
+			continue
 		}
-		if status == "completed" && !os.IsNotExist(statErr) {
-			t.Fatalf("terminal source not reclaimed: %v", statErr)
+		if statErr != nil || !fi.IsDir() {
+			t.Fatalf("%s source directory was not retained: %v", status, statErr)
+		}
+		contents, readErr := os.ReadFile(filepath.Join(source, "Assets", "file"))
+		if readErr != nil || string(contents) != "fixture!" {
+			t.Fatalf("%s source bytes were not retained: %v", status, readErr)
+		}
+		// Windows chmod only sets the read-only attribute, not POSIX directory modes.
+		if runtime.GOOS != "windows" && fi.Mode().Perm() != 0500 {
+			t.Fatalf("%s source directory mode = %04o, want 0500", status, fi.Mode().Perm())
 		}
 	}
 	manifest, err := os.ReadFile(filepath.Join(holder, "manifest.tsv"))
