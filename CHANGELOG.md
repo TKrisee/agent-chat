@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.31.28](https://github.com/TKrisee/agent-chat/compare/v0.31.27...v0.31.28) (2026-12-03)
+
+
+### Bug Fixes
+
+* preserve PO staffing, clarification and backlog continuity ([#223](https://github.com/TKrisee/agent-chat/issues/223)) ([209e0a3](https://github.com/TKrisee/agent-chat/commit/209e0a37efcab58dc18f89d5df3a9e7720870c25))
+
 ## [0.31.27](https://github.com/TKrisee/agent-chat/compare/v0.31.26...v0.31.27) (2026-12-02)
 
 
