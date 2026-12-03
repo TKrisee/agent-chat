@@ -12,24 +12,30 @@ import (
 // initializeTaskRetirementSchema keeps the original reset markers and lets a
 // separate operator decision retire a task through the same workflow guards.
 func initializeTaskRetirementSchema(tx *sql.Tx) error {
-	var legacy bool
-	err := tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM pragma_table_info('project_team_retired') WHERE name='reset_id' AND "notnull"=1)`).Scan(&legacy)
+	var exists, oldResetOnly, current bool
+	err := tx.QueryRow(`SELECT
+		EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='project_team_retired'),
+		EXISTS(SELECT 1 FROM pragma_table_info('project_team_retired') WHERE name='reset_id' AND "notnull"=1),
+		EXISTS(SELECT 1 FROM pragma_table_info('project_team_retired') WHERE name='staffing_archive_id')`).Scan(&exists, &oldResetOnly, &current)
 	if err != nil {
 		return err
 	}
-	if legacy {
-		if _, err := tx.Exec(`ALTER TABLE project_team_retired RENAME TO project_team_retired_legacy`); err != nil {
-			return err
-		}
-	}
-	if _, err := tx.Exec(schema); err != nil {
+	if !exists || current {
+		_, err = tx.Exec(schema)
 		return err
 	}
-	if !legacy {
-		return nil
+	if _, err = tx.Exec(`ALTER TABLE project_team_retired RENAME TO project_team_retired_legacy`); err != nil {
+		return err
 	}
-	_, err = tx.Exec(`INSERT INTO project_team_retired(kind,id,reset_id)
-		SELECT kind,id,reset_id FROM project_team_retired_legacy;
+	if _, err = tx.Exec(schema); err != nil {
+		return err
+	}
+	columns := "kind,id,reset_id,task_retirement_id"
+	if oldResetOnly {
+		columns = "kind,id,reset_id"
+	}
+	_, err = tx.Exec(`INSERT INTO project_team_retired(` + columns + `)
+		SELECT ` + columns + ` FROM project_team_retired_legacy;
 		DROP TABLE project_team_retired_legacy;`)
 	return err
 }

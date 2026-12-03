@@ -44,13 +44,27 @@ CREATE TABLE IF NOT EXISTS operator_task_retirements (
  uncertain_job_id TEXT NOT NULL REFERENCES jobs(id), note TEXT NOT NULL, retired_at INTEGER NOT NULL,
  UNIQUE(request_id,task_id)
 );
+CREATE TABLE IF NOT EXISTS staffing_duplicate_archives (
+ request_id TEXT PRIMARY KEY, project_id TEXT NOT NULL REFERENCES projects(id), po_id TEXT NOT NULL REFERENCES agents(id),
+ canonical_task_id TEXT NOT NULL REFERENCES tasks(id), duplicate_task_id TEXT NOT NULL UNIQUE REFERENCES tasks(id),
+ canonical_plan_id TEXT NOT NULL REFERENCES jobs(id), duplicate_plan_id TEXT NOT NULL REFERENCES jobs(id),
+ continuation_id TEXT REFERENCES jobs(id), containment_hold_id TEXT REFERENCES task_holds(job_id),
+ note TEXT NOT NULL, archived_at INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS staffing_duplicate_archive_members (
+ request_id TEXT NOT NULL REFERENCES staffing_duplicate_archives(request_id),
+ kind TEXT NOT NULL CHECK(kind IN ('agent','task','job')), id TEXT NOT NULL,
+ canonical_id TEXT NOT NULL, PRIMARY KEY(request_id,kind,id)
+);
 CREATE TABLE IF NOT EXISTS project_team_retired (
  kind TEXT NOT NULL CHECK(kind IN ('agent','task','job','approval')),
- id TEXT NOT NULL, reset_id TEXT REFERENCES project_team_resets(request_id), task_retirement_id TEXT,
+ id TEXT NOT NULL, reset_id TEXT REFERENCES project_team_resets(request_id), task_retirement_id TEXT, staffing_archive_id TEXT,
  PRIMARY KEY(kind,id),
  FOREIGN KEY(task_retirement_id,id) REFERENCES operator_task_retirements(request_id,task_id),
- CHECK((reset_id IS NOT NULL AND task_retirement_id IS NULL) OR
-       (reset_id IS NULL AND kind='task' AND task_retirement_id IS NOT NULL))
+ FOREIGN KEY(staffing_archive_id,kind,id) REFERENCES staffing_duplicate_archive_members(request_id,kind,id),
+ CHECK((reset_id IS NOT NULL AND task_retirement_id IS NULL AND staffing_archive_id IS NULL) OR
+       (reset_id IS NULL AND kind='task' AND task_retirement_id IS NOT NULL AND staffing_archive_id IS NULL) OR
+       (reset_id IS NULL AND task_retirement_id IS NULL AND staffing_archive_id IS NOT NULL))
 );
 CREATE TABLE IF NOT EXISTS task_origins (
   task_id TEXT PRIMARY KEY REFERENCES tasks(id),
