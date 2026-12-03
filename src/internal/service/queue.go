@@ -301,8 +301,13 @@ func (s *Service) claimLockedMode(active map[string]bool, controlOnly bool) (*jo
 				if _, err = tx.Exec(`UPDATE jobs SET status='completed',diagnostic='Local hold answer authority changed; no action was taken.' WHERE id=? AND status='pending'`, candidate.ID); err != nil {
 					return err
 				}
-				if err = operatorRootNotice(tx, candidate.Project, candidate.Task,
-					"The project owner could not start the answer assessment because its pinned decision was unavailable. The assessment did not change the hold."); err != nil {
+				text, err := rootHoldAssessmentNotice(tx, candidate.ID,
+					"The project owner could not start the answer assessment because its pinned decision was unavailable. The assessment did not change the hold.",
+					"The hold assessment could not start because its pinned evidence or authority changed. The assessment did not change the hold.")
+				if err != nil {
+					return err
+				}
+				if err = operatorRootNotice(tx, candidate.Project, candidate.Task, text); err != nil {
 					return err
 				}
 				return s.reconcileAfterCompletion(tx, candidate.Project)
@@ -1364,7 +1369,12 @@ func (s *Service) disposition(id, status, diagnostic string, delay time.Duration
 			}
 			text := "Root's decision review ended without a verified result. No operator question was applied. The separate hold decision remains available when its prerequisites are met."
 			if kind == runtimeapi.LocalHoldAnswerAssessmentKind {
-				text = "The project owner's answer assessment ended without a verified result. Your recorded answer remains available. The separate hold decision remains available when its prerequisites are met."
+				text, err = rootHoldAssessmentNotice(tx, id,
+					"The project owner's answer assessment ended without a verified result. Your recorded answer remains available. The separate hold decision remains available when its prerequisites are met.",
+					"The hold assessment ended without a verified result. The hold remains active.")
+				if err != nil {
+					return err
+				}
 			}
 			if err = operatorRootNotice(tx, project.String, task.String, text); err != nil {
 				return err

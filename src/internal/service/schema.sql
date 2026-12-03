@@ -841,3 +841,16 @@ CREATE TABLE IF NOT EXISTS root_pending_reply_inputs (
  job_id TEXT NOT NULL REFERENCES jobs(id)
 );
 CREATE INDEX IF NOT EXISTS root_pending_reply_inputs_job ON root_pending_reply_inputs(job_id);
+
+CREATE TABLE IF NOT EXISTS root_hold_evidence_assessments (
+ hold_job_id TEXT NOT NULL REFERENCES root_owned_holds(job_id),
+ prior_job_id TEXT NOT NULL REFERENCES jobs(id),
+ source_id TEXT NOT NULL UNIQUE REFERENCES messages(id),
+ job_id TEXT NOT NULL UNIQUE REFERENCES jobs(id),
+ goal_revision TEXT NOT NULL,
+ output_id TEXT REFERENCES messages(id),
+ po_output_id TEXT UNIQUE REFERENCES messages(id),
+ ordinal INTEGER NOT NULL CHECK(ordinal IN (1,2)),
+ facts_digest TEXT NOT NULL,
+ PRIMARY KEY(hold_job_id,ordinal)
+);

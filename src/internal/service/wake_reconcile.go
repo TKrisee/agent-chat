@@ -12,6 +12,9 @@ func (s *Service) reconcileFencedParentOutcomes() error {
 		if err := s.reconcileTechnicalHoldNoops(tx, ""); err != nil {
 			return err
 		}
+		if err := s.reconcileRootHoldEvidence(tx, ""); err != nil {
+			return err
+		}
 		if err := s.reconcilePlanRetirementCorrections(tx, ""); err != nil {
 			return err
 		}
@@ -90,6 +93,9 @@ func (s *Service) reconcileProjectWakes(tx *sql.Tx, project string) error {
 		return err
 	}
 	if err := s.reconcileTechnicalHoldNoops(tx, project); err != nil {
+		return err
+	}
+	if err := s.reconcileRootHoldEvidence(tx, project); err != nil {
 		return err
 	}
 	if err := s.reconcilePlanRetirementCorrections(tx, project); err != nil {

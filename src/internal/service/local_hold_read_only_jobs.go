@@ -23,6 +23,9 @@ const localHoldReadOnlyJob = `(
 		JOIN task_holds h ON h.job_id=a.hold_job_id
 		WHERE relay.job_id=other.id AND relay.source_id=other.source_id AND h.task_id=other.task_id AND h.project_id=other.project_id
 		AND other.agent_id='root' AND other.kind='` + runtimeapi.LocalHoldAnswerAssessmentKind + `')
+	OR EXISTS(SELECT 1 FROM root_hold_evidence_assessments r JOIN task_holds h ON h.job_id=r.hold_job_id
+		WHERE r.job_id=other.id AND r.source_id=other.source_id AND h.task_id=other.task_id AND h.project_id=other.project_id
+		AND other.agent_id='root' AND other.kind='` + runtimeapi.LocalHoldAnswerAssessmentKind + `')
 	OR EXISTS(SELECT 1 ` + snapshotStaffingBinding + `))`
 
 // localHoldReadOnlyUncertain uses the job alias other. An interrupted
