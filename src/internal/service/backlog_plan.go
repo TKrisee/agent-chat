@@ -484,24 +484,10 @@ func (s *Service) getBacklogSnapshot(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Snapshot unavailable", 500)
 		return
 	}
-	items, err := querySlice(s.db, `SELECT i.issue_id,i.revision,i.title,i.state_type,i.disposition,i.reason,COALESCE(staff.new_worker_id,i.worker_id),i.worker_id,COALESCE(i.child_id,''),COALESCE(t.status,'') FROM backlog_snapshot_issues i LEFT JOIN snapshot_staffing_current staff ON staff.snapshot_id=i.snapshot_id AND staff.issue_id=i.issue_id LEFT JOIN tasks t ON t.id=i.child_id WHERE i.snapshot_id=? ORDER BY i.ordinal`, func(rows *sql.Rows) (backlogPlanViewItem, error) {
-		var v backlogPlanViewItem
-		e := rows.Scan(&v.IssueID, &v.Revision, &v.Title, &v.StateType, &v.Disposition, &v.Reason, &v.WorkerID, &v.OriginalWorkerID, &v.ChildID, &v.ChildStatus)
-		return v, e
-	}, id)
+	items, err := backlogSnapshotItems(s.db, id, 512)
 	if err != nil {
 		http.Error(w, "Snapshot unavailable", 500)
 		return
-	}
-	for i := range items {
-		items[i].Dependencies, err = querySlice(s.db, `SELECT prerequisite_id FROM backlog_issue_dependencies WHERE snapshot_id=? AND issue_id=? ORDER BY prerequisite_id`, func(rows *sql.Rows) (string, error) { var v string; e := rows.Scan(&v); return v, e }, id, items[i].IssueID)
-		if err != nil {
-			http.Error(w, "Snapshot unavailable", 500)
-			return
-		}
-		if items[i].Dependencies == nil {
-			items[i].Dependencies = []string{}
-		}
 	}
 	respond(w, http.StatusOK, map[string]any{"id": id, "parent_task_id": parent, "grant_origin": grant, "staffing_authorized": staffingAuthorized, "status": status, "items": items, "coverage": "operator-attested snapshot; no live Linear synchronization"})
 }

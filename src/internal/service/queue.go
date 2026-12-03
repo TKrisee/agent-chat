@@ -880,6 +880,19 @@ func (s *Service) claimLockedMode(active map[string]bool, controlOnly bool) (*jo
 				}
 			}
 		}
+		if candidate.Status == "pending" {
+			instructions, err := refreshOrdinaryPOPlanning(tx, candidate.job)
+			if err != nil {
+				return err
+			}
+			if instructions != "" {
+				candidate.Request.Instructions = instructions
+				candidate.request, err = json.Marshal(candidate.Request)
+				if err != nil {
+					return err
+				}
+			}
+		}
 		if candidate.Status == "pending" && candidate.Kind == "review" {
 			candidate, err = s.prepareReviewBatch(tx, candidate)
 			if err != nil {
