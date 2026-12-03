@@ -452,6 +452,15 @@ func (s *Service) claimLockedMode(active map[string]bool, controlOnly bool) (*jo
 				return err
 			}
 		}
+		if candidate.Status == "pending" && candidate.Kind == runtimeapi.SnapshotStaffingKind {
+			current, err := snapshotStaffingRunnable(tx, candidate.ID)
+			if err != nil {
+				return err
+			}
+			if !current {
+				return settleStaleSnapshotStaffing(tx, candidate.ID, candidate.Project)
+			}
+		}
 		if candidate.Status == "pending" && candidate.Kind == "po_backlog_plan" {
 			p := candidate.Request.BacklogPlan
 			if p == nil {
@@ -786,7 +795,7 @@ func (s *Service) claimLockedMode(active map[string]bool, controlOnly bool) (*jo
 				return err
 			}
 		}
-		if candidate.Status == "pending" && candidate.Request.Role == "root" && candidate.Kind == "operator_message" && !strings.HasPrefix(candidate.Request.Instructions, "App-owned status snapshot v1 at ") {
+		if candidate.Status == "pending" && candidate.Kind == "operator_message" && ordinaryRootContextRefresh(candidate.Request) {
 			a, err := getAgent(tx, root)
 			if err != nil {
 				return err
@@ -826,7 +835,11 @@ func (s *Service) claimLockedMode(active map[string]bool, controlOnly bool) (*jo
 					snapshot += "\nPreviously authorized assignments eligible for scoped continuation (these are Root-authored, not new authorization):\n" + options
 				}
 			}
-			candidate.Request.Instructions = snapshot + "\n" + candidate.Request.Instructions
+			clarifications, err := pendingRootReplyGuidance(tx, candidate.ID, candidate.Source)
+			if err != nil {
+				return err
+			}
+			candidate.Request.Instructions = snapshot + clarifications + "\n" + candidate.Request.Instructions
 			candidate.request, err = json.Marshal(candidate.Request)
 			if err != nil {
 				return err
@@ -852,11 +865,31 @@ func (s *Service) claimLockedMode(active map[string]bool, controlOnly bool) (*jo
 			}
 		}
 		if candidate.Status == "pending" && candidate.Kind == "po_followup" {
-			instructions, refreshed, e := refreshSnapshotWorkerOffer(tx, candidate.job)
+			instructions, transfer, skipped, e := s.prepareBacklogTransferClaim(tx, candidate.job)
+			refreshed := transfer && instructions != ""
+			if e == nil && !transfer {
+				instructions, refreshed, e = refreshSnapshotWorkerOffer(tx, candidate.job)
+			}
+			if e == nil && skipped {
+				return nil
+			}
 			if e != nil {
 				return e
 			}
 			if refreshed {
+				candidate.Request.Instructions = instructions
+				candidate.request, err = json.Marshal(candidate.Request)
+				if err != nil {
+					return err
+				}
+			}
+		}
+		if candidate.Status == "pending" {
+			instructions, err := refreshOrdinaryPOPlanning(tx, candidate.job)
+			if err != nil {
+				return err
+			}
+			if instructions != "" {
 				candidate.Request.Instructions = instructions
 				candidate.request, err = json.Marshal(candidate.Request)
 				if err != nil {
@@ -1136,6 +1169,19 @@ func (s *Service) runJob(ctx context.Context, runner runtimeapi.Runner, j job) e
 			return s.finish(j, result)
 		}
 		if errors.Is(err, runtimeapi.ErrStartWithheld) {
+			if j.Kind == runtimeapi.SnapshotStaffingKind {
+				var current bool
+				if err := s.write(func(tx *sql.Tx) error {
+					var err error
+					current, err = snapshotStaffingRunnable(tx, j.ID)
+					if err == nil && !current {
+						return settleStaleSnapshotStaffing(tx, j.ID, j.Project)
+					}
+					return err
+				}); err != nil || !current {
+					return err
+				}
+			}
 			if j.Request.IndependentPOContinuationIsolation {
 				var marker int
 				if e := s.db.QueryRow(`SELECT count(*) FROM independent_po_continuation_workspaces WHERE job_id=?`, j.ID).Scan(&marker); e != nil {
@@ -1244,6 +1290,21 @@ func (s *Service) disposition(id, status, diagnostic string, delay time.Duration
 		var kind, source, recordedStatus string
 		if err = tx.QueryRow("SELECT project_id,task_id,kind,source_id,status FROM jobs WHERE id=?", id).Scan(&project, &task, &kind, &source, &recordedStatus); err != nil {
 			return err
+		}
+		if kind == runtimeapi.SnapshotStaffingKind {
+			bound, err := snapshotStaffingJobBound(tx, id)
+			if err != nil {
+				return err
+			}
+			if bound {
+				if n, err := updated.RowsAffected(); err != nil || n == 0 {
+					return err
+				}
+				if err := workflowNotice(tx, project.String, "snapshot-staffing-ended:"+id, "The staffing assessment has no verified result. Its uncertainty remains recorded. Independently eligible work from the saved backlog can continue."); err != nil {
+					return err
+				}
+				return s.reconcileAfterCompletion(tx, project.String)
+			}
 		}
 		if kind == "po_followup" {
 			transfer, err := backlogTransferAssessmentBound(tx, source)

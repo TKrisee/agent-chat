@@ -478,6 +478,15 @@ func (s *Service) userMessageWithCleanHandoff(ctx context.Context, id, to, proje
 			created, hasJobs = true, true
 			return nil
 		}
+		if to == root && isSnapshotStaffingCommand(text) {
+			if len(files) != 0 || grant != nil {
+				return fmt.Errorf("%w: snapshot staffing does not accept attachments or clean handoffs", errInvalid)
+			}
+			var err error
+			hasJobs, err = s.authorizeSnapshotStaffing(tx, id, text)
+			created = err == nil
+			return err
+		}
 		if to == root && isRootBacklogIntake(text) {
 			if parent != "" || len(files) != 0 {
 				return fmt.Errorf("%w: send the backlog intake directly to Root without a reply or attachments", errInvalid)
@@ -495,6 +504,13 @@ func (s *Service) userMessageWithCleanHandoff(ctx context.Context, id, to, proje
 			if intake.snapshot {
 				created = true
 				return operatorRootNotice(tx, intake.project, "", "Backlog snapshot authorized. Submit the snapshot to start project-owner planning.")
+			}
+		}
+		if to == root && kind == "operator_message" && grant == nil && formalReplyOutcome == "" && !holdAnswerQueued {
+			combined, err := recordPendingRootReply(tx, id, parent, text)
+			if combined || err != nil {
+				created, hasJobs = combined, combined
+				return err
 			}
 		}
 		for _, a := range targets {

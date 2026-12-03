@@ -26,3 +26,26 @@ func TestFixtureTeamAndAggregateCompatibility(t *testing.T) {
 		t.Fatalf("aggregate %+v %v", result, err)
 	}
 }
+
+func TestFixtureAssignmentWithRefreshedRoster(t *testing.T) {
+	for _, tc := range []struct {
+		name, roster string
+		want         int
+	}{
+		{"empty", "none", 2},
+		{"existing", `"Fixture-Worker" (fixture-id)`, 1},
+		{"fenced existing", "none\nUnavailable for new work: \"Fixture-Worker\" (fixture-id) — uncertain workspace", 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			req := runtimeapi.Request{Role: "po", InitialProjectPlan: true, Instructions: "Guide\nWorkers eligible for new independent assignments at claim: " + tc.roster + "\n\nEvent: assignment\nBuild the feature"}
+			result, err := execute(req)
+			if err != nil || len(result.Actions) != tc.want {
+				t.Fatalf("assignment actions: %+v %v", result.Actions, err)
+			}
+			work := result.Actions[len(result.Actions)-1]
+			if work.Type != "queue_work_item" || work.Body != "Build the feature" || work.Recipient != "Fixture-Worker" {
+				t.Fatalf("direct assignment changed: %+v", work)
+			}
+		})
+	}
+}

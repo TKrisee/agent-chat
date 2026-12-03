@@ -89,6 +89,17 @@ func (s *Service) startGateForAttempt(ctx context.Context, j job, start func() e
 	}
 	s.startMu.Lock()
 	defer s.startMu.Unlock()
+	if j.Kind == runtimeapi.SnapshotStaffingKind {
+		if err := s.write(func(tx *sql.Tx) error {
+			current, err := snapshotStaffingRunnable(tx, j.ID)
+			if err == nil && !current {
+				return runtimeapi.ErrStartWithheld
+			}
+			return err
+		}); err != nil {
+			return errors.Join(runtimeapi.ErrStartWithheld, err)
+		}
+	}
 	if runtimeapi.IsPlanRowDecisionJob(j.Kind) {
 		err := s.write(func(tx *sql.Tx) error {
 			current, err := scopedPlanDecisionCurrent(tx, j)

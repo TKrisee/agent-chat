@@ -11,14 +11,16 @@ const supersededSnapshotWork = "superseded_snapshot_work"
 const snapshotTransferDiagnostic = "Snapshot assignment superseded before start by a transfer to an eligible worker."
 
 type snapshotTransferCandidate struct {
-	Child, Issue, Worker, WorkerName, Job, Brief, Snapshot string
+	Child, Issue, Worker, WorkerName, Job, Brief, Snapshot, Fence string
 }
 
 // This inventory is also checked in the result transaction. A candidate
 // remains tied to its first dispatch and an independently fenced worker.
 func snapshotTransferCandidates(tx *sql.Tx, po, project, parent string) ([]snapshotTransferCandidate, error) {
 	return querySlice(tx, `
-		SELECT child.id,i.issue_id,old.agent_id,worker.name,old.id,i.brief,b.id
+		SELECT child.id,i.issue_id,old.agent_id,worker.name,old.id,i.brief,b.id,
+			(SELECT fence.id FROM jobs fence WHERE fence.agent_id=old.agent_id AND fence.project_id=p.id
+				AND fence.id<>old.id AND fence.kind='work' AND fence.status='uncertain' ORDER BY fence.rowid DESC LIMIT 1)
 		FROM backlog_snapshots b
 		JOIN authorized_root_backlog_intakes g ON g.origin_id=b.grant_origin AND g.project_id=b.project_id AND g.po_id=b.po_id
 		JOIN root_backlog_grants grant_row ON grant_row.origin_id=g.origin_id AND grant_row.goal_revision=b.goal_revision
@@ -52,7 +54,7 @@ func snapshotTransferCandidates(tx *sql.Tx, po, project, parent string) ([]snaps
 		AND NOT EXISTS(SELECT 1 FROM snapshot_work_transfers transfer WHERE transfer.child_id=child.id)
 		ORDER BY i.ordinal LIMIT 24`, func(rows *sql.Rows) (snapshotTransferCandidate, error) {
 		var c snapshotTransferCandidate
-		err := rows.Scan(&c.Child, &c.Issue, &c.Worker, &c.WorkerName, &c.Job, &c.Brief, &c.Snapshot)
+		err := rows.Scan(&c.Child, &c.Issue, &c.Worker, &c.WorkerName, &c.Job, &c.Brief, &c.Snapshot, &c.Fence)
 		return c, err
 	}, po, project, parent)
 }

@@ -170,8 +170,9 @@ func (s *Service) enqueue(tx *sql.Tx, a agent, project, task, source, kind, inst
 	}
 
 	questionConversation := runtimeapi.WorkerQuestionConversation(kind)
+	staffingAssessment := kind == runtimeapi.SnapshotStaffingKind
 	workspace := s.workspace("_root")
-	if project != "" && !questionConversation {
+	if project != "" && !questionConversation && !staffingAssessment {
 		workspace = s.workspace(project)
 	}
 	var parent string
@@ -196,7 +197,7 @@ func (s *Service) enqueue(tx *sql.Tx, a agent, project, task, source, kind, inst
 	var err error
 	if questionConversation {
 		history, err = pinnedWorkerQuestionContext(tx, runtimeapi.Request{AgentID: a.ID, ProjectID: project, Kind: kind}, source)
-	} else {
+	} else if !staffingAssessment {
 		history, err = s.runtimeContextForApplying(tx, a, project, task, parent, kind, applyingID, source)
 	}
 	if err != nil {
@@ -204,7 +205,7 @@ func (s *Service) enqueue(tx *sql.Tx, a agent, project, task, source, kind, inst
 	}
 	id := newID()
 	var persistent bool
-	if !questionConversation {
+	if !questionConversation && !staffingAssessment {
 		var resolvedWorkspace string
 		resolvedWorkspace, persistent, err = s.bindPersistentWorkspace(tx, a, project, id)
 		if err != nil {
@@ -462,7 +463,8 @@ func backlogFollowupAssignmentCurrent(tx *sql.Tx, a agent, project, task, source
 		JOIN messages wake ON wake.id=? AND wake.project_id=b.project_id AND wake.task_id=b.parent_id
 			AND wake.sender='service' AND wake.recipient=b.po_id AND wake.role='system' AND wake.room_id=assignment.room_id
 		JOIN jobs trigger ON trigger.id=COALESCE((SELECT transfer.plan_job_id FROM backlog_transfer_assessments transfer
-			WHERE transfer.snapshot_id=b.id AND transfer.source_id=wake.id AND transfer.failed_job_id=?),?)
+			JOIN backlog_transfer_turns assessment ON assessment.snapshot_id=transfer.snapshot_id
+			WHERE transfer.snapshot_id=b.id AND assessment.source_id=wake.id AND assessment.trigger_id=?),?)
 			AND trigger.project_id=b.project_id AND trigger.agent_id=b.po_id
 			AND COALESCE(trigger.diagnostic,'')=''
 			AND ((trigger.status='completed' AND trigger.result IS NOT NULL)
@@ -482,7 +484,7 @@ func backlogFollowupAssignmentCurrent(tx *sql.Tx, a agent, project, task, source
 		)`, directRoom(operator, a.ID), directRoom("service", a.ID), source, f.trigger, f.trigger, applyingID,
 		task, project, a.ID, f.assignment, runtimeapi.BacklogPlanKind).Scan(&snapshot)
 	if errors.Is(err, sql.ErrNoRows) {
-		return false, nil
+		return backlogReviewFollowupCurrent(tx, a, project, task, source, applyingID, f)
 	}
 	if err != nil {
 		return false, err
@@ -618,6 +620,11 @@ func (s *Service) runtimeContextForApplying(tx *sql.Tx, a agent, project, task, 
 		}
 		if len(source) == 1 {
 			query += ` UNION SELECT ` + privateColumns + ` FROM messages WHERE id=? AND sender=? AND recipient=? AND room_id=?`
+			args = append(args, source[0], operator, root, directRoom(operator, root))
+			query += ` UNION SELECT ` + privateColumns + ` FROM messages WHERE id IN (
+				SELECT r.message_id FROM root_pending_reply_inputs r JOIN jobs j ON j.id=r.job_id
+				WHERE j.source_id=? AND j.agent_id='root' AND j.kind='operator_message')
+				AND sender=? AND recipient=? AND role='operator' AND room_id=? AND project_id IS NULL AND task_id IS NULL`
 			args = append(args, source[0], operator, root, directRoom(operator, root))
 		}
 	}
@@ -956,6 +963,9 @@ func (s *Service) complete(j job, result runtimeapi.Result, uploads []runtimeapi
 				return err
 			}
 			invalid = s.applyResult(tx, j, result, files)
+			if invalid == nil {
+				invalid = s.scheduleSnapshotStaffingAfterHire(tx, j, result.Actions)
+			}
 			if invalid != nil && !errors.Is(invalid, errWorkflow) {
 				return invalid
 			}
@@ -1019,15 +1029,45 @@ func (s *Service) complete(j job, result runtimeapi.Result, uploads []runtimeapi
 		}
 		if invalid != nil {
 			diagnostic = invalid.Error()
+			if j.Kind == runtimeapi.SnapshotStaffingKind {
+				bound, err := snapshotStaffingJobBound(tx, j.ID)
+				if err != nil {
+					return err
+				}
+				if bound {
+					if err := workflowNotice(tx, j.Project, "snapshot-staffing-ended:"+j.ID, "The staffing result was rejected. No proposed reassignment was applied. Independently eligible work from the saved backlog can continue."); err != nil {
+						return err
+					}
+					if _, err := tx.Exec(`UPDATE jobs SET status='completed',result=?,diagnostic=? WHERE id=?`, payload, diagnostic, j.ID); err != nil {
+						return err
+					}
+					return s.reconcileAfterCompletion(tx, j.Project)
+				}
+			}
 			if j.Kind == "po_followup" {
 				bound, err := backlogTransferAssessmentBound(tx, j.Source)
 				if err != nil {
 					return err
 				}
 				if bound {
-					if err := workflowNotice(tx, j.Project, "backlog-transfer-assessment-ended:"+j.ID,
-						"The bounded work transfer result was rejected. No proposed transfer was applied. Independently eligible work from the saved backlog can continue."); err != nil {
+					outcome, err := s.snapshotFollowupEnded(tx, j.Task, j.ID)
+					if err != nil {
 						return err
+					}
+					if outcome == snapshotContinue {
+						if err := workflowNotice(tx, j.Project, "backlog-transfer-assessment-ended:"+j.ID,
+							"The bounded work transfer result was rejected. No proposed transfer was applied. Independently eligible work from the saved backlog can continue."); err != nil {
+							return err
+						}
+					} else if outcome == snapshotEscalate {
+						// The final snapshot follow-up ended with nothing left under the parent.
+						po, err := getAgent(tx, j.Agent)
+						if err != nil {
+							return err
+						}
+						if err := s.escalateExhaustedSnapshot(tx, j, po, "assigned", "The project owner did not choose a next task action after two follow-up turns. The task needs a decision; no further work was dispatched by the service."); err != nil {
+							return err
+						}
 					}
 					if _, err := tx.Exec(`UPDATE jobs SET status='completed',result=?,diagnostic=? WHERE id=?`, payload, diagnostic, j.ID); err != nil {
 						return err
@@ -1123,6 +1163,7 @@ func (s *Service) complete(j job, result runtimeapi.Result, uploads []runtimeapi
 					return err
 				}
 			}
+			snapshotStalled := false
 			var planning *workItemPlanningError
 			if errors.As(invalid, &planning) && len(files) == 0 && len(uploads) == 0 {
 				a, err := getAgent(tx, j.Agent)
@@ -1137,6 +1178,15 @@ func (s *Service) complete(j job, result runtimeapi.Result, uploads []runtimeapi
 					saved, err := acceptedBacklogFollowupCurrent(tx, j, a)
 					if err != nil {
 						return err
+					}
+					if saved && other != 0 {
+						outcome, err := s.snapshotFollowupEnded(tx, j.Task, j.ID)
+						if err != nil {
+							return err
+						}
+						// An exhausted parent takes the pre-saved-backlog blocked path below.
+						snapshotStalled = outcome == snapshotEscalate
+						saved = !snapshotStalled
 					}
 					if other == 0 || saved {
 						if err = s.poFollowThrough(tx, j, a, runtimeapi.Result{}, planning.Error()); err != nil {
@@ -1155,7 +1205,7 @@ func (s *Service) complete(j job, result runtimeapi.Result, uploads []runtimeapi
 					}
 				}
 			}
-			if applyRolledBack && j.Kind == "po_followup" && j.Request.Role == "po" && len(files) == 0 && len(uploads) == 0 {
+			if applyRolledBack && !snapshotStalled && j.Kind == "po_followup" && j.Request.Role == "po" && len(files) == 0 && len(uploads) == 0 {
 				po, err := getAgent(tx, j.Agent)
 				if err != nil {
 					return err
@@ -1164,16 +1214,26 @@ func (s *Service) complete(j job, result runtimeapi.Result, uploads []runtimeapi
 				if err != nil {
 					return err
 				}
+				outcome := snapshotContinue
 				if saved {
-					if err := workflowNotice(tx, j.Project, "backlog-followup-ended:"+j.ID,
-						"The follow-up result was rejected and no proposed actions were applied. Independently eligible work from the saved backlog can continue."); err != nil {
+					if outcome, err = s.snapshotFollowupEnded(tx, j.Task, j.ID); err != nil {
 						return err
 					}
+					if outcome == snapshotContinue {
+						if err := workflowNotice(tx, j.Project, "backlog-followup-ended:"+j.ID,
+							"The follow-up result was rejected and no proposed actions were applied. Independently eligible work from the saved backlog can continue."); err != nil {
+							return err
+						}
+					}
+				}
+				// An exhausted parent takes the pre-saved-backlog blocked path below.
+				if saved && outcome != snapshotEscalate {
 					if _, err := tx.Exec(`UPDATE jobs SET status='completed',result=?,diagnostic=? WHERE id=?`, payload, diagnostic, j.ID); err != nil {
 						return err
 					}
 					return s.reconcileAfterCompletion(tx, j.Project)
 				}
+				snapshotStalled = outcome == snapshotEscalate
 			}
 			if j.Task != "" && j.Kind != "po_hold_investigation" {
 				text, err := blockedNoticeText(tx, j.Task)
@@ -1194,6 +1254,11 @@ func (s *Service) complete(j job, result runtimeapi.Result, uploads []runtimeapi
 					return err
 				}
 				if err := s.maybeFollowParent(tx, j); err != nil {
+					return err
+				}
+			}
+			if snapshotStalled {
+				if err := s.wakeRootForExhaustedSnapshot(tx, j); err != nil {
 					return err
 				}
 			}
@@ -1270,6 +1335,9 @@ func (s *Service) reconcileAfterCompletion(tx *sql.Tx, project string) error {
 }
 
 func (s *Service) applyResult(tx *sql.Tx, j job, result runtimeapi.Result, files []attachmentData) error {
+	if j.Kind == runtimeapi.SnapshotStaffingKind {
+		return s.applySnapshotStaffing(tx, j, result, files)
+	}
 	if runtimeapi.WorkerQuestionConversation(j.Kind) {
 		return s.applyWorkerQuestionConversation(tx, j, result, files)
 	}

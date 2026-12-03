@@ -44,13 +44,27 @@ CREATE TABLE IF NOT EXISTS operator_task_retirements (
  uncertain_job_id TEXT NOT NULL REFERENCES jobs(id), note TEXT NOT NULL, retired_at INTEGER NOT NULL,
  UNIQUE(request_id,task_id)
 );
+CREATE TABLE IF NOT EXISTS staffing_duplicate_archives (
+ request_id TEXT PRIMARY KEY, project_id TEXT NOT NULL REFERENCES projects(id), po_id TEXT NOT NULL REFERENCES agents(id),
+ canonical_task_id TEXT NOT NULL REFERENCES tasks(id), duplicate_task_id TEXT NOT NULL UNIQUE REFERENCES tasks(id),
+ canonical_plan_id TEXT NOT NULL REFERENCES jobs(id), duplicate_plan_id TEXT NOT NULL REFERENCES jobs(id),
+ continuation_id TEXT REFERENCES jobs(id), containment_hold_id TEXT REFERENCES task_holds(job_id),
+ note TEXT NOT NULL, archived_at INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS staffing_duplicate_archive_members (
+ request_id TEXT NOT NULL REFERENCES staffing_duplicate_archives(request_id),
+ kind TEXT NOT NULL CHECK(kind IN ('agent','task','job')), id TEXT NOT NULL,
+ canonical_id TEXT NOT NULL, PRIMARY KEY(request_id,kind,id)
+);
 CREATE TABLE IF NOT EXISTS project_team_retired (
  kind TEXT NOT NULL CHECK(kind IN ('agent','task','job','approval')),
- id TEXT NOT NULL, reset_id TEXT REFERENCES project_team_resets(request_id), task_retirement_id TEXT,
+ id TEXT NOT NULL, reset_id TEXT REFERENCES project_team_resets(request_id), task_retirement_id TEXT, staffing_archive_id TEXT,
  PRIMARY KEY(kind,id),
  FOREIGN KEY(task_retirement_id,id) REFERENCES operator_task_retirements(request_id,task_id),
- CHECK((reset_id IS NOT NULL AND task_retirement_id IS NULL) OR
-       (reset_id IS NULL AND kind='task' AND task_retirement_id IS NOT NULL))
+ FOREIGN KEY(staffing_archive_id,kind,id) REFERENCES staffing_duplicate_archive_members(request_id,kind,id),
+ CHECK((reset_id IS NOT NULL AND task_retirement_id IS NULL AND staffing_archive_id IS NULL) OR
+       (reset_id IS NULL AND kind='task' AND task_retirement_id IS NOT NULL AND staffing_archive_id IS NULL) OR
+       (reset_id IS NULL AND task_retirement_id IS NULL AND staffing_archive_id IS NOT NULL))
 );
 CREATE TABLE IF NOT EXISTS task_origins (
   task_id TEXT PRIMARY KEY REFERENCES tasks(id),
@@ -632,6 +646,17 @@ CREATE TABLE IF NOT EXISTS backlog_transfer_assessments (
  failed_job_id TEXT NOT NULL UNIQUE REFERENCES jobs(id), plan_job_id TEXT NOT NULL REFERENCES jobs(id),
  source_id TEXT UNIQUE REFERENCES po_followups(source_id)
 );
+CREATE TABLE IF NOT EXISTS backlog_transfer_turns (
+ source_id TEXT PRIMARY KEY REFERENCES po_followups(source_id),
+ snapshot_id TEXT NOT NULL REFERENCES backlog_transfer_assessments(snapshot_id),
+ trigger_id TEXT NOT NULL REFERENCES jobs(id)
+);
+CREATE TABLE IF NOT EXISTS backlog_transfer_offered_pairs (
+ snapshot_id TEXT NOT NULL REFERENCES backlog_transfer_assessments(snapshot_id),
+ child_job_id TEXT NOT NULL REFERENCES jobs(id), destination_id TEXT NOT NULL REFERENCES agents(id),
+ source_id TEXT NOT NULL REFERENCES backlog_transfer_turns(source_id),
+ PRIMARY KEY(snapshot_id,child_job_id,destination_id)
+);
 CREATE TABLE IF NOT EXISTS backlog_no_launch_rearms (
  job_id TEXT PRIMARY KEY REFERENCES jobs(id), failed_job_id TEXT NOT NULL REFERENCES backlog_followup_recoveries(failed_job_id),
  diagnostic TEXT NOT NULL, settled_at INTEGER NOT NULL
@@ -789,3 +814,30 @@ CREATE TABLE IF NOT EXISTS isolated_direct_assignments (
  po_id TEXT NOT NULL REFERENCES agents(id), task_id TEXT NOT NULL REFERENCES tasks(id),
  source_id TEXT NOT NULL REFERENCES messages(id), blocked INTEGER NOT NULL DEFAULT 0 CHECK(blocked IN (0,1))
 );
+
+CREATE TABLE IF NOT EXISTS snapshot_staffing_authorizations (
+ snapshot_id TEXT PRIMARY KEY REFERENCES backlog_snapshots(id),
+ source_id TEXT NOT NULL UNIQUE REFERENCES messages(id),
+ grant_origin TEXT NOT NULL REFERENCES root_backlog_grants(origin_id)
+);
+CREATE TABLE IF NOT EXISTS snapshot_staffing_turns (
+ source_id TEXT PRIMARY KEY REFERENCES messages(id), snapshot_id TEXT NOT NULL REFERENCES snapshot_staffing_authorizations(snapshot_id),
+ roster TEXT NOT NULL, UNIQUE(snapshot_id,roster)
+);
+CREATE TABLE IF NOT EXISTS snapshot_staffing_changes (
+ snapshot_id TEXT NOT NULL, issue_id TEXT NOT NULL, revision TEXT NOT NULL,
+ source_id TEXT NOT NULL REFERENCES snapshot_staffing_turns(source_id),
+ old_worker_id TEXT NOT NULL REFERENCES agents(id), new_worker_id TEXT NOT NULL REFERENCES agents(id),
+ PRIMARY KEY(source_id,issue_id),
+ FOREIGN KEY(snapshot_id,issue_id) REFERENCES backlog_snapshot_issues(snapshot_id,issue_id)
+);
+CREATE INDEX IF NOT EXISTS snapshot_staffing_changes_row ON snapshot_staffing_changes(snapshot_id,issue_id);
+CREATE VIEW IF NOT EXISTS snapshot_staffing_current AS
+ SELECT s.snapshot_id,s.issue_id,s.new_worker_id FROM snapshot_staffing_changes s
+ WHERE s.rowid=(SELECT max(p.rowid) FROM snapshot_staffing_changes p WHERE p.snapshot_id=s.snapshot_id AND p.issue_id=s.issue_id);
+
+CREATE TABLE IF NOT EXISTS root_pending_reply_inputs (
+ message_id TEXT PRIMARY KEY REFERENCES messages(id),
+ job_id TEXT NOT NULL REFERENCES jobs(id)
+);
+CREATE INDEX IF NOT EXISTS root_pending_reply_inputs_job ON root_pending_reply_inputs(job_id);

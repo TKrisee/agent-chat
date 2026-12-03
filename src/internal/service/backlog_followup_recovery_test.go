@@ -2,6 +2,7 @@ package service
 
 import (
 	"database/sql"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -12,7 +13,7 @@ import (
 )
 
 func TestBacklogFollowupRecoveryOnStartup(t *testing.T) {
-	for _, outcome := range []string{"worker veto", "planning wake veto", "wrong project", "revoked grant", "transfer timeout"} {
+	for _, outcome := range []string{"worker veto", "planning wake veto", "wrong project", "revoked grant", "transfer timeout", "legacy decline", "legacy completed"} {
 		t.Run(outcome, func(t *testing.T) {
 			testBacklogFollowupRecoveryOnStartup(t, outcome)
 		})
@@ -301,4 +302,193 @@ func testBacklogFollowupRecoveryOnStartup(t *testing.T, outcome string) {
 	waitProjectPlanCount(t, f.s, 1, `SELECT count(*) FROM jobs WHERE id=? AND status='uncertain'`, uncertain)
 	waitProjectPlanCount(t, f.s, 1, `SELECT count(*) FROM jobs WHERE id=? AND task_id=? AND status='pending'`, laterJob, laterChild)
 	waitProjectPlanCount(t, f.s, 1, `SELECT count(*) FROM backlog_no_launch_rearms WHERE job_id=? AND failed_job_id=? AND settled_at=9`, laterJob, assessment.ID)
+	if outcome == "legacy decline" || outcome == "legacy completed" {
+		testLegacyBacklogTransferAvailability(t, f, snapshot, parent, second, outcome == "legacy completed")
+		return
+	}
+	testBacklogTransferAvailability(t, f, snapshot, parent, uncertain, second)
+}
+
+func testBacklogTransferAvailability(t *testing.T, f fastHandoffE2E, snapshot, parent, fence, child string) {
+	t.Helper()
+	assertWaiting := func() {
+		waitProjectPlanCount(t, f.s, 1, `SELECT count(*) FROM workflow_notices n JOIN messages m ON m.id=n.message_id
+			WHERE n.event_key LIKE 'backlog-transfer-wait:'||?||':%' AND instr(m.text,?)>0 AND instr(m.text,?)>0 AND instr(m.text,?)>0`,
+			snapshot, child, f.worker, fence)
+	}
+	assertWaiting()
+	waitProjectPlanCount(t, f.s, 0, `SELECT count(*) FROM backlog_transfer_turns WHERE snapshot_id=?`, snapshot)
+	first, second := newID(), newID()
+	addWorker := func(id, name string) {
+		t.Helper()
+		if _, err := f.s.db.Exec(`INSERT INTO agents VALUES(?,?,'worker','alpha','model','medium')`, id, name); err != nil {
+			t.Fatal(err)
+		}
+	}
+	addWorker(first, "First alternate")
+	if err := f.s.reconcileFencedParentOutcomes(); err != nil {
+		t.Fatal(err)
+	}
+	waitProjectPlanCount(t, f.s, 1, `SELECT count(*) FROM backlog_transfer_turns WHERE snapshot_id=?`, snapshot)
+	var occupied job
+	if err := f.s.write(func(tx *sql.Tx) error {
+		a, err := getAgent(tx, first)
+		if err != nil {
+			return err
+		}
+		source := newID()
+		if err := addMessage(tx, source, operator, a.ID, "operator", "Independent fixture work is occupying this worker.", "alpha", ""); err != nil {
+			return err
+		}
+		if err := f.s.enqueue(tx, a, "alpha", "", source, groupMessageKind, "Existing independent work."); err != nil {
+			return err
+		}
+		raw, err := scanJob(tx.QueryRow(`SELECT `+jobColumns+` FROM jobs j WHERE j.source_id=?`, source))
+		if err != nil {
+			return err
+		}
+		if err = raw.decodeRequest(); err != nil {
+			return err
+		}
+		occupied = raw.job
+		_, err = tx.Exec(`UPDATE jobs SET status='running' WHERE id=?`, occupied.ID)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	active := map[string]bool{first: true, f.worker: true}
+	if claimed, err := f.s.claim(active); err != nil || claimed != nil {
+		t.Fatalf("empty claim must not invoke PO: %v %v", claimed, err)
+	}
+	waitProjectPlanCount(t, f.s, 1, `SELECT count(*) FROM backlog_transfer_turns turn JOIN jobs j ON j.source_id=turn.source_id
+		WHERE turn.snapshot_id=? AND j.status='completed' AND j.diagnostic LIKE '%at claim%'
+		AND NOT EXISTS(SELECT 1 FROM job_attempt_timing a WHERE a.job_id=j.id)`, snapshot)
+	waitProjectPlanCount(t, f.s, 0, `SELECT count(*) FROM backlog_transfer_offered_pairs WHERE snapshot_id=?`, snapshot)
+	assertWaiting()
+
+	// Completing normal independent work makes the worker available and runs
+	// project reconciliation. No startup or operator message is necessary.
+	if err := f.s.complete(occupied, runtimeapi.Result{Text: "Independent worker now finished."}, nil, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	firstOffer, err := f.s.claim(active)
+	if err != nil || firstOffer == nil || !strings.Contains(firstOffer.Request.Instructions, "First alternate") {
+		t.Fatalf("ordinary worker completion did not yield a fresh offer: %v", err)
+	}
+	decline := runtimeapi.Result{Text: "The offered worker cannot perform the saved Unity task."}
+	if err = f.s.complete(*firstOffer, decline, nil, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 2; i++ {
+		if err = f.s.reconcileFencedParentOutcomes(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	waitProjectPlanCount(t, f.s, 2, `SELECT count(*) FROM backlog_transfer_turns WHERE snapshot_id=?`, snapshot)
+	addWorker(second, "New alternate")
+	if err = f.s.reconcileFencedParentOutcomes(); err != nil {
+		t.Fatal(err)
+	}
+	newOffer, err := f.s.claim(active)
+	if err != nil || newOffer == nil || !strings.Contains(newOffer.Request.Instructions, "New alternate") {
+		t.Fatalf("distinct destination did not yield an offer: %v", err)
+	}
+	waitProjectPlanCount(t, f.s, 0, `SELECT count(*) FROM backlog_transfer_offered_pairs WHERE source_id=? AND destination_id=?`, newOffer.Source, first)
+	waitProjectPlanCount(t, f.s, 2, `SELECT count(*) FROM backlog_transfer_offered_pairs WHERE source_id=? AND destination_id=?`, newOffer.Source, second)
+	transfer := runtimeapi.Result{Actions: []runtimeapi.Action{{
+		Type: runtimeapi.TransferSnapshotWorkAction, Project: "alpha", Task: child, Recipient: second,
+	}}}
+	if err = f.s.complete(*newOffer, transfer, nil, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	waitProjectPlanCount(t, f.s, 1, `SELECT count(*) FROM jobs WHERE id=? AND status='completed' AND COALESCE(diagnostic,'')=''`, newOffer.ID)
+	waitProjectPlanCount(t, f.s, 1, `SELECT count(*) FROM snapshot_work_transfers WHERE child_id=? AND new_worker_id=?`, child, second)
+	waitProjectPlanCount(t, f.s, 3, `SELECT count(*) FROM backlog_transfer_turns WHERE snapshot_id=?`, snapshot)
+	waitProjectPlanCount(t, f.s, 1, `SELECT count(*) FROM tasks WHERE id=? AND status='assigned'`, parent)
+	waitProjectPlanCount(t, f.s, 1, `SELECT count(*) FROM jobs WHERE id=? AND status='uncertain'`, fence)
+}
+
+func testLegacyBacklogTransferAvailability(t *testing.T, f fastHandoffE2E, snapshot, parent, child string, accepted bool) {
+	t.Helper()
+	old, next := newID(), newID()
+	if _, err := f.s.db.Exec(`INSERT INTO agents VALUES(?,'Original alternate','worker','alpha','model','medium')`, old); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.s.reconcileFencedParentOutcomes(); err != nil {
+		t.Fatal(err)
+	}
+	var existing job
+	if err := f.s.write(func(tx *sql.Tx) error {
+		raw, err := scanJob(tx.QueryRow(`SELECT `+jobColumns+` FROM jobs j WHERE j.source_id=(SELECT source_id FROM backlog_transfer_assessments WHERE snapshot_id=?)`, snapshot))
+		if err != nil {
+			return err
+		}
+		if err = raw.decodeRequest(); err != nil {
+			return err
+		}
+		raw.Request.ParentPlanning = true
+		text, refreshed, err := refreshSnapshotWorkerOffer(tx, raw.job)
+		if err != nil {
+			return err
+		}
+		if !refreshed || !strings.Contains(text, "Eligible transfer destinations:") {
+			t.Fatal("expected actual legacy offer format")
+		}
+		raw.Request.Instructions = text
+		existing = raw.job
+		body, err := json.Marshal(raw.Request)
+		if err != nil {
+			return err
+		}
+		if accepted {
+			po, err := getAgent(tx, f.po)
+			if err != nil {
+				return err
+			}
+			if err := f.s.transferSnapshotWork(tx, raw.job, po, runtimeapi.Action{
+				Type: runtimeapi.TransferSnapshotWorkAction, Project: "alpha", Task: child, Recipient: old,
+			}); err != nil {
+				return err
+			}
+		}
+		if _, err = tx.Exec(`DELETE FROM backlog_transfer_turns WHERE source_id=?`, raw.Source); err != nil {
+			return err
+		}
+		if _, err = tx.Exec(`UPDATE jobs SET request=?,status='completed',result='{"text":"Original decision."}' WHERE id=?`, body, raw.ID); err != nil {
+			return err
+		}
+		_, err = tx.Exec(`INSERT INTO job_attempt_timing(job_id,ordinal,claimed_at,invoked_at,returned_at,settled_at,outcome) VALUES(?,1,5,6,7,8,'completed')`, raw.ID)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 2; i++ {
+		if err := f.s.reconcileFencedParentOutcomes(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	waitProjectPlanCount(t, f.s, 1, `SELECT count(*) FROM backlog_transfer_turns WHERE snapshot_id=?`, snapshot)
+	waitProjectPlanCount(t, f.s, 2, `SELECT count(*) FROM backlog_transfer_offered_pairs WHERE source_id=? AND destination_id=?`, existing.Source, old)
+	waitProjectPlanCount(t, f.s, 1, `SELECT count(*) FROM jobs WHERE id=? AND status='completed' AND result='{"text":"Original decision."}'`, existing.ID)
+	if accepted {
+		waitProjectPlanCount(t, f.s, 1, `SELECT count(*) FROM snapshot_work_transfers WHERE child_id=? AND new_worker_id=?`, child, old)
+	}
+	if _, err := f.s.db.Exec(`INSERT INTO agents VALUES(?,'Additional alternate','worker','alpha','model','medium')`, next); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.s.reconcileFencedParentOutcomes(); err != nil {
+		t.Fatal(err)
+	}
+	active := map[string]bool{f.worker: true, old: true, next: true}
+	fresh, err := f.s.claim(active)
+	if err != nil || fresh == nil || !strings.Contains(fresh.Request.Instructions, "Additional alternate") {
+		t.Fatalf("new capacity must still be claimable: %v", err)
+	}
+	waitProjectPlanCount(t, f.s, 0, `SELECT count(*) FROM backlog_transfer_offered_pairs WHERE source_id=? AND destination_id=?`, fresh.Source, old)
+	want := 2
+	if accepted {
+		want = 1
+	}
+	waitProjectPlanCount(t, f.s, want, `SELECT count(*) FROM backlog_transfer_offered_pairs WHERE source_id=? AND destination_id=?`, fresh.Source, next)
+	waitProjectPlanCount(t, f.s, 1, `SELECT count(*) FROM tasks WHERE id=? AND status='assigned'`, parent)
 }

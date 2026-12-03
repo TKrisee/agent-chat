@@ -59,44 +59,10 @@ func refreshSnapshotWorkerOffer(tx *sql.Tx, j job) (string, bool, error) {
 		return "", false, err
 	}
 
-	type entry struct {
-		id, name string
-		busy     bool
-		fence    workerDispatchState
-	}
-	workers, err := querySlice(tx, `SELECT a.id,a.name,`+workerDispatchFences+`,
-		EXISTS(SELECT 1 FROM jobs w WHERE w.agent_id=a.id AND w.kind='work' AND w.status IN ('pending','submitted','running'))
-		FROM agents a WHERE a.project_id=? AND a.role='worker'
-		AND NOT EXISTS(SELECT 1 FROM project_team_retired x WHERE x.kind='agent' AND x.id=a.id)
-		ORDER BY a.name,a.id`, func(rows *sql.Rows) (entry, error) {
-		var w entry
-		err := rows.Scan(&w.id, &w.name, &w.fence.bound, &w.fence.uncertain, &w.fence.reviewPending, &w.busy)
-		return w, err
-	}, j.Project)
+	guidance, err := snapshotWorkerRoster(tx, j.Project)
 	if err != nil {
 		return "", false, err
 	}
-	var available, unavailable []string
-	for _, w := range workers {
-		label := w.name + " (" + w.id + ")"
-		if reason := w.fence.fenceReason(); reason != "" {
-			unavailable = append(unavailable, label+" — "+reason)
-			continue
-		}
-		if w.busy {
-			label += " — existing work queued or running"
-		}
-		available = append(available, label)
-	}
-	eligible := "none"
-	if len(available) != 0 {
-		eligible = strings.Join(available, "; ")
-	}
-	guidance := "\nWorkers eligible for new independent assignments at claim: " + eligible
-	if len(unavailable) != 0 {
-		guidance += "\nUnavailable for new work: " + strings.Join(unavailable, "; ")
-	}
-	guidance += "\nUse an eligible worker with no existing work for immediate dispatch when possible. A worker with queued or running work may receive independent assignments, but do not assume immediate capacity. Do not select unavailable workers, replay uncertain work, or move their workspace. If needed, use an authorized staffing action or wait for existing outcomes."
 	if runtimeapi.SnapshotTransferAllowed(j.Request) {
 		destinations, err := snapshotTransferDestinations(tx, j.Project)
 		if err != nil {
@@ -125,14 +91,71 @@ func refreshSnapshotWorkerOffer(tx *sql.Tx, j job) (string, bool, error) {
 			}
 		}
 	}
+	return withSnapshotWorkerRoster(j.Request.Instructions, guidance), true, nil
+}
+
+const snapshotRosterHeading = "\nWorkers eligible for new independent assignments at claim: "
+
+func snapshotWorkerRoster(tx *sql.Tx, project string) (string, error) {
+	type entry struct {
+		id, name, priorTitle string
+		busy                 bool
+		fence                workerDispatchState
+	}
+	workers, err := querySlice(tx, `SELECT a.id,a.name,`+workerDispatchFences+`,
+		EXISTS(SELECT 1 FROM jobs w WHERE w.agent_id=a.id AND w.kind='work' AND w.status IN ('pending','submitted','running')),
+		COALESCE((SELECT t.title FROM jobs w JOIN tasks t ON t.id=w.task_id WHERE w.agent_id=a.id AND w.project_id=a.project_id
+			AND w.kind='work' AND NOT EXISTS(SELECT 1 FROM project_team_retired r WHERE r.kind='task' AND r.id=t.id)
+			ORDER BY w.rowid DESC LIMIT 1),'')
+		FROM agents a WHERE a.project_id=? AND a.role='worker'
+		AND NOT EXISTS(SELECT 1 FROM project_team_retired x WHERE x.kind='agent' AND x.id=a.id)
+		ORDER BY a.name,a.id LIMIT 65`, func(rows *sql.Rows) (entry, error) {
+		var w entry
+		err := rows.Scan(&w.id, &w.name, &w.fence.bound, &w.fence.uncertain, &w.fence.reviewPending, &w.busy, &w.priorTitle)
+		return w, err
+	}, project)
+	if err != nil {
+		return "", err
+	}
+	var available, unavailable []string
+	for _, w := range workers[:min(64, len(workers))] {
+		label := snapshotQuote(w.name, 100) + " (" + w.id + ")"
+		if w.priorTitle != "" {
+			label += " latest recorded work " + snapshotQuote(w.priorTitle, 130)
+		}
+		if reason := w.fence.fenceReason(); reason != "" {
+			unavailable = append(unavailable, label+" — "+reason)
+			continue
+		}
+		if w.busy {
+			label += " — existing work queued or running"
+		}
+		available = append(available, label)
+	}
+	eligible := "none"
+	if len(available) != 0 {
+		eligible = strings.Join(available, "; ")
+	}
+	guidance := snapshotRosterHeading + eligible
+	if len(unavailable) != 0 {
+		guidance += "\nUnavailable for new work: " + strings.Join(unavailable, "; ")
+	}
+	guidance += "\nUse an eligible worker with no existing work for immediate dispatch when possible. A worker with queued or running work may receive independent assignments, but do not assume immediate capacity. Do not select unavailable workers, replay uncertain work, or move their workspace. Use existing registered workers for responsibilities they already cover. Appoint a worker only if a distinct responsibility remains unstaffed under the current assignment."
+	if len(workers) > 64 {
+		guidance += "\nAdditional workers are omitted from this bounded roster."
+	}
+	return guidance, nil
+}
+
+func withSnapshotWorkerRoster(instructions, guidance string) string {
 	const roster = "\nRegistered project workers: "
-	before, rest, found := strings.Cut(j.Request.Instructions, roster)
+	before, rest, found := strings.Cut(instructions, roster)
 	if !found {
-		return j.Request.Instructions + guidance, true, nil
+		return instructions + guidance
 	}
 	_, tail, newline := strings.Cut(rest, "\n")
 	if newline {
 		guidance += "\n" + tail
 	}
-	return before + guidance, true, nil
+	return before + guidance
 }

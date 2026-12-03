@@ -66,7 +66,7 @@ func (s *Service) timingReturn(jobID string, ordinal int64) {
 	}
 }
 
-// jobTiming exposes timing metadata only for a current, existing job.
+// jobTiming also retains audit metadata for a never-started staffing continuation.
 func (s *Service) jobTiming(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	if !clientID.MatchString(id) {
@@ -83,14 +83,15 @@ func (s *Service) jobTiming(w http.ResponseWriter, r *http.Request) {
 	}
 	defer tx.Rollback()
 	err = tx.QueryRow(`
-		SELECT j.agent_id,CASE WHEN prior.old_job_id IS NOT NULL THEN 'superseded' ELSE j.status END,
+		SELECT j.agent_id,CASE WHEN prior.old_job_id IS NOT NULL OR archived.staffing_archive_id IS NOT NULL THEN 'superseded' ELSE j.status END,
 			t.enqueued_at,t.settled_at,COALESCE(prior.new_job_id,''),COALESCE(replacement.old_job_id,''),
 			COALESCE((SELECT h.leader_id FROM po_review_batch_history h JOIN jobs leader ON leader.id=h.leader_id
 				WHERE h.member_id=j.id ORDER BY leader.rowid DESC LIMIT 1),'')
 		FROM jobs j LEFT JOIN job_timing t ON t.job_id=j.id
 		LEFT JOIN snapshot_work_transfers prior ON prior.old_job_id=j.id
 		LEFT JOIN snapshot_work_transfers replacement ON replacement.new_job_id=j.id
-		WHERE j.id=? AND NOT EXISTS(SELECT 1 FROM project_team_retired r WHERE r.kind='job' AND r.id=j.id)`, id).
+		LEFT JOIN project_team_retired archived ON archived.kind='job' AND archived.id=j.id
+		WHERE j.id=? AND (archived.id IS NULL OR archived.staffing_archive_id IS NOT NULL)`, id).
 		Scan(&v.AgentID, &v.Status, &v.EnqueuedAt, &v.SettledAt, &v.SupersededByJobID, &v.SupersedesJobID, &v.BatchLeaderID)
 	if errors.Is(err, sql.ErrNoRows) {
 		http.Error(w, "job unavailable", http.StatusNotFound)

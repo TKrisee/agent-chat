@@ -408,6 +408,19 @@ func (s *Service) enqueueParentOutcomeFollowup(tx *sql.Tx, j job, parent, poID s
 	if err = tx.QueryRow(`SELECT id FROM jobs WHERE agent_id=? AND status='completed' AND (task_id=? AND kind IN ('assignment','po_continue','po_followup') OR kind='po_backlog_plan' AND source_id IN (SELECT turn.source_id FROM backlog_plan_turns turn JOIN backlog_snapshots b ON b.id=turn.snapshot_id WHERE b.parent_id=?)) ORDER BY rowid DESC LIMIT 1`, poID, parent, parent).Scan(&trigger); err != nil {
 		return err
 	}
+	// A rejected or ended saved-backlog follow-up cannot authenticate the next
+	// round; the PO's review of the child outcome becomes its causal trigger.
+	var ended bool
+	if err = tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM jobs t JOIN backlog_snapshots b ON b.parent_id=t.task_id
+		JOIN jobs r ON r.id=? AND r.kind='review' AND r.agent_id=t.agent_id AND COALESCE(r.diagnostic,'')=''
+		WHERE t.id=? AND t.kind='po_followup' AND (COALESCE(t.diagnostic,'')<>''
+			OR EXISTS(SELECT 1 FROM workflow_notices n WHERE n.event_key IN ('backlog-followup-ended:'||t.id,'backlog-transfer-assessment-ended:'||t.id))))`,
+		j.ID, trigger).Scan(&ended); err != nil {
+		return err
+	}
+	if ended {
+		trigger = j.ID
+	}
 	type outcome struct{ id, line string }
 	rows, err := querySlice(tx, `SELECT c.id,c.title,c.status,COALESCE((SELECT m.text FROM messages m WHERE m.task_id=c.id AND m.sender=? AND m.recipient=? ORDER BY m.seq DESC LIMIT 1),''),COALESCE((SELECT q.diagnostic FROM jobs q JOIN po_review_batch_members b ON b.member_id=q.id JOIN jobs l ON l.id=b.leader_id WHERE q.task_id=c.id AND q.status='pending' AND l.status IN ('completed','uncertain') AND q.diagnostic IN ('Batched review needs reconciliation; ask Root before retrying.','Batched review outcome uncertain; ask Root for reconciliation before retrying.') LIMIT 1),'')
 		FROM tasks c WHERE c.id IN (SELECT child_task_id FROM po_work_items WHERE parent_task_id=? UNION

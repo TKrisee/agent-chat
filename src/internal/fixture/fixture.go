@@ -146,21 +146,7 @@ func execute(req runtimeapi.Request) (runtimeapi.Result, error) {
 		case "project_message":
 			return runtimeapi.Result{Text: "PO replied in the project group: " + body}, nil
 		case "assignment":
-			const fixtureWorker = "Fixture-Worker"
-			_, roster, found := strings.Cut(req.Instructions, "\nRegistered project workers: ")
-			if found {
-				roster, _, _ = strings.Cut(roster, "\n")
-			}
-			if found && strings.TrimSpace(roster) == "" {
-				return runtimeapi.Result{Actions: []runtimeapi.Action{
-					{Type: "create_worker", Title: fixtureWorker},
-					{Type: "queue_work_item", Title: "Fixture work", Body: body, Recipient: fixtureWorker},
-				}}, nil
-			}
-			if strings.Contains(roster, fixtureWorker+" (") {
-				return runtimeapi.Result{Actions: []runtimeapi.Action{{Type: "queue_work_item", Title: "Fixture work", Body: body, Recipient: fixtureWorker}}}, nil
-			}
-			return runtimeapi.Result{Actions: []runtimeapi.Action{{Type: "queue_worker", Body: body}}}, nil
+			return fixtureAssignment(req, body), nil
 		case "po_followup":
 			if strings.HasPrefix(body, "Review the recorded child work item outcomes.") {
 				for i := len(req.Context) - 1; i >= 0; i-- {
@@ -220,4 +206,27 @@ func execute(req runtimeapi.Request) (runtimeapi.Result, error) {
 	default:
 		return runtimeapi.Result{}, fmt.Errorf("unexpected fixture role %q", req.Role)
 	}
+}
+
+func fixtureAssignment(req runtimeapi.Request, body string) runtimeapi.Result {
+	const fixtureWorker = "Fixture-Worker"
+	const rosterHeading = "\nRegistered project workers: "
+	const refreshedHeading = "\nWorkers eligible for new independent assignments at claim: "
+	const unavailableHeading = "Unavailable for new work: "
+	_, roster, registered := strings.Cut(req.Instructions, rosterHeading)
+	roster, _, _ = strings.Cut(roster, "\n")
+	_, current, refreshed := strings.Cut(req.Instructions, refreshedHeading)
+	eligible, remaining, _ := strings.Cut(current, "\n")
+	unavailable, _ := strings.CutPrefix(remaining, unavailableHeading)
+	unavailable, _, _ = strings.Cut(unavailable, "\n")
+	existing := strings.Contains(roster, fixtureWorker+" (") ||
+		strings.Contains(eligible, `"Fixture-Worker" (`) || strings.Contains(unavailable, `"Fixture-Worker" (`)
+	work := runtimeapi.Action{Type: "queue_work_item", Title: "Fixture work", Body: body, Recipient: fixtureWorker}
+	if existing {
+		return runtimeapi.Result{Actions: []runtimeapi.Action{work}}
+	}
+	if refreshed || req.InitialProjectPlan || registered && strings.TrimSpace(roster) == "" {
+		return runtimeapi.Result{Actions: []runtimeapi.Action{{Type: "create_worker", Title: fixtureWorker}, work}}
+	}
+	return runtimeapi.Result{Actions: []runtimeapi.Action{{Type: "queue_worker", Body: body}}}
 }

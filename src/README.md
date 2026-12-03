@@ -18,7 +18,7 @@ curl -sS -H 'Content-Type: application/json' \
 curl -sS http://127.0.0.1:8877/api/state
 ```
 
-The fixture accepts `Start project NAME: TASK` for a new project and `For project NAME: TASK` for a follow-up. It also responds to plain feedback sent to a PO and understands `Stop project NAME` and `Resume project NAME`. The scheduler runs with the browser closed. Worker output attaches to its task message. Use the returned attachment URL to download it. Send a fresh client UUID for each distinct message. Reposting the same UUID with the same recipient and text reads back the original receipt.
+The fixture accepts `Start project NAME: TASK` for a new project and `For project NAME: TASK` for a follow-up. It also responds to plain feedback sent to a PO and understands `Stop project NAME` and `Resume project NAME`. The scheduler runs with the browser closed. Worker output attaches to its task message. Use the returned attachment URL to download it. If you reply to your own ordinary Root message before Root claims it, Root receives both messages and their attachments in one turn. The original message and linked reply retain their own IDs. Replies after claim or to a prefilled status request start their own turn. Send a fresh client UUID for each distinct message. Reposting the same UUID with the same recipient and text reads back the original receipt.
 
 Root drafts the project outcome from the operator request. The PO gathers project context and returns one scope assessment. Root sends the final assignment after reading that assessment or tells the operator what blocks it. The final assignment is the first step that lets the PO queue a worker.
 
@@ -28,6 +28,19 @@ The app confirms the grant without starting a Root turn. Upload the complete
 issue snapshot through `POST /api/projects/<project-id>/backlog-snapshot` to
 start project-owner planning. Use `/backlog <project-id>` without the option
 when Root should choose the first assignment for continuing work.
+
+After the appointed PO has registered the specialists, send Root
+`/backlog-staff <project-id> <snapshot-id> <grant-origin-id>` to confirm once
+that the original operator grant permits the PO to redistribute untouched
+work on this snapshot. The snapshot API returns both IDs. You can quote the prior Root
+staffing conversation and put the staffing direction on a second line. The PO
+can change the worker on an accepted row with no child yet. The accepted row,
+its brief, and prerequisites stay intact. The snapshot API shows the effective
+and original workers. Once recorded, the same permission lets the app queue a
+new assessment when the PO adds staff and untouched rows remain. An unchanged
+roster does not launch another assessment. Ordinary backlog grants continue to
+let the PO choose workers when first planning each row. Omit the staffing
+command for grants that reserve work for a specific worker.
 
 ## Service endpoints
 

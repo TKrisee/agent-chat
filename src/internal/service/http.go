@@ -197,6 +197,7 @@ func (s *Service) Handler(static http.Handler) http.Handler {
 	mux.HandleFunc("GET /api/projects/{id}/backlog-snapshot", s.getBacklogSnapshot)
 	mux.HandleFunc("POST /api/projects/{id}/workspace-budget", s.setWorkspaceBudget)
 	mux.HandleFunc("POST /api/projects/{id}/team-reset", s.resetProjectTeam)
+	mux.HandleFunc("POST /api/projects/{id}/archive-duplicate-staffing", s.archiveDuplicateStaffing)
 	mux.HandleFunc("POST /api/messages", s.postMessage)
 	mux.HandleFunc("POST /api/messages/upload", s.postMessageUpload)
 	mux.HandleFunc("POST /api/messages/read", s.postOperatorRead)
