@@ -196,6 +196,18 @@ func (s *Service) storeLocalCandidate(ctx context.Context, id, text string, inpu
 		if err == nil {
 			err = recordLocalCandidateRows(tx, localCandidateIntent{origin: id, project: input.Project, po: po}, input.Rows)
 		}
+		if err == nil {
+			req.Instructions, err = s.localCandidateSourceOffer(tx, localCandidateIntent{origin: id, sourceExport: exported, sourceRevision: input.Source.Revision})
+			if err != nil {
+				return err
+			}
+			payload, encodeErr := json.Marshal(req)
+			if encodeErr != nil {
+				return encodeErr
+			}
+			_, err = tx.Exec("UPDATE jobs SET request=? WHERE id=? AND status='pending'", payload, req.ID)
+		}
+
 		created = err == nil
 		return err
 	})
@@ -334,6 +346,12 @@ func (s *Service) bindLocalCandidateAssignment(tx *sql.Tx, rootJob job, project,
 		req.Instructions = "Select eligible registered staff for these exact immutable supplemental rows. Use queue_work_item with the exact plan_key and worker UUID. Select only exact eligible file references, if needed. Leave other fields empty except depends_on, where a genuine prerequisite can name an earlier offered plan_key. Emit prerequisites first. Skip and explain conflicts or rows that cannot safely be assigned. Use clean local workspaces only. Do not start work yourself, replay effects or expand the supplied scope.\n" + offer
 	}
 
+	custody, err := s.localCandidateSourceOffer(tx, in)
+	if err != nil {
+		return err
+	}
+	req.Instructions += "\n\nApp-owned source custody: " + custody
+
 	data, err := json.Marshal(req)
 	if err != nil {
 		return err
@@ -423,7 +441,7 @@ func (s *Service) applyLocalCandidateAssignment(tx *sql.Tx, j job, result runtim
 		return s.applySupplementalCandidateRows(tx, j, in, result)
 	}
 	if len(result.Actions) == 0 {
-		return operatorRootNotice(tx, j.Project, j.Task, strings.TrimSpace(result.Text))
+		return operatorRootNotice(tx, j.Project, j.Task, localCandidateDeclineText(result.Text))
 	}
 	if in.workerJob != "" {
 		return errConflict

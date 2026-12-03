@@ -302,6 +302,10 @@ func (s *Service) applySupplementalCandidateRows(tx *sql.Tx, j job, in localCand
 	if _, err = tx.Exec("UPDATE local_candidate_issue_rows SET disposition='deferred',reason='No eligible owner was selected during this planning turn.' WHERE origin_id=? AND disposition='offered'", in.origin); err != nil {
 		return err
 	}
+	if len(admitted) == 0 && len(result.Actions) == 0 {
+		return operatorRootNotice(tx, j.Project, j.Task, localCandidateDeclineText(result.Text)+" "+strings.Join(notes, " "))
+	}
+
 	if len(notes) == 0 {
 		return nil
 	}

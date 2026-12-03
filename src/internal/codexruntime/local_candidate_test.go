@@ -19,6 +19,11 @@ func TestLocalCandidateNativeContract(t *testing.T) {
 		Role: "root", AgentID: "root", Kind: "operator_message", ProjectID: "fixture",
 		LocalCandidateIntake: true, Context: []runtimeapi.Message{{ID: "operator-input", Sender: "operator", Role: "operator", Text: "Build only the pinned fixture."}},
 	}
+	root.Instructions = "Hydrated local source verified and reserved for the selected worker. Base revision: " + strings.Repeat("a", 40)
+	gotPrompt := taskPrompt(root)
+	if !strings.Contains(gotPrompt, root.Instructions) || !strings.Contains(gotPrompt, root.Context[0].Text) {
+		t.Fatalf("local candidate Root prompt lost verified source custody or authenticated scope: %s", gotPrompt)
+	}
 	if err := validateLocalCandidateRequest(root); err != nil {
 		t.Fatal(err)
 	}

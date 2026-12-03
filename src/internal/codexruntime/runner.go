@@ -1092,7 +1092,7 @@ func taskPrompt(req runtimeapi.Request) string {
 	}
 	if req.LocalCandidateIntake {
 		m := req.Context[0]
-		return fmt.Sprintf("Agent Chat local candidate intake for project %q. Use a single delegate only for this exact project to pass the unchanged scoped operator brief to its existing project owner. Otherwise defer in plain language. The application preserves the exact original grant. Do not start work yourself, use tools, add evidence, or return any other action.\nAuthenticated operator brief (quoted): %q", req.ProjectID, m.Text)
+		return fmt.Sprintf("Agent Chat local candidate intake for project %q. Use a single delegate only for this exact project to pass the unchanged scoped operator brief to its existing project owner. Otherwise defer in plain language. The application preserves the exact original grant. Do not start work yourself, use tools, add evidence, or return any other action.\nApp-owned source custody: %s\nAuthenticated operator brief (quoted): %q", req.ProjectID, req.Instructions, m.Text)
 	}
 	if req.IsolatedDirectAssignment {
 		var b strings.Builder

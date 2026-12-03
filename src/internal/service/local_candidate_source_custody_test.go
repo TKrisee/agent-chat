@@ -75,6 +75,36 @@ func TestCandidateSourceCustodyKeepsActiveAndReleasesTerminalWithManifest(t *tes
 	}); err != nil {
 		t.Fatal(err)
 	}
+	if err := f.s.write(func(tx *sql.Tx) error {
+		offer, err := f.s.localCandidateSourceOffer(tx, localCandidateIntent{origin: origin, sourceExport: source, sourceRevision: strings.Repeat("a", 40)})
+		if err != nil {
+			return err
+		}
+		for _, want := range []string{"Hydrated local source verified", "Source paths: \"Assets\".", "Files: 1.", "Bytes: 8."} {
+			if !strings.Contains(offer, want) {
+				t.Fatalf("source offer missing %q in %q", want, offer)
+			}
+		}
+		if strings.Contains(offer, source) {
+			t.Fatal("source offer disclosed managed path")
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	// The Root completed and the PO took the assignment. Its running or
+	// uncertain attempt still needs custody, including after app restart.
+	assignment := newID()
+	if _, err := f.s.db.Exec(`INSERT INTO jobs(id,agent_id,source_id,kind,status,request,next_at)
+		VALUES(?,?,?,'assignment','pending','{}',0)`, assignment, f.po, origin); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.s.db.Exec("UPDATE jobs SET status='completed' WHERE id=?", relay); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.s.db.Exec("UPDATE local_candidate_intents SET assignment_job_id=? WHERE origin_id=?", assignment, origin); err != nil {
+		t.Fatal(err)
+	}
 	if err = f.s.cleanupCandidateSourceOrphans(); err != nil {
 		t.Fatal(err)
 	}
@@ -85,7 +115,7 @@ func TestCandidateSourceCustodyKeepsActiveAndReleasesTerminalWithManifest(t *tes
 		t.Fatalf("unowned directory was removed: %v", err)
 	}
 	for _, status := range []string{"pending", "running", "uncertain", "completed"} {
-		if _, err = f.s.db.Exec("UPDATE jobs SET status=? WHERE id=?", status, relay); err != nil {
+		if _, err = f.s.db.Exec("UPDATE jobs SET status=?,result=? WHERE id=?", status, `{"text":"Did not dispatch."}`, assignment); err != nil {
 			t.Fatal(err)
 		}
 		if err = f.s.cleanupOneCandidateSource(); err != nil {
