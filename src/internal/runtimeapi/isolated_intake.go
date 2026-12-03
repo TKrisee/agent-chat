@@ -11,7 +11,9 @@ func ValidIsolatedIntakeResult(req Request, result Result) bool {
 		return true
 	}
 	a := result.Actions[0]
-	if a.Recipient == "" || len(a.DependsOn) != 0 || len(a.ReferenceIDs) != 0 {
+	if a.Recipient == "" || len(a.DependsOn) != 0 ||
+		(len(req.LocalCandidateReportIDs) == 0 && len(a.ReferenceIDs) != 0) ||
+		(len(req.LocalCandidateReportIDs) != 0 && (len(a.ReferenceIDs) == 0 || len(a.ReferenceIDs) > 32)) {
 		return false
 	}
 	return reflect.DeepEqual(a, Action{Type: "queue_work_item", Project: req.ProjectID, Recipient: a.Recipient, DependsOn: a.DependsOn, ReferenceIDs: a.ReferenceIDs})

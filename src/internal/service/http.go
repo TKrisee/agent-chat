@@ -216,6 +216,7 @@ func (s *Service) Handler(static http.Handler) http.Handler {
 	mux.HandleFunc("POST /api/projects/{id}/workspace-budget", s.setWorkspaceBudget)
 	mux.HandleFunc("POST /api/projects/{id}/team-reset", s.resetProjectTeam)
 	mux.HandleFunc("POST /api/projects/{id}/archive-duplicate-staffing", s.archiveDuplicateStaffing)
+	mux.HandleFunc("GET /api/local-candidate/reports", s.listLocalCandidateReports)
 	mux.HandleFunc("POST /api/messages", s.postMessage)
 	mux.HandleFunc("POST /api/messages/{id}/choose", s.chooseProductOptions)
 	mux.HandleFunc("POST /api/product-questions/{id}/resolve-elsewhere", s.resolveProductQuestionElsewhere)
@@ -261,13 +262,14 @@ func (s *Service) Handler(static http.Handler) http.Handler {
 
 func (s *Service) postMessage(w http.ResponseWriter, r *http.Request) {
 	var body struct {
-		ID           string            `json:"id"`
-		Recipient    *string           `json:"recipient"`
-		Project      *string           `json:"project_id"`
-		Text         string            `json:"text"`
-		ReplyTo      string            `json:"reply_to"`
-		MentionIDs   json.RawMessage   `json:"mention_ids"`
-		CleanHandoff *rootCleanHandoff `json:"clean_handoff"`
+		ID             string               `json:"id"`
+		Recipient      *string              `json:"recipient"`
+		Project        *string              `json:"project_id"`
+		Text           string               `json:"text"`
+		ReplyTo        string               `json:"reply_to"`
+		MentionIDs     json.RawMessage      `json:"mention_ids"`
+		CleanHandoff   *rootCleanHandoff    `json:"clean_handoff"`
+		LocalCandidate *localCandidateInput `json:"local_candidate"`
 	}
 	if err := requestJSON(w, r, &body); err != nil {
 		httpFailure(w, err)
@@ -318,6 +320,23 @@ func (s *Service) postMessage(w http.ResponseWriter, r *http.Request) {
 	}
 	if body.CleanHandoff != nil && (to != root || project != "" || !body.CleanHandoff.validate()) {
 		httpFailure(w, fmt.Errorf("%w: clean handoff requires Root and exact scope IDs", errInvalid))
+		return
+	}
+	if body.LocalCandidate != nil {
+		if to != root || body.ReplyTo != "" || body.CleanHandoff != nil {
+			httpFailure(w, fmt.Errorf("%w: a local candidate is a standalone message to Root", errInvalid))
+			return
+		}
+		created, err := s.storeLocalCandidate(r.Context(), body.ID, body.Text, *body.LocalCandidate)
+		if err != nil {
+			httpFailure(w, err)
+			return
+		}
+		status := http.StatusOK
+		if created {
+			status = http.StatusCreated
+		}
+		respond(w, status, map[string]string{"id": body.ID})
 		return
 	}
 	created, err := s.userMessageWithCleanHandoff(r.Context(), body.ID, to, project, body.Text, body.ReplyTo, mentions, nil, body.CleanHandoff)

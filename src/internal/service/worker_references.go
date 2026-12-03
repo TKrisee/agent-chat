@@ -156,7 +156,18 @@ func (s *Service) shareWorkerReferences(tx *sql.Tx, j job, po agent, childSource
 	if len(ids) > 32 {
 		return workItemPlanning("at most 32 worker references")
 	}
-	if j.Request.IsolatedOperatorIntake {
+	var candidateIDs []string
+	if len(j.Request.LocalCandidateReportIDs) != 0 {
+		if !j.Request.IsolatedDirectAssignment || !j.Request.IsolatedOperatorIntake || j.Kind != "assignment" || po.ID != j.Agent {
+			return workItemPlanning("candidate reference authority is unavailable")
+		}
+		var err error
+		candidateIDs, err = candidateReportReferences(tx, j.Project, po.ID, j.Request.LocalCandidateReportIDs)
+		if err != nil {
+			return err
+		}
+		j.Request.ReferenceSelection = true
+	} else if j.Request.IsolatedOperatorIntake {
 		grant, bound, err := readIsolatedIntakeBinding(tx, j)
 		if err != nil {
 			return err
@@ -199,6 +210,9 @@ func (s *Service) shareWorkerReferences(tx *sql.Tx, j job, po agent, childSource
 		total += len(content)
 		if len(content) > maxAttachment || total > maxAttachmentBytes {
 			return workItemPlanning("worker references exceed attachment size limits")
+		}
+		if len(candidateIDs) != 0 && !slices.Contains(candidateIDs, id) {
+			return workItemPlanning("reference is outside the exact accepted candidate reports")
 		}
 		allowed := false
 		// Current context is already room-filtered; require exact attachment link

@@ -105,3 +105,81 @@ printf '%s' "$AGENTCHAT_STRAY_METADATA_RESULT" > "$output"
 		t.Fatal("valid rows did not apply beside the stray tracker metadata")
 	}
 }
+
+// End to end through the native runtime: a request_artifact that carries
+// copies of its companion work row's fields is recorded for that blocked row
+// instead of being rejected for fields it never reads.
+func TestNativeArtifactRequestIgnoresCopiedWorkRowFields(t *testing.T) {
+	s := openTest(t, t.TempDir())
+	defer s.Close()
+	seedModelSelection(t, s)
+	if _, err := s.userMessage(context.Background(), newID(), root, "", "Create a project for tracked evidence.", "", nil); err != nil {
+		t.Fatal(err)
+	}
+	j, err := s.claim(nil)
+	if err != nil || j == nil {
+		t.Fatalf("root %v", err)
+	}
+	if err = s.complete(*j, runtimeapi.Result{Actions: []runtimeapi.Action{{Type: "create_project", Project: "alpha", Title: "Evidence", Body: "Deliver the tracked evidence."}, {Type: "set_project_goal", Project: "alpha", Body: "Deliver the tracked evidence."}}}, nil, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	j, err = s.claim(nil)
+	if err != nil || j == nil || j.Kind != "assignment" || !j.Request.ModelSelection || !j.Request.ArtifactRecovery {
+		t.Fatalf("artifact-capable assignment unavailable: %+v %v", j, err)
+	}
+	var source string
+	for _, m := range j.Request.Context {
+		if m.Sender == root {
+			source = m.ID
+		}
+	}
+	if source == "" {
+		t.Fatalf("assignment source not visible: %+v", j.Request.Context)
+	}
+	copied := map[string]any{"depends_on": []string{"prep"}, "category": "implementation", "model_reason": "Needs edits.",
+		"external_issue_source": "linear", "external_issue_id": "ENG-1", "external_issue_role": "implementation",
+		"plan_key": "item", "plan_blocked_reason": "Waiting for the original evidence."}
+	work := strayMetadataRow("queue_work_item", map[string]any{"title": "Use original evidence", "body": "Use the supplied evidence.", "recipient": "Analyst"})
+	artifact := strayMetadataRow("request_artifact", map[string]any{"title": "Missing evidence", "body": "Please attach the original evidence.", "reply_to": source})
+	for k, v := range copied {
+		work[k], artifact[k] = v, v
+	}
+	work["depends_on"] = []string{}
+	actions := []map[string]any{strayMetadataRow("create_worker", map[string]any{"title": "Analyst"}), work, artifact}
+	raw, err := json.Marshal(map[string]any{"text": "", "actions": actions, "attachments": []any{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("AGENTCHAT_STRAY_METADATA_RESULT", string(raw))
+	dir := t.TempDir()
+	script := filepath.Join(dir, "fake-codex")
+	if err = os.WriteFile(script, []byte(`#!/bin/sh
+while [ "$#" -gt 0 ]; do if [ "$1" = "--output-last-message" ]; then shift; output="$1"; fi; shift; done
+cat >/dev/null
+printf '%s' "$AGENTCHAT_STRAY_METADATA_RESULT" > "$output"
+`), 0700); err != nil {
+		t.Fatal(err)
+	}
+	jq, err := exec.LookPath("jq")
+	if err != nil {
+		t.Fatal(err)
+	}
+	native, err := codexruntime.New(codexruntime.Config{StateDir: filepath.Join(dir, "native"), CodexPath: script, JQPath: jq})
+	if err != nil {
+		t.Fatal(err)
+	}
+	runErr := s.runJob(context.Background(), native, *j)
+	var status, diagnostic, commStatus, commReason string
+	var blocked, requests, tracked int
+	err = s.db.QueryRow(`SELECT j.status,COALESCE(j.diagnostic,''),
+		(SELECT count(*) FROM po_assignment_plan_rows WHERE plan_job_id=j.id AND item_key='item' AND status='blocked'),
+		COALESCE((SELECT status FROM po_assignment_plan_communications WHERE plan_job_id=j.id AND action_type='request_artifact'),''),
+		COALESCE((SELECT reason FROM po_assignment_plan_communications WHERE plan_job_id=j.id AND action_type='request_artifact'),''),
+		(SELECT count(*) FROM po_artifact_requests WHERE plan_job_id=j.id AND item_key='item' AND original_message_id=?),
+		(SELECT count(*) FROM project_tracked_issues WHERE project_id='alpha' AND issue_id='ENG-1')
+		FROM jobs j WHERE j.id=?`, source, j.ID).Scan(&status, &diagnostic, &blocked, &commStatus, &commReason, &requests, &tracked)
+	t.Logf("runJob=%v job=%s diagnostic=%q blocked=%d communication=%s %q requests=%d tracked=%d", runErr, status, diagnostic, blocked, commStatus, commReason, requests, tracked)
+	if err != nil || runErr != nil || status != "completed" || diagnostic != "" || blocked != 1 || commStatus != "applied" || requests != 1 || tracked != 1 {
+		t.Fatal("artifact request was rejected for copied work row fields")
+	}
+}

@@ -390,8 +390,10 @@ func isolatedOperatorIntakeChild(tx *sql.Tx, j job) (bool, bool, error) {
 // explicitly isolated operator intake. No unrelated parent gains authority.
 func isolatedIntakeReviewParent(tx *sql.Tx, review job) (bool, error) {
 	var assignment string
-	err := tx.QueryRow(`SELECT b.job_id FROM isolated_operator_intakes b
-  JOIN isolated_direct_assignments m ON m.job_id=b.job_id AND m.task_id=? AND m.project_id=? AND m.po_id=?
+	err := tx.QueryRow(`SELECT b.job_id FROM (
+   SELECT job_id,worker_job_id FROM isolated_operator_intakes
+   UNION ALL SELECT assignment_job_id,worker_job_id FROM local_candidate_intents
+  ) b JOIN isolated_direct_assignments m ON m.job_id=b.job_id AND m.task_id=? AND m.project_id=? AND m.po_id=?
   JOIN jobs work ON work.id=b.worker_job_id AND work.status='completed' AND COALESCE(work.diagnostic,'')=''
   JOIN jobs r ON r.id=? AND r.kind='review' AND r.task_id=work.task_id AND r.source_id=? AND r.agent_id=m.po_id AND r.project_id=m.project_id
   JOIN messages receipt ON receipt.id=r.source_id AND receipt.sender=work.agent_id

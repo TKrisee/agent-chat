@@ -839,7 +839,7 @@ func (s *Service) claimLockedMode(active map[string]bool, controlOnly bool) (*jo
 				return err
 			}
 		}
-		if candidate.Status == "pending" && candidate.Kind == "operator_message" && ordinaryRootContextRefresh(candidate.Request) {
+		if candidate.Status == "pending" && candidate.Kind == "operator_message" && !candidate.Request.LocalCandidateIntake && ordinaryRootContextRefresh(candidate.Request) {
 			a, err := getAgent(tx, root)
 			if err != nil {
 				return err

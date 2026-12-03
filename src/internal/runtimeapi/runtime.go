@@ -54,6 +54,10 @@ const MaxPOEvidenceImages = 16
 
 type Request struct {
 	IsolatedOperatorIntake             bool                `json:"isolated_operator_intake,omitempty"`
+	LocalCandidateIntake               bool                `json:"local_candidate_intake,omitempty"`
+	LocalCandidateWork                 bool                `json:"local_candidate_work,omitempty"`
+	LocalCandidateSourceRoot           string              `json:"local_candidate_source_root,omitempty"`
+	LocalCandidateSourceRevision       string              `json:"local_candidate_source_revision,omitempty"`
 	PlanRowAnswerAuthorized            bool                `json:"plan_row_answer_authorized,omitempty"`
 	TechnicalHoldSelection             bool                `json:"technical_hold_selection,omitempty"`
 	AllowTechnicalHoldResolution       bool                `json:"allow_technical_hold_resolution,omitempty"`
@@ -92,6 +96,7 @@ type Request struct {
 	IndependentPOContinuationIsolation bool                `json:"independent_po_continuation_isolation,omitempty"`
 	IndependentParentOutcome           bool                `json:"independent_parent_outcome,omitempty"`
 	IsolatedDirectAssignment           bool                `json:"isolated_direct_assignment,omitempty"`
+	LocalCandidateReportIDs            []string            `json:"local_candidate_report_ids,omitempty"`
 	IsolatedReadyActions               []Action            `json:"isolated_ready_actions,omitempty"`
 	ChildHoldReview                    bool                `json:"child_hold_review,omitempty"`
 	ParentHoldProgressReview           bool                `json:"parent_hold_progress_review,omitempty"`

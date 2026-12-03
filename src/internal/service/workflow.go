@@ -1415,6 +1415,9 @@ func (s *Service) complete(j job, result runtimeapi.Result, uploads []runtimeapi
 			if err = deliverIsolatedIntakePreview(tx, j, result.Attachments); err != nil {
 				return err
 			}
+			if err = s.publishAcceptedLocalCandidate(tx, j); err != nil {
+				return err
+			}
 		}
 		if err = s.recordIndependentParentSource(tx, j.ID); err != nil {
 			return err
@@ -1452,6 +1455,15 @@ func (s *Service) reconcileAfterCompletion(tx *sql.Tx, project string) error {
 }
 
 func (s *Service) applyResult(tx *sql.Tx, j job, result runtimeapi.Result, files []attachmentData) error {
+	if j.Request.LocalCandidateIntake {
+		return s.applyLocalCandidateRoot(tx, j, result, files)
+	}
+	if len(j.Request.LocalCandidateReportIDs) != 0 {
+		return s.applyLocalCandidateAssignment(tx, j, result, files)
+	}
+	if j.Request.LocalCandidateWork && len(result.Actions) != 0 {
+		return workItemPlanning("a local candidate worker may return text and artifacts only")
+	}
 	if j.Kind == runtimeapi.RootProductChoiceAnswerKind {
 		return s.applyRootProductChoiceAnswer(tx, j, result, files)
 	}
@@ -2930,6 +2942,9 @@ func (s *Service) rootAssignmentWithGoal(tx *sql.Tx, a agent, j job, action runt
 	}
 	if err = s.enqueue(tx, po, action.Project, task, id, "assignment", action.Body); err != nil {
 		return err
+	}
+	if j.Request.LocalCandidateIntake {
+		return s.bindLocalCandidateAssignment(tx, j, action.Project, task, po.ID, id)
 	}
 	grant, bound, err := readRootCleanHandoff(tx, j.Source)
 	if err != nil {

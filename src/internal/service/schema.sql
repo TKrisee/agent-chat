@@ -1014,3 +1014,19 @@ BEGIN
  INSERT INTO state_feed(kind,entity) VALUES('message',NEW.message_id)
  ON CONFLICT(kind,entity) DO UPDATE SET version=excluded.version;
 END;
+
+CREATE TABLE IF NOT EXISTS local_candidate_intents (
+ origin_id TEXT PRIMARY KEY REFERENCES messages(id),
+ root_job_id TEXT NOT NULL UNIQUE REFERENCES jobs(id),
+ project_id TEXT NOT NULL REFERENCES projects(id),
+ po_id TEXT NOT NULL REFERENCES agents(id),
+ uncertain_job_id TEXT NOT NULL REFERENCES jobs(id),
+ goal_status TEXT NOT NULL,
+ goal_revision TEXT NOT NULL,
+ report_ids TEXT NOT NULL,
+ source_binding TEXT NOT NULL,
+ source_export TEXT NOT NULL,
+ source_revision TEXT NOT NULL,
+ assignment_job_id TEXT UNIQUE REFERENCES jobs(id),
+ worker_job_id TEXT UNIQUE REFERENCES jobs(id)
+);
