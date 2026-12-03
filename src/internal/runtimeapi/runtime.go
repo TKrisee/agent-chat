@@ -83,6 +83,7 @@ type Request struct {
 	Workspace                          string              `json:"workspace"`
 	Scratch                            string              `json:"scratch,omitempty"`
 	ReportOnly                         bool                `json:"report_only,omitempty"`
+	PODecisionAssignment               bool                `json:"po_decision_assignment,omitempty"`
 	POApprovalDenialAck                bool                `json:"po_approval_denial_ack,omitempty"`
 	CorrectionPreapplyReport           bool                `json:"correction_preapply_report,omitempty"`
 	ChildReceiptOnly                   bool                `json:"child_receipt_only,omitempty"`

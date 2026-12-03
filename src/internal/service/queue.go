@@ -1322,9 +1322,17 @@ func (s *Service) disposition(id, status, diagnostic string, delay time.Duration
 		}
 		var project sql.NullString
 		var task sql.NullString
-		var kind, source, recordedStatus string
-		if err = tx.QueryRow("SELECT project_id,task_id,kind,source_id,status FROM jobs WHERE id=?", id).Scan(&project, &task, &kind, &source, &recordedStatus); err != nil {
+		var kind, source, recordedStatus, agentID string
+		if err = tx.QueryRow("SELECT project_id,task_id,kind,source_id,status,agent_id FROM jobs WHERE id=?", id).Scan(&project, &task, &kind, &source, &recordedStatus, &agentID); err != nil {
 			return err
+		}
+		if kind == "po_followup" {
+			bound, current, err := planRetirementGroupingCurrent(tx, job{ID: id, Task: task.String, Project: project.String, Agent: agentID, Source: source, Kind: kind})
+			// Preserve the uncertainty fence. Stale grouping authority cannot
+			// block the current task or wake its owners.
+			if err != nil || (bound && !current) {
+				return err
+			}
 		}
 		if kind == runtimeapi.RootWorkerQuestionKind {
 			if n, err := updated.RowsAffected(); err != nil || n == 0 {

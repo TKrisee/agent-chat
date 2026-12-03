@@ -16,6 +16,91 @@ func isPOActionGroupingRejection(err error) bool {
 	return errors.Is(err, invalidPlanRetirementGrouping) || errors.Is(err, invalidParentHoldGrouping)
 }
 
+const ordinaryGroupingKinds = "('assignment','po_continue','po_followup')"
+
+// Diagnose ordinary parent grouping before checking current PO authority, so
+// a late result cannot fall into a generic parent-blocking path after custody
+// changes. Child review and separately scoped lanes keep their own validation.
+func ordinaryGroupingRejection(tx *sql.Tx, j job, result runtimeapi.Result) error {
+	if j.Request.Role != "po" || j.Task == "" ||
+		(j.Kind != "assignment" && j.Kind != "po_continue" && j.Kind != "po_followup") ||
+		j.Request.IndependentParentOutcome || j.Request.IsolatedDirectAssignment || j.Request.PlanRetirementOnly {
+		return nil
+	}
+	var hold, advance, retire, plan bool
+	for _, action := range result.Actions {
+		switch action.Type {
+		case "hold_task":
+			hold = true
+		case "retire_plan_row":
+			retire = true
+		case "queue_work_item", "queue_worker", "create_worker", "create_one_shot_worker", "accept_result", "report", "request_approval":
+			advance = true
+			plan = plan || isPlanWorkAction(action)
+		}
+	}
+	grouping := hold && advance
+	retirementGrouping := j.Request.InitialProjectPlan && retire && plan
+	if !grouping && !retirementGrouping {
+		return nil
+	}
+	var ordinary bool
+	err := tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM tasks t WHERE t.id=?
+		AND NOT EXISTS(SELECT 1 FROM po_work_items i WHERE i.child_task_id=t.id)
+		AND NOT EXISTS(SELECT 1 FROM backlog_snapshots b WHERE b.parent_id=t.id)
+		AND NOT EXISTS(SELECT 1 FROM independent_parent_wakes w WHERE w.wake_source_id=?))`, j.Task, j.Source).Scan(&ordinary)
+	if err != nil || !ordinary {
+		return err
+	}
+	if grouping {
+		return invalidParentHoldGrouping
+	}
+	return invalidPlanRetirementGrouping
+}
+
+// A legacy parent with no direct ledger may still get a read-only Root report.
+// A direct ledger that exists but no longer binds current authority cannot
+// fall back to the legacy path.
+func groupingOriginCurrent(tx *sql.Tx, j job) (direct, current bool, err error) {
+	var eligible bool
+	err = tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM direct_root_assignments WHERE task_id=?),
+		EXISTS(SELECT 1 FROM jobs current
+		 JOIN tasks t ON t.id=current.task_id AND t.status='assigned' AND t.owner_id=current.agent_id
+		 JOIN projects p ON p.id=current.project_id AND p.id=t.project_id AND p.po_id=t.owner_id AND p.stopped=0
+		 JOIN agents po ON po.id=p.po_id AND po.project_id=p.id AND po.role='po'
+		 WHERE current.id=? AND current.kind=? AND current.kind IN `+ordinaryGroupingKinds+`
+		  AND current.task_id=? AND current.project_id=? AND current.agent_id=? AND current.source_id=?
+		  AND NOT EXISTS(SELECT 1 FROM po_work_items i WHERE i.child_task_id=t.id)
+		  AND NOT EXISTS(SELECT 1 FROM task_holds h WHERE h.task_id=t.id AND h.status='active')
+		  AND NOT EXISTS(SELECT 1 FROM approvals a WHERE a.task_id=t.id AND a.status='pending')
+		  AND NOT EXISTS(SELECT 1 FROM jobs other WHERE other.task_id=t.id AND other.id<>current.id AND other.status='uncertain')
+		  AND NOT EXISTS(SELECT 1 FROM project_team_retired r WHERE (r.kind='task' AND r.id=t.id)
+			OR (r.kind='agent' AND r.id=po.id) OR (r.kind='job' AND r.id=current.id)))`,
+		j.Task, j.ID, j.Kind, j.Task, j.Project, j.Agent, j.Source).Scan(&direct, &eligible)
+	if err != nil || !eligible || !direct {
+		return direct, eligible, err
+	}
+	var assignment rawJob
+	err = tx.QueryRow(`SELECT a.id,a.agent_id,a.project_id,a.task_id,a.source_id,a.kind,a.request
+		FROM direct_root_assignments d JOIN jobs a ON a.task_id=d.task_id AND a.source_id=d.assignment_id
+			AND a.project_id=d.project_id AND a.agent_id=d.po_id AND a.kind='assignment'
+		WHERE d.task_id=? AND d.project_id=? AND d.po_id=?
+		  AND NOT EXISTS(SELECT 1 FROM project_team_retired r WHERE r.kind='job' AND r.id=a.id)`,
+		j.Task, j.Project, j.Agent).Scan(&assignment.ID, &assignment.Agent, &assignment.Project,
+		&assignment.Task, &assignment.Source, &assignment.Kind, &assignment.request)
+	if errors.Is(err, sql.ErrNoRows) {
+		return true, false, nil
+	}
+	if err != nil {
+		return true, false, err
+	}
+	if err := assignment.decodeRequest(); err != nil {
+		return true, false, err
+	}
+	_, current, err = directRootAssignmentValid(tx, assignment.job)
+	return true, current, err
+}
+
 func planRetirementGroupingCurrent(tx *sql.Tx, j job) (bound, current bool, err error) {
 	err = tx.QueryRow("SELECT EXISTS(SELECT 1 FROM po_retirement_group_corrections WHERE source_id=?)", j.Source).Scan(&bound)
 	if err != nil || !bound {
@@ -37,7 +122,19 @@ func planRetirementGroupingCurrent(tx *sql.Tx, j job) (bound, current bool, err 
 		AND NOT EXISTS(SELECT 1 FROM project_team_retired r WHERE (r.kind='task' AND r.id=t.id)
 			OR (r.kind='agent' AND r.id=p.po_id) OR (r.kind='job' AND r.id IN (failed.id,d.root_job_id))))`,
 		j.Task, j.Project, j.Agent, invalidPlanRetirementGrouping.Error(), invalidParentHoldGrouping.Error(), j.Source, j.ID).Scan(&current)
+	if err == nil && current {
+		_, current, err = groupingOriginCurrent(tx, j)
+	}
 	return
+}
+
+func groupingOutcomeCurrent(tx *sql.Tx, j job) (bool, error) {
+	bound, current, err := planRetirementGroupingCurrent(tx, j)
+	if err != nil || bound {
+		return current, err
+	}
+	_, current, err = groupingOriginCurrent(tx, j)
+	return current, err
 }
 
 // Only a cleanly rolled-back ordinary planning proposal can request a fresh
@@ -47,12 +144,31 @@ func (s *Service) handlePlanRetirementGrouping(tx *sql.Tx, j job, invalid error,
 	if err := tx.QueryRow("SELECT EXISTS(SELECT 1 FROM po_retirement_group_corrections WHERE source_id=?)", j.Source).Scan(&isCorrection); err != nil {
 		return false, err
 	}
-	// A genuine unfinished-plan report belongs to the existing retirement path.
-	if isCorrection && invalid.Error() == planReportRejection {
-		return false, nil
-	}
 	if !isCorrection && (!rolledBack || !isPOActionGroupingRejection(invalid) ||
 		j.Request.IndependentParentOutcome || j.Request.IsolatedDirectAssignment || j.Request.PlanRetirementOnly) {
+		return false, nil
+	}
+	if !isCorrection {
+		var distinctLane bool
+		if err := tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM backlog_snapshots WHERE parent_id=?)
+			OR EXISTS(SELECT 1 FROM independent_parent_wakes WHERE wake_source_id=?)`,
+			j.Task, j.Source).Scan(&distinctLane); err != nil || distinctLane {
+			return false, err
+		}
+	}
+	var direct, current bool
+	var err error
+	if isCorrection {
+		_, current, err = planRetirementGroupingCurrent(tx, j)
+	} else {
+		direct, current, err = groupingOriginCurrent(tx, j)
+	}
+	if err != nil || !current {
+		// Record the rejected attempt without touching a newer or protected task.
+		return true, err
+	}
+	// A genuine unfinished-plan report belongs to the existing retirement path.
+	if isCorrection && invalid.Error() == planReportRejection {
 		return false, nil
 	}
 	if !isCorrection {
@@ -60,22 +176,12 @@ func (s *Service) handlePlanRetirementGrouping(tx *sql.Tx, j job, invalid error,
 		if err != nil {
 			return false, err
 		}
-		owned := parentTaskOwned(tx, j, po) == nil
-		var distinctLane bool
-		if err := tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM backlog_snapshots WHERE parent_id=?)
-			OR EXISTS(SELECT 1 FROM independent_parent_wakes WHERE wake_source_id=?)`, j.Task, j.Source).Scan(&distinctLane); err != nil || distinctLane {
-			return false, err
-		}
 		var guarded bool
-		if err := tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM task_holds WHERE task_id=? AND status='active')
-			OR EXISTS(SELECT 1 FROM jobs newer JOIN jobs failed ON failed.id=? WHERE newer.task_id=failed.task_id AND newer.rowid>failed.rowid)
-			OR NOT EXISTS(SELECT 1 FROM direct_root_assignments d WHERE d.task_id=? AND d.project_id=? AND d.po_id=?
-				AND d.goal_status=COALESCE((SELECT status FROM project_goals WHERE project_id=d.project_id),'')
-				AND d.goal_revision=COALESCE((SELECT revision FROM project_goal_revisions WHERE project_id=d.project_id),''))`,
-			j.Task, j.ID, j.Task, j.Project, j.Agent).Scan(&guarded); err != nil {
+		if err := tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM jobs newer JOIN jobs failed ON failed.id=?
+			WHERE newer.task_id=failed.task_id AND newer.rowid>failed.rowid)`, j.ID).Scan(&guarded); err != nil {
 			return false, err
 		}
-		if owned && !guarded {
+		if direct && !guarded {
 			if j.Kind == "po_followup" {
 				followup, err := readPOFollowup(tx, j.Source)
 				if err != nil {
@@ -165,8 +271,12 @@ func planRetirementGroupingRootKey(correction string) string {
 }
 
 func (s *Service) wakeRootAfterPlanRetirementGrouping(tx *sql.Tx, j job, invalid error, result runtimeapi.Result) error {
+	current, err := groupingOutcomeCurrent(tx, j)
+	if err != nil || !current {
+		return err
+	}
 	var eligible bool
-	err := tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM jobs failed
+	err = tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM jobs failed
 		JOIN tasks t ON t.id=failed.task_id AND t.status='assigned' AND t.owner_id=failed.agent_id
 		JOIN projects p ON p.id=failed.project_id AND p.id=t.project_id AND p.po_id=t.owner_id AND p.stopped=0
 		WHERE failed.id=? AND t.id=? AND failed.project_id=? AND failed.agent_id=? AND failed.status='completed'
@@ -272,11 +382,13 @@ func deliverPlanRetirementGroupingRootReport(tx *sql.Tx, a agent, j job, body, c
 	var deliver bool
 	err := tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM jobs active
 		JOIN workflow_notices wake ON wake.message_id=active.source_id AND wake.event_key=? AND wake.project_id=active.project_id
-		JOIN jobs failed ON failed.id=? AND failed.project_id=active.project_id AND failed.kind='po_followup'
+		JOIN jobs failed ON failed.id=? AND failed.project_id=active.project_id AND failed.kind IN `+ordinaryGroupingKinds+` AND failed.task_id IS NOT NULL
 			AND failed.status='completed'
 			AND (failed.diagnostic IN (?,?) OR EXISTS(SELECT 1 FROM po_retirement_group_corrections c WHERE c.source_id=failed.source_id))
+		JOIN agents po ON po.id=failed.agent_id AND po.project_id=failed.project_id AND po.role='po'
 		WHERE active.id=? AND active.agent_id='root' AND active.kind='task_blocked' AND active.task_id IS NULL
 		AND active.status IN ('submitted','running')
+		AND NOT EXISTS(SELECT 1 FROM po_work_items i WHERE i.child_task_id=failed.task_id)
 		AND NOT EXISTS(SELECT 1 FROM workflow_notices WHERE event_key=?))`,
 		planRetirementGroupingRootKey(correction), correction, invalidPlanRetirementGrouping.Error(), invalidParentHoldGrouping.Error(), j.ID, key).Scan(&deliver)
 	if err != nil || !deliver {

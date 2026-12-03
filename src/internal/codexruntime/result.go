@@ -347,7 +347,7 @@ func newJobSchema(req runtimeapi.Request) string {
 	if technicalHoldResolutionAllowed(req) {
 		allowed = append(allowed, `"resolve_hold"`)
 	}
-	if req.CorrectionPreapplyReport || runtimeapi.IsPlanRowDecisionJob(req.Kind) || len(req.ReviewBatch) > 0 || req.FastHandoff || req.IndependentParentOutcome || req.IsolatedDirectAssignment || req.PlanRetirementOnly || req.Kind == runtimeapi.LocalHoldDecisionReviewKind || req.Kind == runtimeapi.LocalHoldAnswerAssessmentKind {
+	if req.PODecisionAssignment || req.CorrectionPreapplyReport || runtimeapi.IsPlanRowDecisionJob(req.Kind) || len(req.ReviewBatch) > 0 || req.FastHandoff || req.IndependentParentOutcome || req.IsolatedDirectAssignment || req.PlanRetirementOnly || req.Kind == runtimeapi.LocalHoldDecisionReviewKind || req.Kind == runtimeapi.LocalHoldAnswerAssessmentKind {
 		schema = strings.Replace(schema, `"attachments":{"type":"array","items":`, `"attachments":{"type":"array","maxItems":0,"items":`, 1)
 	}
 	if (req.Kind == "root_backlog" || req.Kind == "root_independent_backlog") || req.Kind == "root_coordination" || req.Kind == "po_coordination" || req.Kind == "po_hold_investigation" || req.Kind == "po_uncertain_evidence" {
@@ -357,7 +357,7 @@ func newJobSchema(req runtimeapi.Request) string {
 		schema = strings.Replace(schema, `"actions":{"type":"array","items":`, `"actions":{"type":"array","maxItems":0,"items":`, 1)
 		return schema
 	}
-	if req.IsolatedOperatorIntake || runtimeapi.IsPlanRowDecisionJob(req.Kind) || technicalHoldResolutionAllowed(req) || req.POIntake || req.FastHandoff || req.Kind == runtimeapi.LocalHoldDecisionReviewKind || req.Kind == "root_coordination" || req.Kind == "po_coordination" || (req.Role == "root" && (req.Kind == "task_blocked" || (req.Kind == "root_backlog" || req.Kind == "root_independent_backlog"))) || (req.Role == "worker" && req.Kind == "operator_message") {
+	if req.PODecisionAssignment || req.IsolatedOperatorIntake || runtimeapi.IsPlanRowDecisionJob(req.Kind) || technicalHoldResolutionAllowed(req) || req.POIntake || req.FastHandoff || req.Kind == runtimeapi.LocalHoldDecisionReviewKind || req.Kind == "root_coordination" || req.Kind == "po_coordination" || (req.Role == "root" && (req.Kind == "task_blocked" || (req.Kind == "root_backlog" || req.Kind == "root_independent_backlog"))) || (req.Role == "worker" && req.Kind == "operator_message") {
 		schema = strings.Replace(schema, `"actions":{"type":"array","items":`, `"actions":{"type":"array","maxItems":1,"items":`, 1)
 	}
 	return strings.Replace(schema, oldEnum, `"enum":[`+strings.Join(allowed, ",")+`]`, 1)
@@ -366,6 +366,9 @@ func newJobSchema(req runtimeapi.Request) string {
 // schemaActionOffered reports whether the action type enum of the job schema
 // includes action for this request.
 func schemaActionOffered(req runtimeapi.Request, action string) bool {
+	if req.PODecisionAssignment {
+		return req.PODecisionActionAllowed(action)
+	}
 	if req.RootFileHandoffProject != "" {
 		return req.Role == "root" && req.Kind == "operator_message" && action == "handoff_evidence"
 	}
@@ -1089,6 +1092,17 @@ func (r *Runner) readResult(ctx context.Context, dir string, req runtimeapi.Requ
 	if runtimeapi.WorkerQuestionConversation(req.Kind) && (len(result.Attachments) != 0 || len(result.Actions) > 1 ||
 		(len(result.Actions) == 1 && !schemaActionOffered(req, result.Actions[0].Type))) {
 		return result, errRoleAction
+	}
+	if req.PODecisionAssignment && (len(result.Actions) > 1 || len(result.Attachments) != 0 ||
+		(len(result.Actions) == 1 && !req.PODecisionActionAllowed(result.Actions[0].Type))) {
+		return result, errRoleAction
+	}
+	for _, action := range result.Actions {
+		if action.Type == "delegate_decision" && (len(result.Actions) != 1 || len(result.Attachments) != 0 ||
+			strings.TrimSpace(action.Project) == "" || strings.TrimSpace(action.Title) == "" || strings.TrimSpace(action.Body) == "" ||
+			action.Recipient != "" || action.Task != "" || action.ReplyTo != "" || len(action.DependsOn) != 0 || len(action.ReferenceIDs) != 0) {
+			return result, errRoleAction
+		}
 	}
 	if req.CorrectionPreapplyReport && (len(result.Actions) != 0 || len(result.Attachments) != 0) {
 		return result, errRoleAction

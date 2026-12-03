@@ -244,6 +244,18 @@ func (s *Service) enqueue(tx *sql.Tx, a agent, project, task, source, kind, inst
 	req := runtimeapi.Request{ID: id, AgentID: a.ID, Role: a.Role, ProjectID: project, TaskID: task, Kind: kind,
 		Workspace: workspace, Model: a.Model, Effort: a.Effort, Context: history, ModelSelection: modelSelection,
 		Instructions: guide + "\n\nEvent: " + kind + "\n" + instructions}
+	if a.Role == "po" && task != "" && runtimeapi.PODecisionTurn(kind) {
+		decision, err := poDecisionAssigned(tx, task)
+		if err != nil {
+			return err
+		}
+		if decision {
+			if err := pinPODecisionRequest(tx, &req, source); err != nil {
+				return err
+			}
+			return insertQueuedJob(tx, req, source)
+		}
+	}
 	if a.ID == root && kind == "operator_message" {
 		target, err := rootFileHandoffProject(tx, source)
 		if err != nil {
@@ -446,12 +458,7 @@ func (s *Service) enqueue(tx *sql.Tx, a agent, project, task, source, kind, inst
 			req.Instructions = strings.Replace(req.Instructions, "Return a substantive text assessment only; take no actions, attach no files, and do not clear the hold or repeat uncertain effects.", "Return a substantive text assessment. You may instead return one exact resolve_hold action only when the pinned technical blocker is resolved; attach no files and do not repeat uncertain effects.", 1)
 		}
 	}
-	body, err := json.Marshal(req)
-	if err != nil {
-		return err
-	}
-	_, err = tx.Exec("INSERT INTO jobs (id,agent_id,project_id,task_id,source_id,kind,status,request,next_at) VALUES (?,?,?,?,?,?,'pending',?,?)",
-		req.ID, a.ID, nullIfEmpty(project), nullIfEmpty(task), source, kind, body, now())
+	err = insertQueuedJob(tx, req, source)
 	if err == nil && req.POCoordination {
 		_, err = tx.Exec(`INSERT INTO po_coordination_goal_snapshots(job_id,goal_revision) VALUES(?,?)`, id, coordinationRevision)
 	}
@@ -464,6 +471,16 @@ func (s *Service) enqueue(tx *sql.Tx, a agent, project, task, source, kind, inst
 	if err == nil && a.Role == "po" && (kind == "review" || kind == "po_followup") {
 		_, err = tx.Exec("INSERT INTO attachment_alias_first_claim(job_id) VALUES(?)", id)
 	}
+	return err
+}
+
+func insertQueuedJob(tx *sql.Tx, req runtimeapi.Request, source string) error {
+	body, err := json.Marshal(req)
+	if err != nil {
+		return err
+	}
+	_, err = tx.Exec("INSERT INTO jobs (id,agent_id,project_id,task_id,source_id,kind,status,request,next_at) VALUES (?,?,?,?,?,?,'pending',?,?)",
+		req.ID, req.AgentID, nullIfEmpty(req.ProjectID), nullIfEmpty(req.TaskID), source, req.Kind, body, now())
 	return err
 }
 
@@ -1173,6 +1190,10 @@ func (s *Service) complete(j job, result runtimeapi.Result, uploads []runtimeapi
 				if _, err := tx.Exec(`UPDATE jobs SET status='completed',result=?,diagnostic=? WHERE id=?`, payload, diagnostic, j.ID); err != nil {
 					return err
 				}
+				current, err := groupingOutcomeCurrent(tx, j)
+				if err != nil || !current {
+					return err
+				}
 				if err := s.recordIndependentParentSource(tx, j.ID); err != nil {
 					return err
 				}
@@ -1431,13 +1452,16 @@ func (s *Service) applyResult(tx *sql.Tx, j job, result runtimeapi.Result, files
 	if err := validatePODecisionResult(tx, j, result, files); err != nil {
 		return err
 	}
+	if err := ordinaryGroupingRejection(tx, j, result); err != nil {
+		return err
+	}
 	for _, action := range result.Actions {
 		if action.Type != "delegate_decision" {
 			continue
 		}
 		if j.Agent != root || j.Kind != "operator_message" || j.Task != "" || j.Request.IsolatedOperatorIntake ||
 			j.Request.CorrectionPreapplyReport || j.Request.LocalHoldSupervisor || len(result.Actions) != 1 ||
-			len(files) != 0 || len(result.Attachments) != 0 || action.Task != "" || action.ReplyTo != "" ||
+			len(files) != 0 || len(result.Attachments) != 0 || action.Recipient != "" || action.Task != "" || action.ReplyTo != "" ||
 			action.ReplanFromTask != "" || len(action.DependsOn) != 0 || len(action.ReferenceIDs) != 0 {
 			return fmt.Errorf("%w: a decision-only delegation must be a standalone Root operator turn", errWorkflow)
 		}
@@ -1917,15 +1941,6 @@ func (s *Service) applyResult(tx *sql.Tx, j job, result runtimeapi.Result, files
 			}
 		}
 		if hold && advance {
-			if j.Kind == "assignment" || j.Kind == "po_continue" || j.Kind == "po_followup" {
-				err := parentTaskOwned(tx, j, a)
-				if err == nil {
-					return invalidParentHoldGrouping
-				}
-				if !errors.Is(err, errWorkflow) {
-					return err
-				}
-			}
 			return &reviewConflictError{}
 		}
 	}

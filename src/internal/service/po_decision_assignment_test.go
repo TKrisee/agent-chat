@@ -3,50 +3,95 @@
 package service
 
 import (
+	"context"
 	"database/sql"
+	"encoding/json"
 	"net/http/httptest"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
+	"agentchat/src/internal/codexruntime"
 	"agentchat/src/internal/runtimeapi"
 )
 
 func TestDecisionOnlyAssignment(t *testing.T) {
-	for _, scenario := range []string{"decision", "direct", "production", "dispatch", "hold", "stale_goal", "pending_approval", "attachments", "mixed"} {
+	for _, scenario := range []string{"decision", "direct", "denied", "production", "dispatch", "hold", "stale_goal", "pending_approval", "attachments", "mixed"} {
 		t.Run(scenario, func(t *testing.T) {
 			f := newFastHandoffE2E(t)
 			defer f.s.Close()
-			if code := postBacklogIntake(f.s, newID(), "Ask the operator which coordination choice they prefer."); code != 201 {
+			intake := "Ask the operator which coordination choice they prefer."
+			if scenario == "direct" {
+				intake = "Ask the project owner which coordination option they recommend and why."
+			}
+			if code := postBacklogIntake(f.s, newID(), intake); code != 201 {
 				t.Fatal(code)
 			}
 			rootTurn := claimBacklogStep(t, f.s, "operator_message")
-			delegation := "delegate_decision"
+			delegation, mode := "delegate_decision", "decision"
 			if scenario == "production" {
-				delegation = "delegate"
+				delegation, mode = "delegate", "production"
 			}
-			runDecisionAssignmentFixture(t, f, rootTurn, runtimeapi.Result{Attachments: []runtimeapi.Attachment{}, Actions: []runtimeapi.Action{{
+			inspectDecisionNative(t, f.s, rootTurn, "root", runtimeapi.Result{Attachments: []runtimeapi.Attachment{}, Actions: []runtimeapi.Action{{
 				Type: delegation, Project: "alpha", Title: "Coordination decision", Body: "Find out the preferred choice and tell Root.",
 			}}})
 			assignment := claimBacklogStep(t, f.s, "assignment")
 			decided := assignment
 			if scenario != "direct" {
-				completeBacklogStep(t, f.s, assignment, runtimeapi.Result{Actions: []runtimeapi.Action{{
+				inspectDecisionNative(t, f.s, assignment, mode, runtimeapi.Result{Attachments: []runtimeapi.Attachment{}, Actions: []runtimeapi.Action{{
 					Type: "request_approval", Project: "alpha", Title: "Choose the coordination route", Body: "Choose A or B.",
 				}}})
 				var approval string
 				if err := f.s.db.QueryRow("SELECT id FROM approvals WHERE task_id=? AND status='pending'", assignment.Task).Scan(&approval); err != nil {
 					t.Fatal(err)
 				}
-				request := httptest.NewRequest("POST", "/api/approvals/"+approval, strings.NewReader(`{"decision":"approved","note":"B"}`))
+				answer := "approved"
+				if scenario == "denied" {
+					answer = "denied"
+				}
+				request := httptest.NewRequest("POST", "/api/approvals/"+approval, strings.NewReader(`{"decision":"`+answer+`","note":"B"}`))
 				request.Header.Set("Content-Type", "application/json")
 				response := httptest.NewRecorder()
 				f.s.Handler(nil).ServeHTTP(response, request)
 				if response.Code != 200 {
 					t.Fatalf("approve %d %v", response.Code, response.Body)
 				}
-				decided = claimBacklogStep(t, f.s, "approval_approved")
+				decided = claimBacklogStep(t, f.s, "approval_"+answer)
+				if scenario == "decision" {
+					if err := f.s.write(func(tx *sql.Tx) error {
+						return pinPODecisionRequest(tx, &decided.Request, assignment.Source)
+					}); err == nil || !strings.Contains(err.Error(), "does not match the recorded operator choice") {
+						t.Fatalf("mismatched callback was accepted: %v", err)
+					}
+				}
 			}
-			const report = "The operator chose B."
+			if scenario == "denied" {
+				const acknowledgment = "The operator denied the requested direction."
+				inspectDecisionNative(t, f.s, decided, "denied", runtimeapi.Result{Text: acknowledgment, Actions: []runtimeapi.Action{}, Attachments: []runtimeapi.Attachment{}})
+				if diagnostic := jobDiagnostic(t, stallFixture{fastHandoffE2E: f}, decided.ID); diagnostic != "" {
+					t.Fatal(diagnostic)
+				}
+				waitProjectPlanCount(t, f.s, 1, "SELECT count(*) FROM messages WHERE task_id=? AND sender=? AND recipient=? AND text=?", assignment.Task, f.po, f.po, acknowledgment)
+				waitProjectPlanCount(t, f.s, 0, "SELECT count(*) FROM messages WHERE task_id=? AND sender=? AND recipient='root' AND text=?", assignment.Task, f.po, acknowledgment)
+				follow := claimBacklogStep(t, f.s, "po_followup")
+				pinned := false
+				for _, note := range follow.Request.Context {
+					pinned = pinned || note.ID == decided.Source
+				}
+				if !follow.Request.PODecisionAssignment || !pinned {
+					t.Fatal("typed continuation lost the authenticated denial")
+				}
+				waitProjectPlanCount(t, f.s, 0, "SELECT count(*) FROM accepted_task_reports WHERE task_id=?", assignment.Task)
+				return
+			}
+
+			report := "The operator chose B."
+			if scenario == "direct" {
+				report = "I recommend B because it fits the recorded constraints."
+			}
 			action := runtimeapi.Action{Type: "report", Recipient: root, Body: report}
 			if scenario == "dispatch" {
 				action = runtimeapi.Action{Type: "queue_work_item", Recipient: f.worker, Title: "Unexpected output", Body: "Produce project work."}
@@ -77,8 +122,10 @@ func TestDecisionOnlyAssignment(t *testing.T) {
 			if scenario == "attachments" {
 				result.Attachments = []runtimeapi.Attachment{{Path: "fictional.txt", Name: "fictional.txt", MediaType: "text/plain"}}
 				completeBacklogStep(t, f.s, decided, result)
+			} else if scenario == "dispatch" || scenario == "mixed" {
+				completeBacklogStep(t, f.s, decided, result)
 			} else {
-				runDecisionAssignmentFixture(t, f, decided, result)
+				inspectDecisionNative(t, f.s, decided, mode, result)
 			}
 
 			diagnostic := jobDiagnostic(t, stallFixture{fastHandoffE2E: f}, decided.ID)
@@ -99,6 +146,100 @@ func TestDecisionOnlyAssignment(t *testing.T) {
 			if next.Agent != root || next.Task != assignment.Task {
 				t.Fatal("Root report lost task provenance")
 			}
+			relay := "Root relayed the project owner's recommendation."
+			if scenario == "decision" {
+				relay = "Root relayed the operator's recorded choice."
+			}
+			runDecisionAssignmentFixture(t, f, next, runtimeapi.Result{Text: relay, Actions: []runtimeapi.Action{}, Attachments: []runtimeapi.Attachment{}})
+			waitProjectPlanCount(t, f.s, 1, "SELECT count(*) FROM messages WHERE sender='root' AND recipient='operator' AND text=?", relay)
 		})
+	}
+}
+
+func inspectDecisionNative(t *testing.T, s *Service, j job, mode string, result runtimeapi.Result) {
+	t.Helper()
+	if runtime.GOOS != "darwin" && runtime.GOOS != "linux" {
+		runDecisionAssignmentFixture(t, fastHandoffE2E{s: s}, j, result)
+		return
+	}
+	d := t.TempDir()
+	t.Setenv("DECISION_NATIVE_PROOF", d)
+	jq, err := exec.LookPath("jq")
+	if err != nil {
+		t.Fatal(err)
+	}
+	payload, err := json.Marshal(result)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = os.WriteFile(filepath.Join(d, "reply"), payload, 0600); err != nil {
+		t.Fatal(err)
+	}
+	stub := filepath.Join(d, "codex")
+	if err = os.WriteFile(stub, []byte(`#!/bin/sh
+set -eu
+d="$DECISION_NATIVE_PROOF"
+printf '%s\n' "$@" > "$d/args"
+while [ "$#" -gt 0 ]; do
+ case "$1" in
+  --output-last-message) shift; out=$1;;
+  --output-schema) shift; cp "$1" "$d/schema";;
+ esac
+ shift
+done
+cat > "$d/prompt"
+cat "$d/reply" > "$out"
+`), 0700); err != nil {
+		t.Fatal(err)
+	}
+	runner, err := codexruntime.New(codexruntime.Config{StateDir: filepath.Join(d, "native"), CodexPath: stub, JQPath: jq})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = s.runJob(context.Background(), runner, j); err != nil {
+		t.Fatal(err)
+	}
+	read := func(name string) string {
+		b, e := os.ReadFile(filepath.Join(d, name))
+		if e != nil {
+			t.Fatal(e)
+		}
+		return string(b)
+	}
+	prompt, args := read("prompt"), read("args")
+	enum := ".properties.actions.items.properties.type.enum"
+	predicate := enum + ` | index("queue_work_item") != null`
+	switch mode {
+	case "root":
+		predicate = enum + ` | index("delegate_decision") != null and index("delegate") != null`
+		for _, cue := range []string{"one standalone delegate_decision", "Leave recipient, task, reply_to, depends_on and attachments empty", "Use ordinary delegate for implementation"} {
+			if !strings.Contains(prompt, cue) {
+				t.Fatalf("missing Root guidance %q", cue)
+			}
+		}
+	case "production":
+		if strings.Contains(prompt, "This Root assignment requests only your decision") {
+			t.Fatal("ordinary production inherited typed decision mode")
+		}
+	case "denied":
+		predicate = `.properties.attachments.maxItems==0 and .properties.actions.maxItems==0`
+		if !strings.Contains(prompt, "Operator denied") || !strings.Contains(prompt, "return no actions") || !strings.Contains(args, "--disable\nshell_tool") {
+			t.Fatal("native denial lacks exact acknowledgment boundaries")
+		}
+	case "decision":
+		predicate = `.properties.attachments.maxItems==0 and .properties.actions.maxItems==1 and (` + enum + ` | index("report") != null and index("queue_work_item") == null and index("create_worker") == null)`
+		if !strings.Contains(prompt, "This Root assignment requests only your decision") || strings.Contains(prompt, "Plan the whole authorized scope") ||
+			!strings.Contains(args, "--sandbox\nread-only") || !strings.Contains(args, "--disable\nshell_tool") || !strings.Contains(args, `web_search="disabled"`) {
+			t.Fatal("missing decision-only instructions or native tool boundaries")
+		}
+		if j.Kind == "approval_approved" {
+			predicate += " and (" + enum + ` | index("request_approval")==null)`
+			if !strings.Contains(prompt, "Operator decision note: B") {
+				t.Fatal("exact operator note missing")
+			}
+		}
+	}
+	if out, e := exec.Command(jq, "-e", predicate, filepath.Join(d, "schema")).CombinedOutput(); e != nil {
+		t.Fatalf("native schema for %s: %v %s", mode, e, out)
 	}
 }

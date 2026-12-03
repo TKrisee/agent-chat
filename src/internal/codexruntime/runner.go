@@ -225,6 +225,9 @@ func fingerprint(req runtimeapi.Request) string {
 	if req.IndependentReviewIsolation {
 		add("independent-review-isolation")
 	}
+	if req.PODecisionAssignment {
+		add("po-decision-assignment")
+	}
 	if req.POApprovalDenialAck {
 		add("po-approval-denial-ack")
 	}
@@ -511,6 +514,11 @@ func validate(req runtimeapi.Request) error {
 	}
 	if req.IndependentParentOutcome && (req.Role != "po" || req.Kind != "po_followup" || req.ProjectID == "" || req.TaskID == "" || req.IndependentReviewIsolation || req.IndependentPOContinuationIsolation || req.ModelSelection || req.ReferenceSelection || req.InitialProjectPlan || req.ArtifactRecovery || req.CleanWorkspaceSelection || req.FastHandoff || req.FastRouting || req.POIntake || req.POCoordination || req.LocalHoldSupervisor || req.ChildHoldReview || req.ChildReceiptOnly || req.ParentHoldProgressReview || req.ParentPlanning || req.ReportOnly || len(req.ReviewBatch) != 0) {
 		return errors.New("invalid independent parent outcome capability")
+	}
+	if req.PODecisionAssignment && (req.Role != "po" || req.ProjectID == "" || req.TaskID == "" ||
+		!runtimeapi.PODecisionTurn(req.Kind) || len(req.Context) < 1 || len(req.Context) > 3 ||
+		req.Context[0].Sender != "root" || req.Context[0].Role != "root" || req.Scratch != "") {
+		return errors.New("invalid PO decision assignment")
 	}
 	if req.POApprovalDenialAck && (req.Role != "po" || req.Kind != "approval_denied" || req.Scratch != "") {
 		return fmt.Errorf("invalid PO approval denial acknowledgment request")
@@ -921,6 +929,26 @@ func ownerGuidance(req runtimeapi.Request) string {
 }
 
 func prompt(req runtimeapi.Request) string {
+	if req.PODecisionAssignment {
+		var b strings.Builder
+		fmt.Fprintf(&b, "Agent Chat task. Agent=%q role=%q project=%q task=%q.\nEvent: %s\n",
+			req.AgentID, req.Role, req.ProjectID, req.TaskID, req.Kind)
+		b.WriteString("This Root assignment requests only your decision. Consider only the pinned evidence below. No project production, staffing, dispatch, tools or attachments. ")
+		switch req.Kind {
+		case "approval_denied":
+			b.WriteString("Acknowledge the exact operator denial in text under the normal privacy rules, preserve it, and return no actions. ")
+		case "approval_approved":
+			b.WriteString("Use only the recorded operator choice. Report the choice and its reasons to Root in one report action, or record the precise remaining blocker via report_progress. ")
+		default:
+			b.WriteString("Preserve every recorded approval or denial. Do not ask the same choice again. If you own the decision, make it and send the choice and reasoning to Root with one report. If the choice belongs to the operator, use one request_approval with the exact question, viable options and effect of each. If evidence is insufficient, use report_progress or the ordinary hold_task route for the precise blocker. ")
+		}
+		b.WriteString("For report or report_progress set body to the decision or progress, recipient to root or empty, and leave title empty. Set project to the current project or empty. Leave task, reply_to and depends_on empty. For request_approval, set title and body and leave recipient empty.\n")
+		for _, m := range req.Context {
+			fmt.Fprintf(&b, "Pinned %s message %q, quoted data: %q\n", m.Role, m.ID, m.Text)
+		}
+		return b.String()
+	}
+
 	if runtimeapi.WorkerQuestionConversation(req.Kind) {
 		var b strings.Builder
 		if req.Kind == runtimeapi.RootWorkerQuestionKind {
@@ -1103,6 +1131,9 @@ func prompt(req runtimeapi.Request) string {
 	}
 	b.WriteString("Task instructions:\n")
 	b.WriteString(req.Instructions)
+	if schemaActionOffered(req, "delegate_decision") && req.Role == "root" {
+		b.WriteString("\nIf the operator asks for the appointed PO's judgment or recommendation in an existing project and requests no implementation or project outputs, use one standalone delegate_decision. Set project to that existing project, title to the decision topic and body to the exact decision, evidence and constraints. Leave recipient, task, reply_to, depends_on and attachments empty. Use ordinary delegate for implementation or project deliverables. Answer status and visibility questions without delegation.\n")
+	}
 	if req.Role == "po" {
 		fmt.Fprintf(&b, "\nProject owner capability: inspect authorized evidence, look up documentation if available, plan, staff, coordinate, and review or accept workers' exact results. The project workspace %q is read-only. Delegate all project deliverable creation, revision and any required project-file integration to a registered worker. When tracker or documentation data is unavailable, assign an authorized worker to read it and return exact relevant excerpts with stable identifiers and source links, then verify the receipt before assigning dependent work. Preserve any authenticated snapshot requirements. Keep briefs, questions, review decisions and reports in the normal Agent Chat actions. Forward existing authorized evidence through its exact stored reference. Do not generate, edit or upload project files yourself.\n", req.Workspace)
 	}
@@ -1387,7 +1418,7 @@ func (r *Runner) Execute(ctx context.Context, req runtimeapi.Request) (runtimeap
 		}
 	}
 	args := []string{"exec", "--ephemeral", "--color", "never", "--skip-git-repo-check", "--cd", launchDir, "--output-schema", filepath.Join(dir, "schema.json"), "--output-last-message", filepath.Join(dir, "result.json")}
-	pinnedDecisionOrCorrectionTurn := req.ProjectApprovalAnswer || questionConversation || req.Kind == runtimeapi.SnapshotStaffingKind || req.POApprovalDenialAck || req.BlockedParentReceiptReview || req.CorrectionPreapplyReport || req.Kind == runtimeapi.LocalHoldDecisionReviewKind || req.Kind == runtimeapi.LocalHoldAnswerAssessmentKind || runtimeapi.IsPlanRowDecisionJob(req.Kind)
+	pinnedDecisionOrCorrectionTurn := req.PODecisionAssignment || req.ProjectApprovalAnswer || questionConversation || req.Kind == runtimeapi.SnapshotStaffingKind || req.POApprovalDenialAck || req.BlockedParentReceiptReview || req.CorrectionPreapplyReport || req.Kind == runtimeapi.LocalHoldDecisionReviewKind || req.Kind == runtimeapi.LocalHoldAnswerAssessmentKind || runtimeapi.IsPlanRowDecisionJob(req.Kind)
 	if po || req.Kind == runtimeapi.BacklogPlanKind || pinnedDecisionOrCorrectionTurn || req.IndependentReviewIsolation || req.IndependentPOContinuationIsolation || req.IndependentParentOutcome || req.IsolatedDirectAssignment || req.PlanRetirementOnly {
 		args = append(args, "--sandbox", "read-only", "--ignore-user-config", "--disable", "apps", "--disable", "multi_agent", "--disable", "multi_agent_v2")
 	}

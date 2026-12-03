@@ -28,7 +28,7 @@ func TestPlanRetirementGroupingCorrection(t *testing.T) {
 }
 
 func TestParentHoldGroupingCorrection(t *testing.T) {
-	testPOGroupingCorrection(t, true, "dispatch", "repeat", "hold_progress", "ordinal_two", "no_direct_assignment", "report_rejection", "different_failure", "uncertain_preapply", "private_blocker")
+	testPOGroupingCorrection(t, true, "dispatch", "repeat", "hold_progress", "ordinal_two", "no_direct_assignment", "report_rejection", "different_failure", "uncertain_preapply", "private_blocker", "stale_goal", "retired_source", "retired_assignment", "earlier_uncertain_parent", "terminal_assignment", "terminal_po_continue", "terminal_review", "retired_trigger_during_correction", "replaced_po", "stale_uncertain_correction")
 }
 
 func testPOGroupingCorrection(t *testing.T, hold bool, scenarios ...string) {
@@ -80,7 +80,7 @@ func testPOGroupingCorrection(t *testing.T, hold bool, scenarios ...string) {
 				completeBacklogStep(t, f.s, first, runtimeapi.Result{Text: "Considering the next step."})
 				first = claimBacklogStep(t, f.s, "po_followup")
 			}
-			if scenario == "no_direct_assignment" {
+			if scenario == "no_direct_assignment" || strings.HasPrefix(scenario, "terminal_") {
 				if err := f.s.write(func(tx *sql.Tx) error {
 					if _, err := tx.Exec("DELETE FROM direct_root_children WHERE parent_task_id=?", assignment.Task); err != nil {
 						return err
@@ -98,6 +98,44 @@ func testPOGroupingCorrection(t *testing.T, hold bool, scenarios ...string) {
 					t.Fatal(err)
 				}
 			}
+			stale := true
+			switch scenario {
+			case "stale_goal":
+				if _, err := f.s.db.Exec("UPDATE direct_root_assignments SET goal_revision=? WHERE task_id=?", newID(), assignment.Task); err != nil {
+					t.Fatal(err)
+				}
+			case "retired_source", "retired_assignment":
+				retired := rootTurn.ID
+				if scenario == "retired_assignment" {
+					retired = assignment.ID
+				}
+				if err := f.s.write(func(tx *sql.Tx) error {
+					if _, err := tx.Exec("INSERT INTO project_team_resets(request_id,project_id,old_po_id,new_po_id,operator_seq) VALUES(?,?,?,?,0)", rootTurn.Source, first.Project, first.Agent, first.Agent); err != nil {
+						return err
+					}
+					_, err := tx.Exec("INSERT INTO project_team_retired(reset_id,kind,id) VALUES(?,'job',?)", rootTurn.Source, retired)
+					return err
+				}); err != nil {
+					t.Fatal(err)
+				}
+			case "replaced_po":
+				replacement := newID()
+				if err := f.s.write(func(tx *sql.Tx) error {
+					if _, err := tx.Exec("INSERT INTO agents SELECT ?, 'Replacement PO', role, project_id, model, effort FROM agents WHERE id=?", replacement, first.Agent); err != nil {
+						return err
+					}
+					_, err := tx.Exec("UPDATE projects SET po_id=? WHERE id=?", replacement, first.Project)
+					return err
+				}); err != nil {
+					t.Fatal(err)
+				}
+			case "earlier_uncertain_parent":
+				if _, err := f.s.db.Exec("UPDATE jobs SET status='uncertain' WHERE id=?", assignment.ID); err != nil {
+					t.Fatal(err)
+				}
+			default:
+				stale = false
+			}
 			completeBacklogStep(t, f.s, first, mixed)
 			completeBacklogStep(t, f.s, first, mixed)
 			waitProjectPlanCount(t, f.s, 1, "SELECT count(*) FROM jobs WHERE id=? AND diagnostic=?", first.ID, rejectedRule)
@@ -105,11 +143,31 @@ func testPOGroupingCorrection(t *testing.T, hold bool, scenarios ...string) {
 			waitProjectPlanCount(t, f.s, 0, "SELECT count(*) FROM messages WHERE sender=? AND recipient='root' AND text=?", first.Agent, progressAction.Body)
 			waitProjectPlanCount(t, f.s, 0, "SELECT count(*) FROM po_plan_row_retirements")
 			waitProjectPlanCount(t, f.s, 0, "SELECT count(*) FROM tasks WHERE title='Independent archive check'")
-			if scenario == "ordinal_two" || scenario == "no_direct_assignment" {
+			if stale {
+				waitProjectPlanCount(t, f.s, 1, "SELECT count(*) FROM tasks WHERE id=? AND status='assigned'", assignment.Task)
+				waitProjectPlanCount(t, f.s, 0, "SELECT count(*) FROM po_retirement_group_corrections")
+				waitProjectPlanCount(t, f.s, 0, "SELECT count(*) FROM workflow_notices WHERE event_key IN (?,?)", "retirement-grouping:"+first.ID, planRetirementGroupingRootKey(first.ID))
+				return
+			}
+			if scenario == "ordinal_two" || scenario == "no_direct_assignment" || strings.HasPrefix(scenario, "terminal_") {
 				waitProjectPlanCount(t, f.s, 0, "SELECT count(*) FROM po_retirement_group_corrections")
 				rootTurn := claimBacklogStep(t, f.s, "task_blocked")
 				if rootTurn.Task != "" || !strings.Contains(rootTurn.Request.Instructions, holdAction.Body) {
 					t.Fatal("late exhausted grouping did not deliver permitted blocker to Root")
+				}
+				if strings.HasPrefix(scenario, "terminal_") {
+					// Test the delivery boundary independently of whether a
+					// given parent job needed a fallback under reconciliation.
+					kind := strings.TrimPrefix(scenario, "terminal_")
+					if _, err := f.s.db.Exec("UPDATE jobs SET kind=? WHERE id=?", kind, first.ID); err != nil {
+						t.Fatal(err)
+					}
+					completeBacklogStep(t, f.s, rootTurn, runtimeapi.Result{Text: "The PO identified a missing external prerequisite."})
+					want := 1
+					if kind == "review" {
+						want = 0
+					}
+					waitProjectPlanCount(t, f.s, want, "SELECT count(*) FROM workflow_notices WHERE event_key=?", correctionPreapplyReportKey(planRetirementGroupingRootClass+first.ID))
 				}
 				return
 			}
@@ -132,8 +190,34 @@ func testPOGroupingCorrection(t *testing.T, hold bool, scenarios ...string) {
 			if next.Task != assignment.Task || !strings.Contains(next.Request.Instructions, correctionText) {
 				t.Fatal("corrective turn missing original assignment and no-apply framing")
 			}
+			if scenario == "retired_trigger_during_correction" {
+				if err := f.s.write(func(tx *sql.Tx) error {
+					if _, err := tx.Exec("INSERT INTO project_team_resets(request_id,project_id,old_po_id,new_po_id,operator_seq) VALUES(?,?,?,?,0)", rootTurn.Source, first.Project, first.Agent, first.Agent); err != nil {
+						return err
+					}
+					_, err := tx.Exec("INSERT INTO project_team_retired(reset_id,kind,id) VALUES(?,'job',?)", rootTurn.Source, first.ID)
+					return err
+				}); err != nil {
+					t.Fatal(err)
+				}
+				completeBacklogStep(t, f.s, next, mixed)
+				waitProjectPlanCount(t, f.s, 0, "SELECT count(*) FROM workflow_notices WHERE event_key IN (?,?)", "retirement-grouping:"+next.ID, planRetirementGroupingRootKey(next.ID))
+				return
+			}
 			if scenario == "report_rejection" {
 				requireRetirementAfterGroupingReportRejection(t, f.s, next)
+				return
+			}
+			if scenario == "stale_uncertain_correction" {
+				if _, err := f.s.db.Exec("UPDATE direct_root_assignments SET goal_revision=? WHERE task_id=?", newID(), assignment.Task); err != nil {
+					t.Fatal(err)
+				}
+				if err := f.s.disposition(next.ID, "uncertain", correctionPreapplyShapeReason, 0); err != nil {
+					t.Fatal(err)
+				}
+				waitProjectPlanCount(t, f.s, 1, "SELECT count(*) FROM jobs WHERE id=? AND status='uncertain'", next.ID)
+				waitProjectPlanCount(t, f.s, 1, "SELECT count(*) FROM tasks WHERE id=? AND status='assigned'", assignment.Task)
+				waitProjectPlanCount(t, f.s, 0, "SELECT count(*) FROM jobs WHERE agent_id='root' AND kind='task_blocked' AND status='pending'")
 				return
 			}
 			if scenario == "uncertain_preapply" {
