@@ -630,6 +630,10 @@ function linkedApproval(m:Message):Approval|undefined {
  if(recipient!=='root' || m.room_id!==roomFor('root') || m.sender!=='root' || m.recipient!=='operator' || !m.approval_id) return undefined;
  return state.approvals.find(a=>a.id===m.approval_id);
 }
+function supplementalApprovalMessage(id:string,project:string):Message|undefined {
+ return state.messages.find(m=>m.approval_id===id && m.project_id===project && m.room_id===roomFor('root') &&
+  m.sender==='root' && m.recipient==='operator');
+}
 function approvalMarkup(m:Message):string {
  const choice=m.room_id===roomFor('root')?choiceMarkup(m):'';
  const approval=linkedApproval(m);
@@ -1275,7 +1279,15 @@ function refresh():Promise<void> {
    for(const target of ['root',...state.agents.map(a=>a.id),...state.projects.map(p=>'group:'+p.id)]) {
     const id=pendingId(target);
     if(id && target.startsWith('group:') && pendingMentions(target)===null){if(retryReady.delete(target))needsRender=true;continue;}
-    if(id && state.messages.some(m=>m.id===id && m.sender==='operator' && m.room_id===roomFor(target) && m.text===pendingText(target) && (m.reply_to||'')===pendingReply(target) && (!target.startsWith('group:') || (pendingMentions(target)!==null && sameMentions(m.mention_ids||[],pendingMentions(target)!))))){
+    const pendingCandidate=id && target==='root' ? readPendingCandidate(target) : undefined;
+    const proposal=id && pendingCandidate?.approval_before_start ? supplementalApprovalMessage(id,pendingCandidate.project_id) : undefined;
+    if(id && proposal){
+     if(channelDraft(target).trim()===pendingText(target))clearDraft(target);
+     candidateComposer.reset();
+     clearPendingComposer(target,id);
+     if(state.approvals.some(a=>a.id===id && a.status==='pending'))setCommandReceipt(target,'Awaiting your approval in Root.',true);
+     needsRender=true;
+    } else if(id && state.messages.some(m=>m.id===id && m.sender==='operator' && m.room_id===roomFor(target) && m.text===pendingText(target) && (m.reply_to||'')===pendingReply(target) && (!target.startsWith('group:') || (pendingMentions(target)!==null && sameMentions(m.mention_ids||[],pendingMentions(target)!))))){
      confirmSendScroll(target,id);retryReady.delete(target);if(channelDraft(target).trim()===pendingText(target)) clearDraft(target);
      if(readPendingCandidate(target))candidateComposer.reset();
      storePendingCandidate(target);
@@ -1372,15 +1384,36 @@ async function projectCommand(target:string, projectId:string, text:string):Prom
  const note=(explicit?rest.slice(first.length):rest).trim();
  if(draftFiles(target).length || draftReply(target) || !note || new TextEncoder().encode(note).length>4096){report('Use /continue [task UUID] instruction, without attachments or a reply (maximum 4 KiB).');return;}
  if(stateStale){report('Task status is unavailable. Refresh before trying this command.');return;}
+ const key='po-command:'+target;
+ const oldId=sessionStorage.getItem(key+':id');
+ const oldTask=sessionStorage.getItem(key+':task');
+ const oldNote=sessionStorage.getItem(key+':note');
+ const priorTask=oldId && uuid.test(oldId) && oldNote===note && (!explicit || explicit===oldTask)
+   ? state.tasks.find(t=>t.project_id===projectId && t.id===oldTask) : undefined;
+ if(oldId && !priorTask){report('A previous request may already have been accepted. Retry its original instruction.');return;}
  const eligible=state.tasks.filter(t=>t.project_id===projectId && t.continue_po_eligible);
- const task=explicit?eligible.find(t=>t.id===explicit):eligible.length===1?eligible[0]:undefined;
+ const task=priorTask??(explicit?eligible.find(t=>t.id===explicit):eligible.length===1?eligible[0]:undefined);
  if(!task){report(eligible.length>1 && !explicit?`Multiple eligible tasks. Add the full task UUID: ${eligible.map(t=>`${t.title} (${t.id})`).join('; ')}`:'No matching eligible task. The command remains in your draft.');return;}
- const key='po-command:'+target;let requestId='';
- {const oldId=sessionStorage.getItem(key+':id');const oldTask=sessionStorage.getItem(key+':task');const oldNote=sessionStorage.getItem(key+':note');if(oldId && (oldTask!==task.id || oldNote!==note)){report('A previous continuation may already be queued. Check its status before changing the instruction.');return;}requestId=oldId||crypto.randomUUID();sessionStorage.setItem(key+':id',requestId);sessionStorage.setItem(key+':task',task.id);sessionStorage.setItem(key+':note',note);}
+ const requestId=oldId||crypto.randomUUID();
+ sessionStorage.setItem(key+':id',requestId);
+ sessionStorage.setItem(key+':task',task.id);
+ sessionStorage.setItem(key+':note',note);
+ const clearRetry=()=>{
+   if(sessionStorage.getItem(key+':id')!==requestId || sessionStorage.getItem(key+':task')!==task.id || sessionStorage.getItem(key+':note')!==note)return;
+   sessionStorage.removeItem(key+':id');
+   sessionStorage.removeItem(key+':task');
+   sessionStorage.removeItem(key+':note');
+ };
  commandSending=true;clearCommandReceipt(target);if(recipient===target)render();
  try{const response=await fetch(`/api/tasks/${encodeURIComponent(task.id)}/continue-po`,{method:'POST',body:new URLSearchParams({id:requestId,note})});
-  if(response.status===202){if(channelDraft(target).trim()===text)clearDraft(target);sessionStorage.removeItem(key+':id');sessionStorage.removeItem(key+':task');sessionStorage.removeItem(key+':note');report('PO continuation queued.',true);await refresh();}
-  else if(response.status===409){report('This task is no longer eligible. The command remains in your draft.');await refresh();}
+  if(response.status===202){
+    if(channelDraft(target).trim()===text)clearDraft(target);
+    clearRetry();
+    const restored=response.headers.get('X-Agent-Chat-Continuation')==='saved-backlog-restored';
+    report(restored?'Saved backlog scheduling restored.':'PO continuation queued.',true);
+    await refresh();
+  }
+  else if(response.status===409){clearRetry();report('This task is no longer eligible. The command remains in your draft.');await refresh();}
   else report(`Could not confirm the request (HTTP ${response.status}). The command remains in your draft.`);
  }catch{report('Could not confirm the request. The command remains in your draft; press Enter to retry.');}
  finally{commandSending=false;if(recipient===target)render();}
@@ -1408,7 +1441,15 @@ async function send(){if(!setupReady || retiredConversation())return;const targe
  if(candidate && (draftFiles(target).length || (pendingId(target)?pendingReply(target):draftReply(target)) || (!pendingId(target) && (!command || command.startsWith('/'))))){
   composeNotice='Enter a standalone candidate brief without a command, reply or file upload.';render();return;
  }
- if(target==='root' && !pendingId(target) && /^\/stop(?:\s|$)/.test(command)){if(!stopSending)await stopFromComposer(command);return;}if(!pendingId(target) && state.agents.some(a=>a.id===target && a.role==='worker') && /^\/previews(?:\s|$)/.test(command)){await previewsCommand(target,command);return;}const groupProject=state.projects.find(p=>'group:'+p.id===target);if(target.startsWith('group:')&&!groupProject)return;if(groupProject && !pendingId(target) && /^\/resolve-hold(?:\s|$)/.test(command)){await resolveHoldCommand(target,groupProject.id,command);return;}if(groupProject && !pendingId(target) && /^\/workspace(?:\s|$)/.test(command)){await workspaceCommand(target,groupProject.id,command);return;}if(groupProject && !pendingId(target) && /^\/(?:continue|retry-handoff)(?:\s|$)/.test(command)){await projectCommand(target,groupProject.id,command);return;}const prior=pendingId(target);if(prior && pendingReply(target) && (!composerReply(target) || (hasEditableDraft(target) && draft().trim()!==pendingText(target)))){composeNotice='Cancel the earlier reply to save it separately and send this draft.';render();return;}const text=prior ? pendingText(target) : draft().trim();if(!prior && text && detachedIDs(target).some(saved=>sessionStorage.getItem(detachedPacketKey(target,saved))!=='rejected' && detachedField(target,saved,'text')===text && (!draftReply(target) || detachedField(target,saved,'reply')===draftReply(target)))){composeNotice='This text matches an earlier unconfirmed message. Check the saved message, or change this draft before sending.';render();return;}if((!text && !draftFiles(target).length && !prior)||sending||stopSending)return;if(prior&&!retryReady.has(target)){await refresh();if(!retryReady.has(target))return;}const files=draftFiles(target);if(prior && missingPendingFiles(target)){composeNotice='Reattach the files before retrying the saved message.';render();app.querySelector<HTMLButtonElement>('#attach-files')?.focus();return;}const id=prior || crypto.randomUUID();const reply=prior ? pendingReply(target) : draftReply(target);const fileProject=target==='root' && files.length && !reply ? (prior ? sessionStorage.getItem(pendingFileProjectKey(target)) || '' : rootFileProject) : '';if(fileProject && !prior && !rootFileProjects().some(p=>p.id===fileProject)){composeNotice='Choose an available project before sending files to its owner.';render();return;}const savedMentions=prior && groupProject ? pendingMentions(target) : [];if(prior && groupProject && savedMentions===null){error='Saved mention targets are unavailable. Check the outcome before retrying.';render();return;}const mentions=prior ? savedMentions! : groupProject ? mentionIds(target) : [];if(groupProject && !prior && !validMentionDraft(target,channelDraft(target),groupProject.id)){error='A selected mention is no longer valid. Remove it and choose the agent again.';render();return;}sendScrollIntent={target,id,epoch:selectionEpoch,confirmed:false};retryReady.delete(target);sessionStorage.setItem('pending-id:'+target,id);sessionStorage.setItem('pending-text:'+target,text);sessionStorage.setItem('pending-reply:'+target,reply);if(!prior){storePendingCandidate(target,candidate);sessionStorage.setItem('pending-mentions:'+target,encodeIds(mentions));sessionStorage.setItem('pending-files:'+target,files.length?'yes':'no');if(fileProject)sessionStorage.setItem(pendingFileProjectKey(target),fileProject);else sessionStorage.removeItem(pendingFileProjectKey(target));}closeMentionPicker();composeNotice='';sending=true;sendTarget=target;render();try{const form=new FormData();form.set('id',id);form.set('text',text);form.set(groupProject?'project_id':'recipient',groupProject?groupProject.id:target);if(reply)form.set('reply_to',reply);if(fileProject)form.set('handoff_project',fileProject);for(const mention of mentions)form.append('mention_id',mention);for(const file of files)form.append('files',file);const r=candidate ? await fetch('/api/messages',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({id,recipient:target,text,local_candidate:candidate})}) : await fetch('/api/messages/upload',{method:'POST',body:form});
+ if(target==='root' && !pendingId(target) && /^\/stop(?:\s|$)/.test(command)){if(!stopSending)await stopFromComposer(command);return;}if(!pendingId(target) && state.agents.some(a=>a.id===target && a.role==='worker') && /^\/previews(?:\s|$)/.test(command)){await previewsCommand(target,command);return;}const groupProject=state.projects.find(p=>'group:'+p.id===target);if(target.startsWith('group:')&&!groupProject)return;if(groupProject && !pendingId(target) && /^\/resolve-hold(?:\s|$)/.test(command)){await resolveHoldCommand(target,groupProject.id,command);return;}if(groupProject && !pendingId(target) && /^\/workspace(?:\s|$)/.test(command)){await workspaceCommand(target,groupProject.id,command);return;}if(groupProject && !pendingId(target) && /^\/(?:continue|retry-handoff)(?:\s|$)/.test(command)){await projectCommand(target,groupProject.id,command);return;}const prior=pendingId(target);if(prior && pendingReply(target) && (!composerReply(target) || (hasEditableDraft(target) && draft().trim()!==pendingText(target)))){composeNotice='Cancel the earlier reply to save it separately and send this draft.';render();return;}const text=prior ? pendingText(target) : draft().trim();if(!prior && text && detachedIDs(target).some(saved=>sessionStorage.getItem(detachedPacketKey(target,saved))!=='rejected' && detachedField(target,saved,'text')===text && (!draftReply(target) || detachedField(target,saved,'reply')===draftReply(target)))){composeNotice='This text matches an earlier unconfirmed message. Check the saved message, or change this draft before sending.';render();return;}if((!text && !draftFiles(target).length && !prior)||sending||stopSending)return;if(prior&&!retryReady.has(target)){await refresh();if(!retryReady.has(target))return;}const files=draftFiles(target);if(prior && missingPendingFiles(target)){composeNotice='Reattach the files before retrying the saved message.';render();app.querySelector<HTMLButtonElement>('#attach-files')?.focus();return;}const id=prior || crypto.randomUUID();const reply=prior ? pendingReply(target) : draftReply(target);const fileProject=target==='root' && files.length && !reply ? (prior ? sessionStorage.getItem(pendingFileProjectKey(target)) || '' : rootFileProject) : '';if(fileProject && !prior && !rootFileProjects().some(p=>p.id===fileProject)){composeNotice='Choose an available project before sending files to its owner.';render();return;}const savedMentions=prior && groupProject ? pendingMentions(target) : [];if(prior && groupProject && savedMentions===null){error='Saved mention targets are unavailable. Check the outcome before retrying.';render();return;}const mentions=prior ? savedMentions! : groupProject ? mentionIds(target) : [];if(groupProject && !prior && !validMentionDraft(target,channelDraft(target),groupProject.id)){error='A selected mention is no longer valid. Remove it and choose the agent again.';render();return;}sendScrollIntent={target,id,epoch:selectionEpoch,confirmed:false};retryReady.delete(target);sessionStorage.setItem('pending-id:'+target,id);sessionStorage.setItem('pending-text:'+target,text);sessionStorage.setItem('pending-reply:'+target,reply);if(!prior){storePendingCandidate(target,candidate);sessionStorage.setItem('pending-mentions:'+target,encodeIds(mentions));sessionStorage.setItem('pending-files:'+target,files.length?'yes':'no');if(fileProject)sessionStorage.setItem(pendingFileProjectKey(target),fileProject);else sessionStorage.removeItem(pendingFileProjectKey(target));}closeMentionPicker();composeNotice='';sending=true;sendTarget=target;render();try{const form=new FormData();form.set('id',id);form.set('text',text);form.set(groupProject?'project_id':'recipient',groupProject?groupProject.id:target);if(reply)form.set('reply_to',reply);if(fileProject)form.set('handoff_project',fileProject);for(const mention of mentions)form.append('mention_id',mention);for(const file of files)form.append('files',file);let r:Response;
+ if(candidate){
+  const {approval_before_start,...scope}=candidate;
+  const path=approval_before_start ? `/api/projects/${encodeURIComponent(scope.project_id)}/supplemental-intake-proposals` : '/api/messages';
+  const packet=approval_before_start ? {id,text,local_candidate:scope} : {id,recipient:target,text,local_candidate:scope};
+  r=await fetch(path,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(packet)});
+ }else{
+  r=await fetch('/api/messages/upload',{method:'POST',body:form});
+ }
  if(candidate && (r.status===400 || r.status===404 || r.status===409 || r.status===422)){
   clearPendingComposer(target,id);
   if(candidate.issue_rows){
@@ -1418,10 +1459,21 @@ async function send(){if(!setupReady || retiredConversation())return;const targe
   }
   return;
  }
- if(!r.ok){const quotedChoiceConflict=target==='root' && !!reply && r.status===409 && (await r.text()).trim()===JSON.stringify({error:'conflicting state: select an offered option on this product question'});if(quotedChoiceConflict || r.status===400 || r.status===404 || (fileProject && (r.status===413 || r.status===422))){clearPendingComposer(target,id);if(r.status===413){fileErrors.set(target,'Forward up to 32 files and 32 MiB total, including at most 16 images. Split larger sets into separate messages.');}else if(r.status===422){fileErrors.set(target,'The project is unavailable. Choose another project or keep the files in Root chat.');await refresh();}else if(quotedChoiceConflict){composeNotice=choiceReplyNotice;}else composeNotice=`Message rejected (${r.status}). Edit it and try again.`;return;}if(r.status===409){conflicts.add(target);if(sendScrollIntent?.id===id)sendScrollIntent=null;}throw new Error(`Delivery not confirmed (${r.status}). Check status before trying again.`);}confirmSendScroll(target,id);
+ if(!r.ok){const quotedChoiceConflict=target==='root' && !!reply && r.status===409 && (await r.text()).trim()===JSON.stringify({error:'conflicting state: select an offered option on this product question'});if(quotedChoiceConflict || r.status===400 || r.status===404 || (fileProject && (r.status===413 || r.status===422))){clearPendingComposer(target,id);if(r.status===413){fileErrors.set(target,'Forward up to 32 files and 32 MiB total, including at most 16 images. Split larger sets into separate messages.');}else if(r.status===422){fileErrors.set(target,'The project is unavailable. Choose another project or keep the files in Root chat.');await refresh();}else if(quotedChoiceConflict){composeNotice=choiceReplyNotice;}else composeNotice=`Message rejected (${r.status}). Edit it and try again.`;return;}if(r.status===409){conflicts.add(target);if(sendScrollIntent?.id===id)sendScrollIntent=null;}throw new Error(`Delivery not confirmed (${r.status}). Check status before trying again.`);}
+ if(candidate?.approval_before_start){
+  if(sendScrollIntent?.id===id)sendScrollIntent=null;
+  setCommandReceipt(target,r.status===201?'Awaiting your approval in Root.':'The proposal is in Root.',true);
+ }else{
+  confirmSendScroll(target,id);
+ }
  if(candidate)candidateComposer.reset();
  storePendingCandidate(target);
- if(channelDraft(target).trim()===text) clearDraft(target);sessionStorage.removeItem('pending-id:'+target);sessionStorage.removeItem('pending-text:'+target);if(draftReply(target)===reply)sessionStorage.removeItem(replyKey(target));sessionStorage.removeItem('pending-reply:'+target);sessionStorage.removeItem('pending-mentions:'+target);sessionStorage.removeItem(dismissedPendingReplyKey(target));sessionStorage.removeItem('pending-files:'+target);sessionStorage.removeItem(pendingFileProjectKey(target));setDraftFiles(target,[]);if(refreshInFlight)await refreshInFlight;await refresh();}catch{await refresh();}finally{sending=false;sendTarget='';render();}}
+ if(channelDraft(target).trim()===text) clearDraft(target);sessionStorage.removeItem('pending-id:'+target);sessionStorage.removeItem('pending-text:'+target);if(draftReply(target)===reply)sessionStorage.removeItem(replyKey(target));sessionStorage.removeItem('pending-reply:'+target);sessionStorage.removeItem('pending-mentions:'+target);sessionStorage.removeItem(dismissedPendingReplyKey(target));sessionStorage.removeItem('pending-files:'+target);sessionStorage.removeItem(pendingFileProjectKey(target));setDraftFiles(target,[]);if(refreshInFlight)await refreshInFlight;await refresh();
+ if(candidate?.approval_before_start && recipient===target){
+  const approval=supplementalApprovalMessage(id,candidate.project_id);
+  if(approval)await jumpToDecision({messageId:approval.id,roomId:approval.room_id});
+ }
+ }catch{await refresh();}finally{sending=false;sendTarget='';render();}}
 function resizeComposer(input:HTMLTextAreaElement):void {
  input.style.height='auto';
  input.style.height=`${input.scrollHeight}px`;

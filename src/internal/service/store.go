@@ -162,6 +162,9 @@ func (s *Service) initialize() error {
 		if _, err := tx.Exec(planRowDecisionSchema); err != nil {
 			return err
 		}
+		if _, err := tx.Exec(acceptedFeedbackSchema); err != nil {
+			return err
+		}
 		if _, err := tx.Exec(reportDeliverySchema); err != nil {
 			return err
 		}
@@ -240,6 +243,7 @@ func getAgent(tx *sql.Tx, id string) (agent, error) {
 type job struct {
 	ID, Agent, Project, Task, Source, Kind, Status string
 	Request                                        runtimeapi.Request
+	reportDecision                                 *runtimeapi.Action
 }
 
 type rawJob struct {
@@ -430,6 +434,23 @@ func (s *Service) storeOperatorMessage(ctx context.Context, id, to, project, tex
 		if parent != "" {
 			if _, err := tx.Exec("INSERT INTO message_replies(message_id,parent_id) VALUES(?,?)", id, parent); err != nil {
 				return err
+			}
+		}
+		if to == root && len(strings.Fields(text)) > 0 && strings.Fields(text)[0] == acceptedFeedbackCommand {
+			if parent != "" || grant != nil || len(files) != 0 || kind != "operator_message" {
+				return fmt.Errorf("%w: send the accepted report review command directly to Root without files or a grant", errInvalid)
+			}
+			hasJobs, err = s.requestAcceptedFeedback(tx, id, text)
+			created = err == nil
+			return err
+		}
+		if to == root && parent != "" && kind == "operator_message" {
+			var choice bool
+			if err := tx.QueryRow("SELECT EXISTS(SELECT 1 FROM accepted_report_feedback WHERE question_id=?)", parent).Scan(&choice); err != nil {
+				return err
+			}
+			if choice {
+				return fmt.Errorf("%w: answer this informational question using its choice card", errConflict)
 			}
 		}
 		if to == root && text == recoverQuotedHoldAnswer && parent == "" {

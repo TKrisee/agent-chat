@@ -12,7 +12,11 @@ func (s *Service) continuationEligible(tx *sql.Tx, task, status string) (bool, e
 	if status != "blocked" {
 		return false, nil
 	}
-	_, ok, err := s.legacyReviewRecovery(tx, task)
+	_, ok, err := eligibleBacklogApprovalContinuation(tx, task)
+	if err != nil || ok {
+		return ok, err
+	}
+	_, ok, err = s.legacyReviewRecovery(tx, task)
 	if err != nil || ok {
 		return ok, err
 	}

@@ -64,9 +64,36 @@ func localCandidateIntentCurrent(tx *sql.Tx, in localCandidateIntent) (bool, err
 	return current, err
 }
 
+func candidateWorkspaceFence(tx *sql.Tx, project string) (po, uncertain, status, revision, path string, err error) {
+	var count int
+	err = tx.QueryRow(`SELECT count(*),COALESCE(min(p.po_id),''),COALESCE(min(j.id),''),
+			COALESCE(min(goal.status),''),COALESCE(min(rev.revision),''),COALESCE(min(w.path),'')
+		 FROM projects p JOIN agents a ON a.id=p.po_id AND a.project_id=p.id AND a.role='po'
+		 JOIN jobs j ON j.agent_id=p.po_id AND j.project_id=p.id AND j.status='uncertain'
+		 JOIN persistent_workspace_jobs w ON w.job_id=j.id AND w.project_id=p.id AND w.agent_id=p.po_id
+		 LEFT JOIN project_goals goal ON goal.project_id=p.id LEFT JOIN project_goal_revisions rev ON rev.project_id=p.id
+		 WHERE p.id=? AND p.stopped=0 AND COALESCE(goal.status,'')<>'paused'
+		 AND NOT EXISTS(SELECT 1 FROM project_team_retired x WHERE (x.kind='agent' AND x.id=p.po_id) OR (x.kind='job' AND x.id=j.id))
+		 AND NOT EXISTS(SELECT 1 FROM project_workspace_roots x WHERE x.project_id=p.id)`, project).
+		Scan(&count, &po, &uncertain, &status, &revision, &path)
+	if err == nil && count != 1 {
+		err = fmt.Errorf("%w: there is no single current project-owner workspace fence to isolate from", errConflict)
+	}
+	return
+}
+
 func (s *Service) storeLocalCandidate(ctx context.Context, id, text string, input localCandidateInput) (bool, error) {
+	return s.storeLocalCandidateWithProposal(ctx, id, text, input, nil)
+}
+
+func (s *Service) storeLocalCandidateWithProposal(ctx context.Context, id, text string, input localCandidateInput, proposal *supplementalIntakeProposal) (bool, error) {
 	if err := ctx.Err(); err != nil {
 		return false, err
+	}
+	if proposal == nil {
+		if err := requireUnreservedSupplementalIntake(s.db, id); err != nil {
+			return false, err
+		}
 	}
 	if err := validateLocalCandidateRows(input.Rows); err != nil {
 		return false, err
@@ -107,12 +134,20 @@ func (s *Service) storeLocalCandidate(ctx context.Context, id, text string, inpu
 		if !prior {
 			exported, err = s.exportLocalCandidateSource(ctx, input.Source)
 			if err != nil {
+				if proposal != nil && ctx.Err() == nil && !errors.Is(err, errInvalid) && !errors.Is(err, errConflict) {
+					return false, fmt.Errorf("%w: the approved source could not be prepared: %v", errConflict, err)
+				}
 				return false, err
 			}
 		}
 	}
 	created := false
 	err = s.write(func(tx *sql.Tx) error {
+		if proposal == nil {
+			if err := requireUnreservedSupplementalIntake(tx, id); err != nil {
+				return err
+			}
+		}
 		saved, err := readLocalCandidateIntent(tx, id)
 		if err == nil {
 			var priorText string
@@ -145,23 +180,17 @@ func (s *Service) storeLocalCandidate(ctx context.Context, id, text string, inpu
 			}
 			return errConflict
 		}
-		var po, uncertain, status, revision string
-		var count int
-		err = tx.QueryRow(`SELECT count(*),COALESCE(min(p.po_id),''),COALESCE(min(j.id),''),
-			COALESCE(min(goal.status),''),COALESCE(min(rev.revision),'')
-		 FROM projects p JOIN agents a ON a.id=p.po_id AND a.project_id=p.id AND a.role='po'
-		 JOIN jobs j ON j.agent_id=p.po_id AND j.project_id=p.id AND j.status='uncertain'
-		 JOIN persistent_workspace_jobs w ON w.job_id=j.id AND w.project_id=p.id AND w.agent_id=p.po_id
-		 LEFT JOIN project_goals goal ON goal.project_id=p.id LEFT JOIN project_goal_revisions rev ON rev.project_id=p.id
-		 WHERE p.id=? AND p.stopped=0 AND COALESCE(goal.status,'')<>'paused'
-		 AND NOT EXISTS(SELECT 1 FROM project_team_retired x WHERE (x.kind='agent' AND x.id=p.po_id) OR (x.kind='job' AND x.id=j.id))
-		 AND NOT EXISTS(SELECT 1 FROM project_workspace_roots x WHERE x.project_id=p.id)`, input.Project).
-			Scan(&count, &po, &uncertain, &status, &revision)
+		po, uncertain, status, revision, fencePath, err := candidateWorkspaceFence(tx, input.Project)
 		if err != nil {
 			return err
 		}
-		if count != 1 {
-			return fmt.Errorf("%w: there is no single current project-owner workspace fence to isolate from", errConflict)
+		if proposal != nil {
+			if uncertain != proposal.fence || fencePath != proposal.fencePath {
+				return supplementalIntakeFenceChanged
+			}
+			if err := supplementalIntakeLaunchCurrent(tx, *proposal, id, input.Project, po, revision); err != nil {
+				return err
+			}
 		}
 		if len(input.Reports) != 0 {
 			if _, err = candidateReportReferences(tx, input.Project, po, input.Reports); err != nil {
@@ -208,6 +237,9 @@ func (s *Service) storeLocalCandidate(ctx context.Context, id, text string, inpu
 			_, err = tx.Exec("UPDATE jobs SET request=? WHERE id=? AND status='pending'", payload, req.ID)
 		}
 
+		if err == nil && proposal != nil {
+			_, err = tx.Exec(`UPDATE supplemental_intake_proposals SET status='launched',reason='' WHERE approval_id=? AND intake_id=? AND status='ready'`, proposal.approval, id)
+		}
 		created = err == nil
 		return err
 	})

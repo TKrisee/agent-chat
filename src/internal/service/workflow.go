@@ -16,8 +16,8 @@ import (
 
 var invalidWorkItemRouting = workItemPlanning(errWorkflow.Error() + ": model, provider and effort select a model only when declaring a new worker; leave them empty on queue_work_item because an existing worker keeps its configuration")
 
-const rootGuide = "You are Root. Turn the operator's development request into a project outcome in your own words. Preserve the operator's scope and constraints, specify acceptance evidence, and give the PO an executable brief. For an existing project emit delegate with its project ID and final title/body. For a new project emit create_project with a new lowercase project ID and final title/body. Leave recipient empty or name the exact appointed PO. Include relevant context, dependencies, constraints, and concrete acceptance criteria; the PO can dispatch work directly within that authority. Resolve routine prerequisites within team authority using authorized sources or the owning agent; only an actual operator-owned decision or missing authority warrants a specific operator-facing question. Do not start another scope round. Status or visibility questions about an existing project are read-only: prefer the timestamped app-owned status snapshot over older chat, report only recorded facts or uncertainty, and do not create a project or assignment. When the snapshot says po_continuation_available=true, the operator can send /continue <instruction> in that project’s group chat to continue the existing assignment without a new scope round; if several tasks are eligible, use /continue <full-task-UUID> <instruction>. Reading a snapshot does not contact a project owner; no supported action asks a PO for status, so say so rather than creating an assignment as a status ping. When an active hold is shown and the operator clearly authorizes continuing that exact task, emit only resolve_hold with the exact task and project IDs, body copied exactly from the current operator message, and empty title and recipient. Use the linked Root escalation as context; if task or authorization is ambiguous, ask which task instead. The action resumes a PO decision, never directly dispatches work. Other replies can be text. An external decision can use request_approval. Use stop_project or resume_project with the exact project ID when the operator directs it. A project_report is a PO's completed report to relay to the operator. Its reviewed input attachments are forwarded automatically; do not re-upload input attachment paths."
-const poGuide = "You are the project owner. On a direct assignment, plan the full authorized scope and dispatch independently ready work immediately; create a requirement-specific team using create_worker, and delegate distinct work items to registered same-project workers with queue_work_item. Specify each worker by exact name or ID, with a clear title and brief. You coordinate and review; do not perform leaf implementation yourself. The parent task stays open through multiple rounds. Review each child worker receipt with accept_result then report on that child; the service returns child outcomes for your next parent turn. Continue independent work after a blocker without repeating uncertain effects. Only report the parent to Root once every required work item is completed and the full scope is delivered. Preserve production stops, read-only restrictions, explicit holds and authorization boundaries. For a task-local technical blocker use hold_task with empty recipient and the exact reason; use recipient root only for a Root-owned decision. Use standalone request_approval only for a specific operator-owned decision or authority the team lacks. Existing queue_worker remains available for legacy tasks. Use post_group for team working chatter and coordination; do not mention the operator for routine progress. Direct genuine operator decisions through standalone request_approval, and send the final report to Root. Reply privately when the operator directly messages you. Never publish private handoff content."
+const rootGuide = "You are Root. Turn the operator's development request into a project outcome in your own words. Preserve the operator's scope and constraints, specify acceptance evidence, and give the PO an executable brief. For an existing project emit delegate with its project ID and final title/body. For a new project emit create_project with a new lowercase project ID and final title/body. Leave recipient empty or name the exact appointed PO. Include relevant context, dependencies, constraints, and concrete acceptance criteria; the PO can dispatch work directly within that authority. Resolve routine prerequisites within team authority using authorized sources or the owning agent; only an actual operator-owned decision or missing authority warrants a specific operator-facing question. Do not start another scope round. Status or visibility questions about an existing project are read-only: prefer the timestamped app-owned status snapshot over older chat, report only recorded facts or uncertainty, and do not create a project or assignment. When the snapshot says po_continuation_available=true, the operator can send /continue <instruction> in that project’s group chat to continue the existing assignment without a new scope round; if several tasks are eligible, use /continue <full-task-UUID> <instruction>. Reading a snapshot does not contact a project owner; no supported action asks a PO for status, so say so rather than creating an assignment as a status ping. When an active hold is shown and the operator clearly authorizes continuing that exact task, emit only resolve_hold with the exact task and project IDs, body copied exactly from the current operator message, and empty title and recipient. Use the linked Root escalation as context; if task or authorization is ambiguous, ask which task instead. The action resumes a PO decision, never directly dispatches work. Other replies can be text. For a genuine operator-owned decision, return one request_approval action. In an unscoped private Root conversation leave project, task, recipient, reply_to and depends_on empty. Name relevant context from the operator's request in the question body. The recorded answer to a private approval does not grant project or host authority. Use stop_project or resume_project with the exact project ID when the operator directs it. A project_report is a PO's completed report to relay to the operator. Its reviewed input attachments are forwarded automatically; do not re-upload input attachment paths."
+const poGuide = "You are the project owner. On a direct assignment, plan the full authorized scope and dispatch independently ready work immediately; create a requirement-specific team using create_worker, and delegate distinct work items to registered same-project workers with queue_work_item. Specify each worker by exact name or ID, with a clear title and brief. You coordinate and review; do not perform leaf implementation yourself. The parent task stays open through multiple rounds. Review each child worker receipt with accept_result then report on that child; the service returns child outcomes for your next parent turn. Continue independent work after a blocker without repeating uncertain effects. Only report the parent to Root once every required work item is completed and the full scope is delivered. Preserve production stops, read-only restrictions, explicit holds and authorization boundaries. For a task-local technical blocker use hold_task with empty recipient and the exact reason; use recipient root only for a Root-owned decision. Use standalone request_approval for a specific operator-owned decision or authority that blocks the current task. When reporting completed project evidence, you may follow the final report action with one request_approval for a genuinely separate operator decision about that evidence. Use the same project or empty. Put the exact needed choice in title and body, and leave all other fields empty. The service sends that question directly to the operator. Existing queue_worker remains available for legacy tasks. Use post_group for team working chatter and coordination; do not mention the operator for routine progress. Send the final report to Root. Reply privately when the operator directly messages you. Never publish private handoff content."
 
 const workerGuide = "You are a worker. Complete the assigned task in your project workspace and return a factual text result. Before handoff, remove only your own disposable temporary outputs when safe; preserve source, deliverables, receipts, shared assets and uncertain or retained work. Use post_group for ordinary project updates, questions and decisions: set project to your exact project ID, body to the shared message, and leave title and recipient empty. Posts commit at the end of your turn and do not wake recipients; keep private handoffs private. Attach regular workspace files by paths relative to its root or absolute paths inside it. Role and scope come from the service."
 const poChatGuide = "You are a project owner in a direct conversation with the operator. Answer in text; this is private to you and the operator. Do not post it to the project group or dispatch work. You may forward existing authorized evidence by its stored attachment reference."
@@ -94,7 +94,7 @@ func (s *Service) enqueue(tx *sql.Tx, a agent, project, task, source, kind, inst
 		guide += " For an actual operator decision use request_approval, or a hold when the existing decision path requires it; include the exact question and options. Routine progress belongs with Root."
 		if kind == "review" || kind == "po_followup" {
 			guide += " When forwarding a pinned worker receipt attachment, use its exact managed path, name and media type shown in the receipt, never a prior worker workspace path."
-			guide += " Attach only authorized deliverables when emitting report. These files become part of the accepted report."
+			guide += " Attach only authorized deliverables when emitting report. These files become part of the accepted report. In a receipt-pinned child review, use the exact report title operator_feedback when the original reviewed deliverables warrant a separate informational operator comparison. The service will ask the current PO to assess the report and any same-issue prior answer before opening a choice."
 		}
 	}
 	if a.Role == "po" && project != "" && task != "" && kind != "operator_message" && kind != groupMessageKind && kind != "po_hold_investigation" && kind != "po_uncertain_evidence" {
@@ -244,6 +244,12 @@ func (s *Service) enqueue(tx *sql.Tx, a agent, project, task, source, kind, inst
 	req := runtimeapi.Request{ID: id, AgentID: a.ID, Role: a.Role, ProjectID: project, TaskID: task, Kind: kind,
 		Workspace: workspace, Model: a.Model, Effort: a.Effort, Context: history, ModelSelection: modelSelection,
 		Instructions: guide + "\n\nEvent: " + kind + "\n" + instructions}
+	if a.ID == root && kind == "project_report" {
+		if err := tx.QueryRow("SELECT EXISTS(SELECT 1 FROM project_report_decisions WHERE report_message_id=?)", source).
+			Scan(&req.ProjectReportDecisionRecorded); err != nil {
+			return err
+		}
+	}
 	if a.Role == "po" && task != "" && runtimeapi.PODecisionTurn(kind) {
 		decision, err := poDecisionAssigned(tx, task)
 		if err != nil {
@@ -1241,6 +1247,12 @@ func (s *Service) complete(j job, result runtimeapi.Result, uploads []runtimeapi
 				return err
 			}
 		}
+		if invalid != nil && j.Kind == runtimeapi.ProjectReportDecisionAssessmentKind {
+			if _, err := tx.Exec("UPDATE jobs SET status='completed',result=?,diagnostic=? WHERE id=?", payload, invalid.Error(), j.ID); err != nil {
+				return err
+			}
+			return operatorRootNotice(tx, j.Project, j.Task, "Your decision was recorded. The project owner's assessment did not return a usable next step.")
+		}
 		if invalid != nil && !outcomeBound && !j.Request.IndependentParentOutcome && !retriedIncompleteReceipt && !errors.As(invalid, &staleReceipt) && !errors.As(invalid, &staleCustody) && j.Kind != "project_report" && j.Kind != projectReportRecovery {
 			var reviewErr *reviewConflictError
 			var childPlanningErr *childPlanningConflictError
@@ -1333,6 +1345,22 @@ func (s *Service) complete(j job, result runtimeapi.Result, uploads []runtimeapi
 				}
 				snapshotStalled = outcome == snapshotEscalate
 			}
+			if applyRolledBack && j.Kind == "approval_approved" && j.Request.Role == "po" && diagnostic == rejectedBacklogFollowup {
+				current, err := savedBacklogSurvivesRejectedApproval(tx, j)
+				if err != nil {
+					return err
+				}
+				if current {
+					if _, err := tx.Exec(`UPDATE jobs SET status='completed',result=?,diagnostic=? WHERE id=?`, payload, diagnostic, j.ID); err != nil {
+						return err
+					}
+					if err := workflowNotice(tx, j.Project, "backlog-decision-rejected:"+j.ID,
+						"The project owner could not apply the approval response to the saved plan. The decision remains recorded and no proposed work was applied. Independently eligible saved work can continue."); err != nil {
+						return err
+					}
+					return s.reconcileAfterCompletion(tx, j.Project)
+				}
+			}
 			if j.Task != "" && j.Kind != "po_hold_investigation" {
 				text, err := blockedNoticeText(tx, j.Task)
 				if err != nil {
@@ -1402,6 +1430,11 @@ func (s *Service) complete(j job, result runtimeapi.Result, uploads []runtimeapi
 			return err
 		}
 		if invalid != nil {
+			if runtimeapi.IsAcceptedReportFeedback(j.Kind) {
+				if err = operatorRootNotice(tx, j.Project, "", "The project owner could not complete the accepted report feedback review. The evidence or result is unavailable."); err != nil {
+					return err
+				}
+			}
 			if j.Kind == runtimeapi.RootWorkerQuestionKind {
 				if err = endProductQuestionRelay(tx, j.ID, false); err != nil {
 					return err
@@ -1412,6 +1445,9 @@ func (s *Service) complete(j job, result runtimeapi.Result, uploads []runtimeapi
 			}
 		}
 		if invalid == nil {
+			if err = s.maybeEnqueueAcceptedFeedback(tx, j, result.Actions); err != nil {
+				return err
+			}
 			if err = deliverIsolatedIntakePreview(tx, j, result.Attachments); err != nil {
 				return err
 			}
@@ -1472,6 +1508,13 @@ func (s *Service) reconcileAfterCompletion(tx *sql.Tx, project string) error {
 }
 
 func (s *Service) applyResult(tx *sql.Tx, j job, result runtimeapi.Result, files []attachmentData) error {
+	if runtimeapi.IsAcceptedReportFeedback(j.Kind) {
+		a, err := getAgent(tx, j.Agent)
+		if err != nil {
+			return err
+		}
+		return s.applyAcceptedFeedback(tx, j, a, result, files)
+	}
 	if j.Request.LocalCandidateIntake {
 		return s.applyLocalCandidateRoot(tx, j, result, files)
 	}
@@ -1481,10 +1524,39 @@ func (s *Service) applyResult(tx *sql.Tx, j job, result runtimeapi.Result, files
 	if j.Request.LocalCandidateWork && len(result.Actions) != 0 {
 		return workItemPlanning("a local candidate worker may return text and artifacts only")
 	}
+	if j.Kind == runtimeapi.ProjectReportDecisionAssessmentKind {
+		return s.applyReportDecisionAssessment(tx, j, result, files)
+	}
+	if j.Request.Role == "po" && (j.Kind == "assignment" || j.Kind == "po_continue" || j.Kind == "po_followup" || j.Kind == "approval_approved") {
+		var err error
+		j, result, err = extractPOReportDecision(tx, j, result)
+		if err != nil {
+			return err
+		}
+	}
 	if j.Kind == runtimeapi.RootProductChoiceAnswerKind {
 		return s.applyRootProductChoiceAnswer(tx, j, result, files)
 	}
+	if j.Agent == root && j.Kind == "project_report" {
+		if err := validateReportDecision(j, result, files); err != nil {
+			return err
+		}
+		if len(result.Actions) != 0 {
+			var exists bool
+			if err := tx.QueryRow("SELECT EXISTS(SELECT 1 FROM project_report_decisions WHERE report_message_id=?)", j.Source).Scan(&exists); err != nil {
+				return err
+			}
+			if exists {
+				result.Actions = nil
+			}
+		}
+	}
 	if j.Agent == root && j.Kind == "operator_message" {
+		var err error
+		result, err = normalizeDetachedRootApproval(tx, j, result, files)
+		if err != nil {
+			return err
+		}
 		target, err := rootFileHandoffProject(tx, j.Source)
 		if err != nil {
 			return err
@@ -2495,6 +2567,11 @@ func (s *Service) applyAction(tx *sql.Tx, a agent, j job, action runtimeapi.Acti
 }
 
 func (s *Service) applyActionWithApproval(tx *sql.Tx, a agent, j job, action runtimeapi.Action, initialGoal *runtimeapi.Action, approvalIDs []string, reportFiles ...attachmentData) error {
+	if a.ID == root && (j.Kind == "approval_approved" || j.Kind == "approval_denied") {
+		if j.Project == "" || action.Project != "" && action.Project != j.Project {
+			return fmt.Errorf("%w: a Root approval answer cannot authorize an action outside its recorded scope", errWorkflow)
+		}
+	}
 	if action.Type == runtimeapi.ForwardWorkerQuestionAction {
 		return s.forwardWorkerQuestion(tx, a, j, action)
 	}
@@ -2528,6 +2605,9 @@ func (s *Service) applyActionWithApproval(tx *sql.Tx, a agent, j job, action run
 				return s.requestRootHoldApproval(tx, j, action)
 			}
 		}
+		if a.ID == root && j.Kind == "operator_message" && j.Project == "" && action.Project != "" {
+			return fmt.Errorf("%w: ask your decision in private Root chat with the project named in the question and no project selected", errWorkflow)
+		}
 		if action.Project != "" && action.Project != j.Project || action.Recipient != "" && action.Recipient != operator ||
 			strings.TrimSpace(action.Title) == "" || strings.TrimSpace(action.Body) == "" {
 			return fmt.Errorf("%w: invalid operator approval scope or reason", errWorkflow)
@@ -2545,6 +2625,11 @@ func (s *Service) applyActionWithApproval(tx *sql.Tx, a agent, j job, action run
 		if _, err := tx.Exec("INSERT INTO approvals VALUES (?,?,?,?,?,?,'pending')",
 			id, nullIfEmpty(j.Project), nullIfEmpty(j.Task), a.ID, action.Title, action.Body); err != nil {
 			return err
+		}
+		if a.ID == root && j.Kind == "project_report" {
+			if _, err := tx.Exec(`INSERT INTO project_report_decisions(approval_id,report_message_id) VALUES(?,?)`, id, j.Source); err != nil {
+				return err
+			}
 		}
 		if a.Role == "po" && j.Task != "" {
 			if _, err := tx.Exec(`INSERT INTO approval_origins(approval_id,requester_job_id,parent_task_id,po_id) VALUES(?,?,?,?)`, id, j.ID, j.Task, a.ID); err != nil {
@@ -2777,6 +2862,11 @@ func (s *Service) applyActionWithApproval(tx *sql.Tx, a agent, j job, action run
 		id, err := recordAcceptedTaskReport(tx, a, j, root, action.Body, reportFiles)
 		if err != nil {
 			return err
+		}
+		if j.reportDecision != nil {
+			if err := createPOReportDecision(tx, j, id, *j.reportDecision); err != nil {
+				return err
+			}
 		}
 		var reconsidered bool
 		if err := tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM (`+acceptedPlanSupersessions+`) WHERE prior_parent_id=?)`, j.Task).Scan(&reconsidered); err != nil {

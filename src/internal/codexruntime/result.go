@@ -37,7 +37,7 @@ var errValidationUnavailable = errors.New("native output validator was unavailab
 // actionTypes is the single role allowlist used for new schemas and decoding.
 var actionTypes = map[string][]string{
 	"root":   {"create_project", "delegate", "delegate_decision", "fast_delegate", "stop_project", "resume_project", "set_project_goal", "set_project_goal_status", "request_approval", "resolve_hold", runtimeapi.RequestProductChoiceAction, "handoff_evidence", "investigate_hold", "answer_po_decision", runtimeapi.ForwardWorkerQuestionAction},
-	"po":     {runtimeapi.ProductQuestionAction, runtimeapi.ProjectApprovalAssessmentAction, runtimeapi.FulfillSnapshotScopeAction, runtimeapi.TransferSnapshotWorkAction, "queue_worker", "create_worker", "create_one_shot_worker", "queue_work_item", "accept_result", "report", "report_progress", "request_approval", "post_group", "hold_task", "propose_work", "request_root_decision", "request_artifact", "retire_plan_row", runtimeapi.PlanDecisionAction, runtimeapi.ForwardWorkerQuestionAction, runtimeapi.RelayWorkerAnswerAction},
+	"po":     {runtimeapi.RequestProductChoiceAction, runtimeapi.ProductQuestionAction, runtimeapi.ProjectApprovalAssessmentAction, runtimeapi.FulfillSnapshotScopeAction, runtimeapi.TransferSnapshotWorkAction, "queue_worker", "create_worker", "create_one_shot_worker", "queue_work_item", "accept_result", "report", "report_progress", "request_approval", "post_group", "hold_task", "propose_work", "request_root_decision", "request_artifact", "retire_plan_row", runtimeapi.PlanDecisionAction, runtimeapi.ForwardWorkerQuestionAction, runtimeapi.RelayWorkerAnswerAction},
 	"worker": {"post_group", "send_operator_previews", "share_with_po"},
 }
 
@@ -236,6 +236,14 @@ func newJobSchema(req runtimeapi.Request) string {
 	if schemaActionOffered(req, runtimeapi.RequestProductChoiceAction) || runtimeapi.ProductQuestionAllowed(req) {
 		schema = strings.Replace(schema, `"depends_on":{"type":"array"`, `"product_choice":{"anyOf":[{"type":"null"},{"type":"object","additionalProperties":false,"required":["mode","min_selections","max_selections","options"],"properties":{"mode":{"type":"string","enum":["single","multiple"]},"min_selections":{"type":"integer"},"max_selections":{"type":"integer"},"options":{"type":"array","minItems":2,"maxItems":12,"items":{"type":"object","additionalProperties":false,"required":["id","label"],"properties":{"id":{"type":"string"},"label":{"type":"string"}}}}}}]},"depends_on":{"type":"array"`, 1)
 	}
+	if runtimeapi.IsAcceptedReportFeedback(req.Kind) {
+		schema = strings.Replace(schema, `"attachments":{"type":"array","items":`, `"attachments":{"type":"array","maxItems":0,"items":`, 1)
+		schema = strings.Replace(schema, `"text":{"type":"string"}`, `"text":{"type":"string","minLength":1}`, 1)
+	}
+	if req.Kind == runtimeapi.AcceptedReportFeedbackKind {
+		schema = strings.Replace(schema, `"depends_on":{"type":"array"`, `"reference_ids":{"type":"array","minItems":1,"maxItems":32,"items":{"type":"string"}},"depends_on":{"type":"array","maxItems":0`, 1)
+		schema = strings.Replace(schema, `"reply_to","depends_on"]`, `"reply_to","depends_on","reference_ids"]`, 1)
+	}
 	if req.Kind == runtimeapi.LocalHoldDecisionReviewKind {
 		for _, field := range []string{"text", "task"} {
 			schema = strings.Replace(schema, `"`+field+`":{"type":"string"}`, `"`+field+`":{"type":"string","enum":[""]}`, 1)
@@ -387,14 +395,14 @@ func newJobSchema(req runtimeapi.Request) string {
 	if req.PODecisionAssignment || req.CorrectionPreapplyReport || runtimeapi.IsPlanRowDecisionJob(req.Kind) || len(req.ReviewBatch) > 0 || req.FastHandoff || req.IndependentParentOutcome || req.IsolatedDirectAssignment || req.PlanRetirementOnly || req.Kind == runtimeapi.LocalHoldDecisionReviewKind || req.Kind == runtimeapi.LocalHoldAnswerAssessmentKind {
 		schema = strings.Replace(schema, `"attachments":{"type":"array","items":`, `"attachments":{"type":"array","maxItems":0,"items":`, 1)
 	}
-	if rootReportPublication(req) || (req.Kind == "root_backlog" || req.Kind == "root_independent_backlog") || req.Kind == "root_coordination" || req.Kind == "po_coordination" || req.Kind == "po_hold_investigation" || req.Kind == "po_uncertain_evidence" {
+	if rootReportPublication(req) || req.Kind == runtimeapi.ProjectReportDecisionAssessmentKind || (req.Kind == "root_backlog" || req.Kind == "root_independent_backlog") || req.Kind == "root_coordination" || req.Kind == "po_coordination" || req.Kind == "po_hold_investigation" || req.Kind == "po_uncertain_evidence" {
 		schema = strings.Replace(schema, `"attachments":{"type":"array","items":`, `"attachments":{"type":"array","maxItems":0,"items":`, 1)
 	}
 	if len(allowed) == 0 {
 		schema = strings.Replace(schema, `"actions":{"type":"array","items":`, `"actions":{"type":"array","maxItems":0,"items":`, 1)
 		return schema
 	}
-	if req.PODecisionAssignment || req.IsolatedOperatorIntake || runtimeapi.IsPlanRowDecisionJob(req.Kind) || technicalHoldResolutionAllowed(req) || req.POIntake || req.FastHandoff || req.Kind == runtimeapi.LocalHoldDecisionReviewKind || req.Kind == "root_coordination" || req.Kind == "po_coordination" || (req.Role == "root" && (req.Kind == "task_blocked" || (req.Kind == "root_backlog" || req.Kind == "root_independent_backlog"))) || (req.Role == "worker" && req.Kind == "operator_message") {
+	if req.Kind == runtimeapi.AcceptedReportFeedbackKind || rootReportPublication(req) || req.PODecisionAssignment || req.IsolatedOperatorIntake || runtimeapi.IsPlanRowDecisionJob(req.Kind) || technicalHoldResolutionAllowed(req) || req.POIntake || req.FastHandoff || req.Kind == runtimeapi.LocalHoldDecisionReviewKind || req.Kind == "root_coordination" || req.Kind == "po_coordination" || (req.Role == "root" && (req.Kind == "task_blocked" || (req.Kind == "root_backlog" || req.Kind == "root_independent_backlog"))) || (req.Role == "worker" && req.Kind == "operator_message") {
 		schema = strings.Replace(schema, `"actions":{"type":"array","items":`, `"actions":{"type":"array","maxItems":`+strconv.Itoa(max(1, len(req.LocalCandidateIssueKeys)))+`,"items":`, 1)
 	}
 	if schemaActionOffered(req, runtimeapi.RequestProductChoiceAction) || runtimeapi.ProductQuestionAllowed(req) {
@@ -410,6 +418,10 @@ func newJobSchema(req runtimeapi.Request) string {
 // schemaActionOffered reports whether the action type enum of the job schema
 // includes action for this request.
 func schemaActionOffered(req runtimeapi.Request, action string) bool {
+	if runtimeapi.IsAcceptedReportFeedback(req.Kind) {
+		return req.Kind == runtimeapi.AcceptedReportFeedbackKind && req.Role == "po" && req.ProjectID != "" && req.TaskID == "" && action == runtimeapi.RequestProductChoiceAction
+	}
+
 	if req.LocalCandidateWork {
 		return false
 	}
@@ -417,9 +429,9 @@ func schemaActionOffered(req runtimeapi.Request, action string) bool {
 		return action == "delegate"
 	}
 	if rootReportPublication(req) {
-		return action == "request_approval"
+		return !req.ProjectReportDecisionRecorded && action == "request_approval"
 	}
-	if req.Kind == runtimeapi.RootProductChoiceAnswerKind {
+	if req.Kind == runtimeapi.RootProductChoiceAnswerKind || req.Kind == runtimeapi.ProjectReportDecisionAssessmentKind {
 		return false
 	}
 	if action == runtimeapi.RequestProductChoiceAction {
@@ -811,13 +823,13 @@ func (r *Runner) readResult(ctx context.Context, dir string, req runtimeapi.Requ
 			if req.Kind == "po_coordination" && (req.Role != "po" || len(values) == 0 || values[0] != "queue_work_item") {
 				return result, errRoleAction
 			}
-			if req.Kind == "project_report_recovery" || (req.Kind == "po_hold_investigation" && !technicalHoldResolutionAllowed(req)) || req.Kind == "po_uncertain_evidence" {
+			if req.Kind == "project_report_recovery" || req.Kind == runtimeapi.ProjectReportDecisionAssessmentKind || (req.Kind == "po_hold_investigation" && !technicalHoldResolutionAllowed(req)) || req.Kind == "po_uncertain_evidence" {
 				return result, errRoleAction
 			}
 			if len(values) != 35 {
 				return result, errors.New("malformed action")
 			}
-			if rootReportPublication(req) && !schemaActionOffered(req, values[0]) {
+			if (rootReportPublication(req) || runtimeapi.IsAcceptedReportFeedback(req.Kind)) && !schemaActionOffered(req, values[0]) {
 				return result, errRoleAction
 			}
 			if values[34] != "" && (values[0] != "queue_work_item" || !initialProjectPlanAllowed(req) || !runtimeapi.ProductQuestionAllowed(req)) {
@@ -1059,7 +1071,7 @@ func (r *Runner) readResult(ctx context.Context, dir string, req runtimeapi.Requ
 			}
 			var referenceIDs []string
 			if values[14] != "" {
-				if !(req.RootFileHandoffProject != "" && req.Role == "root" && req.Kind == "operator_message" && values[0] == "handoff_evidence" && values[1] == req.RootFileHandoffProject) &&
+				if req.Kind != runtimeapi.AcceptedReportFeedbackKind && !(req.RootFileHandoffProject != "" && req.Role == "root" && req.Kind == "operator_message" && values[0] == "handoff_evidence" && values[1] == req.RootFileHandoffProject) &&
 					(!referenceSelectionAllowed(req) || (values[0] != "queue_work_item" && values[0] != runtimeapi.ProductQuestionAction)) {
 					return result, errRoleAction
 				}
@@ -1090,8 +1102,14 @@ func (r *Runner) readResult(ctx context.Context, dir string, req runtimeapi.Requ
 			}
 			action := extractedAction(values, dependencies, referenceIDs)
 			action.ProductChoice = choice
-			if action.Type == runtimeapi.RequestProductChoiceAction && !runtimeapi.RootProductChoiceShape(action) {
-				return result, errRoleAction
+			if action.Type == runtimeapi.RequestProductChoiceAction {
+				if req.Kind == runtimeapi.AcceptedReportFeedbackKind {
+					if !runtimeapi.AcceptedReportFeedbackChoiceShape(action) || action.Project != req.ProjectID {
+						return result, errRoleAction
+					}
+				} else if !runtimeapi.RootProductChoiceShape(action) {
+					return result, errRoleAction
+				}
 			}
 			if action.Type == runtimeapi.ProductQuestionAction &&
 				(!runtimeapi.ProductQuestionAllowed(req) || action.Project != req.ProjectID || !runtimeapi.ProductQuestionShape(action)) {
@@ -1108,7 +1126,7 @@ func (r *Runner) readResult(ctx context.Context, dir string, req runtimeapi.Requ
 			}
 			result.Actions = append(result.Actions, action)
 		case "attachment":
-			if rootReportPublication(req) || req.ProjectApprovalAnswer || req.Kind == "root_coordination" || req.Kind == "po_coordination" || req.IndependentParentOutcome || req.IsolatedDirectAssignment || req.PlanRetirementOnly {
+			if rootReportPublication(req) || req.Kind == runtimeapi.ProjectReportDecisionAssessmentKind || req.ProjectApprovalAnswer || req.Kind == "root_coordination" || req.Kind == "po_coordination" || req.IndependentParentOutcome || req.IsolatedDirectAssignment || req.PlanRetirementOnly {
 				return result, errRoleAction
 			}
 			if len(req.ReviewBatch) > 0 {
@@ -1175,6 +1193,9 @@ func (r *Runner) readResult(ctx context.Context, dir string, req runtimeapi.Requ
 		return result, errRoleAction
 	}
 	if (req.Kind == runtimeapi.LocalHoldAnswerAssessmentKind || req.Kind == runtimeapi.RootProductChoiceAnswerKind) && (len(result.Actions) != 0 || len(result.Attachments) != 0 || strings.TrimSpace(result.Text) == "") {
+		return result, errRoleAction
+	}
+	if runtimeapi.IsAcceptedReportFeedback(req.Kind) && (len(result.Actions) > 1 || len(result.Attachments) != 0 || strings.TrimSpace(result.Text) == "") {
 		return result, errRoleAction
 	}
 	if req.IsolatedOperatorIntake && !runtimeapi.ValidIsolatedIntakeResult(req, result) {

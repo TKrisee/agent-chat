@@ -4,8 +4,10 @@ package service
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -229,9 +231,10 @@ func TestSnapshotApprovalFollowupLineageIsExact(t *testing.T) {
 // are approved; only the requested card's decision turn binds the follow-up,
 // and the duplicate's decision never does.
 func TestSnapshotApprovalIdenticalCardsBindExactly(t *testing.T) {
-	f := newStallFixture(t, 0)
+	f := newStallFixture(t, 0, 1)
 	defer f.s.Close()
 	f.work(t, "INL-7001")
+	fence := f.fence(t, f.second)
 	f.accept(t)
 	requester := f.claim(t, "po_followup")
 	completeBacklogStep(t, f.s, requester, runtimeapi.Result{Actions: []runtimeapi.Action{{
@@ -283,10 +286,15 @@ func TestSnapshotApprovalIdenticalCardsBindExactly(t *testing.T) {
 	if n := stallCount(t, f.s, `SELECT count(*) FROM tasks WHERE title='Apply the duplicate rule'`) + stallCount(t, f.s, `SELECT count(*) FROM po_followups WHERE trigger_id=?`, forged); n != 0 {
 		t.Fatal("the duplicate's decision queued work or a follow-up")
 	}
-	// The requested card's turn binds exactly through its recorded origin.
-	if _, err := f.s.db.Exec(`UPDATE tasks SET status='assigned' WHERE id=?`, f.parent); err != nil {
-		t.Fatal(err)
+	// The requested card's turn binds without a manual parent-state repair.
+	if status := f.parentStatus(t); status != "assigned" {
+		t.Fatalf("a rejected approval callback fenced the saved plan: %s", status)
 	}
+	if n := stallCount(t, f.s, `SELECT count(*) FROM jobs WHERE id IN (?,?) AND status IN ('pending','uncertain')`, f.childJob(t, "INL-7002"), fence); n != 2 {
+		t.Fatal("the rejected callback changed the saved child or its worker fence")
+	}
+	f.settle(t, fence)
+	f.work(t, "INL-7002")
 	second := f.claim(t, "approval_approved")
 	if second.ID != real {
 		t.Fatalf("claimed %s, want the requested card's decision", second.ID)
@@ -307,4 +315,94 @@ func TestSnapshotApprovalIdenticalCardsBindExactly(t *testing.T) {
 	if !followupLineage(t, f, source, "", "") || followupLineage(t, f, source, forged, `UPDATE jobs SET diagnostic=NULL WHERE id='`+forged+`'`) {
 		t.Fatal("lineage did not bind exactly the requested card")
 	}
+}
+
+func TestRestoreRejectedSavedBacklogApprovalKeepsExistingScope(t *testing.T) {
+	f := newStallFixture(t, 0, 1)
+	defer f.s.Close()
+	f.work(t, "INL-7001")
+	fence := f.fence(t, f.second)
+	f.accept(t)
+	requester := f.claim(t, "po_followup")
+	completeBacklogStep(t, f.s, requester, runtimeapi.Result{Actions: []runtimeapi.Action{{
+		Type: "request_approval", Project: "alpha", Title: "Decide the objective", Body: "Choose option A or B.",
+	}}})
+	var approval string
+	if err := f.s.db.QueryRow(`SELECT id FROM approvals WHERE task_id=? AND status='pending'`, f.parent).Scan(&approval); err != nil {
+		t.Fatal(err)
+	}
+	// The historical app delivered the card before it tracked approval origins.
+	if _, err := f.s.db.Exec(`DELETE FROM approval_origins WHERE approval_id=?`, approval); err != nil {
+		t.Fatal(err)
+	}
+	if response := choiceRequest(f.s, "POST", "/api/approvals/"+approval, `{"decision":"approved","note":"B"}`); response.Code != 200 {
+		t.Fatalf("approval: %d %s", response.Code, response.Body.String())
+	}
+	callback := f.claim(t, "approval_approved")
+	runNative(t, f, callback, runtimeapi.Result{Text: "Queued the approved rule.", Attachments: []runtimeapi.Attachment{}, Actions: []runtimeapi.Action{{
+		Type: "queue_work_item", Recipient: f.worker, Title: "Apply an unbound decision", Body: "Implement option B.",
+	}}})
+	if diagnostic := jobDiagnostic(t, f, callback.ID); diagnostic != rejectedBacklogFollowup {
+		t.Fatalf("historic rejection was not reproduced: %q", diagnostic)
+	}
+	// Recreate only the parent state and notice recorded by the old service.
+	// The actual callback result, attempt, card and decision stay untouched.
+	if err := f.s.write(func(tx *sql.Tx) error {
+		if _, err := tx.Exec(`UPDATE tasks SET status='blocked' WHERE id=?`, f.parent); err != nil {
+			return err
+		}
+		return workflowNotice(tx, "alpha", "blocked:"+callback.ID, "A task could not continue and needs attention.")
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if response := choiceRequest(f.s, "POST", "/api/projects/alpha/stop", ""); response.Code != 200 {
+		t.Fatalf("stop: %d %s", response.Code, response.Body.String())
+	}
+	request, note := newID(), restoreBacklogApprovalPrefix+callback.ID
+	if code := postContinuationID(f.s, f.parent, note, request); code != 409 {
+		t.Fatalf("restoration under a production stop: %d", code)
+	}
+	if response := choiceRequest(f.s, "POST", "/api/projects/alpha/resume", ""); response.Code != 200 {
+		t.Fatalf("resume: %d %s", response.Code, response.Body.String())
+	}
+	if err := f.s.write(func(tx *sql.Tx) error {
+		snapshot, err := f.s.statusSnapshot(tx)
+		if err == nil && !strings.Contains(snapshot, "/continue "+f.parent+" "+note) {
+			t.Fatalf("status does not offer exact saved-plan restoration:\n%s", snapshot)
+		}
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if code := postContinuation(f.s, f.parent, restoreBacklogApprovalPrefix+newID()); code != 409 {
+		t.Fatalf("wrong callback: %d", code)
+	}
+	for range 2 {
+		form := url.Values{"id": {request}, "note": {note}}
+		req := httptest.NewRequest("POST", "/api/tasks/"+f.parent+"/continue-po", strings.NewReader(form.Encode()))
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		response := httptest.NewRecorder()
+		f.s.Handler(nil).ServeHTTP(response, req)
+		if response.Code != 202 || response.Header().Get("X-Agent-Chat-Continuation") != "saved-backlog-restored" {
+			t.Fatalf("restore: %d %v %s", response.Code, response.Header(), response.Body.String())
+		}
+	}
+	if code := postContinuation(f.s, f.parent, note); code != 409 {
+		t.Fatalf("second restoration: %d", code)
+	}
+	if n := stallCount(t, f.s, `SELECT count(*) FROM backlog_approval_continuations WHERE failed_job_id=? AND source_id=?`, callback.ID, request); n != 1 {
+		t.Fatalf("restoration receipts: %d", n)
+	}
+	if status, diagnostic := f.parentStatus(t), jobDiagnostic(t, f, callback.ID); status != "assigned" || diagnostic != rejectedBacklogFollowup {
+		t.Fatalf("restoration changed the failed outcome: %q %q", status, diagnostic)
+	}
+	if n := stallCount(t, f.s, `SELECT count(*) FROM jobs WHERE (id=? AND status='uncertain') OR (id=? AND status='pending')`, fence, f.childJob(t, "INL-7002")); n != 2 {
+		t.Fatal("existing work or its fence changed")
+	}
+	if n := stallCount(t, f.s, `SELECT count(*) FROM tasks WHERE title='Apply an unbound decision'`); n != 0 {
+		t.Fatal("restoration applied the rejected decision")
+	}
+	f.settle(t, fence)
+	f.work(t, "INL-7002")
+	f.accept(t)
 }

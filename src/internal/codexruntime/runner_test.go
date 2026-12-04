@@ -852,3 +852,36 @@ func TestRootProjectReportNativeApprovalCompatibility(t *testing.T) {
 		})
 	}
 }
+
+func TestProjectReportDecisionAssessmentDisablesToolsAndActions(t *testing.T) {
+	r, req, dir := setup(t)
+	req.AgentID, req.Role, req.Kind = "appointed-po", "po", runtimeapi.ProjectReportDecisionAssessmentKind
+	req.TaskID = "reported-task"
+	req.Context = []runtimeapi.Message{
+		{ID: "report", Sender: req.AgentID, Role: "po", Text: "An editor check still requires separate permission."},
+		{ID: "answer", Sender: "operator", Role: "operator", Text: "Operator approved; use normal host controls."},
+	}
+	argsPath := filepath.Join(dir, "args")
+	t.Setenv("FAKE_ARGS", argsPath)
+	t.Setenv("FAKE_RESULT", `{"text":"The host operator owns the permission step.","actions":[],"attachments":[]}`)
+	if _, err := r.Execute(context.Background(), req); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(argsPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	args := "\n" + string(data) + "\n"
+	for _, want := range []string{"\n--sandbox\nread-only\n", "\n--disable\nshell_tool\n", "\nweb_search=\"disabled\"\n"} {
+		if !strings.Contains(args, want) {
+			t.Errorf("missing capability restriction %q", want)
+		}
+	}
+	if strings.Contains(args, "\n--add-dir\n") || strings.Contains(args, "\n--cd\n"+req.Workspace+"\n") {
+		t.Fatal("assessment inherited workspace access")
+	}
+	cmd := exec.Command(r.cfg.JQPath, "-e", `.properties | .actions.maxItems == 0 and .attachments.maxItems == 0`, filepath.Join(r.dir(req.ID), "schema.json"))
+	if output, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("expected text-only assessment schema: %v: %s", err, output)
+	}
+}

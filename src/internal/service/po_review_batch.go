@@ -257,6 +257,9 @@ func (s *Service) finishReviewBatch(j job, result runtimeapi.Result) error {
 			if _, err = tx.Exec(`UPDATE jobs SET status='completed',result=?,diagnostic=NULL WHERE id=? AND status='pending'`, payload, member.ID); err != nil {
 				return err
 			}
+			if err = s.maybeEnqueueAcceptedFeedback(tx, member.job, actions); err != nil {
+				return err
+			}
 			if _, err = tx.Exec(`DELETE FROM po_review_batch_members WHERE leader_id=? AND member_id=?`, j.ID, member.ID); err != nil {
 				return err
 			}

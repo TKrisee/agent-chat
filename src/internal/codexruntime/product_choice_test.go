@@ -53,3 +53,27 @@ func TestNativeProductChoiceSchemaAndResult(t *testing.T) {
 		t.Fatal("provider forged an operator selection")
 	}
 }
+
+func TestProductAnswerEvidenceUsesOnlyPinnedImages(t *testing.T) {
+	id := "d571ed78-5b8e-4a65-8e53-ef4f6e5670c4"
+	dir := t.TempDir()
+	path := filepath.Join(dir, id+".png")
+	req := runtimeapi.Request{Role: "po", Kind: runtimeapi.LocalHoldAnswerAssessmentKind, ProductAnswerEvidence: true,
+		Context: []runtimeapi.Message{{Attachments: []runtimeapi.AttachmentRef{{ID: id, Path: path}}}}}
+	if got := poEvidenceImageArgs(req); len(got) != 1 || got[0] != "--image="+path {
+		t.Fatalf("image not offered: %v", got)
+	}
+	req.ProductAnswerEvidence = false
+	if got := poEvidenceImageArgs(req); len(got) != 0 {
+		t.Fatalf("unscoped assessment exposed image: %v", got)
+	}
+	req.ProductAnswerEvidence = true
+	req.Context[0].Attachments[0].Path = filepath.Join(dir, "unrelated.png")
+	if got := poEvidenceImageArgs(req); len(got) != 0 {
+		t.Fatalf("unmatched image path exposed: %v", got)
+	}
+	req.Context[0].Attachments[0].Path = id + ".png"
+	if got := poEvidenceImageArgs(req); len(got) != 0 {
+		t.Fatalf("relative image path exposed: %v", got)
+	}
+}

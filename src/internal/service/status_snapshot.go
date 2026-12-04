@@ -99,6 +99,9 @@ func (s *Service) statusSnapshot(tx *sql.Tx) (string, error) {
 			out.WriteString("  tasks_truncated=true\n")
 			tasks = tasks[:6]
 		}
+		if err := writeBacklogIdleStatus(tx, &out, p.id); err != nil {
+			return "", err
+		}
 		var latestTask snapshotTask
 		e := tx.QueryRow("SELECT id,status,owner_id FROM tasks t WHERE project_id=? AND NOT EXISTS(SELECT 1 FROM project_team_retired r WHERE r.kind='task' AND r.id=t.id) ORDER BY rowid DESC LIMIT 1", p.id).Scan(&latestTask.id, &latestTask.status, &latestTask.owner)
 		if e != nil && e != sql.ErrNoRows {

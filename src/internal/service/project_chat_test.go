@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"agentchat/src/internal/fixture"
 	"agentchat/src/internal/runtimeapi"
@@ -69,7 +70,8 @@ func TestProjectAgentDirectChat(t *testing.T) {
 	base := server.URL
 	start := newID()
 	post(t, base, start, root, "Start project atlas: check launch", 201)
-	initial := await(t, base, func(state State) bool {
+	// Setup runs a worker, PO review and Root relay before direct chat starts.
+	initial := awaitFor(t, base, 30*time.Second, func(state State) bool {
 		return completedTasks(state) == 1 && hasMessage(state, root, operator, "PO reviewed: Completed: check launch")
 	})
 	var worker, po string

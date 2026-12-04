@@ -142,14 +142,33 @@ test('historical scope requests remain readable', async ({page, serviceURL}) => 
 
 test('project panel shows current work once and preserves earlier uncertainty', async ({page, serviceURL}) => {
   // Fixed state models an older uncertain attempt and a newer submitted attempt.
-  const state = `{"projects":[{"id":"sample","name":"Sample","status":"running","po_id":"11111111-1111-4111-8111-111111111111","goal_objective":"Deliver the full goal","goal_status":"active"}],"agents":[{"id":"root","name":"Root","role":"root","project_id":"","status":"idle","model":"test"},{"id":"11111111-1111-4111-8111-111111111111","name":"Sample-PO","role":"po","project_id":"sample","status":"busy","model":"test"}],"tasks":[{"id":"22222222-2222-4222-8222-222222222222","project_id":"sample","title":"Deliver launch","status":"blocked","owner_id":"11111111-1111-4111-8111-111111111111","continue_po_eligible":true,"resolve_hold_eligible":true},{"id":"55555555-5555-4555-8555-555555555555","project_id":"sample","title":"Finalize handoff","status":"blocked","owner_id":"11111111-1111-4111-8111-111111111111","retry_handoff_eligible":true}],"jobs":[{"id":"33333333-3333-4333-8333-333333333333","agent_id":"11111111-1111-4111-8111-111111111111","project_id":"sample","task_id":"22222222-2222-4222-8222-222222222222","status":"uncertain","diagnostic":"Earlier run outcome unknown"},{"id":"44444444-4444-4444-8444-444444444444","agent_id":"11111111-1111-4111-8111-111111111111","project_id":"sample","task_id":"22222222-2222-4222-8222-222222222222","status":"submitted"}],"messages":[{"id":"m1","room_id":"group:sample","sender":"11111111-1111-4111-8111-111111111111","recipient":"operator","role":"po","text":"@operator please review","at":"2026-01-01T00:00:00Z"},{"id":"m2","room_id":"group:sample","sender":"11111111-1111-4111-8111-111111111111","recipient":"operator","role":"po","text":"Ordinary update and email@example.com","at":"2026-01-01T00:00:01Z"},{"id":"m3","room_id":"group:sample","sender":"11111111-1111-4111-8111-111111111111","recipient":"operator","role":"po","text":"Quoted > not a ping: \`@operator\`","at":"2026-01-01T00:00:02Z"},{"id":"m4","room_id":"group:sample","sender":"operator","recipient":"operator","role":"operator","text":"@operator own message","at":"2026-01-01T00:00:03Z"},{"id":"m5","room_id":"dm:operator:root","sender":"root","recipient":"operator","role":"root","text":"@operator direct message","at":"2026-01-01T00:00:04Z"},{"id":"m6","room_id":"group:sample","sender":"11111111-1111-4111-8111-111111111111","recipient":"operator","role":"po","text":"Reply to you","reply_to":"m4","at":"2026-01-01T00:00:05Z"},{"id":"m7","room_id":"group:sample","sender":"11111111-1111-4111-8111-111111111111","recipient":"operator","role":"po","text":"Reply to teammate","reply_to":"m2","at":"2026-01-01T00:00:06Z"}]}`;
-  await page.route('**/api/state', route=>route.fulfill({status:200,contentType:'application/json',body:state}));
+  const state = (continueEligible) => `{"projects":[{"id":"sample","name":"Sample","status":"running","po_id":"11111111-1111-4111-8111-111111111111","goal_objective":"Deliver the full goal","goal_status":"active"}],"agents":[{"id":"root","name":"Root","role":"root","project_id":"","status":"idle","model":"test"},{"id":"11111111-1111-4111-8111-111111111111","name":"Sample-PO","role":"po","project_id":"sample","status":"busy","model":"test"}],"tasks":[{"id":"22222222-2222-4222-8222-222222222222","project_id":"sample","title":"Deliver launch","status":"blocked","owner_id":"11111111-1111-4111-8111-111111111111","continue_po_eligible":${continueEligible},"resolve_hold_eligible":true},{"id":"55555555-5555-4555-8555-555555555555","project_id":"sample","title":"Finalize handoff","status":"blocked","owner_id":"11111111-1111-4111-8111-111111111111","retry_handoff_eligible":true}],"jobs":[{"id":"33333333-3333-4333-8333-333333333333","agent_id":"11111111-1111-4111-8111-111111111111","project_id":"sample","task_id":"22222222-2222-4222-8222-222222222222","status":"uncertain","diagnostic":"Earlier run outcome unknown"},{"id":"44444444-4444-4444-8444-444444444444","agent_id":"11111111-1111-4111-8111-111111111111","project_id":"sample","task_id":"22222222-2222-4222-8222-222222222222","status":"submitted"}],"messages":[{"id":"m1","room_id":"group:sample","sender":"11111111-1111-4111-8111-111111111111","recipient":"operator","role":"po","text":"@operator please review","at":"2026-01-01T00:00:00Z"},{"id":"m2","room_id":"group:sample","sender":"11111111-1111-4111-8111-111111111111","recipient":"operator","role":"po","text":"Ordinary update and email@example.com","at":"2026-01-01T00:00:01Z"},{"id":"m3","room_id":"group:sample","sender":"11111111-1111-4111-8111-111111111111","recipient":"operator","role":"po","text":"Quoted > not a ping: \`@operator\`","at":"2026-01-01T00:00:02Z"},{"id":"m4","room_id":"group:sample","sender":"operator","recipient":"operator","role":"operator","text":"@operator own message","at":"2026-01-01T00:00:03Z"},{"id":"m5","room_id":"dm:operator:root","sender":"root","recipient":"operator","role":"root","text":"@operator direct message","at":"2026-01-01T00:00:04Z"},{"id":"m6","room_id":"group:sample","sender":"11111111-1111-4111-8111-111111111111","recipient":"operator","role":"po","text":"Reply to you","reply_to":"m4","at":"2026-01-01T00:00:05Z"},{"id":"m7","room_id":"group:sample","sender":"11111111-1111-4111-8111-111111111111","recipient":"operator","role":"po","text":"Reply to teammate","reply_to":"m2","at":"2026-01-01T00:00:06Z"}]}`;
+  const restorationRequestIDs=[];
+  await page.route('**/api/state', route=>route.fulfill({status:200,contentType:'application/json',body:state(restorationRequestIDs.length===0)}));
   let retries=0;
   await page.route('**/api/tasks/*/retry-handoff', route=>{retries++;return route.fulfill({status:404,body:'Retired'});});
   let releasePO;
   const heldPO=new Promise(resolve=>{releasePO=resolve;});
-  let continuations=0, submittedNote='';
-  await page.route('**/api/tasks/22222222-2222-4222-8222-222222222222/continue-po', async route=>{continuations++;submittedNote=route.request().postData()||'';await heldPO;await route.fulfill({status:202,body:'PO continuation queued.'});});
+  let continuations=0, submittedNote='', conflictedID='';
+  const conflictedNote='Check the original notes';
+  const restoreNote='Restore saved backlog scheduling after approval callback 66666666-6666-4666-8666-666666666666';
+  await page.route('**/api/tasks/22222222-2222-4222-8222-222222222222/continue-po', async route=>{continuations++;submittedNote=route.request().postData()||'';await heldPO;
+    const form=new URLSearchParams(submittedNote);
+    if(form.get('note')===conflictedNote){
+      conflictedID=form.get('id');
+      await route.fulfill({status:409,body:'PO continuation is unavailable.'});
+      return;
+    }
+    if(form.get('note')===restoreNote){
+      restorationRequestIDs.push(form.get('id'));
+      if(restorationRequestIDs.length===1){
+        await route.abort();
+        return;
+      }
+      await route.fulfill({status:202,headers:{'X-Agent-Chat-Continuation':'saved-backlog-restored'},body:'Saved backlog scheduling restored.'});
+      return;
+    }
+    await route.fulfill({status:202,body:'PO continuation queued.'});});
   let holdForm='';
   await page.route('**/api/tasks/22222222-2222-4222-8222-222222222222/resolve-hold', route=>{holdForm=route.request().postData()||'';return route.fulfill({status:202,body:'Hold decision queued for the project owner.'});});
   let workspacePath='';
@@ -190,6 +209,32 @@ test('project panel shows current work once and preserves earlier uncertainty', 
   expect(submitted.get('note')).toBe('Review the existing evidence');
   releasePO();
   await expect(page.getByRole('status').filter({hasText:'PO continuation queued.'})).toBeVisible();
+  const conflictedCommand=`/continue ${conflictedNote}`;
+  await composer.fill(conflictedCommand);
+  await composer.press('Enter');
+  await expect(page.getByRole('status').filter({hasText:'This task is no longer eligible.'})).toBeVisible();
+  await expect(composer).toHaveValue(conflictedCommand);
+  expect(continuations).toBe(2);
+  const restoreCommand=`/continue 22222222-2222-4222-8222-222222222222 ${restoreNote}`;
+  await composer.fill(restoreCommand);
+  await composer.press('Enter');
+  await expect(page.getByRole('status').filter({hasText:'Could not confirm the request.'})).toBeVisible();
+  await page.reload();
+  await page.locator('[data-project="sample"]').click();
+  await composer.fill(`${restoreCommand} changed`);
+  await composer.press('Enter');
+  await expect(page.getByRole('status').filter({hasText:'Retry its original instruction.'})).toBeVisible();
+  expect(continuations).toBe(3);
+  await composer.fill(restoreCommand);
+  await composer.press('Enter');
+  await expect(page.getByRole('status').filter({hasText:'Saved backlog scheduling restored.'})).toBeVisible();
+  await expect(page.getByRole('status').filter({hasText:'PO continuation queued.'})).toHaveCount(0);
+  expect(restorationRequestIDs).toEqual([restorationRequestIDs[0],restorationRequestIDs[0]]);
+  expect(restorationRequestIDs[0]).not.toBe(conflictedID);
+  await composer.fill(restoreCommand);
+  await composer.press('Enter');
+  await expect(page.getByRole('status').filter({hasText:'No matching eligible task.'})).toBeVisible();
+  expect(continuations).toBe(4);
   await composer.fill('/retry-handoff ');
   await composer.press('Enter');
   await expect(page.getByRole('status').filter({hasText:'This legacy handoff command is retired.'})).toBeVisible();

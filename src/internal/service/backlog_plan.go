@@ -114,8 +114,12 @@ func (s *Service) createBacklogSnapshot(w http.ResponseWriter, r *http.Request) 
 }
 
 func backlogSnapshotCurrent(tx *sql.Tx, id string) (bool, error) {
+	return backlogSnapshotCurrentAtParentStatus(tx, id, "assigned")
+}
+
+func backlogSnapshotCurrentAtParentStatus(tx *sql.Tx, id, parentStatus string) (bool, error) {
 	var n int
-	err := tx.QueryRow(`SELECT count(*) FROM backlog_snapshots b JOIN authorized_root_backlog_intakes a ON a.origin_id=b.grant_origin AND a.project_id=b.project_id AND a.po_id=b.po_id JOIN root_backlog_grants g ON g.origin_id=a.origin_id AND g.goal_revision=b.goal_revision JOIN projects p ON p.id=b.project_id AND p.po_id=b.po_id AND p.stopped=0 JOIN tasks t ON t.id=b.parent_id AND t.project_id=p.id AND t.owner_id=p.po_id AND t.status='assigned' WHERE b.id=? AND b.status='planning' AND NOT EXISTS(SELECT 1 FROM project_team_retired x WHERE (x.kind='task' AND x.id=t.id) OR (x.kind='agent' AND x.id=b.po_id)) AND NOT EXISTS(SELECT 1 FROM task_holds h WHERE h.task_id=t.id AND h.status='active') AND NOT EXISTS(SELECT 1 FROM approvals a WHERE a.task_id=t.id AND a.status='pending') AND NOT EXISTS(SELECT 1 FROM project_goals goal WHERE goal.project_id=p.id AND goal.status<>'active') AND NOT EXISTS(SELECT 1 FROM project_goal_revisions revision WHERE revision.project_id=p.id AND revision.revision<>b.goal_revision)`, id).Scan(&n)
+	err := tx.QueryRow(`SELECT count(*) FROM backlog_snapshots b JOIN authorized_root_backlog_intakes a ON a.origin_id=b.grant_origin AND a.project_id=b.project_id AND a.po_id=b.po_id JOIN root_backlog_grants g ON g.origin_id=a.origin_id AND g.goal_revision=b.goal_revision JOIN projects p ON p.id=b.project_id AND p.po_id=b.po_id AND p.stopped=0 JOIN tasks t ON t.id=b.parent_id AND t.project_id=p.id AND t.owner_id=p.po_id AND t.status=? WHERE b.id=? AND b.status='planning' AND NOT EXISTS(SELECT 1 FROM project_team_retired x WHERE (x.kind='task' AND x.id=t.id) OR (x.kind='agent' AND x.id=b.po_id)) AND NOT EXISTS(SELECT 1 FROM task_holds h WHERE h.task_id=t.id AND h.status='active') AND NOT EXISTS(SELECT 1 FROM approvals a WHERE a.task_id=t.id AND a.status='pending') AND NOT EXISTS(SELECT 1 FROM project_goals goal WHERE goal.project_id=p.id AND goal.status<>'active') AND NOT EXISTS(SELECT 1 FROM project_goal_revisions revision WHERE revision.project_id=p.id AND revision.revision<>b.goal_revision)`, parentStatus, id).Scan(&n)
 	return n == 1, err
 }
 
@@ -137,6 +141,27 @@ func acceptedBacklogFollowupCurrent(tx *sql.Tx, j job, po agent) (bool, error) {
 		return false, err
 	}
 	return backlogFollowupAssignmentCurrent(tx, po, j.Project, j.Task, j.Source, "", f)
+}
+
+// A rejected decision must not stall accepted saved rows that still need work.
+// An exhausted plan keeps the ordinary Root follow-up. Neither case replays the rejected result.
+func savedBacklogSurvivesRejectedApproval(tx *sql.Tx, j job) (bool, error) {
+	var snapshot string
+	err := tx.QueryRow(`SELECT b.id FROM backlog_snapshots b
+		WHERE b.parent_id=? AND b.project_id=? AND b.po_id=? AND b.status='planning'
+		AND NOT EXISTS(SELECT 1 FROM backlog_snapshot_issues i WHERE i.snapshot_id=b.id AND i.disposition='')
+		AND EXISTS(SELECT 1 FROM backlog_snapshot_issues ready LEFT JOIN tasks child ON child.id=ready.child_id
+			WHERE ready.snapshot_id=b.id AND ready.disposition='ready'
+			AND (ready.child_id IS NULL OR child.status IN ('assigned','queued','review','accepted'))
+			AND NOT EXISTS(SELECT 1 FROM project_team_retired r WHERE r.kind='task' AND r.id=child.id))`,
+		j.Task, j.Project, j.Agent).Scan(&snapshot)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return backlogSnapshotCurrent(tx, snapshot)
 }
 
 func (s *Service) scheduleBacklogPlan(tx *sql.Tx, snapshot string) error {

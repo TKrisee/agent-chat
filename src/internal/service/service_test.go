@@ -511,10 +511,34 @@ func TestAttachmentsRejectTraversalAndKeepProviderActionsScoped(t *testing.T) {
 	post(t, server.URL, newID(), root, "approval please", 201)
 	state = await(t, server.URL, func(s State) bool { return len(s.Approvals) == 1 && s.Approvals[0].Status == "pending" })
 	path := fmt.Sprintf("%s/api/approvals/%s", server.URL, state.Approvals[0].ID)
-	call(t, path, "POST", map[string]string{"decision": "approved"}, 200)
-	call(t, path, "POST", map[string]string{"decision": "approved"}, 200)
+	const decisionNote = "Review the evidence first."
+	call(t, path, "POST", map[string]string{"decision": "approved", "note": decisionNote}, 200)
+	call(t, path, "POST", map[string]string{"decision": "approved", "note": decisionNote}, 200)
 	call(t, path, "POST", map[string]string{"decision": "denied"}, 409)
-	await(t, server.URL, func(s State) bool { return len(s.Jobs) == 4 && s.Approvals[0].Status == "approved" })
+	state = await(t, server.URL, func(s State) bool { return len(s.Approvals) == 1 && s.Approvals[0].Status == "approved" })
+	approval := state.Approvals[0]
+	if approval.DecisionNote != decisionNote {
+		t.Fatalf("private Root decision note was not visible: %+v", approval)
+	}
+	cards, decisions := 0, 0
+	for _, message := range state.Messages {
+		if message.RoomID == directRoom(operator, root) && message.ApprovalID == approval.ID &&
+			message.Sender == root && message.Recipient == operator {
+			cards++
+		}
+		if message.RoomID == directRoom(operator, root) && message.Sender == operator && message.Recipient == root &&
+			strings.HasPrefix(message.Text, "Operator approved “Review release”.") && strings.HasSuffix(message.Text, decisionNote) {
+			decisions++
+		}
+	}
+	if cards != 1 || decisions != 1 {
+		t.Fatalf("visible private Root cards = %d, decisions = %d, want one of each", cards, decisions)
+	}
+	for _, job := range state.Jobs {
+		if job.Kind == "approval_approved" || job.Kind == "approval_denied" {
+			t.Fatalf("private Root decision queued a callback: %+v", job)
+		}
+	}
 }
 
 func TestPOReviewAcceptsOnlyTheCurrentWorkerReference(t *testing.T) {

@@ -4,6 +4,8 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"path/filepath"
+	"reflect"
 	"strings"
 
 	"agentchat/src/internal/runtimeapi"
@@ -215,7 +217,10 @@ func (s *Service) requestProductQuestion(tx *sql.Tx, j job, result runtimeapi.Re
 		return workItemPlanning("reconcile the existing dependent dispatch before asking this product question")
 	}
 	var exists bool
-	if err = tx.QueryRow("SELECT EXISTS(SELECT 1 FROM po_product_questions WHERE parent_id=? AND report_id=?)", j.Task, receipt.report).Scan(&exists); err != nil || exists {
+	if err = tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM po_product_questions WHERE parent_id=? AND report_id=?
+	 UNION ALL SELECT 1 FROM accepted_report_feedback f JOIN jobs j ON j.id=f.review_job_id
+	 WHERE f.report_id=? AND (f.question_id IS NOT NULL OR j.status<>'completed' OR COALESCE(j.diagnostic,'')=''))`,
+		j.Task, receipt.report, receipt.report).Scan(&exists); err != nil || exists {
 		return err
 	}
 	source := newID()
@@ -378,7 +383,16 @@ func (s *Service) routeProductQuestionAnswer(tx *sql.Tx, id, quoted string, hasE
 	if err = addMessage(tx, msg, "service", po, "system", context, project, parent); err != nil {
 		return true, false, err
 	}
-	jobID, err := s.insertLocalHoldAnswerAssessment(tx, msg, po, project, parent, context, productAnswerInstructions)
+	refs, err := s.productAnswerEvidence(tx, quoted, report, project, po, parent)
+	if err != nil {
+		return true, false, err
+	}
+	for _, ref := range refs {
+		if _, err = tx.Exec(`INSERT INTO attachment_shares(message_id,attachment_id) VALUES(?,?)`, msg, ref.ID); err != nil {
+			return true, false, err
+		}
+	}
+	jobID, err := s.insertLocalHoldAnswerAssessmentWithEvidence(tx, msg, po, project, parent, context, refs, productAnswerInstructions)
 	if err != nil {
 		return true, false, err
 	}
@@ -387,10 +401,10 @@ func (s *Service) routeProductQuestionAnswer(tx *sql.Tx, id, quoted string, hasE
 }
 
 func (s *Service) productQuestionAssessmentCurrent(tx *sql.Tx, j job) (bool, bool, error) {
-	var parent, report, po, project string
-	err := tx.QueryRow(`SELECT q.parent_id,q.report_id,m.sender,m.project_id
+	var parent, report, po, project, shown string
+	err := tx.QueryRow(`SELECT q.parent_id,q.report_id,m.sender,m.project_id,q.root_message_id
 		FROM po_product_questions q JOIN messages m ON m.id=q.po_message_id WHERE q.assessment_job_id=? AND q.assessment_id IS NULL`,
-		j.ID).Scan(&parent, &report, &po, &project)
+		j.ID).Scan(&parent, &report, &po, &project, &shown)
 	if errors.Is(err, sql.ErrNoRows) {
 		return false, false, nil
 	}
@@ -414,8 +428,54 @@ func (s *Service) productQuestionAssessmentCurrent(tx *sql.Tx, j job) (bool, boo
 		return true, false, err
 	}
 	m := j.Request.Context[0]
+	refs, err := s.productAnswerEvidence(tx, shown, report, project, po, parent)
+	if err != nil {
+		return true, false, err
+	}
 	fenced, err := localHoldAnswerAssessmentFenced(tx, po)
-	return true, !fenced && m.ID == j.Source && m.Sender == "service" && m.Role == "system" && m.Text == text && len(m.Attachments) == 0 && m.GroupRecipient == "", err
+	evidenceCurrent := (!j.Request.ProductAnswerEvidence && len(m.Attachments) == 0) ||
+		(j.Request.ProductAnswerEvidence && len(refs) > 0 && reflect.DeepEqual(m.Attachments, refs))
+	return true, !fenced && m.ID == j.Source && m.Sender == "service" && m.Role == "system" && m.Text == text && evidenceCurrent && m.GroupRecipient == "", err
+}
+
+// Reuse only images that were actually presented on the exact question, and
+// recheck the same reviewed receipt authority at admission and consumption.
+func (s *Service) productAnswerEvidence(tx *sql.Tx, shown, report, project, po, parent string) ([]runtimeapi.AttachmentRef, error) {
+	receipt, ok, err := productAnswerReceiptFor(tx, parent, project, po, report)
+	if err != nil || !ok {
+		return nil, err
+	}
+	files, err := querySlice(tx, `SELECT a.id,a.name,a.media_type,length(a.content),substr(a.content,1,512) FROM message_attachments l JOIN attachments a ON a.id=l.attachment_id WHERE l.message_id=? ORDER BY a.id`, func(r *sql.Rows) (rootEvidenceFile, error) {
+		var f rootEvidenceFile
+		var header []byte
+		err := r.Scan(&f.ref.ID, &f.ref.Name, &f.ref.MediaType, &f.size, &header)
+		f.extension = evidenceImageExtension(header)
+		return f, err
+	}, shown)
+	if err != nil {
+		return nil, err
+	}
+	var refs []runtimeapi.AttachmentRef
+	var budget evidenceBudget
+	for _, f := range files {
+		if f.extension == "" {
+			continue
+		}
+		allowed, e := productAttachmentEligible(tx, f.ref.ID, project, po, receipt)
+		if e != nil {
+			return nil, e
+		}
+		if !allowed {
+			return nil, errWorkflow
+		}
+		budget.add(f.size, true)
+		if !budget.fits() {
+			return nil, errWorkflow
+		}
+		f.ref.Path = filepath.Join(s.dir, "attachments", f.ref.ID+f.extension)
+		refs = append(refs, f.ref)
+	}
+	return refs, nil
 }
 
 func recordProductQuestionAssessment(tx *sql.Tx, j job, text string) (bool, error) {

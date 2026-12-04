@@ -50,9 +50,13 @@ type DiagnosticReader interface {
 	Diagnostic(Request) (string, error)
 }
 
+const ProjectReportDecisionAssessmentKind = "project_report_decision_assessment"
+
 const MaxPOEvidenceImages = 16
 
 type Request struct {
+	ProjectReportDecisionRecorded      bool                `json:"project_report_decision_recorded,omitempty"`
+	ProductAnswerEvidence              bool                `json:"product_answer_evidence,omitempty"`
 	IsolatedOperatorIntake             bool                `json:"isolated_operator_intake,omitempty"`
 	LocalCandidateIntake               bool                `json:"local_candidate_intake,omitempty"`
 	LocalCandidateWork                 bool                `json:"local_candidate_work,omitempty"`

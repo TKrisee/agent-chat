@@ -354,33 +354,45 @@ test('near-identical questions are distinguishable and keep their own drafts', a
 
 test('the waiting count shows on the collapsed toggle at desktop and narrow widths and updates after an answer', async ({page,serviceURL}) => {
  await page.addInitScript(() => localStorage.setItem('agent-chat.work-panel','hidden'));
- const data = {questions:[question(Q1,'Pick a database',single), question(Q2,'Pick release targets',multiple,{answerable:false,unavailable_reason:'Not yet.'})], approvals:[{id:'approval-4',status:'pending',title:'Rotate keys'}]};
+ const data = {
+  questions:[
+   question(Q1,'Pick a database',single),
+   question(Q2,'Pick release targets',multiple,{answerable:false,unavailable_reason:'Not yet.'}),
+   question(Q3,'Pick another room’s targets',multiple,{room_id:'group:atlas'}),
+  ],
+  approvals:[{id:'approval-4',status:'pending',title:'Rotate keys'}],
+  messages:[rootMessage(Q3,'Pick another room’s targets',{room_id:'group:atlas',sender:'service',recipient:'group:atlas',choice:multiple})],
+ };
  await stub(page, data);
  await page.route(`**/api/messages/${Q1}/choose`, route => {data.questions=data.questions.filter(q=>q.message_id!==Q1);return route.fulfill({json:{id:Q1,answer_id:'a',choice:{...single,selected_ids:['pg']}}});});
  await page.goto(serviceURL+'/root');
  const toggle = page.locator('#work-toggle');
  const badge = toggle.locator('.decision-badge');
  await expect(page.locator('#work-panel')).toBeHidden();
- await expect(badge).toHaveText('33 decisions waiting');
+ await expect(badge).toHaveText('22 decisions waiting');
  await expect(badge).toBeVisible();
- await expect(toggle).toHaveAccessibleDescription('3 decisions waiting');
+ await expect(toggle).toHaveAccessibleDescription('2 decisions waiting');
  await page.setViewportSize({width:480,height:800});
  await expect(badge).toBeVisible();
- await expect(toggle).toHaveAccessibleDescription('3 decisions waiting');
+ await expect(toggle).toHaveAccessibleDescription('2 decisions waiting');
  await toggle.click();
- await expect(panel(page).getByRole('heading',{name:'Waiting for you (3)'})).toBeVisible();
+ await expect(panel(page).getByRole('heading',{name:'Waiting for you (2)'})).toBeVisible();
+ await expect(decisionLink(page,Q2)).toHaveCount(0);
+ await expect(decisionLink(page,Q3)).toHaveCount(0);
+ await expect(card(page,Q2).locator('.decision-unavailable')).toHaveText('Not yet.');
+ await expect(card(page,Q2).getByRole('button',{name:'Submit answer'})).toBeDisabled();
  // The panel is the first block of the work panel.
  expect(await page.evaluate(() => document.querySelector('#work-panel-content').firstElementChild.classList.contains('decision-panel'))).toBe(true);
  await card(page,Q1).getByRole('radio',{name:'Postgres'}).check();
  await card(page,Q1).getByRole('button',{name:'Submit answer'}).click();
  await expect(card(page,Q1)).toContainText('Selected: Postgres');
- await expect(toggle).toHaveAccessibleDescription('2 decisions waiting');
- await expect(panel(page).getByRole('heading',{name:'Waiting for you (2)'})).toBeVisible();
+ await expect(toggle).toHaveAccessibleDescription('1 decision waiting');
+ await expect(panel(page).getByRole('heading',{name:'Waiting for you (1)'})).toBeVisible();
  await page.setViewportSize({width:1280,height:800});
  await toggle.click();
  await expect(page.locator('#work-panel')).toBeHidden();
  await expect(badge).toBeVisible();
- await expect(badge).toHaveText('22 decisions waiting');
+ await expect(badge).toHaveText('11 decision waiting');
 });
 
 test('a chat reply rejected by a structured question preserves the draft and points to the question in chat', async ({page,serviceURL}) => {

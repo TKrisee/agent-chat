@@ -75,7 +75,8 @@ const acceptedChildReportContextQuery = ` UNION SELECT * FROM (` + acceptedChild
 // Accepted references already travel with the report through attachment_shares.
 // Treat a matching nomination as a reference, never as an uploaded file.
 func (s *Service) parentReportStoredAttachments(db attachmentQuerier, j job, result runtimeapi.Result) (map[runtimeapi.Attachment]struct{}, error) {
-	if j.Request.Role != "po" || j.Kind != "po_followup" || len(result.Actions) != 1 || result.Actions[0].Type != "report" {
+	singleReport := len(result.Actions) == 1 && result.Actions[0].Type == "report"
+	if j.Request.Role != "po" || j.Kind != "po_followup" || (!singleReport && !hasPOReportDecision(result)) {
 		return nil, nil
 	}
 	rows, err := db.Query(acceptedChildReportEvidence+`
