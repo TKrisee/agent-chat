@@ -42,6 +42,9 @@ var actionTypes = map[string][]string{
 }
 
 func actionAllowed(role, action string) bool {
+	if action == runtimeapi.RecordStandingGuidanceAction {
+		return role == "root"
+	}
 	for _, allowed := range actionTypes[role] {
 		if allowed == action {
 			return true
@@ -446,6 +449,10 @@ func legacyJobSchema(req runtimeapi.Request) string {
 // schemaActionOffered reports whether the action type enum of the job schema
 // includes action for this request.
 func schemaActionOffered(req runtimeapi.Request, action string) bool {
+	if action == runtimeapi.RecordStandingGuidanceAction {
+		_, valid := standingGuidanceOrigin(req)
+		return valid
+	}
 	if action == runtimeapi.RequestReceiptEvidenceAction {
 		return req.Role == "po" && req.Kind == "review" && req.IndependentReviewIsolation && len(req.ReceiptEvidenceFiles) > 0
 	}
@@ -810,7 +817,7 @@ func (r *Runner) readResult(ctx context.Context, dir string, req runtimeapi.Requ
 	if err != nil {
 		return result, err
 	}
-	delegation, mixed, err := journalMixedDelegation(ctx, r.cfg.JQPath, dir, req)
+	delegation, mixed, guidanceDialect, err := journalMixedDelegation(ctx, r.cfg.JQPath, dir, req)
 	if err != nil {
 		return result, err
 	}
@@ -832,6 +839,22 @@ func (r *Runner) readResult(ctx context.Context, dir string, req runtimeapi.Requ
 			.actions |= map(if .type == "queue_work_item" and (has("project") | not) then .project = "" else . end)
 		else . end | ` + extractFilter
 	}
+	if req.StandingGuidanceSource != "" {
+		if !mixed || delegation.Action() != "delegate" {
+			return result, errActionContractShape
+		}
+		shape := priorProjectStandingGuidanceExtraction
+		if req.StandingGuidanceProjectIDs != nil {
+			shape = standingGuidanceExtraction
+		}
+		switch guidanceDialect {
+		case legacyStandingGuidance:
+			shape = legacyStandingGuidanceExtraction
+		case earlierStandingGuidance:
+			shape = earlierStandingGuidanceExtraction
+		}
+		filter = shape + extractFilter + `) else error("invalid standing guidance shape") end`
+	}
 	cmd := exec.CommandContext(ctx, r.cfg.JQPath, append(args, filter, file)...)
 	output := &limitedBuffer{max: r.cfg.MaxOutputBytes*4 + 1024}
 	cmd.Stdout = output
@@ -850,6 +873,8 @@ func (r *Runner) readResult(ctx context.Context, dir string, req runtimeapi.Requ
 	}
 	rows := strings.Split(strings.TrimSuffix(output.b.String(), "\n"), "\n")
 	strayTracker := false
+	standingSelections := make(map[int]runtimeapi.StandingGuidanceSelection)
+	omittedStandingSelections := make(map[int]bool)
 	projectMismatch := false
 	workerUnoffered := false
 	for _, row := range rows {
@@ -867,6 +892,40 @@ func (r *Runner) readResult(ctx context.Context, dir string, req runtimeapi.Requ
 			values[i] = string(decoded)
 		}
 		switch fields[0] {
+		case "standing-guidance-omitted":
+			if len(values) != 1 || req.StandingGuidanceSource == "" || (guidanceDialect != currentStandingGuidance || req.StandingGuidanceProjectIDs == nil) {
+				return result, errActionContractShape
+			}
+			index, err := strconv.Atoi(values[0])
+			if err != nil || index < 0 {
+				return result, errActionContractShape
+			}
+			omittedStandingSelections[index] = true
+		case "standing-guidance":
+			if len(values) != 4 || req.StandingGuidanceSource == "" {
+				return result, errActionContractShape
+			}
+			index, err := strconv.Atoi(values[0])
+			if err != nil || index < 0 {
+				return result, errActionContractShape
+			}
+			texts, err := decodeExtractedActionList(values[1])
+			if err != nil {
+				return result, errActionContractShape
+			}
+			supersedes, err := decodeExtractedActionList(values[2])
+			if err != nil {
+				return result, errActionContractShape
+			}
+			selection := runtimeapi.StandingGuidanceSelection{Texts: texts, Supersedes: supersedes, ProjectWide: values[3] == "true"}
+			if !validStandingGuidance(req, selection) {
+				if guidanceDialect != currentStandingGuidance || req.StandingGuidanceProjectIDs == nil {
+					return result, errActionContractBinding
+				}
+				omittedStandingSelections[index] = true
+				continue
+			}
+			standingSelections[index] = selection
 		case "contract_worker_unoffered":
 			if !scoped || len(values) != 0 {
 				return runtimeapi.Result{}, errActionContractShape
@@ -1061,6 +1120,20 @@ func (r *Runner) readResult(ctx context.Context, dir string, req runtimeapi.Requ
 					return result, errWorkerAction
 				}
 				return result, errRoleAction
+			}
+			if values[0] == runtimeapi.RecordStandingGuidanceAction {
+				if _, selected := standingSelections[len(result.Actions)]; !selected {
+					return result, errActionContractBinding
+				}
+			}
+			if req.StandingGuidanceProjectIDs != nil && guidanceDialect == currentStandingGuidance {
+				if (values[0] == runtimeapi.RecordStandingGuidanceAction && !slices.Contains(*req.StandingGuidanceProjectIDs, values[1])) ||
+					(len(*req.StandingGuidanceProjectIDs) == 0 && values[0] == "delegate") {
+					return result, errActionContractBinding
+				}
+				if len(*req.StandingGuidanceProjectIDs) == 0 && (values[0] == "delegate_decision" || values[0] == "fast_delegate") {
+					return result, errActionContractBinding
+				}
 			}
 			if (values[0] == runtimeapi.ForwardWorkerQuestionAction || values[0] == runtimeapi.RelayWorkerAnswerAction) && !schemaActionOffered(req, values[0]) {
 				return result, errRoleAction
@@ -1304,6 +1377,37 @@ func (r *Runner) readResult(ctx context.Context, dir string, req runtimeapi.Requ
 			return runtimeapi.Result{}, errActionContractWorker
 		}
 		return result, nil
+	}
+	for index, selection := range standingSelections {
+		if index >= len(result.Actions) || strings.TrimSpace(result.Actions[index].Project) == "" {
+			return result, errActionContractBinding
+		}
+		action := &result.Actions[index]
+		if action.Type == runtimeapi.RecordStandingGuidanceAction {
+			if len(result.Actions) != 1 || len(result.Attachments) != 0 {
+				return result, errActionContractBinding
+			}
+		} else if action.Type != "delegate" && action.Type != "create_project" {
+			return result, errActionContractBinding
+		} else if (action.Type == "delegate" && req.StandingGuidanceProjectIDs != nil &&
+			!slices.Contains(*req.StandingGuidanceProjectIDs, action.Project)) || action.ReplanFromTask != "" || len(result.Attachments) != 0 ||
+			(action.Type == "create_project" && (!selection.ProjectWide || len(selection.Supersedes) != 0)) {
+			if guidanceDialect != currentStandingGuidance || req.StandingGuidanceProjectIDs == nil {
+				return result, errActionContractBinding
+			}
+			omittedStandingSelections[index] = true
+			continue
+		}
+		action.StandingGuidance = &selection
+	}
+	for index := range omittedStandingSelections {
+		if index >= len(result.Actions) || strings.TrimSpace(result.Actions[index].Project) == "" ||
+			(result.Actions[index].Type != "delegate" && result.Actions[index].Type != "create_project") {
+			return result, errActionContractBinding
+		}
+	}
+	if len(omittedStandingSelections) != 0 {
+		result.Text = standingGuidanceOmittedReceipt
 	}
 	if (req.LocalCandidateWork || req.StandingSource != nil || req.RetainedCheckoutWork) && len(result.Actions) != 0 {
 		return result, errRoleAction

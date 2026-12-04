@@ -1,6 +1,7 @@
 package service
 
 import (
+	"cmp"
 	"crypto/sha256"
 	"database/sql"
 	"encoding/json"
@@ -15,6 +16,7 @@ import (
 type stalledBacklogOffer struct {
 	project, parent, po, key string
 	source                   standingBacklogSource
+	oversized                []runtimeapi.BacklogIssue
 	issues                   []runtimeapi.BacklogIssue
 	workers                  []runtimeapi.BacklogWorker
 	references               []runtimeapi.BacklogReference
@@ -119,18 +121,23 @@ func (s *Service) stalledBacklogOffer(tx *sql.Tx, snapshot string) (out stalledB
 				return out, err
 			}
 			for _, receipt := range receipts {
-				fmt.Fprintln(h, receipt)
+				fmt.Fprintln(h, receipt.label+receipt.detail)
 			}
 			if !allowed || len(out.issues) >= 24 {
 				continue
 			}
-			if len(receipts) > 0 {
-				r.issue.Description += "\nPreviously accepted work for this issue (compare exact records; do not duplicate):\n" + strings.Join(receipts, "\n")
+			delivery := fmt.Sprintf("\nSaved delivery (preserve): %q — %q\nUnmet delivery prerequisites: %s.", r.title, r.brief, r.evidence)
+			description, compacted := stalledBacklogIssueDescription(r.issue.Description, delivery, receipts)
+			if description == "" {
+				out.oversized = append(out.oversized, r.issue)
+				continue
 			}
-			r.issue.Description += fmt.Sprintf("\nSaved delivery (preserve): %q — %q\nUnmet delivery prerequisites: %s.", r.title, r.brief, r.evidence)
-			if len(r.issue.Description) <= 32768 {
-				out.issues = append(out.issues, r.issue)
+			if compacted {
+				// A prior turn for the complete history might have omitted this issue.
+				fmt.Fprintf(h, "compacted-prior-receipts-v1 %q\n", r.issue.ID)
 			}
+			r.issue.Description = description
+			out.issues = append(out.issues, r.issue)
 		}
 	}
 	if len(out.issues) == 0 {
@@ -169,8 +176,18 @@ func (s *Service) stalledBacklogOffer(tx *sql.Tx, snapshot string) (out stalledB
 
 func (s *Service) scheduleStalledBacklogPreparation(tx *sql.Tx, snapshot, resume, note string) (bool, error) {
 	offer, err := s.stalledBacklogOffer(tx, snapshot)
-	if err != nil || offer.key == "" {
+	if err != nil {
 		return false, err
+	}
+	for _, issue := range offer.oversized {
+		key := fmt.Sprintf("backlog-required-scope-too-large:%s:%s:%s", snapshot, issue.ID, issue.Revision)
+		text := fmt.Sprintf("The independent backlog planner could not offer %s because its required issue, delivery or prerequisite text exceeds the planning limit. The saved scope and prerequisites remain in effect.", issue.ID)
+		if err := workflowNotice(tx, offer.project, key, text); err != nil {
+			return false, err
+		}
+	}
+	if offer.key == "" {
+		return false, nil
 	}
 	stateKey := offer.key
 	var handoff runtimeapi.Message
@@ -256,6 +273,11 @@ func (s *Service) scheduleStalledBacklogPreparation(tx *sql.Tx, snapshot, resume
 			req.Context = []runtimeapi.Message{prior}
 		}
 	}
+	direction, err := standingBacklogDirectionContext(tx, snapshot)
+	if err != nil {
+		return false, err
+	}
+	req.BacklogPlan.StandingGuidance = direction
 	body, err := json.Marshal(req)
 	if err != nil {
 		return false, err
@@ -428,8 +450,8 @@ func stalledBacklogSliceCurrent(tx *sql.Tx, j job) (bool, bool, error) {
 	return true, ok, err
 }
 
-func stalledBacklogPriorWork(tx *sql.Tx, project, po string, overlaps []string, proposed string) (bool, []string, error) {
-	var receipts []string
+func stalledBacklogPriorWork(tx *sql.Tx, project, po string, overlaps []string, proposed string) (bool, []stalledBacklogReceipt, error) {
+	var receipts []stalledBacklogReceipt
 	for _, task := range overlaps {
 		proof, accepted, err := distinctAcceptedTask(tx, project, po, task)
 		if err == nil && !accepted && proof.work != "" {
@@ -442,10 +464,14 @@ func stalledBacklogPriorWork(tx *sql.Tx, project, po string, overlaps []string, 
 			return false, nil, nil
 		}
 		var title, text string
-		if err = tx.QueryRow("SELECT t.title,substr(m.text,1,700) FROM tasks t JOIN messages m ON m.task_id=t.id AND m.id=? WHERE t.id=?", proof.report, task).Scan(&title, &text); err != nil {
+		var seq int64
+		if err = tx.QueryRow("SELECT m.seq,t.title,substr(m.text,1,700) FROM tasks t JOIN messages m ON m.task_id=t.id AND m.id=? WHERE t.id=?", proof.report, task).Scan(&seq, &title, &text); err != nil {
 			return false, nil, err
 		}
-		receipts = append(receipts, fmt.Sprintf("task %q (%q), accepted report %q: %q", task, title, proof.report, text)+" Saved scope: "+strings.TrimSpace(proof.originalBrief))
+		receipts = append(receipts, stalledBacklogReceipt{
+			seq: seq, excerpt: fmt.Sprintf("%q: %.120q", proof.report, text), label: fmt.Sprintf("task %q (%q), accepted report %q", task, title, proof.report),
+			detail: fmt.Sprintf(": %q Saved scope: %s", text, strings.TrimSpace(proof.originalBrief)),
+		})
 	}
 	return true, receipts, nil
 }
@@ -603,4 +629,80 @@ func stalledBacklogNextHandoff(tx *sql.Tx, snapshot string) (runtimeapi.Message,
 		return runtimeapi.Message{}, err
 	}
 	return message, nil
+}
+
+type stalledBacklogReceipt struct {
+	seq                    int64
+	label, detail, excerpt string
+}
+
+func stalledBacklogIssueDescription(description, delivery string, receipts []stalledBacklogReceipt) (string, bool) {
+	const budget = 32 * 1024
+	base := description + delivery
+	if len(base) > budget {
+		return "", false
+	}
+	const heading = "\nPreviously accepted work for this issue (compare exact records; do not duplicate):\n"
+	if len(receipts) == 0 {
+		return base, false
+	}
+	var total int
+	for _, receipt := range receipts {
+		total += len(receipt.label) + len(receipt.detail) + 1
+	}
+	if len(description)+len(delivery)+len(heading)+total-1 <= budget {
+		var out strings.Builder
+		out.WriteString(description)
+		out.WriteString(heading)
+		for index, receipt := range receipts {
+			if index > 0 {
+				out.WriteByte('\n')
+			}
+			out.WriteString(receipt.label)
+			out.WriteString(receipt.detail)
+		}
+		out.WriteString(delivery)
+		return out.String(), false
+	}
+
+	ordered := slices.Clone(receipts)
+	slices.SortStableFunc(ordered, func(a, b stalledBacklogReceipt) int { return cmp.Compare(b.seq, a.seq) })
+	notice := func(omitted int) string {
+		return fmt.Sprintf("\nPrior-work history shortened. %d of %d accepted records are not listed. The complete receipts remain in project history and are outside this planning turn. Do not treat omitted history as undone work.", omitted, len(receipts))
+	}
+	optional := min(8*1024, budget-len(base))
+	if optional < len(notice(len(receipts))) {
+		return base, true
+	}
+	remaining := optional - len(heading) - len(notice(len(receipts)))
+	var summary strings.Builder
+	listed := 0
+	for _, receipt := range ordered {
+		if len(receipt.label)+1 > remaining {
+			break
+		}
+		summary.WriteString(receipt.label)
+		remaining -= len(receipt.label) + 1
+		summary.WriteByte('\n')
+		listed++
+	}
+	if listed == 0 {
+		return base + notice(len(receipts)), true
+	}
+	const excerpts = "Recent accepted report excerpts:\n"
+	if remaining > len(excerpts) {
+		remaining -= len(excerpts)
+		for i, receipt := range ordered[:min(listed, 4)] {
+			if len(receipt.excerpt)+1 > remaining || receipt.excerpt == "" {
+				break
+			}
+			if i == 0 {
+				summary.WriteString(excerpts)
+			}
+			summary.WriteString(receipt.excerpt)
+			summary.WriteByte('\n')
+			remaining -= len(receipt.excerpt) + 1
+		}
+	}
+	return base + heading + strings.TrimSuffix(summary.String(), "\n") + notice(len(receipts)-listed), true
 }

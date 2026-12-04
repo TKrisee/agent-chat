@@ -214,7 +214,8 @@ cat "$d/reply" > "$out"
 	predicate := enum + ` | index("queue_work_item") != null`
 	switch mode {
 	case "root":
-		predicate = enum + ` | index("delegate_decision") != null and index("delegate") != null`
+		predicate = `[.properties.actions | (.anyOf // [.])[] | .items | (.anyOf // [.])[] |
+            .properties.type.enum | select(index("delegate_decision") != null and index("delegate") != null)] | length == 1`
 		for _, cue := range []string{"one standalone delegate_decision", "Leave recipient, task, reply_to, depends_on and attachments empty", "Use ordinary delegate for implementation"} {
 			if !strings.Contains(prompt, cue) {
 				t.Fatalf("missing Root guidance %q", cue)

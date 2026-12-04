@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -241,8 +242,22 @@ func (s *Service) enqueue(tx *sql.Tx, a agent, project, task, source, kind, inst
 			guide += "\nOperator-authorized fresh job workspace: " + workspace + ". This is the default isolated workspace, not a request to copy a repository. Reuse an existing worktree only when your PO explicitly assigns its exact authorized path for this same worker, repository and work lane, the sandbox permits it, and no concurrent owner or unresolved work would be disturbed. Preserve dirty, unmerged and uncertain work. All other job workspaces remain out of scope."
 		}
 	}
+	standingGuidanceSource := ""
+	var standingGuidanceProjects *[]string
+	if a.ID == root && kind == "operator_message" && task == "" && !isRootBacklogIntake(instructions) {
+		standards, projects, err := rootStandingDirectionOffer(tx, source, history)
+		if err != nil {
+			return err
+		}
+		if projects != nil {
+			standingGuidanceSource = source
+			standingGuidanceProjects = projects
+			guide += standards
+		}
+	}
 	req := runtimeapi.Request{ID: id, AgentID: a.ID, Role: a.Role, ProjectID: project, TaskID: task, Kind: kind,
 		Workspace: workspace, Model: a.Model, Effort: a.Effort, Context: history, ModelSelection: modelSelection,
+		StandingGuidanceSource: standingGuidanceSource, StandingGuidanceProjectIDs: standingGuidanceProjects,
 		Instructions: guide + "\n\nEvent: " + kind + "\n" + instructions}
 	if a.Role == "po" && kind == "assignment" {
 		if err := tx.QueryRow(`SELECT EXISTS(
@@ -1050,6 +1065,17 @@ func (s *Service) complete(j job, result runtimeapi.Result, uploads []runtimeapi
 		if state != "submitted" && state != "running" {
 			return fmt.Errorf("%w: result for %s job", errConflict, state)
 		}
+		if plan := j.Request.BacklogPlan; j.Kind == "po_backlog_plan" && plan != nil {
+			var directionChanged *standingDirectionChanged
+			errors.As(invalid, &directionChanged)
+			current, err := standingBacklogDirectionContext(tx, plan.SnapshotID)
+			if err != nil {
+				return err
+			}
+			if current != plan.StandingGuidance || directionChanged != nil {
+				return s.replaceStandingDirectionPlan(tx, j, current, payload)
+			}
+		}
 		if invalid == nil {
 			current, err := s.uploadAttachments(tx, j, result)
 			if errors.Is(err, errWorkflow) {
@@ -1601,6 +1627,14 @@ func (s *Service) applyResult(tx *sql.Tx, j job, result runtimeapi.Result, files
 	}
 
 	for index, action := range result.Actions {
+		if action.Type == runtimeapi.RecordStandingGuidanceAction {
+			if len(result.Actions) != 1 || len(result.Attachments) != 0 || len(files) != 0 ||
+				action.StandingGuidance == nil || !reflect.DeepEqual(action, runtimeapi.Action{
+				Type: action.Type, Project: action.Project, StandingGuidance: action.StandingGuidance,
+			}) {
+				return errWorkflow
+			}
+		}
 		if action.RetainedCheckout != nil && !(j.Request.Role == "po" && j.Request.RetainedCheckoutApproval && retainedCheckoutProposalTurn(j.Kind) && hasPOReportDecision(result) && index == 1) {
 			return workItemPlanning("retained checkout authority is valid only on the exact project-owner report request")
 		}
@@ -2716,6 +2750,10 @@ func (s *Service) applyAction(tx *sql.Tx, a agent, j job, action runtimeapi.Acti
 }
 
 func (s *Service) applyActionWithApproval(tx *sql.Tx, a agent, j job, action runtimeapi.Action, initialGoal *runtimeapi.Action, approvalIDs []string, reportFiles ...attachmentData) error {
+	if action.StandingGuidance != nil && (a.ID != root || j.Kind != "operator_message" || (action.Type != "delegate" && action.Type != "create_project" && action.Type != runtimeapi.RecordStandingGuidanceAction)) {
+		return errWorkflow
+	}
+
 	if action.RetainedCheckout != nil {
 		return workItemPlanning("retained checkout authority is valid only on the exact project-owner report request")
 	}
@@ -2809,6 +2847,14 @@ func (s *Service) applyActionWithApproval(tx *sql.Tx, a agent, j job, action run
 			return s.resolveHold(tx, j, action)
 		case "set_project_goal", "set_project_goal_status":
 			return setProjectGoal(tx, action)
+		case runtimeapi.RecordStandingGuidanceAction:
+			if action.StandingGuidance == nil || !offeredStandingGuidanceProject(j.Request, action.Project) {
+				return errWorkflow
+			}
+			if err := recordRootStandingDirection(tx, j, action.Project, "", action.StandingGuidance.Texts, action.StandingGuidance.Supersedes, action.StandingGuidance.ProjectWide, true); err != nil {
+				return standingDirectionActionError(err)
+			}
+			return nil
 		case "delegate", "delegate_decision", "create_project":
 			return s.rootAssignmentWithGoal(tx, a, j, action, initialGoal)
 		case "fast_delegate":
@@ -3188,6 +3234,32 @@ func (s *Service) rootAssignmentWithGoal(tx *sql.Tx, a agent, j job, action runt
 	}
 	if err := recordDirectRootAssignment(tx, j, action.Project, task, po.ID, id); err != nil {
 		return err
+	}
+	if direction := action.StandingGuidance; direction != nil {
+		if _, err := tx.Exec("SAVEPOINT standing_annotation"); err != nil {
+			return err
+		}
+		var annotationErr error
+		if (action.Type == "create_project" && !direction.ProjectWide) ||
+			(action.Type == "delegate" && !offeredStandingGuidanceProject(j.Request, action.Project)) {
+			annotationErr = errInvalid
+		} else {
+			annotationErr = recordRootStandingDirection(tx, j, action.Project, po.ID, direction.Texts, direction.Supersedes, direction.ProjectWide, false)
+		}
+		if annotationErr != nil {
+			if !errors.Is(annotationErr, errWorkflow) && !errors.Is(annotationErr, errInvalid) && !errors.Is(annotationErr, errConflict) {
+				return annotationErr
+			}
+			if _, err := tx.Exec("ROLLBACK TO standing_annotation"); err != nil {
+				return err
+			}
+			if err := operatorRootNotice(tx, action.Project, "", "The project handoff was saved. Its optional standing guidance could not be saved in the selected scope."); err != nil {
+				return err
+			}
+		}
+		if _, err := tx.Exec("RELEASE standing_annotation"); err != nil {
+			return err
+		}
 	}
 
 	if action.Type == "delegate_decision" {

@@ -109,6 +109,21 @@ func (s *Service) startGateForAttempt(ctx context.Context, j job, start func() e
 	}
 	s.startMu.Lock()
 	defer s.startMu.Unlock()
+	if plan := j.Request.BacklogPlan; j.Kind == "po_backlog_plan" && plan != nil {
+		if err := s.write(func(tx *sql.Tx) error {
+			text, err := standingBacklogDirectionContext(tx, plan.SnapshotID)
+			if err == nil && text != plan.StandingGuidance {
+				return &standingDirectionChanged{}
+			}
+			return err
+		}); err != nil {
+			var direction *standingDirectionChanged
+			if errors.As(err, &direction) {
+				return direction
+			}
+			return errors.Join(runtimeapi.ErrStartWithheld, err)
+		}
+	}
 	if j.Request.StandingSource != nil {
 		err := s.write(func(tx *sql.Tx) error {
 			_, current, err := standingSourceWorkCurrent(tx, j)

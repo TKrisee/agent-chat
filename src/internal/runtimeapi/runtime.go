@@ -73,7 +73,9 @@ type StandingSourceInput struct {
 }
 
 type Request struct {
-	StandingSource *StandingSourceInput `json:"standing_source,omitempty"`
+	StandingSource             *StandingSourceInput `json:"standing_source,omitempty"`
+	StandingGuidanceSource     string               `json:"standing_guidance_source,omitempty"`
+	StandingGuidanceProjectIDs *[]string            `json:"standing_guidance_project_ids,omitempty"`
 
 	ReceiptEvidenceReassessment        bool              `json:"receipt_evidence_reassessment,omitempty"`
 	ReceiptEvidenceFiles               []string          `json:"receipt_evidence_files,omitempty"`
@@ -214,6 +216,7 @@ type BacklogPlanInput struct {
 	Issues             []BacklogIssue        `json:"issues"`
 	Workers            []BacklogWorker       `json:"workers"`
 	References         []BacklogReference    `json:"references,omitempty"`
+	StandingGuidance   string                `json:"standing_guidance,omitempty"`
 	DependencyIssueIDs []string              `json:"dependency_issue_ids,omitempty"`
 	ExistingTasks      []BacklogExistingTask `json:"existing_tasks,omitempty"`
 }
@@ -307,6 +310,8 @@ type RetainedCheckoutScope struct {
 }
 
 type Action struct {
+	StandingGuidance *StandingGuidanceSelection `json:"standing_guidance,omitempty"`
+
 	RetainedCheckout           *RetainedCheckoutScope `json:"retained_checkout,omitempty"`
 	ProductChoice              *ProductChoice         `json:"product_choice,omitempty"`
 	TechnicalHold              bool                   `json:"technical_hold,omitempty"`

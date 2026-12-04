@@ -18,8 +18,9 @@ if (.type == "object") and all(.. | objects | select(.type == "object");
   ((.properties | type) == "object") and
   ((.properties | keys) == ((.required // []) | sort)))
 then
-  if .properties.actions.maxItems == 0 then "" else
-    (.properties.actions.items | (.anyOf // [.])[]) |
+  (.properties.actions | (.anyOf // [.])[]) |
+  if .maxItems == 0 then "" else
+    (.items | (.anyOf // [.])[]) |
       (.properties.type.enum // error("missing offered action types"))[]
   end
 else error("non-strict response schema") end

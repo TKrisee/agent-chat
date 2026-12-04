@@ -618,6 +618,24 @@ func (s *Service) claimLockedMode(active map[string]bool, controlOnly bool) (*jo
 					return err
 				}
 			}
+			text, err := standingBacklogDirectionContext(tx, p.SnapshotID)
+			if err != nil {
+				return err
+			}
+			if text != p.StandingGuidance {
+				var attempted bool
+				if err := tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM job_attempt_timing WHERE job_id=?)`, candidate.ID).Scan(&attempted); err != nil {
+					return err
+				}
+				if attempted {
+					return s.replaceStandingDirectionPlan(tx, candidate.job, text, nil)
+				}
+				p.StandingGuidance = text
+				candidate.request, err = json.Marshal(candidate.Request)
+				if err != nil {
+					return err
+				}
+			}
 		}
 		if candidate.Status == "pending" && (candidate.Kind == "po_followup" || candidate.Kind == "root_independent_backlog") {
 			bound, ok, err := independentWakeValid(tx, candidate.job)
@@ -1090,6 +1108,26 @@ func (s *Service) claimLockedMode(active map[string]bool, controlOnly bool) (*jo
 			}
 		}
 
+		if candidate.Status == "pending" && ordinaryPOStandingGuidance(candidate.job) {
+			var attempted bool
+			if err := tx.QueryRow("SELECT EXISTS(SELECT 1 FROM job_attempt_timing WHERE job_id=?)", candidate.ID).Scan(&attempted); err != nil {
+				return err
+			}
+			if !attempted {
+				text, err := currentPOProjectStandingGuidance(tx, candidate.job)
+				if err != nil {
+					return err
+				}
+				if text != "" {
+					candidate.Request.Instructions += text
+					candidate.request, err = json.Marshal(candidate.Request)
+					if err != nil {
+						return err
+					}
+				}
+			}
+		}
+
 		if _, err := tx.Exec("UPDATE jobs SET status=?,next_at=?,request=? WHERE id=?",
 			next, now()+s.opts.Poll.Milliseconds(), candidate.request, candidate.ID); err != nil {
 			return err
@@ -1356,6 +1394,10 @@ func (s *Service) runJob(ctx context.Context, runner runtimeapi.Runner, j job) e
 		}
 		if err == nil {
 			return s.finish(j, result)
+		}
+		var directionChanged *standingDirectionChanged
+		if errors.As(err, &directionChanged) {
+			return s.complete(j, runtimeapi.Result{}, nil, nil, directionChanged)
 		}
 		if errors.Is(err, runtimeapi.ErrStartWithheld) {
 			if j.Kind == runtimeapi.ReceiptEvidenceReplyKind {
