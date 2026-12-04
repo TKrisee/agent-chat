@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.31.51](https://github.com/TKrisee/agent-chat/compare/v0.31.50...v0.31.51) (2026-12-04)
+
+
+### Bug Fixes
+
+* allow isolated PO reviews of completed backlog work ([#271](https://github.com/TKrisee/agent-chat/issues/271)) ([c8cb882](https://github.com/TKrisee/agent-chat/commit/c8cb88289295218450087f45384dd14940d5ca80))
+
 ## [0.31.50](https://github.com/TKrisee/agent-chat/compare/v0.31.49...v0.31.50) (2026-12-04)
 
 
