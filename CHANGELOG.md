@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.32.4](https://github.com/TKrisee/agent-chat/compare/v0.32.3...v0.32.4) (2026-12-04)
+
+
+### Bug Fixes
+
+* recover receipt reviews and carry operator feedback into planning ([#282](https://github.com/TKrisee/agent-chat/issues/282)) ([6aac1dd](https://github.com/TKrisee/agent-chat/commit/6aac1ddf6f94728a3c525231adc717e54f524fd9))
+
 ## [0.32.3](https://github.com/TKrisee/agent-chat/compare/v0.32.2...v0.32.3) (2026-12-04)
 
 
