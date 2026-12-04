@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.31.47](https://github.com/TKrisee/agent-chat/compare/v0.31.46...v0.31.47) (2026-12-04)
+
+
+### Bug Fixes
+
+* simplify Root chat and repair native project handoffs ([#263](https://github.com/TKrisee/agent-chat/issues/263)) ([2645310](https://github.com/TKrisee/agent-chat/commit/26453109379f858f1bc95f69c0b922471a054451))
+
 ## [0.31.46](https://github.com/TKrisee/agent-chat/compare/v0.31.45...v0.31.46) (2026-12-04)
 
 
