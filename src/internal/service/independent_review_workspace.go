@@ -154,6 +154,15 @@ func (s *Service) validIndependentReview(tx *sql.Tx, j job) (bool, error) {
 		return false, nil
 	}
 	if j.Kind == "review" && j.Source != receipt {
+		var evidence bool
+		if err := tx.QueryRow("SELECT EXISTS(SELECT 1 FROM receipt_evidence_requests WHERE reassessment_job_id=?)", j.ID).Scan(&evidence); err != nil {
+			return false, err
+		}
+		if evidence != j.Request.ReceiptEvidenceReassessment {
+			return false, nil
+		}
+	}
+	if j.Kind == "review" && j.Source != receipt {
 		owner, err := getAgent(tx, j.Agent)
 		if err != nil {
 			return false, err

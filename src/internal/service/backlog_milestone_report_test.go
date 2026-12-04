@@ -2,12 +2,15 @@ package service
 
 import (
 	"context"
+	"crypto/sha256"
 	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -35,6 +38,20 @@ func TestBacklogMilestoneParksDeclinedFreshReviewWithoutStalling(t *testing.T) {
 	exerciseBacklogMilestonePublication(t, true, "decline")
 }
 
+func TestBacklogMilestoneRequestsPrivateReceiptEvidence(t *testing.T) {
+	exerciseBacklogMilestonePublication(t, true, "evidence")
+}
+
+func TestBacklogMilestoneSuppliesVerifiedFactAfterRefusal(t *testing.T) {
+	exerciseBacklogMilestonePublication(t, true, "supplied_evidence")
+}
+
+func TestBacklogMilestoneSettlesStaleReceiptEvidenceWithoutStarting(t *testing.T) {
+	for _, outcome := range []string{"evidence_retired", "evidence_model"} {
+		t.Run(outcome, func(t *testing.T) { exerciseBacklogMilestonePublication(t, true, outcome) })
+	}
+}
+
 func exerciseBacklogMilestonePublication(t *testing.T, withPOFence bool, recoveryOutcome string) {
 	t.Helper()
 	f := newStalledBackboneFixture(t)
@@ -42,8 +59,9 @@ func exerciseBacklogMilestonePublication(t *testing.T, withPOFence bool, recover
 	if withPOFence {
 		oldPOJob, oldPOWorkspace = startBacklogReviewFixturePOFence(t, f)
 	}
-	recoverOld := recoveryOutcome != ""
-	var planStarts, seeded atomic.Int32
+	evidenceFlow := strings.HasPrefix(recoveryOutcome, "evidence")
+	recoverOld := recoveryOutcome != "" && !evidenceFlow
+	var planStarts, seeded, evidenceStarts atomic.Int32
 
 	ctx, cancel := context.WithCancel(t.Context())
 	stop := make(chan error, 1)
@@ -57,7 +75,31 @@ func exerciseBacklogMilestonePublication(t *testing.T, withPOFence bool, recover
 	const private = "private-milestone.txt"
 	const submittedBytes = "Source-specific preparation output, not final production delivery."
 	runner := fastHandoffTestRunner(func(ctx context.Context, req runtimeapi.Request) (runtimeapi.Result, error) {
-		if err := runtimeapi.StartThroughGate(ctx, func() error { return nil }); err != nil {
+		if req.Kind == runtimeapi.ReceiptEvidenceReplyKind && recoveryOutcome != "evidence" {
+			if err := f.s.write(func(tx *sql.Tx) error {
+				if recoveryOutcome == "evidence_model" {
+					_, err := tx.Exec("UPDATE agents SET model=? WHERE id=?", "changed route", req.AgentID)
+					return err
+				}
+				reset := newID()
+				if err := addMessage(tx, reset, operator, root, "operator", "Test worker retirement while a clarification is claimed.", "alpha", ""); err != nil {
+					return err
+				}
+				if _, err := tx.Exec("INSERT INTO project_team_resets(request_id,project_id,old_po_id,new_po_id,operator_seq) VALUES(?,'alpha',?,?,0)", reset, f.po, f.po); err != nil {
+					return err
+				}
+				_, err := tx.Exec("INSERT INTO project_team_retired(kind,id,reset_id) VALUES('agent',?,?)", req.AgentID, reset)
+				return err
+			}); err != nil {
+				return runtimeapi.Result{}, err
+			}
+		}
+		if err := runtimeapi.StartThroughGate(ctx, func() error {
+			if req.Kind == runtimeapi.ReceiptEvidenceReplyKind {
+				evidenceStarts.Add(1)
+			}
+			return nil
+		}); err != nil {
 			return runtimeapi.Result{}, err
 		}
 		runtimeapi.NotifyStart(ctx)
@@ -89,6 +131,11 @@ func exerciseBacklogMilestonePublication(t *testing.T, withPOFence bool, recover
 				return runtimeapi.Result{}, err
 			}
 			return runtimeapi.Result{Text: "A new bounded artifact is ready for PO review.", Attachments: []runtimeapi.Attachment{{Path: path, Name: name, MediaType: "text/plain"}}}, nil
+		case req.Kind == runtimeapi.ReceiptEvidenceReplyKind:
+			if req.AgentID != f.second || req.TaskID != "" || len(req.Context) != 2 || !strings.Contains(req.Context[1].Text, "SHA-256") {
+				return runtimeapi.Result{}, fmt.Errorf("wrong private verified worker evidence context")
+			}
+			return runtimeapi.Result{Text: "The stored original checksum covers the submitted checklist."}, nil
 		case req.Kind == "review":
 			if withPOFence && (!req.IndependentReviewIsolation || req.Workspace == oldPOWorkspace || len(req.Context) != 2) {
 				return runtimeapi.Result{}, fmt.Errorf("PO review opened old workspace or received unrelated context")
@@ -121,6 +168,25 @@ func exerciseBacklogMilestonePublication(t *testing.T, withPOFence bool, recover
 				recipient = root
 			}
 			if withPOFence && worker == f.second {
+				if evidenceFlow && len(req.ReceiptEvidenceFiles) > 0 {
+					persisted, err := scanJob(f.s.db.QueryRow("SELECT "+jobColumns+" FROM jobs WHERE id=?", req.ID))
+					if err != nil {
+						return runtimeapi.Result{}, err
+					}
+					if err = persisted.decodeRequest(); err != nil {
+						return runtimeapi.Result{}, err
+					}
+					if !slices.Equal(persisted.Request.ReceiptEvidenceFiles, req.ReceiptEvidenceFiles) {
+						return runtimeapi.Result{}, fmt.Errorf("private evidence offer was lost on durable reload")
+					}
+					return runtimeapi.Result{Actions: []runtimeapi.Action{{
+						Type: runtimeapi.RequestReceiptEvidenceAction, Project: "alpha", ReplyTo: source,
+						ReferenceIDs: req.ReceiptEvidenceFiles[:1], Body: "sha256",
+					}}}, nil
+				}
+				if recoveryOutcome == "evidence" && !strings.Contains(req.Instructions, "stored original checksum") {
+					return runtimeapi.Result{}, fmt.Errorf("fresh PO assessment lost exact worker clarification")
+				}
 				progress := runtimeapi.Result{Actions: []runtimeapi.Action{
 					{Type: "accept_result", Project: "alpha", Recipient: worker},
 					{Type: "report_progress", Project: "alpha", Recipient: root, Body: "Accepted the private preparation checklist. The saved plan remains open."},
@@ -168,7 +234,7 @@ func exerciseBacklogMilestonePublication(t *testing.T, withPOFence bool, recover
 						return runtimeapi.Result{}, err
 					}
 				}
-				if recoveryOutcome == "decline" {
+				if (recoveryOutcome == "decline" || recoveryOutcome == "supplied_evidence") && !strings.Contains(req.Instructions, "Verified original facts") {
 					return runtimeapi.Result{Text: "The checklist lacks the representative input needed for acceptance."}, nil
 				}
 				if recoveryOutcome == "publish" {
@@ -203,7 +269,20 @@ func exerciseBacklogMilestonePublication(t *testing.T, withPOFence bool, recover
 		JOIN attachments a ON a.id=linked.attachment_id AND a.message_id=m.worker_receipt_id
 		WHERE m.parent_id=? AND a.name=? AND CAST(a.content AS TEXT)=?
 		 AND (SELECT count(*) FROM message_attachments other WHERE other.message_id=operator.id)=1`, f.parent, shared, submittedBytes)
-	if recoveryOutcome == "decline" {
+	if recoveryOutcome == "evidence_retired" || recoveryOutcome == "evidence_model" {
+		reason := "the worker's verified clarification route changed"
+		if recoveryOutcome == "evidence_retired" {
+			reason = "the original worker is retired or no longer serves this project"
+		}
+		waitProjectPlanCount(t, f.s, 1, `SELECT count(*) FROM receipt_evidence_requests e JOIN jobs j ON j.id=e.worker_job_id
+		 WHERE j.status='completed' AND j.diagnostic=? AND e.answer_message_id IS NULL AND e.reassessment_job_id IS NULL
+		  AND (SELECT count(*) FROM job_attempt_timing a WHERE a.job_id=j.id)=1`, reason)
+		if evidenceStarts.Load() != 0 {
+			t.Fatal("the provider launch callback ran after permanent scope or route drift")
+		}
+		return
+	}
+	if recoveryOutcome == "decline" || recoveryOutcome == "supplied_evidence" {
 		waitProjectPlanCount(t, f.s, 1, `SELECT count(*) FROM backlog_stalled_review_recoveries recovery
 			JOIN jobs old ON old.id=recovery.failed_job_id AND old.diagnostic=? AND old.status='completed'
 			JOIN jobs fresh ON fresh.id=recovery.review_job_id AND fresh.status='completed'
@@ -223,10 +302,77 @@ func exerciseBacklogMilestonePublication(t *testing.T, withPOFence bool, recover
 		if seeded.Load() != 2 {
 			t.Fatalf("the declined recovery was retried: %d review invocations", seeded.Load())
 		}
+		if recoveryOutcome == "supplied_evidence" {
+			var review, file string
+			if err := f.s.db.QueryRow(`SELECT fresh.id,a.id FROM backlog_stalled_review_recoveries recovery
+				JOIN jobs fresh ON fresh.id=recovery.review_job_id AND fresh.diagnostic='the project owner did not accept the recovered backlog receipt'
+				JOIN jobs old ON old.id=recovery.failed_job_id JOIN attachments a ON a.message_id=old.source_id WHERE a.name=?`, private).Scan(&review, &file); err != nil {
+				t.Fatal(err)
+			}
+			in := receiptFileEvidenceInput{ID: newID(), Review: review, File: file, SHA256: strings.Repeat("a", 64), Bytes: len(submittedBytes)}
+			submit := func(want int) {
+				t.Helper()
+				body, err := json.Marshal(in)
+				if err != nil {
+					t.Fatal(err)
+				}
+				w := choiceRequest(f.s, http.MethodPost, "/api/projects/alpha/receipt-file-evidence", string(body))
+				if w.Code != want {
+					t.Fatalf("file evidence HTTP %d: %s", w.Code, w.Body)
+				}
+			}
+			submit(http.StatusConflict)
+			in.SHA256 = fmt.Sprintf("%x", sha256.Sum256([]byte(submittedBytes)))
+			body, err := json.Marshal(in)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, negative := range []struct {
+				path, body string
+				status     int
+			}{
+				{"/api/projects/foreign/receipt-file-evidence", string(body), http.StatusConflict},
+				{"/api/projects/alpha/receipt-file-evidence", `{"invalid":true}`, http.StatusBadRequest},
+			} {
+				got := choiceRequest(f.s, http.MethodPost, negative.path, negative.body)
+				if got.Code != negative.status {
+					t.Fatalf("negative receipt evidence returned %d: %s", got.Code, got.Body)
+				}
+			}
+			if err := f.s.db.QueryRow("SELECT id FROM attachments WHERE name=?", shared).Scan(&in.File); err != nil {
+				t.Fatal(err)
+			}
+			submit(http.StatusConflict)
+			in.File = file
+			waitProjectPlanCount(t, f.s, 0, `SELECT count(*) FROM receipt_evidence_requests`)
+			waitProjectPlanCount(t, f.s, 0, `SELECT count(*) FROM messages WHERE id=?`, in.ID)
+			waitProjectPlanCount(t, f.s, 1, `SELECT count(*) FROM jobs j JOIN tasks t ON t.id=j.task_id
+			  WHERE j.id=? AND t.status='blocked' AND NOT EXISTS(SELECT 1 FROM jobs later WHERE later.task_id=t.id AND later.rowid>j.rowid)`, review)
+			submit(http.StatusAccepted)
+			submit(http.StatusAccepted)
+			waitProjectPlanCount(t, f.s, 1, `SELECT count(*) FROM receipt_evidence_requests e
+				 JOIN accepted_task_reports a ON a.job_id=e.reassessment_job_id
+				 JOIN message_attachments linked ON linked.message_id=a.message_id AND linked.attachment_id=e.attachment_id
+				 JOIN jobs previous ON previous.id=e.review_job_id AND previous.diagnostic='the project owner did not accept the recovered backlog receipt'
+				 WHERE e.review_job_id=? AND e.attachment_id=? AND e.worker_job_id IS NULL`, review, file)
+			in.ID = newID()
+			submit(http.StatusConflict)
+		}
 		return
 	}
 	waitProjectPlanCount(t, f.s, 2, `SELECT count(*) FROM accepted_task_reports a
 		JOIN backlog_stall_preparation_rows r ON r.child_id=a.task_id WHERE r.snapshot_id=?`, f.snapshot)
+	if recoveryOutcome == "evidence" {
+		waitProjectPlanCount(t, f.s, 1, `SELECT count(*) FROM receipt_evidence_requests e
+		 JOIN jobs worker ON worker.id=e.worker_job_id AND worker.status='completed' AND COALESCE(worker.diagnostic,'')=''
+		 JOIN job_attempt_timing started ON started.job_id=worker.id AND started.invoked_at IS NOT NULL
+		 JOIN messages answer ON answer.id=e.answer_message_id AND answer.sender=worker.agent_id AND answer.role='worker'
+		 JOIN message_replies edge ON edge.message_id=answer.id AND edge.parent_id=e.request_message_id
+		 JOIN accepted_task_reports accepted ON accepted.job_id=e.reassessment_job_id
+		 JOIN message_attachments linked ON linked.message_id=accepted.message_id AND linked.attachment_id=e.attachment_id
+		 JOIN attachments a ON a.id=e.attachment_id AND a.message_id=e.receipt_id
+		 WHERE a.name=? AND e.bytes=length(a.content) AND length(e.sha256)=64`, private)
+	}
 	if recoverOld {
 		for range 2 {
 			if err := f.s.write(func(tx *sql.Tx) error { return f.s.reconcileStalledSliceReviewRecoveries(tx, "alpha") }); err != nil {
@@ -280,7 +426,7 @@ func exerciseBacklogMilestonePublication(t *testing.T, withPOFence bool, recover
 			WHERE r.snapshot_id=? AND m.text LIKE 'Accepted the private preparation checklist.%'`, f.snapshot)
 		}
 		expectedReviews := 2
-		if recoveryOutcome == "accept" {
+		if recoveryOutcome == "evidence" || recoveryOutcome == "accept" {
 			expectedReviews++
 		}
 		waitProjectPlanCount(t, f.s, expectedReviews, `SELECT count(*) FROM independent_review_workspaces custody

@@ -37,7 +37,7 @@ var errValidationUnavailable = errors.New("native output validator was unavailab
 // actionTypes is the single role allowlist used for new schemas and decoding.
 var actionTypes = map[string][]string{
 	"root":   {"create_project", "delegate", "delegate_decision", "fast_delegate", "stop_project", "resume_project", "set_project_goal", "set_project_goal_status", "request_approval", "resolve_hold", runtimeapi.RequestProductChoiceAction, "handoff_evidence", "investigate_hold", "answer_po_decision", runtimeapi.ForwardWorkerQuestionAction},
-	"po":     {runtimeapi.RequestProductChoiceAction, runtimeapi.ProductQuestionAction, runtimeapi.ProjectApprovalAssessmentAction, runtimeapi.FulfillSnapshotScopeAction, runtimeapi.TransferSnapshotWorkAction, "queue_worker", "create_worker", "create_one_shot_worker", "queue_work_item", "accept_result", "report", "report_progress", "request_approval", "post_group", "hold_task", "propose_work", "request_root_decision", "request_artifact", "retire_plan_row", runtimeapi.PlanDecisionAction, runtimeapi.ForwardWorkerQuestionAction, runtimeapi.RelayWorkerAnswerAction},
+	"po":     {runtimeapi.RequestReceiptEvidenceAction, runtimeapi.RequestProductChoiceAction, runtimeapi.ProductQuestionAction, runtimeapi.ProjectApprovalAssessmentAction, runtimeapi.FulfillSnapshotScopeAction, runtimeapi.TransferSnapshotWorkAction, "queue_worker", "create_worker", "create_one_shot_worker", "queue_work_item", "accept_result", "report", "report_progress", "request_approval", "post_group", "hold_task", "propose_work", "request_root_decision", "request_artifact", "retire_plan_row", runtimeapi.PlanDecisionAction, runtimeapi.ForwardWorkerQuestionAction, runtimeapi.RelayWorkerAnswerAction},
 	"worker": {"post_group", "send_operator_previews", "share_with_po"},
 }
 
@@ -296,7 +296,7 @@ func legacyJobSchema(req runtimeapi.Request) string {
 		}
 
 	}
-	if referenceSelectionAllowed(req) {
+	if referenceSelectionAllowed(req) || len(req.ReceiptEvidenceFiles) > 0 {
 		schema = strings.Replace(schema, `"depends_on":{"type":"array"`, `"reference_ids":{"type":"array","maxItems":32,"items":{"type":"string","pattern":"^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"}},"depends_on":{"type":"array"`, 1)
 		schema = strings.Replace(schema, `"reply_to","depends_on","reuse_workspace_job"]`, `"reply_to","depends_on","reuse_workspace_job","reference_ids"]`, 1)
 	}
@@ -446,6 +446,10 @@ func legacyJobSchema(req runtimeapi.Request) string {
 // schemaActionOffered reports whether the action type enum of the job schema
 // includes action for this request.
 func schemaActionOffered(req runtimeapi.Request, action string) bool {
+	if action == runtimeapi.RequestReceiptEvidenceAction {
+		return req.Role == "po" && req.Kind == "review" && req.IndependentReviewIsolation && len(req.ReceiptEvidenceFiles) > 0
+	}
+
 	if !directRootParentActionAllowed(req, action) {
 		return false
 	}
@@ -1061,7 +1065,7 @@ func (r *Runner) readResult(ctx context.Context, dir string, req runtimeapi.Requ
 			if req.BlockedParentReceiptReview && !schemaActionOffered(req, values[0]) {
 				return result, errRoleAction
 			}
-			if req.IndependentReviewIsolation && req.Kind == "review" && values[0] != "accept_result" && values[0] != "report" && values[0] != "report_progress" && values[0] != "hold_task" && values[0] != "request_approval" {
+			if req.IndependentReviewIsolation && req.Kind == "review" && values[0] != "accept_result" && values[0] != "report" && values[0] != "report_progress" && values[0] != "hold_task" && values[0] != "request_approval" && values[0] != runtimeapi.RequestReceiptEvidenceAction {
 				return result, errRoleAction
 			}
 			if len(req.ReviewBatch) > 0 {
@@ -1096,7 +1100,7 @@ func (r *Runner) readResult(ctx context.Context, dir string, req runtimeapi.Requ
 				(values[4] != "" && values[4] != "operator")) {
 				return result, errRoleAction
 			}
-			if values[6] != "" && values[0] != runtimeapi.ForwardWorkerQuestionAction && values[0] != runtimeapi.RelayWorkerAnswerAction && values[0] != "post_group" && values[0] != "request_artifact" && values[0] != runtimeapi.ProductQuestionAction && !localDecision {
+			if values[6] != "" && values[0] != runtimeapi.ForwardWorkerQuestionAction && values[0] != runtimeapi.RelayWorkerAnswerAction && values[0] != "post_group" && values[0] != "request_artifact" && values[0] != runtimeapi.RequestReceiptEvidenceAction && values[0] != runtimeapi.ProductQuestionAction && !localDecision {
 				if req.Role != "root" || values[0] != "delegate" {
 					return result, errRoleAction
 				}
@@ -1177,7 +1181,7 @@ func (r *Runner) readResult(ctx context.Context, dir string, req runtimeapi.Requ
 			}
 			var referenceIDs []string
 			if values[14] != "" {
-				if req.Kind != runtimeapi.AcceptedReportFeedbackKind && !(req.RootFileHandoffProject != "" && req.Role == "root" && req.Kind == "operator_message" && values[0] == "handoff_evidence" && values[1] == req.RootFileHandoffProject) &&
+				if req.Kind != runtimeapi.AcceptedReportFeedbackKind && values[0] != runtimeapi.RequestReceiptEvidenceAction && !(req.RootFileHandoffProject != "" && req.Role == "root" && req.Kind == "operator_message" && values[0] == "handoff_evidence" && values[1] == req.RootFileHandoffProject) &&
 					(!referenceSelectionAllowed(req) || (values[0] != "queue_work_item" && values[0] != runtimeapi.ProductQuestionAction)) {
 					return result, errRoleAction
 				}
@@ -1209,6 +1213,11 @@ func (r *Runner) readResult(ctx context.Context, dir string, req runtimeapi.Requ
 			action := extractedAction(values, dependencies, referenceIDs)
 			action.ProductChoice = choice
 			action.RetainedCheckout = retainedCheckout
+			if action.Type == runtimeapi.RequestReceiptEvidenceAction && (!schemaActionOffered(req, action.Type) ||
+				!runtimeapi.ReceiptEvidenceActionValid(action, req.ProjectID) || !slices.Contains(req.ReceiptEvidenceFiles, action.ReferenceIDs[0])) {
+				return result, errRoleAction
+			}
+
 			if action.Type == runtimeapi.RequestProductChoiceAction {
 				if req.Kind == runtimeapi.AcceptedReportFeedbackKind {
 					if !runtimeapi.AcceptedReportFeedbackChoiceShape(action) || action.Project != req.ProjectID {

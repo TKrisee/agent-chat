@@ -75,6 +75,8 @@ type StandingSourceInput struct {
 type Request struct {
 	StandingSource *StandingSourceInput `json:"standing_source,omitempty"`
 
+	ReceiptEvidenceReassessment        bool              `json:"receipt_evidence_reassessment,omitempty"`
+	ReceiptEvidenceFiles               []string          `json:"receipt_evidence_files,omitempty"`
 	BacklogMilestonePublication        bool              `json:"backlog_milestone_publication,omitempty"`
 	DirectRootParentAssignment         bool              `json:"direct_root_parent_assignment,omitempty"`
 	RetainedCheckoutWork               bool              `json:"retained_checkout_work,omitempty"`

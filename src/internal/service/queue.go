@@ -1077,6 +1077,9 @@ func (s *Service) claimLockedMode(active map[string]bool, controlOnly bool) (*jo
 				if err != nil {
 					return err
 				}
+				if err := offerReceiptEvidence(tx, &candidate.job, scope); err != nil {
+					return err
+				}
 				if guide := scope.optIn(); guide != "" {
 					candidate.Request.Instructions += guide
 					candidate.request, err = json.Marshal(candidate.Request)
@@ -1351,6 +1354,13 @@ func (s *Service) runJob(ctx context.Context, runner runtimeapi.Runner, j job) e
 			return s.finish(j, result)
 		}
 		if errors.Is(err, runtimeapi.ErrStartWithheld) {
+			if j.Kind == runtimeapi.ReceiptEvidenceReplyKind {
+				var stale *receiptEvidenceStartBlocked
+				if errors.As(err, &stale) {
+					return s.disposition(j.ID, "completed", stale.Error(), 0)
+				}
+				return s.disposition(j.ID, "pending", "Receipt clarification start was temporarily withheld.", s.opts.Poll)
+			}
 			var sourceBlocked *standingSourceStartBlocked
 			if errors.As(err, &sourceBlocked) {
 				if e := s.write(func(tx *sql.Tx) error {

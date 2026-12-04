@@ -196,6 +196,15 @@ func fingerprint(req runtimeapi.Request) string {
 		add("retained-checkout-work-v1")
 		add(req.RetainedCheckoutIdentity)
 	}
+	if req.ReceiptEvidenceReassessment {
+		add("receipt-evidence-reassessment-v1")
+	}
+	if len(req.ReceiptEvidenceFiles) > 0 {
+		add("receipt-evidence-offer-v1")
+		for _, id := range req.ReceiptEvidenceFiles {
+			add(id)
+		}
+	}
 	if req.BacklogMilestonePublication {
 		add("backlog-milestone-publication-v1")
 	}
@@ -517,6 +526,19 @@ func retiredScopeTurn(kind string) bool {
 }
 
 func validate(req runtimeapi.Request) error {
+	if req.ReceiptEvidenceReassessment && (req.Kind != "review" || req.Role != "po" || !req.IndependentReviewIsolation ||
+		req.ProjectID == "" || req.TaskID == "" || len(req.ReceiptEvidenceFiles) != 0 || req.Provider != "" || req.Scratch != "") {
+		return noLaunchError{"Native run was withheld: invalid scoped receipt evidence reassessment."}
+	}
+
+	if req.Kind == runtimeapi.ReceiptEvidenceReplyKind {
+		if req.Role != "worker" || req.ProjectID == "" || req.TaskID != "" || req.Scratch != "" || req.Provider != "" || len(req.Context) != 2 ||
+			req.Context[0].Role != "po" || req.Context[1].Role != "system" || req.Context[1].Sender != "service" ||
+			len(req.Context[0].Attachments) != 0 || len(req.Context[1].Attachments) != 0 {
+			return noLaunchError{"Native run was withheld: invalid scoped receipt clarification."}
+		}
+	}
+
 	if req.BacklogMilestonePublication && (req.AgentID != "root" || req.Role != "root" || req.Kind != "project_report" ||
 		req.ProjectID == "" || req.TaskID == "" || req.ProjectReportDecisionRecorded) {
 		return noLaunchError{"Native run was withheld: invalid backlog milestone relay scope."}
@@ -710,7 +732,7 @@ func validate(req runtimeapi.Request) error {
 	if req.Role != "root" && req.Role != "po" && req.Role != "worker" {
 		return errors.New("unsupported agent role")
 	}
-	workerConversation := req.Kind == "operator_message" || req.Kind == "project_message" || req.Kind == runtimeapi.WorkerQuestionAnswerKind
+	workerConversation := req.Kind == "operator_message" || req.Kind == "project_message" || req.Kind == runtimeapi.WorkerQuestionAnswerKind || req.Kind == runtimeapi.ReceiptEvidenceReplyKind
 	if strings.TrimSpace(req.ID) == "" || strings.TrimSpace(req.AgentID) == "" || strings.TrimSpace(req.Instructions) == "" || (req.Role != "root" && strings.TrimSpace(req.ProjectID) == "") || (req.Role == "worker" && strings.TrimSpace(req.TaskID) == "" && !workerConversation) {
 		return errors.New("run, agent, instructions and role-appropriate project/task are required")
 	}
@@ -1621,7 +1643,7 @@ func (r *Runner) Execute(ctx context.Context, req runtimeapi.Request) (runtimeap
 	po := req.Role == "po"
 	questionConversation := runtimeapi.WorkerQuestionConversation(req.Kind)
 	reportPublication := rootReportPublication(req)
-	if po || reportPublication || questionConversation || req.LocalCandidateIntake || req.RetainedCheckoutWork {
+	if po || reportPublication || questionConversation || req.LocalCandidateIntake || req.RetainedCheckoutWork || req.Kind == runtimeapi.ReceiptEvidenceReplyKind {
 		// Native project configuration can launch MCP tools outside the
 		// shell sandbox. Discover config from a fresh, application-owned
 		// directory instead of the project checkout.
@@ -1779,11 +1801,11 @@ func (r *Runner) Execute(ctx context.Context, req runtimeapi.Request) (runtimeap
 	}
 	args := []string{"exec", "--ephemeral", "--color", "never", "--skip-git-repo-check", "--cd", launchDir, "--output-schema", filepath.Join(dir, "schema.json"), "--output-last-message", filepath.Join(dir, "result.json")}
 	args = append(args, candidateArgs...)
-	pinnedDecisionOrCorrectionTurn := runtimeapi.IsAcceptedReportFeedback(req.Kind) || req.Kind == runtimeapi.ProjectReportDecisionAssessmentKind || req.FencedPOEvidence || req.LocalCandidateIntake || req.PODecisionAssignment || req.ProjectApprovalAnswer || questionConversation || req.Kind == runtimeapi.RootProductChoiceAnswerKind || req.Kind == runtimeapi.SnapshotStaffingKind || req.POApprovalDenialAck || req.BlockedParentReceiptReview || req.CorrectionPreapplyReport || req.Kind == runtimeapi.LocalHoldDecisionReviewKind || req.Kind == runtimeapi.LocalHoldAnswerAssessmentKind || runtimeapi.IsPlanRowDecisionJob(req.Kind)
+	pinnedDecisionOrCorrectionTurn := req.ReceiptEvidenceReassessment || req.Kind == runtimeapi.ReceiptEvidenceReplyKind || runtimeapi.IsAcceptedReportFeedback(req.Kind) || req.Kind == runtimeapi.ProjectReportDecisionAssessmentKind || req.FencedPOEvidence || req.LocalCandidateIntake || req.PODecisionAssignment || req.ProjectApprovalAnswer || questionConversation || req.Kind == runtimeapi.RootProductChoiceAnswerKind || req.Kind == runtimeapi.SnapshotStaffingKind || req.POApprovalDenialAck || req.BlockedParentReceiptReview || req.CorrectionPreapplyReport || req.Kind == runtimeapi.LocalHoldDecisionReviewKind || req.Kind == runtimeapi.LocalHoldAnswerAssessmentKind || runtimeapi.IsPlanRowDecisionJob(req.Kind)
 	if po || reportPublication || req.Kind == runtimeapi.BacklogPlanKind || pinnedDecisionOrCorrectionTurn || req.IndependentReviewIsolation || req.IndependentPOContinuationIsolation || req.IndependentParentOutcome || req.IsolatedDirectAssignment || req.PlanRetirementOnly {
 		args = append(args, "--sandbox", "read-only", "--ignore-user-config", "--disable", "apps", "--disable", "multi_agent", "--disable", "multi_agent_v2")
 	}
-	if po || reportPublication || questionConversation || req.LocalCandidateIntake {
+	if po || reportPublication || questionConversation || req.LocalCandidateIntake || req.Kind == runtimeapi.ReceiptEvidenceReplyKind {
 		args = append(args, "--ignore-rules", "--disable", "image_generation", "--disable", "skill_mcp_dependency_install",
 			"-c", `approval_policy="never"`, "-c", `sandbox_workspace_write.network_access=false`)
 	}

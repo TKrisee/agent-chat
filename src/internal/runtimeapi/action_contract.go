@@ -113,7 +113,7 @@ func NativeActionContract(req Request) (TurnActionContract, bool) {
 			actionTextField("body", "Explain the exact decision needed to continue this row.", 4096, false, func(a Action) string { return a.Body }, func(a *Action, v string) { a.Body = v }),
 		}}
 		return contract, true
-	case req.Kind == RootProductChoiceAnswerKind || req.Kind == ProjectReportDecisionAssessmentKind || req.Kind == LocalHoldAnswerAssessmentKind:
+	case req.Kind == ReceiptEvidenceReplyKind || req.Kind == RootProductChoiceAnswerKind || req.Kind == ProjectReportDecisionAssessmentKind || req.Kind == LocalHoldAnswerAssessmentKind:
 		contract.text, contract.requiresText = "Return a factual text acknowledgment of the exact recorded decision.", true
 		return contract, true
 	}
