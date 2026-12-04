@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.31.50](https://github.com/TKrisee/agent-chat/compare/v0.31.49...v0.31.50) (2026-12-04)
+
+
+### Bug Fixes
+
+* keep independent backlog work moving while other tasks are held ([#269](https://github.com/TKrisee/agent-chat/issues/269)) ([0922ad3](https://github.com/TKrisee/agent-chat/commit/0922ad331df756f4f78527769c7097f0623d1b49))
+
 ## [0.31.49](https://github.com/TKrisee/agent-chat/compare/v0.31.48...v0.31.49) (2026-12-04)
 
 
