@@ -26,7 +26,7 @@ func TestLocalCandidateWithoutFilesPreservesBlockedOutcome(t *testing.T) {
 }
 
 func TestAcceptedFeedbackFreshAndRecovered(t *testing.T) {
-	for _, mode := range []string{"feedback-fresh", "feedback-recovery", "feedback-already-settled", "feedback-foreign-file", "feedback-local-provider"} {
+	for _, mode := range []string{"feedback-fresh", "feedback-recovery", "feedback-already-settled", "feedback-foreign-file", "feedback-local-provider", "feedback-schema-recovery"} {
 		t.Run(mode, func(t *testing.T) { exerciseCitedAcceptedReport(t, mode) })
 	}
 }

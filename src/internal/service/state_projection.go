@@ -29,6 +29,8 @@ func queryStateRows[T any](tx *sql.Tx, selected stateSelection, kind, predicate,
 
 func (s *Service) projectState(tx *sql.Tx, selected stateSelection, view *State) error {
 	var err error
+	// Decision echoes stay available to audit and callbacks. Only proven decision
+	// lineage distinguishes an echo from an operator-authored chat message.
 	view.Messages, err = queryStateRows(tx, selected, "message", " AND m.id", "m.seq", `SELECT m.seq,m.id,m.sender,m.recipient,m.role,m.text,m.at,
 		COALESCE(m.task_id,''),COALESCE(m.project_id,''),COALESCE(reply.parent_id,''),receipt.read_at,m.room_id,COALESCE(delivery.approval_id,''),
 		CASE WHEN backlog.origin_id IS NOT NULL THEN 'backlog' WHEN recovery.request_message_id IS NOT NULL THEN 'recover_report' ELSE '' END,
@@ -44,7 +46,14 @@ func (s *Service) projectState(tx *sql.Tx, selected stateSelection, view *State)
 		EXISTS(SELECT 1 FROM product_choice_cards choice WHERE choice.message_id=m.id AND m.sender='root' AND m.recipient='operator' AND m.role='root' AND m.room_id='dm:operator:root'),
         CASE WHEN m.sender='root' AND m.recipient='operator' AND m.role='root' AND m.room_id='dm:operator:root'
          AND EXISTS(SELECT 1 FROM product_question_external_resolutions r JOIN po_product_questions q ON q.po_message_id=r.question_id
-          WHERE q.root_message_id=m.id AND q.answer_id IS NULL) THEN 'resolved_elsewhere' ELSE '' END
+          WHERE q.root_message_id=m.id AND q.answer_id IS NULL) THEN 'resolved_elsewhere' ELSE '' END,
+        (m.sender='operator' AND m.role='operator' AND (
+            EXISTS(SELECT 1 FROM approval_origins x WHERE x.decision_id=m.id)
+            OR EXISTS(SELECT 1 FROM detached_root_decision_receipts x WHERE x.decision_message_id=m.id)
+            OR EXISTS(SELECT 1 FROM project_report_decisions x WHERE x.decision_message_id=m.id OR x.owner_message_id=m.id)
+            OR EXISTS(SELECT 1 FROM project_approval_answers x WHERE x.source_id=m.id)
+            OR EXISTS(SELECT 1 FROM jobs x WHERE x.agent_id=m.recipient AND x.source_id=m.id AND x.kind IN ('approval_approved','approval_denied'))
+        ))
         FROM messages m
 		LEFT JOIN approval_deliveries delivery ON delivery.message_id=m.id
 		LEFT JOIN message_replies reply ON reply.message_id=m.id
@@ -64,7 +73,7 @@ func (s *Service) projectState(tx *sql.Tx, selected stateSelection, view *State)
 		var millis int64
 		var readMillis sql.NullInt64
 		err := rows.Scan(&m.Position, &m.ID, &m.Sender, &m.Recipient, &m.Role, &m.Text, &millis,
-			&m.Task, &m.Project, &m.ReplyTo, &readMillis, &m.RoomID, &m.ApprovalID, &command.Kind, &command.Project, &command.Task, &m.ForwardedWorker, &m.ForwardReplyStatus, &m.ForwardReplyReason, &m.hasChoice, &m.ProductQuestionStatus)
+			&m.Task, &m.Project, &m.ReplyTo, &readMillis, &m.RoomID, &m.ApprovalID, &command.Kind, &command.Project, &command.Task, &m.ForwardedWorker, &m.ForwardReplyStatus, &m.ForwardReplyReason, &m.hasChoice, &m.ProductQuestionStatus, &m.ApprovalDecisionEcho)
 		if command.Kind != "" {
 			m.Command = &command
 		}

@@ -27,6 +27,12 @@ CREATE TABLE IF NOT EXISTS accepted_report_feedback (
  answer_job_id TEXT UNIQUE REFERENCES jobs(id),
  acknowledgment_id TEXT REFERENCES messages(id)
 );
+CREATE TABLE IF NOT EXISTS accepted_report_feedback_schema_recoveries (
+ report_id TEXT PRIMARY KEY REFERENCES accepted_report_feedback(report_id),
+ prior_job_id TEXT NOT NULL UNIQUE REFERENCES jobs(id),
+ replacement_job_id TEXT NOT NULL UNIQUE REFERENCES jobs(id),
+ request_id TEXT NOT NULL UNIQUE REFERENCES messages(id)
+);
 `
 
 type acceptedFeedbackReport struct {
@@ -290,9 +296,10 @@ func (s *Service) enqueueAcceptedFeedback(tx *sql.Tx, project, po, report, recov
 	if err := tx.QueryRow("SELECT EXISTS(SELECT 1 FROM po_product_questions WHERE report_id=?)", report).Scan(&legacy); err != nil || legacy {
 		return false, err
 	}
-	var earlier, assessed, question string
-	err = tx.QueryRow(`SELECT review_job_id,COALESCE(assessment_id,''),COALESCE(question_id,'')
-	 FROM accepted_report_feedback WHERE report_id=?`, report).Scan(&earlier, &assessed, &question)
+	var earlier, earlierStatus, assessed, question string
+	err = tx.QueryRow(`SELECT f.review_job_id,prior.status,COALESCE(f.assessment_id,''),COALESCE(f.question_id,'')
+	 FROM accepted_report_feedback f JOIN jobs prior ON prior.id=f.review_job_id WHERE f.report_id=?`, report).
+		Scan(&earlier, &earlierStatus, &assessed, &question)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return false, err
 	}
@@ -307,17 +314,28 @@ func (s *Service) enqueueAcceptedFeedback(tx *sql.Tx, project, po, report, recov
 		return false, err
 	}
 	source := report
+	schemaRecovery := earlierStatus == "uncertain"
 	if earlier != "" {
 		if recovery == "" {
 			return false, nil
 		}
 		source = recovery
-		replace, err := acceptedFeedbackCanRebind(tx, earlier, owner)
-		if err != nil || !replace {
-			return false, err
-		}
-		if err := supersedeAcceptedFeedbackPending(tx, earlier); err != nil {
-			return false, err
+		if schemaRecovery {
+			replace, err := s.recoverableAcceptedFeedbackSchema(tx, earlier, report, owner)
+			if err != nil {
+				return false, err
+			}
+			if !replace {
+				return false, workItemPlanning("the existing feedback turn has an uncertain result and is not eligible for schema recovery")
+			}
+		} else {
+			replace, err := acceptedFeedbackCanRebind(tx, earlier, owner)
+			if err != nil || !replace {
+				return false, err
+			}
+			if err := supersedeAcceptedFeedbackPending(tx, earlier); err != nil {
+				return false, err
+			}
 		}
 	}
 	context, err := s.acceptedFeedbackContext(tx, project, po, report)
@@ -330,6 +348,10 @@ func (s *Service) enqueueAcceptedFeedback(tx *sql.Tx, project, po, report, recov
 	}
 	_, err = tx.Exec(`INSERT INTO accepted_report_feedback(report_id,review_job_id,goal_revision) VALUES(?,?,?)
 	 ON CONFLICT(report_id) DO UPDATE SET review_job_id=excluded.review_job_id,goal_revision=excluded.goal_revision`, report, id, evidence.revision)
+	if err == nil && schemaRecovery {
+		_, err = tx.Exec(`INSERT INTO accepted_report_feedback_schema_recoveries(report_id,prior_job_id,replacement_job_id,request_id)
+		 VALUES(?,?,?,?)`, report, earlier, id, recovery)
+	}
 	return err == nil, err
 }
 

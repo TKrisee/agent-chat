@@ -1103,6 +1103,7 @@ func taskPrompt(req runtimeapi.Request) string {
 			fmt.Fprintf(&b, "\nworker id=%q name=%q", worker.ID, worker.Text)
 		}
 		if len(req.LocalCandidateIssueKeys) != 0 {
+			fmt.Fprintf(&b, "\nFor each selected row set type=queue_work_item and project=%q, with the exact offered worker UUID and plan_key. Leave title, body, task, and reply_to empty. Select only exact offered reference IDs and prerequisites.\n", req.ProjectID)
 			return b.String()
 		}
 		fmt.Fprintf(&b, "\nFor the one optional action set type=queue_work_item and project=%q, with recipient set to the exact worker UUID. Leave title, body, task, reply_to and depends_on empty.\n", req.ProjectID)

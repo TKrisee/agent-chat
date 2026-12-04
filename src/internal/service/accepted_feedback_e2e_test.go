@@ -2,11 +2,16 @@ package service
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"database/sql"
 	"encoding/base64"
+	"encoding/hex"
 	"fmt"
 	"net/http"
+	"os"
 	"os/exec"
+	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -151,6 +156,9 @@ func exerciseAcceptedFeedback(t *testing.T, f fastHandoffE2E, mode string, origi
 		}
 		waitProjectPlanCount(t, f.s, 1, "SELECT count(*) FROM jobs WHERE id=? AND status='completed' AND diagnostic LIKE '%model route changed%'", supersededReview)
 	}
+	if mode == "feedback-schema-recovery" {
+		review = exerciseAcceptedFeedbackSchemaRetry(t, f, *review, report, command)
+	}
 	if mode == "feedback-already-settled" {
 		completeBacklogStep(t, f.s, *review, runtimeapi.Result{Text: "The prior answer already specifies the only relevant choice."})
 		waitProjectPlanCount(t, f.s, 1, "SELECT count(*) FROM accepted_report_feedback WHERE assessment_id IS NOT NULL AND question_id IS NULL")
@@ -283,6 +291,13 @@ func exerciseAcceptedFeedback(t *testing.T, f fastHandoffE2E, mode string, origi
 	waitProjectPlanCount(t, f.s, 1, "SELECT count(*) FROM jobs WHERE task_id=? AND status='uncertain'", f.task)
 	waitProjectPlanCount(t, f.s, 1, "SELECT count(*) FROM tasks WHERE id=? AND status='blocked'", f.task)
 	waitProjectPlanCount(t, f.s, 0, "SELECT count(*) FROM approvals")
+	if mode == "feedback-schema-recovery" {
+		waitProjectPlanCount(t, f.s, 1, "SELECT count(*) FROM product_choice_cards")
+		waitProjectPlanCount(t, f.s, 1, `SELECT count(*) FROM accepted_report_feedback_schema_recoveries recovery
+		 JOIN jobs original ON original.id=recovery.prior_job_id AND original.status='uncertain' AND original.result IS NULL
+		 WHERE recovery.report_id=? AND recovery.replacement_job_id=?`, report, review.ID)
+	}
+
 	if mode == "feedback-fresh" {
 		successor, _, _, _ := accept("follow-on.png", string(png), "Accepted follow-on evidence.", acceptedFeedbackCue)
 		for range 6 {
@@ -322,4 +337,95 @@ func changeFeedbackProviderPort(t *testing.T, f fastHandoffE2E, provider string,
 	}); err != nil {
 		t.Fatal(err)
 	}
+}
+
+func exerciseAcceptedFeedbackSchemaRetry(t *testing.T, f fastHandoffE2E, old job, report, command string) *job {
+	t.Helper()
+	canonicalSchema, err := os.ReadFile("testdata/accepted_feedback_046_schema.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	jobHash := sha256.Sum256([]byte(old.ID))
+	journal := filepath.Join(f.s.dir, "codex", hex.EncodeToString(jobHash[:]))
+	if err := os.MkdirAll(journal, 0700); err != nil {
+		t.Fatal(err)
+	}
+	write := func(name string, data []byte) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(journal, name), data, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("intent", []byte(strings.Repeat("a", 64)))
+	write("execution", []byte("exit:1"))
+	write("schema.json", canonicalSchema)
+	write("result.json", nil)
+	if err := f.s.write(func(tx *sql.Tx) error {
+		if _, err := tx.Exec(`UPDATE job_attempt_timing SET invoked_at=claimed_at+1,returned_at=claimed_at+2,settled_at=claimed_at+3,outcome='uncertain' WHERE job_id=? AND ordinal=1`, old.ID); err != nil {
+			return err
+		}
+		_, err := tx.Exec(`UPDATE jobs SET status='uncertain',diagnostic='Native process exited with code 1; effects remain uncertain.' WHERE id=?`, old.ID)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	reject := func(why string) {
+		t.Helper()
+		if code := postBacklogIntake(f.s, newID(), command); code != http.StatusConflict {
+			t.Fatalf("recovered unsafe case %s: HTTP %d", why, code)
+		}
+		waitProjectPlanCount(t, f.s, 0, "SELECT count(*) FROM accepted_report_feedback_schema_recoveries")
+	}
+	write("result.json", []byte("retained output"))
+	reject("nonempty native output")
+	write("result.json", nil)
+	write("complete", []byte("completion marker"))
+	reject("native completion receipt")
+	if err := os.Remove(filepath.Join(journal, "complete")); err != nil {
+		t.Fatal(err)
+	}
+	otherSchema := bytes.Clone(canonicalSchema)
+	otherSchema[0] = ' '
+	write("schema.json", otherSchema)
+	reject("unrecognized schema")
+	write("schema.json", canonicalSchema)
+	if _, err := f.s.db.Exec("UPDATE agents SET model='different' WHERE id=?", f.po); err != nil {
+		t.Fatal(err)
+	}
+	reject("changed model route")
+	if _, err := f.s.db.Exec("UPDATE agents SET model=? WHERE id=?", old.Request.Model, f.po); err != nil {
+		t.Fatal(err)
+	}
+	request := newID()
+	if code := postBacklogIntake(f.s, request, command); code != http.StatusCreated {
+		t.Fatalf("exact legacy schema failure recovery: HTTP %d", code)
+	}
+	for i := 0; i < 2; i++ {
+		if code := postBacklogIntake(f.s, newID(), command); code != http.StatusCreated {
+			t.Fatalf("repeat recovery: HTTP %d", code)
+		}
+	}
+	waitProjectPlanCount(t, f.s, 2, "SELECT count(*) FROM jobs WHERE kind=?", runtimeapi.AcceptedReportFeedbackKind)
+	waitProjectPlanCount(t, f.s, 1, "SELECT count(*) FROM accepted_report_feedback_schema_recoveries WHERE report_id=? AND request_id=?", report, request)
+
+	for range 6 {
+		next, err := f.s.claim(map[string]bool{root: true, f.worker: true})
+		if err != nil || next == nil {
+			t.Fatalf("missing explicit schema recovery: %v", err)
+		}
+		if next.Kind == runtimeapi.AcceptedReportFeedbackKind {
+			if next.ID == old.ID || next.Source != request || next.Task != "" || next.Request.Workspace == old.Request.Workspace ||
+				!reflect.DeepEqual(next.Request.Context, old.Request.Context) || next.Request.Model != old.Request.Model ||
+				next.Request.Provider != old.Request.Provider || next.Request.ProviderID != old.Request.ProviderID || next.Request.ProviderPort != old.Request.ProviderPort {
+				t.Fatal("replacement disturbed the old record or changed pinned scope/model route")
+			}
+			return next
+		}
+		if next.Kind != "po_followup" {
+			t.Fatalf("unexpected work while claiming recovery: %s", next.Kind)
+		}
+		completeBacklogStep(t, f.s, *next, runtimeapi.Result{Text: "Keep accepted evidence available."})
+	}
+	t.Fatal("legacy schema recovery was not claimed")
+	return nil
 }

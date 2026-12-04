@@ -30,28 +30,29 @@ type MessageCommand struct {
 }
 
 type Message struct {
-	Choice             *runtimeapi.ProductChoice `json:"choice,omitempty"`
-	hasChoice          bool
-	ForwardedWorker    string          `json:"forwarded_worker,omitempty"`
-	ForwardReplyStatus string          `json:"forward_reply_status,omitempty"`
-	ForwardReplyReason string          `json:"forward_reply_reason,omitempty"`
-	Position           int64           `json:"position"`
-	ApprovalID         string          `json:"approval_id,omitempty"`
-	NoticeDetail       string          `json:"notice_detail,omitempty"`
-	Command            *MessageCommand `json:"command,omitempty"`
-	RoomID             string          `json:"room_id"`
-	ID                 string          `json:"id"`
-	Sender             string          `json:"sender"`
-	Recipient          string          `json:"recipient"`
-	Role               string          `json:"role"`
-	Text               string          `json:"text"`
-	At                 time.Time       `json:"at"`
-	Task               string          `json:"task_id"`
-	Project            string          `json:"project_id"`
-	Attachments        []AttachmentRef `json:"attachments"`
-	MentionIDs         []string        `json:"mention_ids,omitempty"`
-	ReplyTo            string          `json:"reply_to,omitempty"`
-	OperatorReadAt     *time.Time      `json:"operator_read_at,omitempty"`
+	ApprovalDecisionEcho bool                      `json:"approval_decision_echo,omitempty"`
+	Choice               *runtimeapi.ProductChoice `json:"choice,omitempty"`
+	hasChoice            bool
+	ForwardedWorker      string          `json:"forwarded_worker,omitempty"`
+	ForwardReplyStatus   string          `json:"forward_reply_status,omitempty"`
+	ForwardReplyReason   string          `json:"forward_reply_reason,omitempty"`
+	Position             int64           `json:"position"`
+	ApprovalID           string          `json:"approval_id,omitempty"`
+	NoticeDetail         string          `json:"notice_detail,omitempty"`
+	Command              *MessageCommand `json:"command,omitempty"`
+	RoomID               string          `json:"room_id"`
+	ID                   string          `json:"id"`
+	Sender               string          `json:"sender"`
+	Recipient            string          `json:"recipient"`
+	Role                 string          `json:"role"`
+	Text                 string          `json:"text"`
+	At                   time.Time       `json:"at"`
+	Task                 string          `json:"task_id"`
+	Project              string          `json:"project_id"`
+	Attachments          []AttachmentRef `json:"attachments"`
+	MentionIDs           []string        `json:"mention_ids,omitempty"`
+	ReplyTo              string          `json:"reply_to,omitempty"`
+	OperatorReadAt       *time.Time      `json:"operator_read_at,omitempty"`
 
 	ProductQuestionStatus string `json:"product_question_status,omitempty"`
 }
@@ -219,6 +220,7 @@ func (s *Service) Handler(static http.Handler) http.Handler {
 	mux.HandleFunc("GET /api/local-candidate/reports", s.listLocalCandidateReports)
 	mux.HandleFunc("POST /api/projects/{id}/supplemental-intake-proposals", s.proposeSupplementalIntake)
 	mux.HandleFunc("GET /api/projects/{id}/supplemental-intake-proposals/{approval}", s.getSupplementalIntakeProposal)
+	mux.HandleFunc("POST /api/projects/{id}/supplemental-intake-proposals/{approval}/recover-assignment", s.recoverSupplementalIntakeAssignment)
 	mux.HandleFunc("POST /api/messages", s.postMessage)
 	mux.HandleFunc("POST /api/messages/{id}/choose", s.chooseProductOptions)
 	mux.HandleFunc("POST /api/product-questions/{id}/resolve-elsewhere", s.resolveProductQuestionElsewhere)

@@ -16,3 +16,5 @@ checkpoints and other local-work-only files out of remotes with narrow local-pat
 ignore rules. Preserve legitimate source, assets, documentation, and local copies
 when untracking. Do not authorize blanket deletion, history rewriting, reset
 operations, or publication; root delegates project cleanup through the PO.
+
+Add operator-facing UI elements only when the operator explicitly requests them.
