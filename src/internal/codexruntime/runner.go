@@ -210,6 +210,10 @@ func fingerprint(req runtimeapi.Request) string {
 	if req.ReceiptEvidenceReassessment {
 		add("receipt-evidence-reassessment-v1")
 	}
+	if req.StalledReceiptRecovery != "" {
+		add("stalled-receipt-recovery-v1")
+		add(req.StalledReceiptRecovery)
+	}
 	if req.ReceiptRevision != nil {
 		add("receipt-revision-offer-v1")
 		add(req.ReceiptRevision.ReceiptID)
@@ -547,6 +551,9 @@ func validate(req runtimeapi.Request) error {
 		if _, ok := standingGuidanceOrigin(req); !ok {
 			return errors.New("invalid standing guidance source")
 		}
+	}
+	if req.StalledReceiptRecovery != "" && !recoveredStalledReceiptReview(req) {
+		return errors.New("invalid recovered stalled receipt mode")
 	}
 	if req.ReceiptRevision != nil && !receiptRevisionOffered(req) {
 		return errors.New("invalid receipt revision offer")
@@ -1343,8 +1350,18 @@ func taskPromptMode(req runtimeapi.Request, legacy bool) string {
 	if runtimeapi.ProductQuestionAllowed(req) {
 		b.WriteString("For a new informational choice about an accepted report, including one raised while coordinating with a worker, use request_product_question to ask Root to deliver the decision privately. For mutually exclusive alternatives (such as A or B), set product_choice mode to single, with min_selections and max_selections both 1, and give each alternative a distinct ID and a readable label describing what it selects. Do not list these as prose-only options in a report or group post. Use multiple and the appropriate selection limits only when the options can coexist. Leave product_choice null for an open-ended question. Preserve any options already authored in a forwarded message.\n")
 	}
+	if recoveredStalledReceiptReview(req) {
+		b.WriteString("This is an isolated saved worker receipt reassessment. Use accept_result, optionally followed by one supported report, only if the submitted evidence satisfies the assigned criteria. To defer because the evidence is insufficient to identify a specific correction or no revision is offered, state the precise reason in text and leave actions empty. Do not request a hold, approval, unrelated assignment or upload.\n")
+		if req.StalledReceiptRecovery == runtimeapi.StalledReceiptRecoveryPrivate {
+			b.WriteString("Keep the reassessment private. Leave acceptance and report recipients empty. Do not send progress to Root.\n")
+		}
+	}
 	if req.IndependentReviewIsolation {
-		b.WriteString("Review only the supplied current child receipt and its necessary parent context. Return the supported receipt decision or a precise blocker; do not dispatch work, replay earlier effects, modify files, contact external tools or services, or use unrelated history.\n\n")
+		if receiptRevisionOffered(req) {
+			b.WriteString("Review only the supplied current child receipt and its necessary parent context. Direct execution, earlier effects, file modifications, external tools or services, and unrelated history are outside this review. A receipt revision can be requested only through the offered receipt action.\n\n")
+		} else {
+			b.WriteString("Review only the supplied current child receipt and its necessary parent context. Return the supported receipt decision or a precise blocker; do not dispatch work, replay earlier effects, modify files, contact external tools or services, or use unrelated history.\n\n")
+		}
 	}
 	if req.IndependentPOContinuationIsolation {
 		b.WriteString("Consider only the supplied current child continuation and its necessary context. Do not replay earlier effects, modify files, contact external tools or services, or use unrelated history. Preserve the existing task and hold restrictions.\n\n")
@@ -1473,7 +1490,7 @@ func taskPromptMode(req runtimeapi.Request, legacy bool) string {
 	}
 	if receiptRevisionOffered(req) {
 		offer := req.ReceiptRevision
-		fmt.Fprintf(&b, "\nFor a concrete correction to receipt %q on saved issue %q, return standalone request_receipt_revision with only the bounded correction body. The app binds it to original worker %q. This is a new revision of the same deliverable: do not expand work, select a worker or workspace, publish, or accept in the same decision. If no revision is justified, accept or explicitly defer using the ordinary authorized review response.", offer.ReceiptID, offer.IssueID, offer.WorkerID)
+		fmt.Fprintf(&b, "\nIf the supplied original evidence establishes a specific correctable defect in receipt %q on saved issue %q, return exactly one request_receipt_revision action with the verified defect and bounded correction in body. A text-only summary will not reach the worker. This offered action is the authorized way to return the same deliverable privately to original worker %q. It gives no authority for unrelated work. If evidence cannot establish a specific correction, defer in text with the reason. Do not select a worker or workspace, publish, or accept in the same revision decision.", offer.ReceiptID, offer.IssueID, offer.WorkerID)
 	}
 	if schemaActionOffered(req, runtimeapi.RequestReceiptEvidenceAction) {
 		b.WriteString("\nWhen asking a technical receipt question, return one standalone request_receipt_evidence with the single offered original file ID. When accepting the receipt, use accept_result for the current review; the app already binds its original files. Use report_progress for any separate progress summary. The clarification action alone carries reference_ids.\n")
@@ -1842,7 +1859,7 @@ func (r *Runner) Execute(ctx context.Context, req runtimeapi.Request) (runtimeap
 	}
 	args := []string{"exec", "--ephemeral", "--color", "never", "--skip-git-repo-check", "--cd", launchDir, "--output-schema", filepath.Join(dir, "schema.json"), "--output-last-message", filepath.Join(dir, "result.json")}
 	args = append(args, candidateArgs...)
-	pinnedDecisionOrCorrectionTurn := receiptRevisionOffered(req) || req.ReceiptEvidenceReassessment || req.Kind == runtimeapi.ReceiptEvidenceReplyKind || runtimeapi.IsAcceptedReportFeedback(req.Kind) || req.Kind == runtimeapi.ProjectReportDecisionAssessmentKind || req.FencedPOEvidence || req.LocalCandidateIntake || req.PODecisionAssignment || req.ProjectApprovalAnswer || questionConversation || req.Kind == runtimeapi.RootProductChoiceAnswerKind || req.Kind == runtimeapi.SnapshotStaffingKind || req.POApprovalDenialAck || req.BlockedParentReceiptReview || req.CorrectionPreapplyReport || req.Kind == runtimeapi.LocalHoldDecisionReviewKind || req.Kind == runtimeapi.LocalHoldAnswerAssessmentKind || runtimeapi.IsPlanRowDecisionJob(req.Kind)
+	pinnedDecisionOrCorrectionTurn := recoveredStalledReceiptReview(req) || receiptRevisionOffered(req) || req.ReceiptEvidenceReassessment || req.Kind == runtimeapi.ReceiptEvidenceReplyKind || runtimeapi.IsAcceptedReportFeedback(req.Kind) || req.Kind == runtimeapi.ProjectReportDecisionAssessmentKind || req.FencedPOEvidence || req.LocalCandidateIntake || req.PODecisionAssignment || req.ProjectApprovalAnswer || questionConversation || req.Kind == runtimeapi.RootProductChoiceAnswerKind || req.Kind == runtimeapi.SnapshotStaffingKind || req.POApprovalDenialAck || req.BlockedParentReceiptReview || req.CorrectionPreapplyReport || req.Kind == runtimeapi.LocalHoldDecisionReviewKind || req.Kind == runtimeapi.LocalHoldAnswerAssessmentKind || runtimeapi.IsPlanRowDecisionJob(req.Kind)
 	if po || reportPublication || req.Kind == runtimeapi.BacklogPlanKind || pinnedDecisionOrCorrectionTurn || req.IndependentReviewIsolation || req.IndependentPOContinuationIsolation || req.IndependentParentOutcome || req.IsolatedDirectAssignment || req.PlanRetirementOnly {
 		args = append(args, "--sandbox", "read-only", "--ignore-user-config", "--disable", "apps", "--disable", "multi_agent", "--disable", "multi_agent_v2")
 	}

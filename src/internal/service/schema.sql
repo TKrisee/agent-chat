@@ -709,6 +709,11 @@ CREATE TABLE IF NOT EXISTS receipt_evidence_requests (
 CREATE TABLE IF NOT EXISTS backlog_stalled_review_recoveries (
  failed_job_id TEXT PRIMARY KEY REFERENCES jobs(id), review_job_id TEXT NOT NULL UNIQUE REFERENCES jobs(id)
 );
+CREATE TABLE IF NOT EXISTS stalled_receipt_revision_upgrades (
+ legacy_review_job_id TEXT PRIMARY KEY REFERENCES backlog_stalled_review_recoveries(review_job_id),
+ original_receipt_id TEXT NOT NULL UNIQUE REFERENCES messages(id),
+ review_job_id TEXT NOT NULL UNIQUE REFERENCES jobs(id)
+);
 CREATE TABLE IF NOT EXISTS stalled_receipt_revisions (
  prior_receipt_id TEXT PRIMARY KEY REFERENCES messages(id),
  prior_work_job_id TEXT NOT NULL REFERENCES jobs(id),

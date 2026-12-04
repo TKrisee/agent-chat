@@ -39,6 +39,9 @@ func stalledReviewReceiptSource(tx *sql.Tx, j job) (string, error) {
    WHERE fresh.id=? AND fresh.project_id=? AND fresh.task_id=? AND fresh.agent_id=?`,
 		j.Source, rejectedBacklogFollowup, nativeStalledReviewRejected, j.ID, j.Project, j.Task, j.Agent).Scan(&receipt)
 	if errors.Is(err, sql.ErrNoRows) {
+		err = upgradedStalledReceiptSource(tx, j).Scan(&receipt)
+	}
+	if errors.Is(err, sql.ErrNoRows) {
 		err = tx.QueryRow(`SELECT e.receipt_id FROM receipt_evidence_requests e
 		 JOIN jobs previous ON previous.id=e.review_job_id AND previous.task_id=? AND previous.agent_id=? AND previous.project_id=?
 		 JOIN jobs fresh ON fresh.id=e.reassessment_job_id AND fresh.source_id=?
@@ -129,11 +132,11 @@ func (s *Service) reconcileStalledSliceReviewRecoveries(tx *sql.Tx, project stri
 		if po.Role != "po" || po.Project != old.Project || po.Provider != "" || po.Model != old.Request.Model {
 			continue
 		}
-		if err := s.enqueueStalledSliceReviewRecovery(tx, old.job, po, references, needsContent); err != nil {
+		if err := s.enqueueStalledSliceReviewRecovery(tx, old.job, po, references, needsContent, ""); err != nil {
 			return err
 		}
 	}
-	return nil
+	return s.reconcileStalledReceiptRevisionUpgrades(tx, project)
 }
 
 // This journal is proof of decoder rejection before service apply. Its
@@ -211,7 +214,7 @@ func (s *Service) legacyStalledReviewReferenceRejection(old job) []string {
 	return references
 }
 
-func (s *Service) enqueueStalledSliceReviewRecovery(tx *sql.Tx, old job, po agent, references []string, needsContent bool) error {
+func (s *Service) enqueueStalledSliceReviewRecovery(tx *sql.Tx, old job, po agent, references []string, needsContent bool, upgradeReceipt string) error {
 	bound, current, err := stalledBacklogSliceCurrent(tx, job{Kind: "work", Task: old.Task})
 	if err != nil || !bound || !current {
 		return err
@@ -237,11 +240,15 @@ func (s *Service) enqueueStalledSliceReviewRecovery(tx *sql.Tx, old job, po agen
 	if err != nil {
 		return err
 	}
-	exact := scope.receipt == old.Source
+	expected := old.Source
+	if upgradeReceipt != "" {
+		expected = upgradeReceipt
+	}
+	exact := scope.receipt == expected
 	for _, id := range references {
 		exact = exact && slices.ContainsFunc(scope.files, func(file backlogMilestoneFile) bool { return file.id == id })
 	}
-	needsRevision := false
+	needsRevision := upgradeReceipt != ""
 	if exact && needsContent {
 		content, err := projectStalledReceiptContent(tx, &old.Request, scope, false)
 		if err != nil {
@@ -269,7 +276,12 @@ func (s *Service) enqueueStalledSliceReviewRecovery(tx *sql.Tx, old job, po agen
 	req.Effort = po.Effort
 	req.Workspace = filepath.Join(filepath.Dir(old.Request.Workspace), req.ID)
 	req.ReceiptEvidenceFiles = nil
+	req.ReceiptRevision = nil
+	req.StalledReceiptRecovery = runtimeapi.StalledReceiptRecoveryStandard
 	req.Instructions = "Review the exact original worker assignment and receipt again. This is a new assessment. If supported, accept_result, with an optional report_progress for Root or an explicit final report. Report actions and attachments must stay within the exact supplied receipt. Never dispatch or replay work."
+	if needsContent || needsRevision {
+		req.StalledReceiptRecovery = runtimeapi.StalledReceiptRecoveryPrivate
+	}
 	if needsContent {
 		req.Instructions = stalledReceiptContentRecovery
 	} else if needsRevision {
@@ -282,7 +294,13 @@ func (s *Service) enqueueStalledSliceReviewRecovery(tx *sql.Tx, old job, po agen
 	if err = insertQueuedJob(tx, req, source); err != nil {
 		return err
 	}
-	if _, err = tx.Exec("INSERT INTO backlog_stalled_review_recoveries(failed_job_id,review_job_id) VALUES(?,?)", old.ID, req.ID); err != nil {
+	if upgradeReceipt != "" {
+		_, err = tx.Exec("INSERT INTO stalled_receipt_revision_upgrades(legacy_review_job_id,original_receipt_id,review_job_id) VALUES(?,?,?)",
+			old.ID, upgradeReceipt, req.ID)
+	} else {
+		_, err = tx.Exec("INSERT INTO backlog_stalled_review_recoveries(failed_job_id,review_job_id) VALUES(?,?)", old.ID, req.ID)
+	}
+	if err != nil {
 		return err
 	}
 	if _, err = tx.Exec(`INSERT INTO independent_review_workspaces(job_id,uncertain_job_id,uncertain_workspace_path,project_id,po_id,parent_task_id,child_task_id,receipt_id,source_id,work_job_id,work_source_id)

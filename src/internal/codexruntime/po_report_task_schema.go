@@ -72,6 +72,16 @@ func providerJobSchema(ctx context.Context, jq string, req runtimeapi.Request) (
 		if req.StandingGuidanceProjectIDs != nil {
 			args = append([]string{"-c", "-e", "--args", standingGuidanceProjection}, (*req.StandingGuidanceProjectIDs)...)
 		}
+	case recoveredStalledReceiptReview(req):
+		private := "no"
+		if req.StalledReceiptRecovery == runtimeapi.StalledReceiptRecoveryPrivate {
+			private = "yes"
+		}
+		projection := recoveredStalledReceiptProjection
+		if receiptRevisionOffered(req) {
+			projection += " | " + poReceiptRevisionProjection
+		}
+		args = []string{"-c", "-e", "--arg", "private", private, projection}
 	case receiptRevisionOffered(req):
 		if schemaActionOffered(req, runtimeapi.RequestReceiptEvidenceAction) {
 			args = append([]string{"-c", "-e", "--args", poReceiptReferenceProjection + " | " + poReceiptRevisionProjection}, req.ReceiptEvidenceFiles...)
@@ -100,7 +110,7 @@ func currentPOReportTaskProjection(ctx context.Context, jq, dir string, req runt
 	}
 	saved, err := os.ReadFile(filepath.Join(dir, "schema.json"))
 	if errors.Is(err, os.ErrNotExist) {
-		if req.ReceiptRevision != nil {
+		if req.ReceiptRevision != nil || req.StalledReceiptRecovery != "" {
 			return false, errActionContractShape
 		}
 		return false, nil
@@ -108,7 +118,7 @@ func currentPOReportTaskProjection(ctx context.Context, jq, dir string, req runt
 	if err != nil {
 		return false, err
 	}
-	if receiptRevisionOffered(req) {
+	if receiptRevisionOffered(req) || recoveredStalledReceiptReview(req) {
 		current, err := providerJobSchema(ctx, jq, req)
 		if err != nil {
 			return false, err

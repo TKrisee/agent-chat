@@ -78,6 +78,7 @@ type Request struct {
 	StandingGuidanceProjectIDs *[]string            `json:"standing_guidance_project_ids,omitempty"`
 
 	ReceiptEvidenceReassessment        bool                  `json:"receipt_evidence_reassessment,omitempty"`
+	StalledReceiptRecovery             string                `json:"stalled_receipt_recovery,omitempty"`
 	ReceiptRevision                    *ReceiptRevisionOffer `json:"receipt_revision,omitempty"`
 	ReceiptEvidenceFiles               []string              `json:"receipt_evidence_files,omitempty"`
 	BacklogMilestonePublication        bool                  `json:"backlog_milestone_publication,omitempty"`

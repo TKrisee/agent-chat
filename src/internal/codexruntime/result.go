@@ -456,6 +456,11 @@ func schemaActionOffered(req runtimeapi.Request, action string) bool {
 	if action == runtimeapi.RequestReceiptRevisionAction {
 		return receiptRevisionOffered(req)
 	}
+	if recoveredStalledReceiptReview(req) {
+		return action == "accept_result" || action == "report" ||
+			action == "report_progress" && req.StalledReceiptRecovery == runtimeapi.StalledReceiptRecoveryStandard
+	}
+
 	if action == runtimeapi.RequestReceiptEvidenceAction {
 		return req.Role == "po" && req.Kind == "review" && req.IndependentReviewIsolation && len(req.ReceiptEvidenceFiles) > 0
 	}
@@ -1373,6 +1378,9 @@ func (r *Runner) readResult(ctx context.Context, dir string, req runtimeapi.Requ
 		default:
 			return result, errors.New("unknown structured result row")
 		}
+	}
+	if recoveredStalledReceiptReview(req) && !recoveredStalledReceiptResultAllowed(req, result) {
+		return runtimeapi.Result{}, errRoleAction
 	}
 	if scoped {
 		if !contract.ValidateResult(result) {

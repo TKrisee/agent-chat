@@ -23,9 +23,21 @@ import (
 
 func TestStalledReceiptRevisionReturnsOnlyExactOriginalToSameWorker(t *testing.T) {
 	for _, test := range []struct {
-		name                                       string
-		historical, withSource, stale, unavailable bool
-	}{{name: "current"}, {name: "historical", historical: true}, {name: "historical-stale-hold", historical: true, stale: true}, {name: "historical-worker-route-changed", historical: true, unavailable: true}, {name: "standing-source-and-prior-reference", withSource: true}} {
+		name                                                      string
+		historical, withSource, stale, unavailable, legacyUpgrade bool
+		upgradeControl, freshDisposition                          string
+	}{
+		{name: "current"},
+		{name: "historical", historical: true},
+		{name: "historical-stale-hold", historical: true, stale: true},
+		{name: "historical-worker-route-changed", historical: true, unavailable: true},
+		{name: "standing-source-and-prior-reference", withSource: true},
+		{name: "legacy-review-unsupported-hold-upgrades", historical: true, legacyUpgrade: true},
+		{name: "upgraded-review-can-accept-original", historical: true, legacyUpgrade: true, freshDisposition: "accept"},
+		{name: "upgraded-review-can-defer-privately", historical: true, legacyUpgrade: true, freshDisposition: "defer"},
+		{name: "legacy-review-with-revision-offer-not-reopened", historical: true, legacyUpgrade: true, upgradeControl: "offered"},
+		{name: "legacy-review-genuine-deferral-not-reopened", historical: true, legacyUpgrade: true, upgradeControl: "defer"},
+	} {
 		t.Run(test.name, func(t *testing.T) {
 			if test.withSource && runtime.GOOS != "darwin" {
 				t.Skip("standing source is enabled only on the verified Darwin sandbox")
@@ -80,7 +92,7 @@ func TestStalledReceiptRevisionReturnsOnlyExactOriginalToSameWorker(t *testing.T
 						return runtimeapi.Result{Text: "Separate queue activity completed."}, nil
 					case runtimeapi.BacklogPlanKind:
 						if plans.Add(1) != 1 {
-							if test.unavailable {
+							if test.unavailable || test.upgradeControl != "" {
 								for _, issue := range req.BacklogPlan.Issues {
 									if issue.ID == stalledSecondIssue {
 										independentStillOffered.Store(true)
@@ -198,6 +210,51 @@ func TestStalledReceiptRevisionReturnsOnlyExactOriginalToSameWorker(t *testing.T
 							})
 							return result, err
 						}
+						if test.legacyUpgrade && n == 2 {
+							legacy := req
+							legacy.StalledReceiptRecovery = ""
+							if test.upgradeControl != "offered" {
+								legacy.ReceiptRevision = nil
+							}
+							request, err := json.Marshal(legacy)
+							if err != nil {
+								return runtimeapi.Result{}, err
+							}
+							result := runtimeapi.Result{Text: "The fallback identifier changes across reload."}
+							if test.upgradeControl != "defer" {
+								result.Actions = []runtimeapi.Action{{Type: "hold_task", Project: "alpha", Title: "Defer the fixture child receipt", Body: "Defer pending stable fallback identifier evidence."}}
+							}
+							payload, err := json.Marshal(result)
+							if err != nil {
+								return runtimeapi.Result{}, err
+							}
+							diagnostic := recoveredStalledReviewUnsupportedAction
+							if test.upgradeControl == "defer" {
+								diagnostic = "the project owner did not accept the recovered backlog receipt"
+							}
+							err = f.s.write(func(tx *sql.Tx) error {
+								if _, err := tx.Exec("UPDATE jobs SET request=?,status='completed',result=?,diagnostic=? WHERE id=?", request, payload, diagnostic, req.ID); err != nil {
+									return err
+								}
+								if _, err := tx.Exec("UPDATE job_attempt_timing SET returned_at=invoked_at+1,settled_at=invoked_at+2 WHERE job_id=?", req.ID); err != nil {
+									return err
+								}
+								if _, err := tx.Exec("UPDATE tasks SET status='blocked' WHERE id=? AND status='review'", req.TaskID); err != nil {
+									return err
+								}
+								if err := workflowNotice(tx, "alpha", "blocked:"+req.ID, diagnostic); err != nil {
+									return err
+								}
+								return f.s.reconcileProjectWakes(tx, "alpha")
+							})
+							return result, err
+						}
+						if test.freshDisposition == "accept" {
+							return runtimeapi.Result{Actions: []runtimeapi.Action{{Type: "accept_result", Project: "alpha", Recipient: f.first}}}, nil
+						}
+						if test.freshDisposition == "defer" {
+							return runtimeapi.Result{Text: "A verified baseline measurement is still needed."}, nil
+						}
 						if historical && !strings.HasPrefix(req.Instructions, stalledReceiptRevisionRecovery) {
 							return runtimeapi.Result{}, fmt.Errorf("historical retry did not ask for a fresh private decision")
 						}
@@ -265,6 +322,57 @@ func TestStalledReceiptRevisionReturnsOnlyExactOriginalToSameWorker(t *testing.T
                     WHERE NOT EXISTS(SELECT 1 FROM job_attempt_timing attempt WHERE attempt.job_id=queued.id)`)
 				close(releaseBusy)
 			}
+			if test.freshDisposition != "" {
+				waitProjectPlanCount(t, f.s, 1, `SELECT count(*) FROM stalled_receipt_revision_upgrades u
+                    JOIN jobs fresh ON fresh.id=u.review_job_id AND fresh.status='completed'
+                    JOIN tasks child ON child.id=fresh.task_id
+                    WHERE (child.status='completed' AND coalesce(fresh.diagnostic,'')='' AND EXISTS(
+                     SELECT 1 FROM accepted_task_reports a JOIN message_attachments linked ON linked.message_id=a.message_id
+                     JOIN attachments original ON original.id=linked.attachment_id AND original.message_id=u.original_receipt_id
+                     WHERE a.job_id=fresh.id) AND ?='accept')
+                    OR (child.status='blocked' AND fresh.diagnostic='the project owner did not accept the recovered backlog receipt'
+                     AND NOT EXISTS(SELECT 1 FROM accepted_task_reports a WHERE a.task_id=child.id) AND ?='defer')`,
+					test.freshDisposition, test.freshDisposition)
+				for range 2 {
+					if err := f.s.write(func(tx *sql.Tx) error { return f.s.reconcileProjectWakes(tx, "alpha") }); err != nil {
+						t.Fatal(err)
+					}
+				}
+				waitProjectPlanCount(t, f.s, 0, "SELECT count(*) FROM stalled_receipt_revisions")
+				if workStarts.Load() != 1 || reviews.Load() != 3 {
+					t.Fatal("fresh disposition reran work or continued clarification")
+				}
+				return
+			}
+			if test.upgradeControl != "" {
+				diagnostic := recoveredStalledReviewUnsupportedAction
+				if test.upgradeControl == "defer" {
+					diagnostic = "the project owner did not accept the recovered backlog receipt"
+				}
+				waitProjectPlanCount(t, f.s, 1, `SELECT count(*) FROM backlog_stalled_review_recoveries recovery
+                    JOIN jobs j ON j.id=recovery.review_job_id AND j.status='completed' AND j.diagnostic=?
+                    JOIN tasks child ON child.id=j.task_id AND child.status='blocked'`, diagnostic)
+				// New roster evidence gives the saved planner an ordinary
+				// opportunity to reconsider independent work, not the receipt.
+				if err := f.s.write(func(tx *sql.Tx) error {
+					if _, err := tx.Exec("INSERT INTO agents VALUES(?,'Available independent reviewer','worker','alpha','model','medium')", newID()); err != nil {
+						return err
+					}
+					return f.s.reconcileProjectWakes(tx, "alpha")
+				}); err != nil {
+					t.Fatal(err)
+				}
+				f.s.signal()
+				waitProjectPlanCount(t, f.s, 2, `SELECT count(*) FROM backlog_stall_preparation_turns t
+                    JOIN jobs j ON j.id=t.job_id AND j.status='completed' AND COALESCE(j.diagnostic,'')=''
+                    JOIN job_attempt_timing a ON a.job_id=j.id AND a.invoked_at>0 WHERE t.snapshot_id=?`, f.snapshot)
+				waitProjectPlanCount(t, f.s, 0, "SELECT count(*) FROM stalled_receipt_revision_upgrades")
+				waitProjectPlanCount(t, f.s, 0, "SELECT count(*) FROM stalled_receipt_revisions")
+				if workStarts.Load() != 1 || reviews.Load() != 2 || !independentStillOffered.Load() {
+					t.Fatal("already offered or genuinely deferred legacy review retried or stalled unrelated work")
+				}
+				return
+			}
 			if test.unavailable {
 				waitProjectPlanCount(t, f.s, 1, `SELECT count(*) FROM jobs j
                     JOIN backlog_stalled_review_recoveries recovery ON recovery.review_job_id=j.id
@@ -305,6 +413,18 @@ func TestStalledReceiptRevisionReturnsOnlyExactOriginalToSameWorker(t *testing.T
 			waitProjectPlanCount(t, f.s, 2, `SELECT count(*) FROM backlog_stall_preparation_turns t
                 JOIN jobs j ON j.id=t.job_id AND j.status='completed' AND COALESCE(j.diagnostic,'')=''
                 JOIN job_attempt_timing a ON a.job_id=j.id AND a.invoked_at>0 WHERE t.snapshot_id=?`, f.snapshot)
+			if test.legacyUpgrade {
+				waitProjectPlanCount(t, f.s, 1, `SELECT count(*) FROM stalled_receipt_revision_upgrades upgrade
+                  JOIN backlog_stalled_review_recoveries recovery ON recovery.review_job_id=upgrade.legacy_review_job_id
+                  JOIN stalled_receipt_revisions revision ON revision.review_job_id=upgrade.review_job_id
+                    AND revision.prior_receipt_id=upgrade.original_receipt_id
+                  JOIN jobs legacy ON legacy.id=upgrade.legacy_review_job_id AND legacy.diagnostic=?
+                  JOIN jobs original ON original.id=recovery.failed_job_id AND original.source_id=upgrade.original_receipt_id
+                  WHERE NOT EXISTS(SELECT 1 FROM task_holds h WHERE h.task_id=legacy.task_id)`, recoveredStalledReviewUnsupportedAction)
+				if reviews.Load() != 4 {
+					t.Fatalf("expected original, legacy, upgraded, and corrected receipt reviews, got %d", reviews.Load())
+				}
+			}
 			if workStarts.Load() != 2 {
 				t.Fatalf("want exactly two real worker starts, got %d", workStarts.Load())
 			}

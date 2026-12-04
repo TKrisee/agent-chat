@@ -2117,7 +2117,7 @@ func (s *Service) applyResult(tx *sql.Tx, j job, result runtimeapi.Result, files
 			switch action.Type {
 			case "accept_result", "report", "report_progress":
 			default:
-				return workItemPlanning("a recovered backlog review permits only acceptance, a report, or progress")
+				return workItemPlanning(recoveredStalledReviewUnsupportedAction)
 			}
 		}
 	}
