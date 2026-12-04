@@ -263,6 +263,8 @@ func newJobSchema(req runtimeapi.Request) string {
 			schema = strings.Replace(schema, `"depends_on":{"type":"array"`, `"depends_on":{"type":"array","maxItems":0`, 1)
 		} else {
 			schema = addRequiredStringProperty(schema, "plan_key")
+			schema = strings.Replace(schema, `"project":{"type":"string"}`,
+				`"project":{"type":"string","enum":[`+strconv.Quote(req.ProjectID)+`]}`, 1)
 		}
 	}
 	if req.PlanRetirementOnly {
@@ -270,7 +272,7 @@ func newJobSchema(req runtimeapi.Request) string {
 			schema = strings.Replace(schema, `"`+field+`":{"type":"string"}`, `"`+field+`":{"type":"string","enum":[""]}`, 1)
 		}
 	}
-	if req.Role == "po" && !req.IsolatedDirectAssignment {
+	if req.Role == "po" && !req.IsolatedDirectAssignment && !runtimeapi.IsAcceptedReportFeedback(req.Kind) {
 		schema = strings.Replace(schema, `"depends_on":{"type":"array"`, `"reuse_workspace_job":{"type":"string"},"depends_on":{"type":"array"`, 1)
 		schema = strings.Replace(schema, `"reply_to","depends_on"]`, `"reply_to","depends_on","reuse_workspace_job"]`, 1)
 	}
@@ -1198,8 +1200,19 @@ func (r *Runner) readResult(ctx context.Context, dir string, req runtimeapi.Requ
 	if runtimeapi.IsAcceptedReportFeedback(req.Kind) && (len(result.Actions) > 1 || len(result.Attachments) != 0 || strings.TrimSpace(result.Text) == "") {
 		return result, errRoleAction
 	}
-	if req.IsolatedOperatorIntake && !runtimeapi.ValidIsolatedIntakeResult(req, result) {
-		return result, errRoleAction
+	if req.IsolatedOperatorIntake {
+		// In this intake the service pins one project for every offered row.
+		// Accept an omitted redundant project without honoring any other ID.
+		if len(req.LocalCandidateIssueKeys) != 0 {
+			for i := range result.Actions {
+				if result.Actions[i].Type == "queue_work_item" && result.Actions[i].Project == "" {
+					result.Actions[i].Project = req.ProjectID
+				}
+			}
+		}
+		if !runtimeapi.ValidIsolatedIntakeResult(req, result) {
+			return result, errRoleAction
+		}
 	}
 	if runtimeapi.WorkerQuestionConversation(req.Kind) && (len(result.Attachments) != 0 || len(result.Actions) > 1 ||
 		(len(result.Actions) == 1 && !schemaActionOffered(req, result.Actions[0].Type))) {

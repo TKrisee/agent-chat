@@ -30,28 +30,29 @@ type MessageCommand struct {
 }
 
 type Message struct {
-	Choice             *runtimeapi.ProductChoice `json:"choice,omitempty"`
-	hasChoice          bool
-	ForwardedWorker    string          `json:"forwarded_worker,omitempty"`
-	ForwardReplyStatus string          `json:"forward_reply_status,omitempty"`
-	ForwardReplyReason string          `json:"forward_reply_reason,omitempty"`
-	Position           int64           `json:"position"`
-	ApprovalID         string          `json:"approval_id,omitempty"`
-	NoticeDetail       string          `json:"notice_detail,omitempty"`
-	Command            *MessageCommand `json:"command,omitempty"`
-	RoomID             string          `json:"room_id"`
-	ID                 string          `json:"id"`
-	Sender             string          `json:"sender"`
-	Recipient          string          `json:"recipient"`
-	Role               string          `json:"role"`
-	Text               string          `json:"text"`
-	At                 time.Time       `json:"at"`
-	Task               string          `json:"task_id"`
-	Project            string          `json:"project_id"`
-	Attachments        []AttachmentRef `json:"attachments"`
-	MentionIDs         []string        `json:"mention_ids,omitempty"`
-	ReplyTo            string          `json:"reply_to,omitempty"`
-	OperatorReadAt     *time.Time      `json:"operator_read_at,omitempty"`
+	ApprovalDecisionEcho bool                      `json:"approval_decision_echo,omitempty"`
+	Choice               *runtimeapi.ProductChoice `json:"choice,omitempty"`
+	hasChoice            bool
+	ForwardedWorker      string          `json:"forwarded_worker,omitempty"`
+	ForwardReplyStatus   string          `json:"forward_reply_status,omitempty"`
+	ForwardReplyReason   string          `json:"forward_reply_reason,omitempty"`
+	Position             int64           `json:"position"`
+	ApprovalID           string          `json:"approval_id,omitempty"`
+	NoticeDetail         string          `json:"notice_detail,omitempty"`
+	Command              *MessageCommand `json:"command,omitempty"`
+	RoomID               string          `json:"room_id"`
+	ID                   string          `json:"id"`
+	Sender               string          `json:"sender"`
+	Recipient            string          `json:"recipient"`
+	Role                 string          `json:"role"`
+	Text                 string          `json:"text"`
+	At                   time.Time       `json:"at"`
+	Task                 string          `json:"task_id"`
+	Project              string          `json:"project_id"`
+	Attachments          []AttachmentRef `json:"attachments"`
+	MentionIDs           []string        `json:"mention_ids,omitempty"`
+	ReplyTo              string          `json:"reply_to,omitempty"`
+	OperatorReadAt       *time.Time      `json:"operator_read_at,omitempty"`
 
 	ProductQuestionStatus string `json:"product_question_status,omitempty"`
 }

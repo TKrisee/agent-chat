@@ -9,7 +9,7 @@ const web = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const source = resolve(web, '..');
 
 export const test = base.extend({
-  serviceURL: [async ({}, use) => {
+  service: [async ({}, use) => {
     const dir = await mkdtemp(join(tmpdir(), 'agent-chat-e2e-'));
     const binary = join(dir, process.platform === 'win32' ? 'agentchat.exe' : 'agentchat');
     let server;
@@ -28,7 +28,7 @@ export const test = base.extend({
         server.once('error', error => { clearTimeout(timeout); reject(error); });
         server.once('exit', code => { clearTimeout(timeout); reject(new Error(`Fixture exited (${code}): ${output}`)); });
       });
-      await use(url);
+      await use({url, db: join(dir, 'data', 'agentchat.db')});
     } finally {
       if (server && server.exitCode === null) {
         await new Promise(resolveExit => { server.once('exit', resolveExit); server.kill('SIGTERM'); });
@@ -36,5 +36,6 @@ export const test = base.extend({
       await rm(dir, { recursive: true, force: true });
     }
   }, { scope: 'worker' }],
+  serviceURL: [async ({service}, use) => { await use(service.url); }, {scope:'worker'}],
 });
 export { expect } from 'playwright/test';
