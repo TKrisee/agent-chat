@@ -213,6 +213,7 @@ type BacklogPlanInput struct {
 	Cursor             int                   `json:"cursor"`
 	Issues             []BacklogIssue        `json:"issues"`
 	Workers            []BacklogWorker       `json:"workers"`
+	References         []BacklogReference    `json:"references,omitempty"`
 	DependencyIssueIDs []string              `json:"dependency_issue_ids,omitempty"`
 	ExistingTasks      []BacklogExistingTask `json:"existing_tasks,omitempty"`
 }
@@ -224,6 +225,16 @@ type BacklogIssue struct {
 	Status      string `json:"status"`
 	StateType   string `json:"state_type"`
 	Description string `json:"description"`
+}
+
+const MaxBacklogReferences = 32
+
+// BacklogReference describes a selectable original without exposing its contents.
+type BacklogReference struct {
+	ID     string `json:"id"`
+	Name   string `json:"name"`
+	SHA256 string `json:"sha256"`
+	Bytes  int    `json:"bytes"`
 }
 
 type BacklogWorker struct {

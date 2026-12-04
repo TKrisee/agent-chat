@@ -1658,7 +1658,7 @@ func (r *Runner) Execute(ctx context.Context, req runtimeapi.Request) (runtimeap
 	}
 	runCtx, cancel := context.WithTimeout(ctx, r.cfg.MaxDuration)
 	defer cancel()
-	checkStandingStart, err := standingSourceLaunchCheck(req)
+	checkStandingStart, err := standingSourceLaunchCheck(req, r.cfg.StateDir)
 	if err != nil {
 		return zero, err
 	}

@@ -406,3 +406,58 @@ func TestBacklogPlanFingerprintIncludesPresentStalledSourceOffer(t *testing.T) {
 		t.Fatalf("verified source identity was omitted: %q", got)
 	}
 }
+
+func TestBacklogPreparationSelectsOnlyAuthorizedOriginals(t *testing.T) {
+	runner, _, _ := setup(t)
+	req := backlogPlanRequest(t, 1)
+	req.BacklogPlan.PreparationOnly = true
+	without := backlogPlanSelectorSchema(req)
+	oldFingerprint := fingerprint(req)
+	const first = "aaaaaaaa-1111-4111-8111-111111111111"
+	const second = "bbbbbbbb-2222-4222-8222-222222222222"
+	req.BacklogPlan.References = []runtimeapi.BacklogReference{
+		{ID: first, Name: "Fictional reference.txt", SHA256: strings.Repeat("a", 64), Bytes: 19},
+		{ID: second, Name: "Another reference.txt", SHA256: strings.Repeat("b", 64), Bytes: 20},
+	}
+	with := backlogPlanSelectorSchema(req)
+	schemaCheck(t, without, `.properties.actions.items | (.required | index("reference_ids")==null) and (.properties | has("reference_ids")|not)`)
+	schemaCheck(t, with, `.properties.actions.items | (.required | index("reference_ids")!=null) and (.properties.reference_ids | .maxItems==2 and .items.enum==["`+first+`","`+second+`"])`)
+	if oldFingerprint == fingerprint(req) || !strings.Contains(backlogPlanPrompt(req), "metadata only") {
+		t.Fatal("reference offer missing from native seal or prompt")
+	}
+	refFingerprint := fingerprint(req)
+	req.BacklogPlan.References[0].Bytes++
+	if refFingerprint == fingerprint(req) {
+		t.Fatal("changed original metadata did not invalidate the seal")
+	}
+
+	const base = `{"text":"","actions":[{"type":"plan_backlog_preparation","project":"project","title":"Produce a fixture artifact","body":"Return a small independently developed artifact.","recipient":"W01","depends_on":[],"backlog_issue_id":"issue-1","backlog_issue_revision":"revision","backlog_disposition":"ready"`
+	const end = `}],"attachments":[]}`
+	raw := base + `,"reference_ids":["` + second + `"]` + end
+	t.Setenv("FAKE_RESULT", raw)
+	result, err := runner.Execute(t.Context(), req)
+	if err != nil || len(result.Actions) != 1 || !slices.Equal(result.Actions[0].ReferenceIDs, []string{second}) {
+		t.Fatalf("native launch did not return selected original: %v", err)
+	}
+	for name, wire := range map[string]string{
+		"unoffered": base + `,"reference_ids":["cccccccc-3333-4333-8333-333333333333"]` + end,
+		"duplicate": base + `,"reference_ids":["` + second + `","` + second + `"]` + end,
+		"missing":   base + end,
+	} {
+		t.Run(name, func(t *testing.T) {
+			if _, err := readContractRaw(t, req, wire); err == nil {
+				t.Fatal("native decoder accepted invalid reference selection")
+			}
+		})
+	}
+	if result, err := readContractRaw(t, req, base+`,"reference_ids":[]`+end); err != nil || len(result.Actions) != 1 {
+		t.Fatalf("native decoder rejected explicit no-selection: %v", err)
+	}
+	req.BacklogPlan.References = nil
+	if without != backlogPlanSelectorSchema(req) || oldFingerprint != fingerprint(req) {
+		t.Fatal("absent reference offer changed the existing schema or seal")
+	}
+	if _, err := readContractRaw(t, req, raw); err == nil {
+		t.Fatal("legacy no-offer wire unexpectedly accepted reference IDs")
+	}
+}

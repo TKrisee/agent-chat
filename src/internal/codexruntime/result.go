@@ -783,6 +783,9 @@ func (r *Runner) readResult(ctx context.Context, dir string, req runtimeapi.Requ
 			return result, err
 		}
 		filter = extractBacklogPlan
+		if len(req.BacklogPlan.References) != 0 {
+			filter = strings.Replace(filter, "has_reference_offer: false", "has_reference_offer: true", 1)
+		}
 		schema, e := os.ReadFile(filepath.Join(dir, "schema.json"))
 		if e != nil {
 			return result, errResultShape

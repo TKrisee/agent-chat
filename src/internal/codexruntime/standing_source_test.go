@@ -40,7 +40,7 @@ func TestStandingSourceWorkerContract(t *testing.T) {
 		t.Fatal("accepted an alternate writable root")
 	}
 	req.Scratch = ""
-	check, err := standingSourceLaunchCheck(req)
+	check, err := standingSourceLaunchCheck(req, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -56,5 +56,55 @@ func TestStandingSourceWorkerContract(t *testing.T) {
 	}
 	if err = check(); !errors.Is(err, runtimeapi.ErrStartWithheld) {
 		t.Fatalf("accepted a substituted source: %v", err)
+	}
+}
+
+func TestStandingSourceWorkerSelectedReferenceStartBoundary(t *testing.T) {
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	const jobID = "eeeeeeee-4444-4444-8444-444444444444"
+	const fileID = "aaaaaaaa-1111-4111-8111-111111111111"
+	state := filepath.Join(root, "codex")
+	refs := filepath.Join(root, "scratch", jobID, "references")
+	if err := os.MkdirAll(refs, 0700); err != nil {
+		t.Fatal(err)
+	}
+	selected := filepath.Join(refs, fileID)
+	if err := os.WriteFile(selected, []byte("public synthetic reference"), 0400); err != nil {
+		t.Fatal(err)
+	}
+	req := runtimeapi.Request{
+		ID: jobID, Workspace: t.TempDir(), StandingSource: &runtimeapi.StandingSourceInput{Root: t.TempDir()},
+		Context: []runtimeapi.Message{{Attachments: []runtimeapi.AttachmentRef{{ID: fileID, Name: "Fictional reference", Path: selected}}}},
+	}
+	check, err := standingSourceLaunchCheck(req, state)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = check(); err != nil {
+		t.Fatal(err)
+	}
+	ref := &req.Context[0].Attachments[0]
+	ref.Path = filepath.Join(refs, "unselected")
+	if _, err := standingSourceLaunchCheck(req, state); err == nil {
+		t.Fatal("foreign reference path was accepted")
+	}
+	ref.Path = selected
+	if err := os.Chmod(selected, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err = check(); !errors.Is(err, runtimeapi.ErrStartWithheld) {
+		t.Fatalf("writable reference was accepted at start: %v", err)
+	}
+	if err := os.Rename(selected, filepath.Join(refs, "old-reference")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(selected, []byte("public synthetic reference"), 0400); err != nil {
+		t.Fatal(err)
+	}
+	if err = check(); !errors.Is(err, runtimeapi.ErrStartWithheld) {
+		t.Fatalf("substituted reference was accepted at start: %v", err)
 	}
 }

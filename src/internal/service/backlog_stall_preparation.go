@@ -17,6 +17,7 @@ type stalledBacklogOffer struct {
 	source                   standingBacklogSource
 	issues                   []runtimeapi.BacklogIssue
 	workers                  []runtimeapi.BacklogWorker
+	references               []runtimeapi.BacklogReference
 }
 
 func (s *Service) stalledBacklogOffer(tx *sql.Tx, snapshot string) (out stalledBacklogOffer, err error) {
@@ -155,6 +156,13 @@ func (s *Service) stalledBacklogOffer(tx *sql.Tx, snapshot string) (out stalledB
 	for _, w := range out.workers {
 		fmt.Fprintf(h, "%q\n", w.ID)
 	}
+	out.references, err = stalledBacklogReferences(tx, out.project, out.parent, out.po)
+	if err != nil {
+		return out, err
+	}
+	for _, ref := range out.references {
+		fmt.Fprintf(h, "worker reference %q %q %q %d\n", ref.ID, ref.Name, ref.SHA256, ref.Bytes)
+	}
 	out.key = fmt.Sprintf("%x", h.Sum(nil))
 	return out, nil
 }
@@ -219,7 +227,7 @@ func (s *Service) scheduleStalledBacklogPreparation(tx *sql.Tx, snapshot, resume
 	req := runtimeapi.Request{ID: id, AgentID: offer.po, Role: "po", ProjectID: offer.project, Kind: runtimeapi.BacklogPlanKind,
 		Workspace: s.workspace("_root"), Model: po.Model, Effort: po.Effort,
 		Instructions: "Use only this existing operator grant: " + scope + "\nFind useful independently runnable implementation or production deliverables within the offered frozen issue rows. A slice can be code, an asset, tooling, or testing that can finish independently. Preserve original delivery, prerequisites, reviews and all held workspaces. Historical accepted reports below are context. This turn does not stage their attachments or grant access to a held checkout. Choose a slice that can finish with the issued brief and independently approved tools or inputs. If no such slice is ready, explain the concrete missing input or capability." + standingSourcePlanningText(offer.source),
-		BacklogPlan:  &runtimeapi.BacklogPlanInput{PreparationOnly: true, StalledSourceID: &offer.source.id, SnapshotID: snapshot, ParentTaskID: offer.parent, Issues: offer.issues, Workers: offer.workers}}
+		BacklogPlan:  &runtimeapi.BacklogPlanInput{PreparationOnly: true, StalledSourceID: &offer.source.id, SnapshotID: snapshot, ParentTaskID: offer.parent, Issues: offer.issues, Workers: offer.workers, References: offer.references}}
 	if resume != "" {
 		req.Context = []runtimeapi.Message{{ID: source, Sender: operator, Role: "operator", Text: note}}
 	} else if handoff.ID != "" {
@@ -384,9 +392,10 @@ func (s *Service) queueStalledBacklogSlice(tx *sql.Tx, turn job, po agent, paren
 	}
 	child := newID()
 	brief := action.Body + fmt.Sprintf("\n\nSaved issue %s at revision %s. Produce and return the scoped files through normal review. Work only in this clean workspace with inputs already approved for this assignment. Earlier report references do not provide their attachments or access to any held checkout. Report the exact missing input if you cannot complete the slice.", action.BacklogIssueID, action.BacklogIssueRevision)
-	if err = s.queuePOWorkItem(tx, job{ID: turn.ID, Project: turn.Project, Task: parent, Agent: po.ID, Kind: "po_backlog_plan",
-		Request: runtimeapi.Request{CleanWorkspaceSelection: true}}, po, runtimeapi.Action{Type: "queue_work_item", Project: turn.Project, Recipient: action.Recipient,
-		Title: action.BacklogIssueID + " preparation: " + action.Title, Body: brief, CleanWorkspace: true}, plannedWorkItem{child: child}); err != nil {
+	turn.Task = parent
+	turn.Request.CleanWorkspaceSelection = true
+	if err = s.queuePOWorkItem(tx, turn, po, runtimeapi.Action{Type: "queue_work_item", Project: turn.Project, Recipient: action.Recipient,
+		Title: action.BacklogIssueID + " preparation: " + action.Title, Body: brief, CleanWorkspace: true, ReferenceIDs: action.ReferenceIDs}, plannedWorkItem{child: child}); err != nil {
 		return err
 	}
 	_, err = tx.Exec("INSERT INTO backlog_stall_preparation_rows(snapshot_id,issue_id,revision,job_id,child_id,deliverable_key,title,brief) VALUES(?,?,?,?,?,?,?,?)",

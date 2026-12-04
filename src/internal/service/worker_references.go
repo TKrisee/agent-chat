@@ -190,13 +190,18 @@ func (s *Service) shareWorkerReferences(tx *sql.Tx, j job, po agent, childSource
 		}
 		j.Request.ReferenceSelection = true
 	}
-	if !j.Request.ReferenceSelection || j.Request.FastHandoff || j.Kind == "po_coordination" || j.Request.ReportOnly || j.Request.ChildReceiptOnly || j.Request.ChildHoldReview || j.Request.ParentHoldProgressReview || j.Request.POIntake || j.Request.LocalHoldSupervisor || len(j.Request.ReviewBatch) != 0 {
+	stalled := j.Kind == runtimeapi.BacklogPlanKind && j.Request.BacklogPlan != nil && j.Request.BacklogPlan.PreparationOnly &&
+		j.Task == j.Request.BacklogPlan.ParentTaskID && po.ID == j.Agent
+	if !(j.Request.ReferenceSelection || stalled) || j.Request.FastHandoff || j.Kind == "po_coordination" || j.Request.ReportOnly || j.Request.ChildReceiptOnly || j.Request.ChildHoldReview || j.Request.ParentHoldProgressReview || j.Request.POIntake || j.Request.LocalHoldSupervisor || len(j.Request.ReviewBatch) != 0 {
 		return workItemPlanning("references unavailable for this restricted turn")
 	}
 	var assignment string
-	assignment, err := s.poAssignmentSource(tx, j, po.ID)
-	if err != nil {
-		return err
+	if !stalled {
+		var err error
+		assignment, err = s.poAssignmentSource(tx, j, po.ID)
+		if err != nil {
+			return err
+		}
 	}
 	seen := map[string]bool{}
 	total := 0
@@ -219,9 +224,22 @@ func (s *Service) shareWorkerReferences(tx *sql.Tx, j job, po agent, childSource
 			return workItemPlanning("reference is outside the exact accepted candidate reports")
 		}
 		allowed := false
+		if stalled {
+			current, err := currentStalledReference(tx, j, po.ID, id, content)
+			if err != nil {
+				return err
+			}
+			if !current {
+				return workItemPlanning("reference is unavailable on the exact saved backlog parent")
+			}
+			allowed = true
+		}
 		// Current context is already room-filtered; require exact attachment link
 		// and explicit same-project group or task-scoped operator/Root assignment.
 		for _, m := range j.Request.Context {
+			if allowed {
+				break
+			}
 			pinned := false
 			for _, ref := range m.Attachments {
 				if ref.ID == id {
@@ -328,6 +346,47 @@ func validWorkerReferencePath(path, root, jobID, id string) bool {
 	return path == workerReferencePath(root, jobID, id) && !strings.ContainsAny(id, "/\\")
 }
 
+// Keep the service-owned storage lifecycle without granting a writable scratch
+// directory. The native standing-source sandbox gets only the exact files.
+func (s *Service) prepareStandingWorkerReferences(j *job) error {
+	selected, err := querySlice(s.db, `SELECT attachment_id FROM worker_reference_inputs WHERE source_id=? ORDER BY attachment_id`,
+		func(row *sql.Rows) (string, error) {
+			var id string
+			err := row.Scan(&id)
+			return id, err
+		}, j.Source)
+	if err != nil {
+		return err
+	}
+	found := make(map[string]bool, len(selected))
+	for i := range j.Request.Context {
+		msg := &j.Request.Context[i]
+		refs := msg.Attachments[:0]
+		for _, ref := range msg.Attachments {
+			if msg.ID != j.Source || !slices.Contains(selected, ref.ID) {
+				continue
+			}
+			if found[ref.ID] || !continuationID.MatchString(ref.ID) || !validWorkerReferencePath(ref.Path, s.dir, j.ID, ref.ID) {
+				return invalidWorkerReference("standing source reference context changed")
+			}
+			found[ref.ID] = true
+			ref.SourcePath, ref.InlineText = "", nil
+			refs = append(refs, ref)
+		}
+		msg.Attachments = refs
+	}
+	if len(found) != len(selected) {
+		return invalidWorkerReference("standing source reference context unavailable")
+	}
+	if len(selected) == 0 {
+		return nil
+	}
+	if err := s.prepareScratch(j.ID); err != nil {
+		return invalidWorkerReference("standing source reference storage unavailable")
+	}
+	return nil
+}
+
 // stageWorkerReference uses the job's private scratch directory and never
 // replaces an existing file. A changed or partial file withholds the launch.
 type referenceQueryRower interface{ QueryRow(string, ...any) *sql.Row }
@@ -341,7 +400,7 @@ func (s *Service) stageWorkerReference(db referenceQueryRower, req runtimeapi.Re
 	var content []byte
 	err := db.QueryRow(`SELECT w.sha256,w.size,a.name,a.media_type,a.content FROM worker_reference_inputs w JOIN jobs j ON j.id=? AND j.source_id=w.source_id AND j.kind='work' JOIN attachments a ON a.id=w.attachment_id JOIN message_attachments l ON l.message_id=w.source_id AND l.attachment_id=w.attachment_id WHERE w.source_id=? AND w.attachment_id=?`, req.ID, msg.ID, ref.ID).Scan(&digest, &size, &name, &media, &content)
 	if err == sql.ErrNoRows {
-		if req.Kind == "work" && validWorkerReferencePath(ref.Path, s.dir, req.ID, ref.ID) {
+		if req.StandingSource != nil || validWorkerReferencePath(ref.Path, s.dir, req.ID, ref.ID) {
 			return true, invalidWorkerReference("worker reference binding unavailable")
 		}
 		return false, nil
@@ -349,7 +408,12 @@ func (s *Service) stageWorkerReference(db referenceQueryRower, req runtimeapi.Re
 	if err != nil {
 		return true, err
 	}
-	if req.Kind != "work" || req.Scratch != filepath.Join(s.dir, "scratch", req.ID) || !validWorkerReferencePath(ref.Path, s.dir, req.ID, ref.ID) || ref.Name != name || ref.MediaType != media || size != len(content) || size > maxAttachment {
+	standing := req.StandingSource != nil
+	validScratch := req.Scratch == filepath.Join(s.dir, "scratch", req.ID)
+	if standing {
+		validScratch = req.Scratch == "" && ref.SourcePath == "" && ref.InlineText == nil && continuationID.MatchString(ref.ID)
+	}
+	if !validScratch || !validWorkerReferencePath(ref.Path, s.dir, req.ID, ref.ID) || ref.Name != name || ref.MediaType != media || size != len(content) || size > maxAttachment {
 		return true, invalidWorkerReference("worker reference identity changed")
 	}
 	sum := sha256.Sum256(content)
@@ -387,9 +451,12 @@ func (s *Service) stageWorkerReference(db referenceQueryRower, req runtimeapi.Re
 		return true, err
 	}
 	defer refs.Close()
+	readOnly := func(info os.FileInfo) bool {
+		return info.Mode().IsRegular() && (!standing || info.Mode().Perm()&0222 == 0)
+	}
 	if existingOnly {
 		info, err = refs.Lstat(ref.ID)
-		if err != nil || !info.Mode().IsRegular() {
+		if err != nil || !readOnly(info) {
 			return true, invalidWorkerReference("worker reference missing at start")
 		}
 		f, e := refs.OpenFile(ref.ID, attachmentOpenFlags, 0)
@@ -397,7 +464,7 @@ func (s *Service) stageWorkerReference(db referenceQueryRower, req runtimeapi.Re
 			return true, e
 		}
 		opened, e := f.Stat()
-		if e != nil || !opened.Mode().IsRegular() || !os.SameFile(info, opened) {
+		if e != nil || !readOnly(opened) || !os.SameFile(info, opened) {
 			f.Close()
 			return true, invalidWorkerReference("worker reference changed at start")
 		}
@@ -414,10 +481,14 @@ func (s *Service) stageWorkerReference(db referenceQueryRower, req runtimeapi.Re
 		}
 		return true, nil
 	}
-	file, err := refs.OpenFile(ref.ID, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
+	mode := os.FileMode(0600)
+	if standing {
+		mode = 0400
+	}
+	file, err := refs.OpenFile(ref.ID, os.O_WRONLY|os.O_CREATE|os.O_EXCL, mode)
 	if errors.Is(err, os.ErrExist) {
 		info, err = refs.Lstat(ref.ID)
-		if err != nil || !info.Mode().IsRegular() {
+		if err != nil || !readOnly(info) {
 			return true, invalidWorkerReference("existing worker reference is not regular")
 		}
 		f, e := refs.OpenFile(ref.ID, attachmentOpenFlags, 0)
@@ -425,7 +496,7 @@ func (s *Service) stageWorkerReference(db referenceQueryRower, req runtimeapi.Re
 			return true, e
 		}
 		opened, e := f.Stat()
-		if e != nil || !opened.Mode().IsRegular() || !os.SameFile(info, opened) {
+		if e != nil || !readOnly(opened) || !os.SameFile(info, opened) {
 			f.Close()
 			return true, invalidWorkerReference("worker reference changed during open")
 		}
@@ -484,6 +555,15 @@ func (s *Service) verifyWorkerReferencesAtStart(tx *sql.Tx, worker job) error {
 	preparation, err := verifyBacklogPreparationEvidence(tx, worker, groups)
 	if err != nil {
 		return err
+	}
+	if !preparation {
+		preparation, err = s.verifyStalledBacklogReferences(tx, worker, groups)
+		if errors.Is(err, errWorkflow) {
+			return invalidWorkerReference("saved preparation reference authorization changed")
+		}
+		if err != nil {
+			return err
+		}
 	}
 	if len(ids) == 0 {
 		return nil
