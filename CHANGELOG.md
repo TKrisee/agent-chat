@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.32.6](https://github.com/TKrisee/agent-chat/compare/v0.32.5...v0.32.6) (2026-12-04)
+
+
+### Bug Fixes
+
+* deliver selected project references to offline backlog workers ([#287](https://github.com/TKrisee/agent-chat/issues/287)) ([ee00146](https://github.com/TKrisee/agent-chat/commit/ee001465cdd5f920dc682d3696efe55eec9fe3a2))
+
 ## [0.32.5](https://github.com/TKrisee/agent-chat/compare/v0.32.4...v0.32.5) (2026-12-04)
 
 
