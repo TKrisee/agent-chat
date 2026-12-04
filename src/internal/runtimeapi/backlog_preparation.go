@@ -25,7 +25,11 @@ func ValidBacklogPreparationOnlyResult(req Request, result Result) bool {
 			seen[action.BacklogIssueID] {
 			return false
 		}
+		if !validBacklogReferenceSelection(p.References, action.ReferenceIDs) {
+			return false
+		}
 		action.DependsOn = nil
+		action.ReferenceIDs = nil
 		if !reflect.DeepEqual(action, Action{
 			Type: action.Type, Project: action.Project, Title: action.Title, Body: action.Body, Recipient: action.Recipient,
 			BacklogIssueID: action.BacklogIssueID, BacklogIssueRevision: action.BacklogIssueRevision, BacklogDisposition: action.BacklogDisposition,
@@ -39,6 +43,20 @@ func ValidBacklogPreparationOnlyResult(req Request, result Result) bool {
 			return false
 		}
 		seen[action.BacklogIssueID] = true
+	}
+	return true
+}
+
+func validBacklogReferenceSelection(offered []BacklogReference, selected []string) bool {
+	if len(selected) > MaxBacklogReferences {
+		return false
+	}
+	seen := make(map[string]bool, len(selected))
+	for _, id := range selected {
+		if id == "" || seen[id] || !slices.ContainsFunc(offered, func(ref BacklogReference) bool { return ref.ID == id }) {
+			return false
+		}
+		seen[id] = true
 	}
 	return true
 }

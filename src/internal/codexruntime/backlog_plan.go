@@ -2,6 +2,7 @@ package codexruntime
 
 import (
 	"encoding/base64"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"slices"
@@ -83,7 +84,7 @@ func backlogPreparationSchema(req runtimeapi.Request) string {
 	if len(workers) == 0 || maxActions == 0 {
 		maxActions, workers, issues, revisions = 0, []string{`""`}, []string{`""`}, []string{`""`}
 	}
-	return fmt.Sprintf(`{"type":"object","additionalProperties":false,"required":["text","actions","attachments"],"properties":{
+	schema := fmt.Sprintf(`{"type":"object","additionalProperties":false,"required":["text","actions","attachments"],"properties":{
 		"text":{"type":"string"},
 		"actions":{"type":"array","maxItems":%d,"items":{"type":"object","additionalProperties":false,
 			"required":["type","project","title","body","recipient","depends_on","backlog_issue_id","backlog_issue_revision","backlog_disposition"],
@@ -94,6 +95,18 @@ func backlogPreparationSchema(req runtimeapi.Request) string {
 				"backlog_disposition":{"type":"string","enum":["ready"]}}}},
 		"attachments":{"type":"array","maxItems":0,"items":{"type":"string"}}}}`,
 		maxActions, strconv.Quote(req.ProjectID), strings.Join(workers, ","), strings.Join(issues, ","), strings.Join(revisions, ","))
+	if len(p.References) == 0 {
+		return schema
+	}
+	ids := make([]string, 0, len(p.References))
+	for _, ref := range p.References {
+		ids = append(ids, strconv.Quote(ref.ID))
+	}
+	references := fmt.Sprintf(`"reference_ids":{"type":"array","maxItems":%d,"items":{"type":"string","enum":[%s]}}`, len(ids), strings.Join(ids, ","))
+	return strings.NewReplacer(
+		`"backlog_disposition"],`, `"backlog_disposition","reference_ids"],`,
+		`"backlog_disposition":{"type":`, references+`,"backlog_disposition":{"type":`,
+	).Replace(schema)
 }
 
 func backlogWorkerID(req runtimeapi.Request, selector string) (string, bool) {
@@ -109,17 +122,20 @@ func backlogWorkerID(req runtimeapi.Request, selector string) (string, bool) {
 }
 
 const extractBacklogPlan = `
+ def has_reference_offer: false;
  def exact($expected): type == "object" and keys == ($expected | sort);
  if exact(["text","actions","attachments"]) and (.text|type)=="string"
     and (.actions|type)=="array" and .attachments==[]
     and all(.actions[];
-      exact(["type","project","title","body","recipient","depends_on","backlog_issue_id","backlog_issue_revision","backlog_disposition"])
-      and all(del(.depends_on)[]; type=="string")
+      exact(["type","project","title","body","recipient","depends_on","backlog_issue_id","backlog_issue_revision","backlog_disposition"] + (if has_reference_offer then ["reference_ids"] else [] end))
+      and all(del(.depends_on,.reference_ids)[]; type=="string")
+      and (if has_reference_offer then (.reference_ids|type)=="array" and all(.reference_ids[]; type=="string") else true end)
       and (.depends_on|type)=="array" and all(.depends_on[]; type=="string"))
  then (["text",(.text|@base64)]|@tsv),
       (.actions[] | ["backlog-plan",(.type|@base64),(.project|@base64),(.title|@base64),(.body|@base64),(.recipient|@base64),
           (.backlog_issue_id|@base64),(.backlog_issue_revision|@base64),(.backlog_disposition|@base64),
-          ((.depends_on|map(@base64)|join(","))|@base64)]|@tsv)
+          ((.depends_on|map(@base64)|join(","))|@base64),
+          (((.reference_ids//[])|map(@base64)|join(","))|@base64)]|@tsv)
  else error("invalid backlog plan") end`
 
 func validateBacklogPlanInput(req runtimeapi.Request) error {
@@ -130,6 +146,18 @@ func validateBacklogPlanInput(req runtimeapi.Request) error {
 		req.LocalHoldSupervisor || req.OperatorPreviews || req.AllowOperatorResolveHold || len(req.ReviewBatch) != 0 ||
 		p.SnapshotID == "" || p.ParentTaskID == "" || p.Cursor < 0 || len(p.Issues) == 0 || len(p.Issues) > runtimeapi.MaxBacklogPlanChunk {
 		return errors.New("invalid backlog planning context")
+	}
+	if len(p.References) > runtimeapi.MaxBacklogReferences || (len(p.References) != 0 && !p.PreparationOnly) {
+		return errors.New("invalid backlog reference offer")
+	}
+	refs := make(map[string]bool, len(p.References))
+	for _, ref := range p.References {
+		digest, err := hex.DecodeString(ref.SHA256)
+		if strings.TrimSpace(ref.ID) == "" || refs[ref.ID] || strings.TrimSpace(ref.Name) == "" ||
+			err != nil || len(digest) != 32 || ref.Bytes < 0 {
+			return errors.New("invalid pinned backlog reference")
+		}
+		refs[ref.ID] = true
 	}
 	issues := make(map[string]bool, len(p.Issues))
 	for _, issue := range p.Issues {
@@ -172,6 +200,16 @@ func fingerprintBacklogPlan(add func(string), p *runtimeapi.BacklogPlanInput) {
 	if p.StalledSourceID != nil {
 		add("stalled-source-offer-v1")
 		add(*p.StalledSourceID)
+	}
+	if len(p.References) != 0 {
+		add("backlog-reference-offer-v1")
+		add(strconv.Itoa(len(p.References)))
+		for _, ref := range p.References {
+			add(ref.ID)
+			add(ref.Name)
+			add(ref.SHA256)
+			add(strconv.Itoa(ref.Bytes))
+		}
 	}
 	add(p.SnapshotID)
 	add(p.ParentTaskID)
@@ -249,6 +287,12 @@ func backlogPlanPromptMode(req runtimeapi.Request, selectors, allowPrep bool) st
 			fmt.Fprintf(&b, "worker id=%q name=%q\n", worker.ID, worker.Name)
 		}
 	}
+	if len(p.References) != 0 {
+		b.WriteString("\nExact original reference offers (metadata only): include only IDs needed by the selected worker in reference_ids. Use an empty list when no original is needed. You cannot read the originals in this planning turn.\n")
+		for _, ref := range p.References {
+			fmt.Fprintf(&b, "reference id=%q name=%q sha256=%q bytes=%d\n", ref.ID, ref.Name, ref.SHA256, ref.Bytes)
+		}
+	}
 	b.WriteString("\nExisting task records: reconcile matching work before marking an issue ready. Preserve active, held and uncertain work. An issue can also have distinct, previously unattempted work; identify its concrete independent scope.\n")
 	for _, task := range p.ExistingTasks {
 		fmt.Fprintf(&b, "task id=%q title=%q status=%q held=%t approval_pending=%t uncertain=%t\n", task.ID, task.Title, task.Status, task.Held, task.ApprovalPending, task.Uncertain)
@@ -257,20 +301,23 @@ func backlogPlanPromptMode(req runtimeapi.Request, selectors, allowPrep bool) st
 }
 
 func decodeBacklogPlanAction(values []string) (runtimeapi.Action, error) {
-	if len(values) != 9 || (values[0] != runtimeapi.BacklogPlanIssueAction && values[0] != runtimeapi.BacklogPlanPreparationAction) {
+	if len(values) != 10 || (values[0] != runtimeapi.BacklogPlanIssueAction && values[0] != runtimeapi.BacklogPlanPreparationAction) {
 		return runtimeapi.Action{}, errRoleAction
 	}
 	action := runtimeapi.Action{
 		Type: values[0], Project: values[1], Title: values[2], Body: values[3], Recipient: values[4],
 		BacklogIssueID: values[5], BacklogIssueRevision: values[6], BacklogDisposition: values[7],
 	}
-	if values[8] != "" {
-		for _, encoded := range strings.Split(values[8], ",") {
+	for i, out := range []*[]string{&action.DependsOn, &action.ReferenceIDs} {
+		if values[8+i] == "" {
+			continue
+		}
+		for _, encoded := range strings.Split(values[8+i], ",") {
 			id, err := base64.StdEncoding.DecodeString(encoded)
 			if err != nil || len(id) == 0 {
 				return runtimeapi.Action{}, errResultShape
 			}
-			action.DependsOn = append(action.DependsOn, string(id))
+			*out = append(*out, string(id))
 		}
 	}
 	return action, nil

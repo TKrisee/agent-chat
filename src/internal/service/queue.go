@@ -1208,7 +1208,11 @@ func (s *Service) runJob(ctx context.Context, runner runtimeapi.Runner, j job) e
 				return s.disposition(j.ID, "pending", workspacePrepareDiagnostic, s.opts.Poll)
 			}
 			j.Request.Scratch = ""
-			if !j.Request.RetainedCheckoutWork && j.Request.StandingSource == nil {
+			if j.Request.StandingSource != nil {
+				if err := s.prepareStandingWorkerReferences(&j); err != nil {
+					return s.complete(j, runtimeapi.Result{}, nil, nil, err)
+				}
+			} else if !j.Request.RetainedCheckoutWork {
 				if err := s.prepareScratch(j.ID); err != nil {
 					log.Printf("optional scratch unavailable for work job: %v", err)
 				} else {
