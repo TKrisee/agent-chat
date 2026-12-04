@@ -79,6 +79,14 @@ func TestStandingSourceWorkerSelectedReferenceStartBoundary(t *testing.T) {
 		ID: jobID, Workspace: t.TempDir(), StandingSource: &runtimeapi.StandingSourceInput{Root: t.TempDir()},
 		Context: []runtimeapi.Message{{Attachments: []runtimeapi.AttachmentRef{{ID: fileID, Name: "Fictional reference", Path: selected}}}},
 	}
+	foreign := req
+	foreign.Context = []runtimeapi.Message{{Attachments: []runtimeapi.AttachmentRef{{ID: fileID, Path: filepath.Join(refs, "unselected")}}}}
+	if _, err := standingSourceLaunchCheck(foreign, state); err == nil {
+		t.Fatal("foreign reference path was accepted")
+	}
+	if runtime.GOOS != "darwin" {
+		return // Owner-only file modes are meaningful only on the supported host.
+	}
 	check, err := standingSourceLaunchCheck(req, state)
 	if err != nil {
 		t.Fatal(err)
@@ -86,12 +94,6 @@ func TestStandingSourceWorkerSelectedReferenceStartBoundary(t *testing.T) {
 	if err = check(); err != nil {
 		t.Fatal(err)
 	}
-	ref := &req.Context[0].Attachments[0]
-	ref.Path = filepath.Join(refs, "unselected")
-	if _, err := standingSourceLaunchCheck(req, state); err == nil {
-		t.Fatal("foreign reference path was accepted")
-	}
-	ref.Path = selected
 	if err := os.Chmod(selected, 0600); err != nil {
 		t.Fatal(err)
 	}
