@@ -649,7 +649,7 @@ func validate(req runtimeapi.Request) error {
 	if req.POIntake && (req.Role != "po" || req.TaskID != "" || req.ProjectID == "" || (req.Kind != "operator_message" && req.Kind != "project_message")) {
 		return errors.New("invalid PO intake capability")
 	}
-	if (req.Provider == "" && (req.ProviderPort != 0 || req.ProviderID != "")) || (req.Provider != "" && (req.Provider != "agentchat-local" || !validLocalProviderID(req.ProviderID) || (req.Role != "worker" && !(req.Role == "po" && runtimeapi.IsAcceptedReportFeedback(req.Kind))) || req.ProviderPort < 1 || req.ProviderPort > 65535 || req.Model == "")) {
+	if (req.Provider == "" && (req.ProviderPort != 0 || req.ProviderID != "")) || (req.Provider != "" && (req.Provider != "agentchat-local" || !validLocalProviderID(req.ProviderID) || (req.Role != "worker" && !(req.Role == "po" && (runtimeapi.IsAcceptedReportFeedback(req.Kind) || req.Kind == runtimeapi.ProjectReportDecisionAssessmentKind))) || req.ProviderPort < 1 || req.ProviderPort > 65535 || req.Model == "")) {
 		return errors.New("unsupported provider binding")
 	}
 	if req.Role != "root" && req.Role != "po" && req.Role != "worker" {

@@ -51,10 +51,15 @@ func createPOReportDecision(tx *sql.Tx, j job, report string, action runtimeapi.
 }
 
 func (s *Service) relayReportDecisionAnswer(tx *sql.Tx, approval, decision, project, task, text string) (bool, error) {
-	var report, po, sourceText string
-	err := tx.QueryRow(`SELECT m.id,m.sender,m.text FROM project_report_decisions decision
-		JOIN messages m ON m.id=decision.report_message_id AND m.project_id=? AND m.task_id=? AND m.role='po' AND m.recipient='root'
-		WHERE decision.approval_id=?`, project, task, approval).Scan(&report, &po, &sourceText)
+	var report, po, sourceText, contextualProject, contextualTask string
+	err := tx.QueryRow(`SELECT m.id,m.sender,m.text,m.project_id,m.task_id
+		FROM project_report_decisions decision
+		JOIN approvals a ON a.id=decision.approval_id AND a.requested_by='root' AND a.status IN ('approved','denied')
+		JOIN messages m ON m.id=decision.report_message_id AND m.role='po' AND m.recipient='root'
+		LEFT JOIN legacy_report_decision_links legacy ON legacy.approval_id=decision.approval_id
+		WHERE decision.approval_id=? AND decision.decision_message_id IS NULL
+		AND ((m.project_id=? AND m.task_id=?) OR (legacy.approval_id IS NOT NULL AND ?='' AND ?='' AND a.project_id IS NULL AND a.task_id IS NULL))`,
+		approval, project, task, project, task).Scan(&report, &po, &sourceText, &contextualProject, &contextualTask)
 	if errors.Is(err, sql.ErrNoRows) {
 		var bound bool
 		if err := tx.QueryRow("SELECT EXISTS(SELECT 1 FROM project_report_decisions WHERE approval_id=?)", approval).Scan(&bound); err != nil || !bound {
@@ -65,6 +70,7 @@ func (s *Service) relayReportDecisionAnswer(tx *sql.Tx, approval, decision, proj
 	if err != nil {
 		return true, err
 	}
+	project, task = contextualProject, contextualTask
 	if err := verifyProjectReportSource(tx, job{Source: report, Project: project, Task: task}); err != nil {
 		if errors.Is(err, errWorkflow) {
 			return true, operatorRootNotice(tx, project, task, "Your answer was recorded. The original report owner is no longer available for this decision.")
@@ -111,12 +117,17 @@ func reportDecisionAssessmentCurrent(tx *sql.Tx, j job) error {
 	var report string
 	err := tx.QueryRow(`SELECT m.id FROM project_report_decisions d JOIN approvals a ON a.id=d.approval_id
 		JOIN messages m ON m.id=d.report_message_id AND m.sender=? AND m.project_id=? AND m.task_id=?
+		JOIN projects current ON current.id=m.project_id AND current.po_id=m.sender AND current.stopped=0
 		JOIN messages decision ON decision.id=d.decision_message_id AND decision.sender='operator' AND decision.recipient='root'
 		 AND decision.role='operator' AND decision.room_id='dm:operator:root'
+		LEFT JOIN legacy_report_decision_links legacy ON legacy.approval_id=d.approval_id
 		JOIN messages owner_delivery ON owner_delivery.id=d.owner_message_id AND owner_delivery.sender='operator' AND owner_delivery.role='operator'
-		 AND owner_delivery.recipient=m.sender AND owner_delivery.text=decision.text AND owner_delivery.room_id=?
+		 AND owner_delivery.recipient=m.sender AND owner_delivery.room_id=? AND owner_delivery.text=decision.text
+		 AND owner_delivery.project_id=m.project_id AND owner_delivery.task_id=m.task_id
 		WHERE d.owner_message_id=? AND a.status IN ('approved','denied') AND a.requested_by='root'
-		 AND a.project_id=m.project_id AND a.task_id=m.task_id`, j.Agent, j.Project, j.Task, directRoom(operator, j.Agent), j.Source).Scan(&report)
+		 AND ((legacy.approval_id IS NULL AND a.project_id=m.project_id AND a.task_id=m.task_id)
+	      OR (legacy.approval_id IS NOT NULL AND a.project_id IS NULL AND a.task_id IS NULL
+	       AND EXISTS(SELECT 1 FROM detached_root_decision_receipts r WHERE r.approval_id=a.id AND r.decision_message_id=decision.id)))`, j.Agent, j.Project, j.Task, directRoom(operator, j.Agent), j.Source).Scan(&report)
 	if errors.Is(err, sql.ErrNoRows) {
 		return fmt.Errorf("%w: report decision assessment source unavailable", errWorkflow)
 	}

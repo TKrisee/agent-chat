@@ -240,6 +240,7 @@ func (s *Service) Handler(static http.Handler) http.Handler {
 	})
 	mux.HandleFunc("POST /api/approvals/{id}/allow-existing-work", s.allowPendingApprovalWork)
 	mux.HandleFunc("POST /api/approvals/{id}", s.decideApproval)
+	mux.HandleFunc("POST /api/approvals/{id}/associate-accepted-report", s.associateLegacyReportDecision)
 	mux.HandleFunc("/api/", func(w http.ResponseWriter, r *http.Request) {
 		respond(w, http.StatusNotFound, map[string]string{"error": "API route not found"})
 	})
@@ -542,12 +543,14 @@ func (s *Service) decideApproval(w http.ResponseWriter, r *http.Request) {
 			return err
 		}
 		messageID := newID()
-		text := "Operator " + body.Decision + " “" + title + "”.\n" + request
-		if body.Note != "" {
-			text += "\n\nOperator decision note: " + body.Note
-		}
+		text := rootApprovalAnswerText(body.Decision, title, request, body.Note)
 		if err := addMessage(tx, messageID, operator, who, "operator", text, project, task); err != nil {
 			return err
+		}
+		if who == root && project == "" && task == "" {
+			if _, err := tx.Exec("INSERT INTO detached_root_decision_receipts(approval_id,decision_message_id) VALUES(?,?)", id, messageID); err != nil {
+				return err
+			}
 		}
 		if _, err := tx.Exec(`UPDATE approval_origins SET decision_id=? WHERE approval_id=? AND decision_id IS NULL`, messageID, id); err != nil {
 			return err

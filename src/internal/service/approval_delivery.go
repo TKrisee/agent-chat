@@ -99,3 +99,11 @@ func normalizeDetachedRootApproval(tx *sql.Tx, j job, result runtimeapi.Result, 
 	result.Actions = []runtimeapi.Action{action}
 	return result, nil
 }
+
+func rootApprovalAnswerText(decision, title, body, note string) string {
+	text := "Operator " + decision + " “" + title + "”.\n" + body
+	if note != "" {
+		text += "\n\nOperator decision note: " + note
+	}
+	return text
+}

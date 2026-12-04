@@ -26,6 +26,16 @@ CREATE TABLE IF NOT EXISTS project_report_decisions (
  decision_message_id TEXT UNIQUE REFERENCES messages(id),
  owner_message_id TEXT UNIQUE REFERENCES messages(id)
 );
+CREATE TABLE IF NOT EXISTS detached_root_decision_receipts (
+ approval_id TEXT PRIMARY KEY REFERENCES approvals(id),
+ decision_message_id TEXT NOT NULL UNIQUE REFERENCES messages(id)
+);
+CREATE TABLE IF NOT EXISTS legacy_report_decision_links (
+ approval_id TEXT PRIMARY KEY REFERENCES project_report_decisions(approval_id),
+ root_job_id TEXT NOT NULL UNIQUE REFERENCES jobs(id),
+ operator_source_id TEXT NOT NULL UNIQUE REFERENCES messages(id),
+ report_delivery_id TEXT NOT NULL UNIQUE REFERENCES project_report_deliveries(message_id)
+);
 CREATE TABLE IF NOT EXISTS project_report_delivery_issues (
  relay_job_id TEXT PRIMARY KEY REFERENCES jobs(id),
  notice_id TEXT NOT NULL UNIQUE REFERENCES messages(id)
