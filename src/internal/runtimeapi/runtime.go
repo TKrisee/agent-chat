@@ -205,6 +205,8 @@ const MaxBacklogPlanChunk = 24
 // BacklogPlanInput contains one chunk of an authenticated app-owned snapshot.
 // DependencyIssueIDs can include issues outside this chunk in the same snapshot.
 type BacklogPlanInput struct {
+	// A non-nil ID pins the source offer, including an explicit empty ID for no source.
+	StalledSourceID    *string               `json:"stalled_source_id,omitempty"`
 	PreparationOnly    bool                  `json:"preparation_only,omitempty"`
 	SnapshotID         string                `json:"snapshot_id"`
 	ParentTaskID       string                `json:"parent_task_id"`

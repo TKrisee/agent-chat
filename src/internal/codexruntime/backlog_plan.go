@@ -169,6 +169,10 @@ func fingerprintBacklogPlan(add func(string), p *runtimeapi.BacklogPlanInput) {
 	if p.PreparationOnly {
 		add("preparation-only-v1")
 	}
+	if p.StalledSourceID != nil {
+		add("stalled-source-offer-v1")
+		add(*p.StalledSourceID)
+	}
 	add(p.SnapshotID)
 	add(p.ParentTaskID)
 	add(strconv.Itoa(p.Cursor))

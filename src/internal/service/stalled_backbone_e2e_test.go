@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"go/parser"
 	"go/token"
@@ -420,5 +421,135 @@ func exerciseStalledBackbone(t *testing.T, outcome string) {
 	case err := <-failures:
 		t.Fatal(err)
 	default:
+	}
+}
+
+func TestStalledBacklogAppliesSelectedWorkWhenAnotherIssueBecomesEligible(t *testing.T) {
+	f := newStalledBackboneFixture(t)
+	historical := newID()
+	if err := f.s.write(func(tx *sql.Tx) error {
+		if _, err := tx.Exec("INSERT INTO tasks(id,project_id,title,status,owner_id) VALUES(?,'alpha',?,'blocked',?)",
+			historical, stalledSecondIssue+" older overlapping delivery", f.po); err != nil {
+			return err
+		}
+		return f.s.reconcileProjectWakes(tx, "alpha")
+	}); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan error, 1)
+	defer func() {
+		cancel()
+		if err := <-done; err != nil {
+			t.Error(err)
+		}
+	}()
+	worked := make(chan runtimeapi.Request, 1)
+	var planned string
+	go func() {
+		done <- f.s.Run(ctx, fastHandoffTestRunner(func(ctx context.Context, req runtimeapi.Request) (runtimeapi.Result, error) {
+			if err := runtimeapi.StartThroughGate(ctx, func() error { return nil }); err != nil {
+				return runtimeapi.Result{}, err
+			}
+			runtimeapi.NotifyStart(ctx)
+			switch {
+			case req.BacklogPlan != nil && req.BacklogPlan.PreparationOnly && planned == "":
+				planned = req.ID
+				if len(req.BacklogPlan.Issues) != 1 || req.BacklogPlan.Issues[0].ID != stalledFirstIssue {
+					return runtimeapi.Result{}, fmt.Errorf("unexpected initial offer: %+v", req.BacklogPlan.Issues)
+				}
+				if err := f.s.write(func(tx *sql.Tx) error {
+					_, err := tx.Exec("UPDATE tasks SET title='Historical record assigned to a different delivery' WHERE id=?", historical)
+					return err
+				}); err != nil {
+					return runtimeapi.Result{}, err
+				}
+				return runtimeapi.Result{Actions: []runtimeapi.Action{{
+					Type: runtimeapi.BacklogPlanPreparationAction, Project: "alpha", BacklogIssueID: stalledFirstIssue,
+					BacklogIssueRevision: "r1", BacklogDisposition: "ready", Recipient: f.first,
+					Title: "Implement an independent path predicate", Body: "Return a standalone path predicate and its input contract.",
+				}}}, nil
+			case req.Kind == "work":
+				worked <- req
+			case req.Kind == "review":
+				return runtimeapi.Result{Actions: []runtimeapi.Action{{Type: "accept_result", Project: "alpha", Recipient: f.first}}}, nil
+			}
+			return runtimeapi.Result{Text: "No further preparation is needed for this fixture."}, nil
+		}))
+	}()
+	select {
+	case work := <-worked:
+		waitProjectPlanCount(t, f.s, 1, `SELECT count(*) FROM backlog_stall_preparation_rows slice
+			JOIN jobs planner ON planner.id=slice.job_id AND planner.status='completed' AND COALESCE(planner.diagnostic,'')=''
+			JOIN jobs worker ON worker.task_id=slice.child_id
+			JOIN job_attempt_timing started ON started.job_id=worker.id AND started.invoked_at IS NOT NULL
+			WHERE slice.snapshot_id=? AND slice.issue_id=? AND planner.id=? AND worker.id=?`, f.snapshot, stalledFirstIssue, planned, work.ID)
+	case <-time.After(7 * time.Second):
+		t.Fatal("the already-offered independent worker did not start after another issue became eligible")
+	}
+}
+
+func TestStalledBacklogRejectsChangedSelectedWorkAndStaleNoOp(t *testing.T) {
+	for _, change := range []string{"source", "selected issue", "selected worker", "no-op"} {
+		t.Run(change, func(t *testing.T) {
+			f := newStalledBackboneFixture(t)
+			if err := f.s.write(func(tx *sql.Tx) error {
+				offer, err := f.s.stalledBacklogOffer(tx, f.snapshot)
+				if err != nil {
+					return err
+				}
+				if len(offer.issues) != 2 || offer.issues[0].ID != stalledFirstIssue {
+					return fmt.Errorf("unexpected initial offer: %+v", offer.issues)
+				}
+				current, err := scanJob(tx.QueryRow("SELECT "+jobColumns+" FROM jobs j JOIN backlog_stall_preparation_turns t ON t.job_id=j.id WHERE t.snapshot_id=? ORDER BY j.rowid DESC LIMIT 1", f.snapshot))
+				if err != nil {
+					return err
+				}
+				if _, err := tx.Exec("UPDATE backlog_stall_preparation_turns SET state_key=? WHERE job_id=?", offer.key, current.ID); err != nil {
+					return err
+				}
+				if err := current.decodeRequest(); err != nil {
+					return err
+				}
+				previousSource := offer.source.id
+				current.Request.BacklogPlan = &runtimeapi.BacklogPlanInput{
+					PreparationOnly: true, SnapshotID: f.snapshot, ParentTaskID: offer.parent,
+					Issues: offer.issues, Workers: offer.workers, StalledSourceID: &previousSource,
+				}
+				action := runtimeapi.Action{Type: runtimeapi.BacklogPlanPreparationAction, Project: "alpha",
+					BacklogIssueID: stalledFirstIssue, BacklogIssueRevision: "r1", BacklogDisposition: "ready",
+					Recipient: f.first, Title: "Implement a distinct path predicate", Body: "Return the independent predicate."}
+				result := runtimeapi.Result{Actions: []runtimeapi.Action{action}}
+				issue := stalledSecondIssue
+				switch change {
+				case "source":
+					previousSource = "superseded-source-id"
+				case "selected issue":
+					issue = stalledFirstIssue
+				case "selected worker":
+					if _, err := tx.Exec("UPDATE agents SET name=name||' changed' WHERE id=?", f.first); err != nil {
+						return err
+					}
+				case "no-op":
+					result = runtimeapi.Result{Text: "No further work is ready."}
+				}
+				if _, err := tx.Exec("UPDATE backlog_snapshot_issues SET description=description||' Changed evidence.' WHERE snapshot_id=? AND issue_id=?", f.snapshot, issue); err != nil {
+					return err
+				}
+				if err := f.s.applyStalledBacklogPreparation(tx, current.job, result, nil); !errors.Is(err, errWorkflow) {
+					return fmt.Errorf("changed scope result was not rejected: %v", err)
+				}
+				var slices int
+				if err := tx.QueryRow("SELECT count(*) FROM backlog_stall_preparation_rows WHERE snapshot_id=?", f.snapshot).Scan(&slices); err != nil {
+					return err
+				}
+				if slices != 0 {
+					return fmt.Errorf("stale result queued %d slices", slices)
+				}
+				return nil
+			}); err != nil {
+				t.Fatal(err)
+			}
+		})
 	}
 }

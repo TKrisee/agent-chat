@@ -195,7 +195,7 @@ func (s *Service) scheduleStalledBacklogPreparation(tx *sql.Tx, snapshot, resume
 	req := runtimeapi.Request{ID: id, AgentID: offer.po, Role: "po", ProjectID: offer.project, Kind: runtimeapi.BacklogPlanKind,
 		Workspace: s.workspace("_root"), Model: po.Model, Effort: po.Effort,
 		Instructions: "Use only this existing operator grant: " + scope + "\nFind useful independently runnable implementation or production deliverables within the offered frozen issue rows. A slice can be code, an asset, tooling, or testing that can finish independently. Preserve original delivery, prerequisites, reviews and all held workspaces. Historical accepted reports below are context. This turn does not stage their attachments or grant access to a held checkout. Choose a slice that can finish with the issued brief and independently approved tools or inputs. If no such slice is ready, explain the concrete missing input or capability." + standingSourcePlanningText(offer.source),
-		BacklogPlan:  &runtimeapi.BacklogPlanInput{PreparationOnly: true, SnapshotID: snapshot, ParentTaskID: offer.parent, Issues: offer.issues, Workers: offer.workers}}
+		BacklogPlan:  &runtimeapi.BacklogPlanInput{PreparationOnly: true, StalledSourceID: &offer.source.id, SnapshotID: snapshot, ParentTaskID: offer.parent, Issues: offer.issues, Workers: offer.workers}}
 	if resume != "" {
 		req.Context = []runtimeapi.Message{{ID: source, Sender: operator, Role: "operator", Text: note}}
 	} else {
@@ -234,6 +234,10 @@ func (s *Service) scheduleStalledBacklogPreparation(tx *sql.Tx, snapshot, resume
 }
 
 func (s *Service) stalledBacklogPreparationCurrent(tx *sql.Tx, j job) (stalledBacklogOffer, bool, error) {
+	return s.stalledBacklogPreparationApplicable(tx, j, nil)
+}
+
+func (s *Service) stalledBacklogPreparationApplicable(tx *sql.Tx, j job, selected []runtimeapi.Action) (stalledBacklogOffer, bool, error) {
 	p := j.Request.BacklogPlan
 	var snapshot, key string
 	err := tx.QueryRow("SELECT snapshot_id,state_key FROM backlog_stall_preparation_turns WHERE job_id=?", j.ID).Scan(&snapshot, &key)
@@ -244,20 +248,45 @@ func (s *Service) stalledBacklogPreparationCurrent(tx *sql.Tx, j job) (stalledBa
 		return stalledBacklogOffer{}, false, err
 	}
 	offer, err := s.stalledBacklogOffer(tx, snapshot)
-	if err != nil || offer.key != strings.TrimSuffix(key, ":operator") || offer.parent != p.ParentTaskID || offer.po != j.Agent || offer.project != j.Project ||
-		!slices.Equal(offer.issues, p.Issues) || !slices.Equal(offer.workers, p.Workers) {
+	if err != nil || offer.key == "" || offer.parent != p.ParentTaskID || offer.po != j.Agent || offer.project != j.Project {
 		return offer, false, err
+	}
+	if p.StalledSourceID != nil && *p.StalledSourceID != offer.source.id {
+		return offer, false, nil
+	}
+	exact := offer.key == strings.TrimSuffix(key, ":operator") && slices.Equal(offer.issues, p.Issues) && slices.Equal(offer.workers, p.Workers)
+	if !exact && (len(selected) == 0 || p.StalledSourceID == nil ||
+		!stalledBacklogSelectionsCurrent(p, offer, selected)) {
+		return offer, false, nil
 	}
 	po, err := getAgent(tx, offer.po)
 	return offer, err == nil && po.Provider == "" && j.Request.Model == po.Model, err
 }
 
+// Permit unrelated offer changes after a run starts, but keep the exact
+// selected issue briefs, evidence, and workers from that run.
+func stalledBacklogSelectionsCurrent(p *runtimeapi.BacklogPlanInput, current stalledBacklogOffer, selected []runtimeapi.Action) bool {
+	for _, a := range selected {
+		if !slices.ContainsFunc(p.Issues, func(issue runtimeapi.BacklogIssue) bool {
+			return issue.ID == a.BacklogIssueID && slices.Contains(current.issues, issue)
+		}) || !slices.ContainsFunc(p.Workers, func(worker runtimeapi.BacklogWorker) bool {
+			return worker.ID == a.Recipient && slices.Contains(current.workers, worker)
+		}) {
+			return false
+		}
+	}
+	return true
+}
+
 func (s *Service) applyStalledBacklogPreparation(tx *sql.Tx, j job, result runtimeapi.Result, files []attachmentData) error {
-	offer, ok, err := s.stalledBacklogPreparationCurrent(tx, j)
+	if len(files) != 0 || !runtimeapi.ValidBacklogPreparationOnlyResult(j.Request, result) {
+		return fmt.Errorf("%w: stalled backlog scope or authority changed", errWorkflow)
+	}
+	offer, ok, err := s.stalledBacklogPreparationApplicable(tx, j, result.Actions)
 	if err != nil {
 		return err
 	}
-	if !ok || len(files) != 0 || !runtimeapi.ValidBacklogPreparationOnlyResult(j.Request, result) {
+	if !ok {
 		return fmt.Errorf("%w: stalled backlog scope or authority changed", errWorkflow)
 	}
 	for _, a := range result.Actions {
