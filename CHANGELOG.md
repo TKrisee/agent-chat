@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.32.8](https://github.com/TKrisee/agent-chat/compare/v0.32.7...v0.32.8) (2026-12-04)
+
+
+### Bug Fixes
+
+* let project owners read structured worker receipts in review ([#291](https://github.com/TKrisee/agent-chat/issues/291)) ([8f1b5b9](https://github.com/TKrisee/agent-chat/commit/8f1b5b9ff69bdda6c091bb105213f9f01f0db91b))
+
 ## [0.32.7](https://github.com/TKrisee/agent-chat/compare/v0.32.6...v0.32.7) (2026-12-04)
 
 
