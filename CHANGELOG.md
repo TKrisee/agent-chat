@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.32.7](https://github.com/TKrisee/agent-chat/compare/v0.32.6...v0.32.7) (2026-12-04)
+
+
+### Bug Fixes
+
+* keep standing project guidance across planning rounds ([#289](https://github.com/TKrisee/agent-chat/issues/289)) ([52df772](https://github.com/TKrisee/agent-chat/commit/52df772fbf8c53f3cb5f9025fbffd687509bbc59))
+
 ## [0.32.6](https://github.com/TKrisee/agent-chat/compare/v0.32.5...v0.32.6) (2026-12-04)
 
 
