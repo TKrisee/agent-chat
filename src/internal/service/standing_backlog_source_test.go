@@ -72,7 +72,7 @@ func standingGitFixture(t *testing.T, repository string) (string, string) {
 		name, mode string
 		oid        [20]byte
 	}{
-		{"asset-a", "100644", pointer}, {"asset-b", "100644", pointer}, {"external-module", "160000", [20]byte{99}}, {"nested", "40000", nested}, {"program.txt", "100644", readme},
+		{".codex", "40000", nested}, {"asset-a", "100644", pointer}, {"asset-b", "100644", pointer}, {"external-module", "160000", [20]byte{99}}, {"nested", "40000", nested}, {"program.txt", "100644", readme},
 	} {
 		tree = append(tree, []byte(entry.mode+" "+entry.name+"\x00")...)
 		tree = append(tree, entry.oid[:]...)
@@ -116,6 +116,17 @@ func TestStandingSourceBindsExistingSnapshotAndSharesWorkerInput(t *testing.T) {
 	}
 	if a, b := assoc(), assoc(); a != 202 || b != 200 {
 		t.Fatalf("expected registration and exact retry, got %d and %d", a, b)
+	}
+	var exportedRoot, digest string
+	if err := f.s.db.QueryRow("SELECT source_root,manifest_sha256 FROM standing_backlog_sources WHERE id=?", operation).Scan(&exportedRoot, &digest); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Lstat(filepath.Join(exportedRoot, ".codex")); !os.IsNotExist(err) {
+		t.Fatalf("runtime configuration was exported: %v", err)
+	}
+	manifestBytes, err := readRetainedBaseManifest(filepath.Dir(exportedRoot), digest)
+	if err != nil || !strings.Contains(string(manifestBytes), "runtime-metadata\t\".codex\"\t") {
+		t.Fatalf("runtime configuration omission was not recorded: %v", err)
 	}
 	form.Set("revision", strings.Repeat("a", 40))
 	if a := assoc(); a != 409 {

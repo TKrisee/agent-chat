@@ -171,10 +171,11 @@ func (s *Service) exportLocalCandidateSource(ctx context.Context, source localCa
 }
 
 type candidateSourceBudget struct {
-	excludedModules map[string]string
-	remaining       int64
-	entries         int
-	audit           *candidateSourceAudit
+	excludedModules          map[string]string
+	excludedStandingMetadata string
+	remaining                int64
+	entries                  int
+	audit                    *candidateSourceAudit
 }
 
 func (source localCandidateSource) exportBudget() candidateSourceBudget {
@@ -230,7 +231,7 @@ func exportPinnedCandidateTree(ctx context.Context, holder, localMetadata, revis
 	var expectedFiles map[string]string
 	if hydrate {
 		if budget.excludedModules != nil {
-			expectedFiles, err = verifiedStandingGitTree(ctx, holder, meta, gitEnv, revision, budget.excludedModules)
+			expectedFiles, err = verifiedStandingGitTree(ctx, holder, meta, gitEnv, revision, budget.excludedModules, &budget.excludedStandingMetadata)
 			if err != nil {
 				return fmt.Errorf("%w: %v", errConflict, err)
 			}
@@ -258,6 +259,11 @@ func exportPinnedCandidateTree(ctx context.Context, holder, localMetadata, revis
 			}
 			if wait != nil {
 				return fmt.Errorf("%w: selected Git tree is unavailable locally", errConflict)
+			}
+		}
+		if budget.excludedStandingMetadata != "" {
+			if _, err := fmt.Fprintf(budget.audit.out, "runtime-metadata\t%q\t%s\n", standingRuntimeMetadata, budget.excludedStandingMetadata); err != nil {
+				return err
 			}
 		}
 		if budget.excludedModules != nil {
@@ -340,6 +346,9 @@ func unpackLocalCandidateTree(output string, archive *tar.Reader, lfs *candidate
 			continue
 		}
 		name := strings.TrimSuffix(header.Name, "/")
+		if budget.excludedStandingMetadata != "" && (name == standingRuntimeMetadata || strings.HasPrefix(name, standingRuntimeMetadata+"/")) {
+			continue
+		}
 		if !candidateSourcePath(name) {
 			return errors.New("invalid source path")
 		}
