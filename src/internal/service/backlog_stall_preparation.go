@@ -362,6 +362,9 @@ func stalledBacklogPriorWork(tx *sql.Tx, project, po string, overlaps []string, 
 	var receipts []string
 	for _, task := range overlaps {
 		proof, accepted, err := distinctAcceptedTask(tx, project, po, task)
+		if err == nil && !accepted && proof.work != "" {
+			accepted, err = clarifiedStalledReceiptCurrent(tx, project, po, proof)
+		}
 		if err != nil || !accepted {
 			return false, nil, err
 		}

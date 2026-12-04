@@ -699,6 +699,13 @@ CREATE UNIQUE INDEX IF NOT EXISTS standing_backlog_sources_current ON standing_b
 CREATE TABLE IF NOT EXISTS standing_backlog_source_jobs (
  job_id TEXT PRIMARY KEY REFERENCES jobs(id), standing_source_id TEXT NOT NULL REFERENCES standing_backlog_sources(id)
 );
+CREATE TABLE IF NOT EXISTS receipt_evidence_requests (
+ receipt_id TEXT PRIMARY KEY REFERENCES messages(id),
+ review_job_id TEXT NOT NULL UNIQUE REFERENCES jobs(id), attachment_id TEXT NOT NULL REFERENCES attachments(id),
+ request_message_id TEXT NOT NULL UNIQUE REFERENCES messages(id), worker_job_id TEXT UNIQUE REFERENCES jobs(id),
+ sha256 TEXT NOT NULL, bytes INTEGER NOT NULL,
+ answer_message_id TEXT UNIQUE REFERENCES messages(id), reassessment_job_id TEXT UNIQUE REFERENCES jobs(id)
+);
 CREATE TABLE IF NOT EXISTS backlog_stalled_review_recoveries (
  failed_job_id TEXT PRIMARY KEY REFERENCES jobs(id), review_job_id TEXT NOT NULL UNIQUE REFERENCES jobs(id)
 );

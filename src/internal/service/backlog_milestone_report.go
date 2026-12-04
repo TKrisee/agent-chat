@@ -191,7 +191,7 @@ func backlogMilestoneSourceCurrent(tx *sql.Tx, j job) (bool, error) {
 	err := tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM backlog_milestone_publications sent
 		JOIN accepted_task_reports accepted ON accepted.message_id=sent.child_report_id AND accepted.job_id=sent.review_job_id AND accepted.task_id=?
 		JOIN jobs review ON review.id=sent.review_job_id AND review.task_id=accepted.task_id
-		 AND review.project_id=? AND review.kind='review' AND COALESCE((SELECT old.source_id FROM backlog_stalled_review_recoveries recovery JOIN jobs old ON old.id=recovery.failed_job_id WHERE recovery.review_job_id=review.id),review.source_id)=sent.worker_receipt_id
+		 AND review.project_id=? AND review.kind='review' AND COALESCE((SELECT old.source_id FROM backlog_stalled_review_recoveries recovery JOIN jobs old ON old.id=recovery.failed_job_id WHERE recovery.review_job_id=review.id),(SELECT e.receipt_id FROM receipt_evidence_requests e WHERE e.reassessment_job_id=review.id),review.source_id)=sent.worker_receipt_id
 		 AND review.status='completed' AND COALESCE(review.diagnostic,'')=''
 		JOIN backlog_stall_preparation_rows slice ON slice.child_id=accepted.task_id
 		JOIN backlog_snapshots saved ON saved.id=slice.snapshot_id AND saved.parent_id=sent.parent_id

@@ -20,6 +20,18 @@ func stalledReviewReceiptSource(tx *sql.Tx, j job) (string, error) {
    WHERE fresh.id=? AND fresh.project_id=? AND fresh.task_id=? AND fresh.agent_id=?`,
 		j.Source, rejectedBacklogFollowup, j.ID, j.Project, j.Task, j.Agent).Scan(&receipt)
 	if errors.Is(err, sql.ErrNoRows) {
+		err = tx.QueryRow(`SELECT e.receipt_id FROM receipt_evidence_requests e
+		 JOIN jobs previous ON previous.id=e.review_job_id AND previous.task_id=? AND previous.agent_id=? AND previous.project_id=?
+		 JOIN jobs fresh ON fresh.id=e.reassessment_job_id AND fresh.source_id=?
+		 JOIN messages answer ON answer.id=e.answer_message_id AND answer.recipient=previous.agent_id AND answer.project_id=previous.project_id
+		 JOIN messages original ON original.id=e.receipt_id AND original.role='worker' AND original.project_id=previous.project_id AND original.task_id=previous.task_id
+		 JOIN message_replies edge ON edge.message_id=answer.id AND edge.parent_id=e.request_message_id
+		 JOIN messages question ON question.id=e.request_message_id AND question.project_id=previous.project_id AND question.task_id=previous.task_id
+		 WHERE e.reassessment_job_id=? AND (
+		   (e.worker_job_id IS NOT NULL AND answer.role='worker' AND answer.sender=original.sender AND question.sender=previous.agent_id AND question.recipient=original.sender)
+		   OR (e.worker_job_id IS NULL AND answer.role='system' AND answer.sender='service' AND question.role='operator' AND question.sender='operator' AND question.recipient=previous.agent_id))`, j.Task, j.Agent, j.Project, j.Source, j.ID).Scan(&receipt)
+	}
+	if errors.Is(err, sql.ErrNoRows) {
 		return j.Source, nil
 	}
 	return receipt, err

@@ -1586,6 +1586,20 @@ func (s *Service) reconcileAfterCompletion(tx *sql.Tx, project string) error {
 }
 
 func (s *Service) applyResult(tx *sql.Tx, j job, result runtimeapi.Result, files []attachmentData) error {
+	if j.Kind == runtimeapi.ReceiptEvidenceReplyKind {
+		return s.applyReceiptEvidenceReply(tx, j, result, files)
+	}
+	if len(result.Actions) > 0 && result.Actions[0].Type == runtimeapi.RequestReceiptEvidenceAction {
+		valid, err := s.validIndependentReview(tx, j)
+		if err != nil {
+			return err
+		}
+		if !valid {
+			return workItemPlanning("the exact original isolated receipt is unavailable")
+		}
+		return s.requestReceiptEvidence(tx, j, result, files)
+	}
+
 	for index, action := range result.Actions {
 		if action.RetainedCheckout != nil && !(j.Request.Role == "po" && j.Request.RetainedCheckoutApproval && retainedCheckoutProposalTurn(j.Kind) && hasPOReportDecision(result) && index == 1) {
 			return workItemPlanning("retained checkout authority is valid only on the exact project-owner report request")
