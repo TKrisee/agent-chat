@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"agentchat/src/internal/runtimeapi"
 )
@@ -103,7 +104,8 @@ func TestOrdinaryLargePlanIsolatesOptionalCommunications(t *testing.T) {
 	waitProjectPlanCount(t, s, 1, `SELECT count(*) FROM po_explicit_progress p JOIN messages m ON m.id=p.message_id WHERE m.text=? AND m.recipient=?`, progress, root)
 	waitProjectPlanCount(t, s, 0, `SELECT count(*) FROM messages WHERE text IN ('This omitted the required project.','This may not reply to a private message.')`)
 	close(releaseWorkers)
-	waitProjectPlanCount(t, s, 27, `SELECT count(*) FROM workflow_notices n JOIN jobs w ON n.event_key='start:'||w.id AND w.kind='work' JOIN po_assignment_plan_rows r ON r.child_task_id=w.task_id`)
+	// This wait includes serialized prerequisite reviews and subsequent worker starts.
+	waitProjectPlanCountWithin(t, s, 30*time.Second, 27, `SELECT count(*) FROM workflow_notices n JOIN jobs w ON n.event_key='start:'||w.id AND w.kind='work' JOIN po_assignment_plan_rows r ON r.child_task_id=w.task_id`)
 	waitProjectPlanCount(t, s, 27, `SELECT count(*) FROM jobs WHERE kind='work'`)
 	if assignments.Load() != 1 {
 		t.Fatalf("first PO assignment was executed %d times", assignments.Load())
