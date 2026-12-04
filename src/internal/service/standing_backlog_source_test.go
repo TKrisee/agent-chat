@@ -179,14 +179,19 @@ func TestStandingSourceBindsExistingSnapshotAndSharesWorkerInput(t *testing.T) {
 			if req.StandingSource != nil || !strings.Contains(req.Instructions, revision) {
 				return report(fmt.Errorf("wrong preparation source disclosure"))
 			}
+			if !strings.Contains(req.Instructions, "Prioritize distinct production changes") ||
+				!strings.Contains(req.Instructions, "later delivery gates") ||
+				!strings.Contains(req.Instructions, "when the issue calls for them") {
+				return report(fmt.Errorf("source-aware planning must favor concrete production changes while keeping useful tooling and delivery gates"))
+			}
 			if len(req.BacklogPlan.Issues) != 2 {
 				return runtimeapi.Result{Text: "No further independent change is needed."}, nil
 			}
 			return runtimeapi.Result{Actions: []runtimeapi.Action{
 				{Type: runtimeapi.BacklogPlanPreparationAction, Project: "alpha", BacklogIssueID: stalledFirstIssue, BacklogIssueRevision: "r1",
-					BacklogDisposition: "ready", Recipient: f.first, Title: "Implement delta one", Body: "Read the pinned fixture program and return the first independent patch."},
+					BacklogDisposition: "ready", Recipient: f.first, Title: "Implement private rule change", Body: "Change the pinned program rule and return the source patch. The integrated fixture build remains deferred."},
 				{Type: runtimeapi.BacklogPlanPreparationAction, Project: "alpha", BacklogIssueID: stalledSecondIssue, BacklogIssueRevision: "r1",
-					BacklogDisposition: "ready", Recipient: f.second, Title: "Implement delta two", Body: "Read the pinned fixture program and return a separate independent patch."},
+					BacklogDisposition: "ready", Recipient: f.second, Title: "Deliver required offline checker", Body: "Return the separate checker requested by this issue for comparing two saved rule outputs."},
 			}}, nil
 		}
 		if req.Kind == "work" {
@@ -199,12 +204,17 @@ func TestStandingSourceBindsExistingSnapshotAndSharesWorkerInput(t *testing.T) {
 			if err != nil || string(raw) != "pinned fixture program input\n" {
 				return report(fmt.Errorf("worker cannot read pinned source: %v", err))
 			}
-			patch := filepath.Join(req.Workspace, "fixture.patch")
-			if err = os.WriteFile(patch, []byte("fixture private patch\n"), 0600); err != nil {
+			name, contents := "check-rule.sh", "#!/bin/sh\ncmp \"$1\" \"$2\"\n"
+			if req.AgentID == f.first {
+				name = "program.patch"
+				contents = "--- a/program.txt\n+++ b/program.txt\n@@ -1 +1 @@\n-pinned fixture program input\n+fixture program with the updated rule\n"
+			}
+			output := filepath.Join(req.Workspace, name)
+			if err = os.WriteFile(output, []byte(contents), 0600); err != nil {
 				return report(err)
 			}
 			requests <- req
-			return runtimeapi.Result{Text: "Returned a patch against the pinned source.", Attachments: []runtimeapi.Attachment{{Path: patch, Name: "fixture.patch", MediaType: "text/plain"}}}, nil
+			return runtimeapi.Result{Text: "Returned the scoped private deliverable.", Attachments: []runtimeapi.Attachment{{Path: output, Name: name, MediaType: "text/plain"}}}, nil
 		}
 		return runtimeapi.Result{Text: "No other side effects."}, nil
 	})
@@ -232,6 +242,11 @@ func TestStandingSourceBindsExistingSnapshotAndSharesWorkerInput(t *testing.T) {
 		t.Fatal("private worker workspaces were shared")
 	}
 	waitProjectPlanCount(t, f.s, 2, `SELECT count(*) FROM standing_backlog_source_jobs src JOIN job_attempt_timing a ON a.job_id=src.job_id AND a.invoked_at IS NOT NULL WHERE src.standing_source_id=?`, operation)
+	waitProjectPlanCount(t, f.s, 2, `SELECT count(*) FROM attachments artifact
+	 JOIN messages receipt ON receipt.id=artifact.message_id AND receipt.role='worker'
+	 JOIN jobs work ON work.task_id=receipt.task_id AND work.agent_id=receipt.sender AND work.kind='work'
+	 JOIN standing_backlog_source_jobs src ON src.job_id=work.id
+	 WHERE src.standing_source_id=? AND ((work.agent_id=? AND artifact.name='program.patch') OR (work.agent_id=? AND artifact.name='check-rule.sh'))`, operation, f.first, f.second)
 	waitProjectPlanCount(t, f.s, 1, "SELECT count(*) FROM standing_backlog_sources WHERE snapshot_id=?", f.snapshot)
 	waitProjectPlanCount(t, f.s, 1, "SELECT count(*) FROM jobs WHERE id=? AND status='uncertain'", f.fencedWorkerJob)
 }

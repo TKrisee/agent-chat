@@ -114,6 +114,7 @@ func standingSourcePlanningText(source standingBacklogSource) string {
 	}
 	text := fmt.Sprintf("\nStanding read-only source will be supplied to new eligible workers in their private clean workspaces: %s main at immutable commit %s (manifest SHA-256 %s). Workers can implement patches against those pinned bytes and return files for review. Source use does not authorize repository writes, network fetch, Unity or other builds, publication, or access to held workspaces. The export excludes the repository root .codex runtime configuration.",
 		source.Repository, source.Revision, source.ManifestSHA256)
+	text += "\nPrioritize distinct production changes called for by the saved issue, such as a source patch or an original asset that a worker can finish and return privately. Keep live integration, build, and playtest requirements as later delivery gates where they are unnecessary for authoring the requested file. Name the concrete file or change and feasible acceptance evidence. Choose support tooling or synthetic tests when the issue calls for them or when they remove a documented prerequisite to a production change. If no useful change can start with the allowed inputs, name the missing input."
 	if len(source.UnavailableModules) > 0 {
 		text += "\nGitlink components excluded from the available repository tree: " + strings.Join(source.UnavailableModules, "; ") + "."
 	}
