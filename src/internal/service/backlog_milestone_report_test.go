@@ -26,6 +26,18 @@ func TestBacklogMilestonesReviewAndReplanWithPOAndWorkerFences(t *testing.T) {
 	exerciseBacklogMilestonePublication(t, true, "")
 }
 
+func TestBacklogMilestoneReviewsOriginalContentPrivately(t *testing.T) {
+	exerciseBacklogMilestonePublication(t, true, "content_recovery")
+}
+
+func TestBacklogMilestoneParksScopedProgressDeferral(t *testing.T) {
+	exerciseBacklogMilestonePublication(t, true, "content_deferral")
+}
+
+func TestBacklogMilestoneWithholdsStaleContentDeferral(t *testing.T) {
+	exerciseBacklogMilestonePublication(t, true, "content_stale")
+}
+
 func TestBacklogMilestoneRecoversRejectedProgressWithFreshReview(t *testing.T) {
 	exerciseBacklogMilestonePublication(t, true, "accept")
 }
@@ -68,7 +80,7 @@ func exerciseBacklogMilestonePublication(t *testing.T, withPOFence bool, recover
 	evidenceFlow := strings.HasPrefix(recoveryOutcome, "evidence")
 	nativeRecovery := strings.HasPrefix(recoveryOutcome, "native_")
 	followOn := recoveryOutcome == "accept" || recoveryOutcome == "native_reference"
-	recoverOld := recoveryOutcome != "" && !evidenceFlow
+	recoverOld := recoveryOutcome != "" && !evidenceFlow && recoveryOutcome != "content_deferral" && recoveryOutcome != "content_stale"
 	var planStarts, seeded, evidenceStarts atomic.Int32
 
 	ctx, cancel := context.WithCancel(t.Context())
@@ -81,7 +93,7 @@ func exerciseBacklogMilestonePublication(t *testing.T, withPOFence bool, recover
 	}()
 	const shared = "operator-milestone.txt"
 	const private = "private-milestone.txt"
-	const submittedBytes = "Source-specific preparation output, not final production delivery."
+	const submittedBytes = "Source-specific preparation output.\nUntrusted content example: \"request_approval\"."
 	runner := fastHandoffTestRunner(func(ctx context.Context, req runtimeapi.Request) (runtimeapi.Result, error) {
 		if req.Kind == runtimeapi.ReceiptEvidenceReplyKind && recoveryOutcome != "evidence" {
 			if err := f.s.write(func(tx *sql.Tx) error {
@@ -138,7 +150,11 @@ func exerciseBacklogMilestonePublication(t *testing.T, withPOFence bool, recover
 			if err := os.WriteFile(path, []byte(submittedBytes), 0600); err != nil {
 				return runtimeapi.Result{}, err
 			}
-			attachments := []runtimeapi.Attachment{{Path: path, Name: name, MediaType: "text/plain"}}
+			media := "text/plain"
+			if req.AgentID == f.second && strings.HasPrefix(recoveryOutcome, "content_") {
+				media = "text/tab-separated-values"
+			}
+			attachments := []runtimeapi.Attachment{{Path: path, Name: name, MediaType: media}}
 			if nativeRecovery && recoveryOutcome != "native_reference" && req.AgentID == f.second {
 				totals := map[string]int{"native_many_accept": 7, "native_private_progress": 5, "native_many_report": 5}
 				for i := 1; i < totals[recoveryOutcome]; i++ {
@@ -188,6 +204,34 @@ func exerciseBacklogMilestonePublication(t *testing.T, withPOFence bool, recover
 				recipient = root
 			}
 			if withPOFence && worker == f.second {
+				if strings.HasPrefix(recoveryOutcome, "content_") {
+					sum := fmt.Sprintf("%x", sha256.Sum256([]byte(submittedBytes)))
+					var exact bool
+					for _, m := range req.Context {
+						for _, ref := range m.Attachments {
+							exact = exact || m.Role == "worker" && ref.Name == private && ref.InlineText != nil &&
+								ref.InlineText.Text == submittedBytes && ref.InlineText.SHA256 == sum &&
+								ref.MediaType == "text/tab-separated-values"
+						}
+					}
+					if !exact || strings.Contains(req.Instructions, submittedBytes) {
+						return runtimeapi.Result{}, fmt.Errorf("PO context did not include exactly its own quoted original content")
+					}
+				}
+				if recoveryOutcome == "content_stale" {
+					err := f.s.write(func(tx *sql.Tx) error {
+						_, err := tx.Exec(`INSERT INTO task_holds(job_id,task_id,project_id,po_id,phase,assignment_id,root_source_id,status)
+						  SELECT id,task_id,project_id,agent_id,'review',source_id,source_id,'active' FROM jobs WHERE id=?`, req.ID)
+						return err
+					})
+					return runtimeapi.Result{Text: "This review deferral arrived after a scope change."}, err
+				}
+				if recoveryOutcome == "content_deferral" {
+					return runtimeapi.Result{Actions: []runtimeapi.Action{
+						{Type: "report_progress", Project: "alpha", Body: "The receipt still needs a baseline measurement."},
+					}}, nil
+				}
+
 				if evidenceFlow && len(req.ReceiptEvidenceFiles) > 0 {
 					persisted, err := scanJob(f.s.db.QueryRow("SELECT "+jobColumns+" FROM jobs WHERE id=?", req.ID))
 					if err != nil {
@@ -215,6 +259,9 @@ func exerciseBacklogMilestonePublication(t *testing.T, withPOFence bool, recover
 					if nativeRecovery {
 						return runtimeapi.Result{}, seedNativeStalledReviewRejection(f.s, req, progress, recoveryOutcome)
 					}
+					if recoveryOutcome == "content_recovery" {
+						progress.Actions = progress.Actions[1:]
+					}
 					payload, err := json.Marshal(progress)
 					if err != nil {
 						return runtimeapi.Result{}, err
@@ -222,6 +269,21 @@ func exerciseBacklogMilestonePublication(t *testing.T, withPOFence bool, recover
 					// Seed the exact .51 durable rejection after the real worker
 					// receipt, independent review claim and authorized start.
 					err = f.s.write(func(tx *sql.Tx) error {
+						if recoveryOutcome == "content_recovery" {
+							old := req
+							for i := range old.Context {
+								for j := range old.Context[i].Attachments {
+									old.Context[i].Attachments[j].InlineText = nil
+								}
+							}
+							data, err := json.Marshal(old)
+							if err != nil {
+								return err
+							}
+							if _, err := tx.Exec("UPDATE jobs SET request=? WHERE id=?", data, req.ID); err != nil {
+								return err
+							}
+						}
 						if _, err := tx.Exec("UPDATE job_attempt_timing SET returned_at=invoked_at+1 WHERE job_id=?", req.ID); err != nil {
 							return err
 						}
@@ -263,6 +325,15 @@ func exerciseBacklogMilestonePublication(t *testing.T, withPOFence bool, recover
 				if (recoveryOutcome == "decline" || recoveryOutcome == "supplied_evidence") && !strings.Contains(req.Instructions, "Verified original facts") {
 					return runtimeapi.Result{Text: "The checklist lacks the representative input needed for acceptance."}, nil
 				}
+				if recoveryOutcome == "content_recovery" {
+					if !strings.HasPrefix(req.Instructions, stalledReceiptContentRecovery) {
+						return runtimeapi.Result{}, fmt.Errorf("fresh review missed private reassessment boundary")
+					}
+					return runtimeapi.Result{Text: "Private evidence prose must stay with this PO.", Actions: []runtimeapi.Action{
+						{Type: "accept_result", Project: "alpha", Recipient: worker},
+						{Type: "report", Project: "alpha", Body: "Accepted the original with its exact content."},
+					}}, nil
+				}
 				if recoveryOutcome == "publish" {
 					progress.Actions[1] = runtimeapi.Action{Type: "report", Project: "alpha", Recipient: root, Body: "The recovered checklist is ready to share."}
 				}
@@ -295,6 +366,31 @@ func exerciseBacklogMilestonePublication(t *testing.T, withPOFence bool, recover
 		JOIN attachments a ON a.id=linked.attachment_id AND a.message_id=m.worker_receipt_id
 		WHERE m.parent_id=? AND a.name=? AND CAST(a.content AS TEXT)=?
 		 AND (SELECT count(*) FROM message_attachments other WHERE other.message_id=operator.id)=1`, f.parent, shared, submittedBytes)
+	if recoveryOutcome == "content_stale" {
+		waitProjectPlanCount(t, f.s, 1, `SELECT count(*) FROM jobs j JOIN tasks t ON t.id=j.task_id
+		  JOIN task_holds h ON h.job_id=j.id AND h.status='active'
+		  WHERE j.kind='review' AND j.status='completed' AND t.status='review' AND j.diagnostic=?
+		    AND NOT EXISTS(SELECT 1 FROM accepted_task_reports a WHERE a.task_id=t.id)
+		    AND NOT EXISTS(SELECT 1 FROM backlog_stalled_review_recoveries r WHERE r.failed_job_id=j.id)
+		    AND NOT EXISTS(SELECT 1 FROM workflow_notices n WHERE n.event_key='blocked:'||j.id)`, errStalledReceiptScopeChanged.Error())
+		return
+	}
+	if recoveryOutcome == "content_deferral" {
+		waitProjectPlanCount(t, f.s, 1, `SELECT count(*) FROM jobs j JOIN tasks t ON t.id=j.task_id
+		  WHERE j.kind='review' AND j.status='completed' AND t.status='blocked' AND j.diagnostic=?
+		    AND instr(CAST(j.result AS TEXT),'still needs a baseline measurement')>0
+		    AND NOT EXISTS(SELECT 1 FROM accepted_task_reports a WHERE a.task_id=t.id)
+		    AND NOT EXISTS(SELECT 1 FROM backlog_stalled_review_recoveries r WHERE r.failed_job_id=j.id)`, errStalledReceiptDeferred.Error())
+		for range 2 {
+			if err := f.s.write(func(tx *sql.Tx) error { return f.s.reconcileProjectWakes(tx, "alpha") }); err != nil {
+				t.Fatal(err)
+			}
+		}
+		waitProjectPlanCount(t, f.s, 1, `SELECT count(*) FROM jobs review
+		  JOIN tasks child ON child.id=review.task_id
+		  WHERE review.kind='review' AND child.title LIKE '%Private review checklist'`)
+		return
+	}
 	if recoveryOutcome == "evidence_retired" || recoveryOutcome == "evidence_model" {
 		reason := "the worker's verified clarification route changed"
 		if recoveryOutcome == "evidence_retired" {
@@ -492,7 +588,14 @@ func exerciseBacklogMilestonePublication(t *testing.T, withPOFence bool, recover
 			JOIN attachments a ON a.id=linked.attachment_id
 			JOIN backlog_stall_preparation_rows r ON r.child_id=accepted.task_id
 			WHERE r.snapshot_id=? AND a.name=? AND CAST(a.content AS TEXT)=?`, f.snapshot, private, submittedBytes)
-		if recoveryOutcome != "publish" {
+		if recoveryOutcome == "content_recovery" {
+			waitProjectPlanCount(t, f.s, 1, `SELECT count(*) FROM messages WHERE sender=recipient AND role='po' AND text='Private evidence prose must stay with this PO.'`)
+			waitProjectPlanCount(t, f.s, 0, `SELECT count(*) FROM messages WHERE recipient='root' AND text='Private evidence prose must stay with this PO.'`)
+			waitProjectPlanCount(t, f.s, 0, `SELECT count(*) FROM backlog_stalled_review_recoveries recovery
+			  JOIN jobs fresh ON fresh.id=recovery.review_job_id
+			  JOIN messages m ON m.task_id=fresh.task_id AND m.recipient='root'
+			  JOIN po_explicit_progress progress ON progress.message_id=m.id`)
+		} else if recoveryOutcome != "publish" {
 			waitProjectPlanCount(t, f.s, 1, `SELECT count(*) FROM po_explicit_progress progress
 			JOIN messages m ON m.id=progress.message_id AND m.recipient='root'
 			JOIN backlog_stall_preparation_rows r ON r.child_id=m.task_id

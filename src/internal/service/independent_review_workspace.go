@@ -225,6 +225,18 @@ func (s *Service) validIndependentReview(tx *sql.Tx, j job) (bool, error) {
 				if err != nil {
 					return false, err
 				}
+				if expected == nil && m.ID == receipt && j.Kind == "review" {
+					bound, current, err := stalledBacklogSliceCurrent(tx, job{Kind: "work", Task: j.Task})
+					if err != nil {
+						return false, err
+					}
+					if bound && current {
+						expected, err = stalledReceiptInlineText(tx, receipt, ref.ID, stalledReceiptFileBytes)
+						if err != nil {
+							return false, err
+						}
+					}
+				}
 				if expected == nil || *expected != *ref.InlineText {
 					return false, nil
 				}

@@ -1278,12 +1278,18 @@ func (s *Service) complete(j job, result runtimeapi.Result, uploads []runtimeapi
 				}
 			}
 		}
+		if errors.Is(invalid, errStalledReceiptScopeChanged) {
+			if _, err := tx.Exec(`UPDATE jobs SET status='completed',result=?,diagnostic=? WHERE id=?`, payload, diagnostic, j.ID); err != nil {
+				return err
+			}
+			return s.reconcileAfterCompletion(tx, j.Project)
+		}
 		if invalid != nil && j.Kind == "review" {
 			receipt, err := stalledReviewReceiptSource(tx, j)
 			if err != nil {
 				return err
 			}
-			if receipt != j.Source {
+			if receipt != j.Source || errors.Is(invalid, errStalledReceiptDeferred) {
 				return s.parkRecoveredSliceReview(tx, j, payload, diagnostic)
 			}
 		}
@@ -2047,23 +2053,18 @@ func (s *Service) applyResult(tx *sql.Tx, j job, result runtimeapi.Result, files
 		return err
 	}
 	recoveredSliceReview := receiptSource != j.Source
-	if recoveredSliceReview {
-		if len(files) != 0 || len(result.Attachments) != 0 {
-			return workItemPlanning("a recovered backlog review permits only the original receipt files")
+
+	var scopedDeferral bool
+	if j.Kind == "review" && j.Request.IndependentReviewIsolation &&
+		(recoveredSliceReview || (len(files) == 0 && stalledReceiptDeferral(j, result))) {
+		bound, current, err := stalledBacklogSliceCurrent(tx, job{Kind: "work", Task: j.Task})
+		if err != nil {
+			return err
 		}
-		for _, action := range result.Actions {
-			switch action.Type {
-			case "accept_result", "report", "report_progress":
-			default:
-				return workItemPlanning("a recovered backlog review permits only acceptance, a report, or progress")
-			}
+		if bound && !current {
+			return errStalledReceiptScopeChanged
 		}
-		if len(result.Actions) == 0 || result.Actions[0].Type != "accept_result" {
-			return workItemPlanning("the project owner did not accept the recovered backlog receipt")
-		}
-		if len(result.Actions) > 2 || len(result.Actions) == 2 && result.Actions[1].Type != "report" && result.Actions[1].Type != "report_progress" {
-			return workItemPlanning("a recovered backlog review requires one acceptance and at most one report or progress action")
-		}
+		scopedDeferral = bound && !recoveredSliceReview
 	}
 	var independentReview int
 	if err := tx.QueryRow(`SELECT count(*) FROM independent_review_workspaces WHERE job_id=?`, j.ID).Scan(&independentReview); err != nil {
@@ -2075,6 +2076,9 @@ func (s *Service) applyResult(tx *sql.Tx, j job, result runtimeapi.Result, files
 			return err
 		}
 		if !valid {
+			if scopedDeferral || recoveredSliceReview {
+				return errStalledReceiptScopeChanged
+			}
 			return fmt.Errorf("%w: independent review authority changed", errWorkflow)
 		}
 		for _, action := range result.Actions {
@@ -2086,6 +2090,32 @@ func (s *Service) applyResult(tx *sql.Tx, j job, result runtimeapi.Result, files
 			default:
 				return fmt.Errorf("%w: independent review permits receipt decisions only", errWorkflow)
 			}
+		}
+	}
+	if scopedDeferral {
+		return errStalledReceiptDeferred
+	}
+	if recoveredSliceReview {
+		if len(files) != 0 || len(result.Attachments) != 0 {
+			return workItemPlanning("a recovered backlog review permits only the original receipt files")
+		}
+		for _, action := range result.Actions {
+			if strings.HasPrefix(j.Request.Instructions, stalledReceiptContentRecovery) && (action.Recipient == root || action.Type == "report_progress") {
+				return workItemPlanning("a receipt content reassessment is private")
+			}
+			switch action.Type {
+			case "accept_result", "report", "report_progress":
+			default:
+				return workItemPlanning("a recovered backlog review permits only acceptance, a report, or progress")
+			}
+		}
+	}
+	if recoveredSliceReview {
+		if len(result.Actions) == 0 || result.Actions[0].Type != "accept_result" {
+			return workItemPlanning("the project owner did not accept the recovered backlog receipt")
+		}
+		if len(result.Actions) > 2 || len(result.Actions) == 2 && result.Actions[1].Type != "report" && result.Actions[1].Type != "report_progress" {
+			return workItemPlanning("a recovered backlog review requires one acceptance and at most one report or progress action")
 		}
 	}
 	var independentContinuation int
@@ -2365,6 +2395,9 @@ func (s *Service) applyResult(tx *sql.Tx, j job, result runtimeapi.Result, files
 	}
 	if a.Role == "po" && j.Kind != "operator_message" {
 		recipient = root
+		if j.Kind == "review" && j.Request.IndependentReviewIsolation && protectedStalledReceiptProse(j.Request, receiptSource) {
+			recipient = a.ID
+		}
 	}
 	if a.Role == "root" && j.Kind == "project_report" {
 		if err := s.relayProjectReport(tx, a, j, result.Text, files); err != nil {
