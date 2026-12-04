@@ -317,6 +317,16 @@ func TestSnapshotFinalItemStallFencedChildrenGetOneScopedWake(t *testing.T) {
 	if n := stallCount(t, f.s, `SELECT count(*) FROM jobs WHERE id IN (?,?) AND status IN ('pending','uncertain')`, f.childJob(t, "INL-7002"), fence); n != 2 {
 		t.Fatal("fenced child or its fence changed")
 	}
+	if err := f.s.write(func(tx *sql.Tx) error {
+		status, err := f.s.statusSnapshot(tx)
+		if err == nil && (!strings.Contains(status, "saved_backlog_worker task=\""+f.parent+"\" owner=\""+f.po+"\"") ||
+			!strings.Contains(status, "reason=uncertain_worker_outcome fenced_job=\""+fence+"\"")) {
+			t.Fatalf("status does not link the worker fence and backlog owner:\n%s", status)
+		}
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
 	f.reconcileTwiceUnchanged(t)
 }
 

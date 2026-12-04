@@ -340,6 +340,56 @@ func exerciseProductQuestion(t *testing.T, scenario string) {
 			t.Fatalf("exact operator answer HTTP %d: %s", reply.Code, reply.Body)
 		}
 		assessment := claimBacklogStep(t, f.s, runtimeapi.LocalHoldAnswerAssessmentKind)
+		if !assessment.Request.ProductAnswerEvidence || len(assessment.Request.Context) != 1 || len(assessment.Request.Context[0].Attachments) != 1 || assessment.Request.Context[0].Attachments[0].ID != file {
+			t.Fatal("the authenticated answer lost the exact image shown with its question")
+		}
+		if err := f.s.materialize(assessment.Request); err != nil {
+			t.Fatal(err)
+		}
+		if err := f.s.write(func(tx *sql.Tx) error {
+			foreign := assessment
+			foreign.Project = "other-project"
+			bound, current, err := f.s.productQuestionAssessmentCurrent(tx, foreign)
+			if err != nil {
+				return err
+			}
+			if !bound || current {
+				return fmt.Errorf("cross-project assessment was accepted")
+			}
+			tampered := assessment
+			tampered.Request.Context = append([]runtimeapi.Message(nil), assessment.Request.Context...)
+			tampered.Request.Context[0].Attachments = append([]runtimeapi.AttachmentRef(nil), assessment.Request.Context[0].Attachments...)
+			tampered.Request.Context[0].Attachments[0].ID = newID()
+			bound, current, err = f.s.productQuestionAssessmentCurrent(tx, tampered)
+			if err != nil {
+				return err
+			}
+			if !bound || current {
+				return fmt.Errorf("altered image evidence was accepted")
+			}
+			if _, err = tx.Exec("SAVEPOINT stale_evidence"); err != nil {
+				return err
+			}
+			if _, err = tx.Exec("UPDATE jobs SET diagnostic='stale' WHERE id=(SELECT job_id FROM accepted_task_reports WHERE message_id=?)", report); err != nil {
+				return err
+			}
+			bound, current, err = f.s.productQuestionAssessmentCurrent(tx, assessment)
+			if err != nil {
+				return err
+			}
+			if !bound || current {
+				return fmt.Errorf("stale report assessment was accepted")
+			}
+			if _, err = tx.Exec("ROLLBACK TO stale_evidence"); err != nil {
+				return err
+			}
+			if _, err = tx.Exec("RELEASE stale_evidence"); err != nil {
+				return err
+			}
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
 		completeBacklogStep(t, f.s, assessment, runtimeapi.Result{Text: "The answer selects B for this candidate only."})
 		waitProjectPlanCount(t, f.s, 1, "SELECT count(*) FROM po_followups WHERE trigger_id=? AND phase='assigned' AND ordinal=2", assessment.ID)
 		if scenario == "same_issue_auto_stale" {

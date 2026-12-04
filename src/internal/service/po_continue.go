@@ -74,7 +74,7 @@ func (s *Service) continuePO(w http.ResponseWriter, r *http.Request) {
 		e := tx.QueryRow(`SELECT sender,COALESCE(task_id,''),text FROM messages WHERE id=?`, id).Scan(&sender, &priorTask, &priorText)
 		if e == nil {
 			var linked int
-			if err := tx.QueryRow(`SELECT count(*) FROM jobs j WHERE j.source_id=? AND j.task_id=? AND (j.kind='po_continue' OR (j.kind='po_followup' AND EXISTS (SELECT 1 FROM po_followups f WHERE f.source_id=j.source_id AND f.note_id=j.source_id)))`, id, priorTask).Scan(&linked); err != nil {
+			if err := tx.QueryRow(`SELECT (SELECT count(*) FROM jobs j WHERE j.source_id=? AND j.task_id=? AND (j.kind='po_continue' OR (j.kind='po_followup' AND EXISTS (SELECT 1 FROM po_followups f WHERE f.source_id=j.source_id AND f.note_id=j.source_id))))+(SELECT count(*) FROM backlog_approval_continuations WHERE source_id=?)`, id, priorTask, id).Scan(&linked); err != nil {
 				return err
 			}
 			if sender == operator && priorTask == r.PathValue("id") && priorText == note && linked == 1 {
@@ -84,6 +84,9 @@ func (s *Service) continuePO(w http.ResponseWriter, r *http.Request) {
 		}
 		if !errors.Is(e, sql.ErrNoRows) {
 			return e
+		}
+		if strings.HasPrefix(note, restoreBacklogApprovalPrefix) {
+			return s.restoreBacklogApprovalContinuation(tx, r.PathValue("id"), id, note)
 		}
 		project, po, _, eligible, err := poContinuation(tx, r.PathValue("id"))
 		if err != nil {
@@ -361,6 +364,12 @@ func (s *Service) continuePO(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.signal()
+	if strings.HasPrefix(note, restoreBacklogApprovalPrefix) {
+		w.Header().Set("X-Agent-Chat-Continuation", "saved-backlog-restored")
+		w.WriteHeader(http.StatusAccepted)
+		_, _ = w.Write([]byte("Saved backlog scheduling restored."))
+		return
+	}
 	w.WriteHeader(http.StatusAccepted)
 	_, _ = w.Write([]byte("PO continuation queued."))
 }

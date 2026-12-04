@@ -25,6 +25,12 @@ func TestLocalCandidateWithoutFilesPreservesBlockedOutcome(t *testing.T) {
 	exerciseCitedAcceptedReport(t, "no-files")
 }
 
+func TestAcceptedFeedbackFreshAndRecovered(t *testing.T) {
+	for _, mode := range []string{"feedback-fresh", "feedback-recovery", "feedback-already-settled", "feedback-foreign-file", "feedback-local-provider"} {
+		t.Run(mode, func(t *testing.T) { exerciseCitedAcceptedReport(t, mode) })
+	}
+}
+
 func exerciseCitedAcceptedReport(t *testing.T, localCandidate string) {
 	t.Helper()
 	f := newFastHandoffE2E(t)
@@ -60,12 +66,17 @@ func exerciseCitedAcceptedReport(t *testing.T, localCandidate string) {
 	}
 
 	old := assign("Historical work", "Produce two isolated evidence files for prior work.")
-	completeBacklogStep(t, f.s, old, runtimeapi.Result{Actions: []runtimeapi.Action{
+	actions := []runtimeapi.Action{
 		{Type: "queue_work_item", Project: "alpha", Recipient: f.worker, Title: "Earlier measurement", Body: "Return one measured evidence file."},
 		{Type: "queue_work_item", Project: "alpha", Recipient: f.worker, Title: "Unrelated measurement", Body: "Return another independently measured file."},
-	}})
+	}
+	if localCandidate == "feedback-fresh" {
+		actions = append(actions, runtimeapi.Action{Type: "queue_work_item", Project: "alpha", Recipient: f.worker, Title: "Follow-on evidence",
+			Body: "Prepare a follow-on evidence file.", DependsOn: []string{"Unrelated measurement"}})
+	}
+	completeBacklogStep(t, f.s, old, runtimeapi.Result{Actions: actions})
 
-	accepted := func(fileName, content, summary string) (string, string, string, string) {
+	accepted := func(fileName, content, summary, title string) (string, string, string, string) {
 		t.Helper()
 		work, err := f.s.claim(map[string]bool{f.po: true, root: true})
 		if err != nil || work == nil || work.Kind != "work" || work.Agent != f.worker {
@@ -80,8 +91,12 @@ func exerciseCitedAcceptedReport(t *testing.T, localCandidate string) {
 			if err := os.WriteFile(path, []byte(content), 0600); err != nil {
 				return runtimeapi.Result{}, err
 			}
+			mediaType := "text/plain"
+			if filepath.Ext(fileName) == ".png" {
+				mediaType = "image/png"
+			}
 			return runtimeapi.Result{Text: "Measured the fixture.", Attachments: []runtimeapi.Attachment{
-				{Path: path, Name: fileName, MediaType: "text/plain"},
+				{Path: path, Name: fileName, MediaType: mediaType},
 			}}, nil
 		})
 		if err := f.s.runJob(context.Background(), runner, *work); err != nil {
@@ -101,7 +116,7 @@ func exerciseCitedAcceptedReport(t *testing.T, localCandidate string) {
 			}
 			completeBacklogStep(t, f.s, *review, runtimeapi.Result{Actions: []runtimeapi.Action{
 				{Type: "accept_result", Recipient: f.worker},
-				{Type: "report", Body: summary},
+				{Type: "report", Body: summary, Title: title},
 			}})
 			var report, file string
 			if err := f.s.db.QueryRow(`SELECT a.message_id,link.attachment_id
@@ -115,10 +130,15 @@ func exerciseCitedAcceptedReport(t *testing.T, localCandidate string) {
 		return "", "", "", ""
 	}
 
+	if strings.HasPrefix(localCandidate, "feedback-") {
+		exerciseAcceptedFeedback(t, f, localCandidate, old, accepted)
+		return
+	}
+
 	const proof = "byte-identical fixture evidence from reviewed worker"
 	const historicalSummary = "private historical acceptance prose outside the new assignment"
-	selectedReport, file, receipt, oldChild := accepted("evidence.txt", proof, historicalSummary)
-	unmentioned, unrelatedFile, _, _ := accepted("unrelated.txt", "unrelated file bytes", "Unrelated acceptance.")
+	selectedReport, file, receipt, oldChild := accepted("evidence.txt", proof, historicalSummary, "")
+	unmentioned, unrelatedFile, _, _ := accepted("unrelated.txt", "unrelated file bytes", "Unrelated acceptance.", "")
 	if localCandidate != "" {
 		exerciseLocalCandidateLifecycle(t, f, selectedReport, file, proof, localCandidate == "files")
 		return

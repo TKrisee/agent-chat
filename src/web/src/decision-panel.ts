@@ -183,7 +183,7 @@ function approvalRoom(a:PanelApproval):string {
 }
 const previousRooms = new Map<string,string>();
 function visibleQuestions(room:string):ProductQuestion[] {
- return room ? questions.filter(q=>questionRoom(q)===room && !notices.has('question:'+q.message_id)) : [];
+ return room ? questions.filter(q=>q.answerable && questionRoom(q)===room && !notices.has('question:'+q.message_id)) : [];
 }
 function visibleApprovals(room:string):PanelApproval[] {
  return room ? loadApprovals().filter(a=>!!(a.message_id || approvalMessage(a)?.id) && approvalRoom(a)===room && !notices.has('approval:'+a.id)) : [];
@@ -411,6 +411,7 @@ export function choiceMarkup(message:{id:string; room_id?:string; choice?:unknow
  if(q?.choice && room && questionRoom(q)===room && !notices.has('question:'+message.id))return chatChoiceForm(q);
  const notice = notices.get('question:'+message.id);
  if(notice && notice.room===room)return `<p class="decision-outcome" role="status">${esc(notice.text)}</p>`;
+ if(q && !q.answerable && room && questionRoom(q)===room)return `<p class="decision-unavailable">${esc(q.unavailable_reason)}</p>`;
  if(!choice)return '';
  return `<div class="choice-summary pending">Options: ${choice.options.map(o=>esc(o.label)).join(' · ')}</div>`;
 }

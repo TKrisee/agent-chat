@@ -126,3 +126,48 @@ test('imports tracker issues for one candidate brief and allows corrections befo
   expect(checked.status).toBe(0);
  }
 });
+
+test('can ask for one approval before starting imported candidate work', async ({page, serviceURL})=>{
+ const requests=[];
+ const brief='Prepare separate local exhibits.';
+ await page.route('**/api/local-candidate/reports?*',route=>
+  route.fulfill({contentType:'text/tab-separated-values; charset=utf-8',body:''}));
+ await page.route('**/api/projects/approval-fixture/supplemental-intake-proposals',async route=>{
+  requests.push(route.request().postData());
+  if(requests.length===1)return route.abort();
+  await route.fulfill({status:201,body:''});
+ });
+ await page.goto(serviceURL);
+ const composer=page.getByLabel('Message Root');
+ await composer.fill('Start project approval-fixture: Compare completed work');
+ await composer.press('Enter');
+ await expect(page.locator('[data-project="approval-fixture"]')).toBeVisible({timeout:20000});
+ await page.getByText('Local candidate',{exact:true}).click();
+ await page.getByLabel('Candidate project').selectOption('approval-fixture');
+ await page.getByText('Import tracker issues (optional)',{exact:true}).click();
+ const approval=page.getByLabel('Ask me to approve these issues before starting');
+ await expect(approval).not.toBeChecked();
+ await approval.check();
+ await composer.fill(brief);
+ await composer.press('Enter');
+ await expect(page.getByText('Import exact tracker issues before requesting approval.')).toBeAttached();
+ expect(requests).toHaveLength(0);
+ await page.getByLabel('Paste tracker export').fill([
+  'tracker_source\tissue_id\tissue_revision\ttitle\tbrief',
+  'support-export\tHELP-20\trev-a\tFirst issue\tPrepare the first exhibit.',
+  'support-export\tHELP-21\trev-b\tSecond issue\tPrepare the second exhibit.'
+ ].join('\n'));
+ await composer.press('Enter');
+ await expect(page.getByText('Press Enter to retry the saved message.')).toBeAttached();
+ await expect(composer).toHaveValue(brief);
+ await composer.press('Enter');
+ await expect(page.getByRole('status').filter({hasText:'Awaiting your approval in Root.'})).toBeVisible();
+ await expect(composer).toHaveValue('');
+ expect(requests).toHaveLength(2);
+ expect(requests[0]).toBe(requests[1]);
+ const checked=spawnSync('jq',['-e','--arg','brief',brief,
+  '(.id|type)=="string" and .text==$brief and .local_candidate.project_id=="approval-fixture" and [.local_candidate.issue_rows[].issue_id]==["HELP-20","HELP-21"] and (.local_candidate|has("approval_before_start")|not)'],
+  {input:requests[0],encoding:'utf8'});
+ expect(checked.stderr).toBe('');
+ expect(checked.status).toBe(0);
+});

@@ -30,6 +30,10 @@ func finishEnqueueLocalHoldAnswer(tx *sql.Tx, id, po, project, task string) erro
 }
 
 func (s *Service) insertLocalHoldAnswerAssessment(tx *sql.Tx, source, actor, project, task, text string, instructions ...string) (string, error) {
+	return s.insertLocalHoldAnswerAssessmentWithEvidence(tx, source, actor, project, task, text, nil, instructions...)
+}
+
+func (s *Service) insertLocalHoldAnswerAssessmentWithEvidence(tx *sql.Tx, source, actor, project, task, text string, evidence []runtimeapi.AttachmentRef, instructions ...string) (string, error) {
 	owner, err := getAgent(tx, actor)
 	if err != nil {
 		return "", err
@@ -40,6 +44,10 @@ func (s *Service) insertLocalHoldAnswerAssessment(tx *sql.Tx, source, actor, pro
 		Model: owner.Model, Effort: owner.Effort,
 		Context:      []runtimeapi.Message{{ID: source, Sender: "service", Role: "system", Text: text}},
 		Instructions: "Assess only the pinned Root question and exact operator answer for this held task. Record what the answer concretely supplies, what it leaves unresolved, and the next step that would fit existing authority, if any. When authority or evidence is still missing, identify the exact prerequisite. Treat a denial as preserving its constraint. An answer to this informational question never releases the hold or authorizes task work. Any hold release requires its own valid basis. Return substantive text for Root in the private project-owner room. Summarize the scope and prerequisite without reproducing the operator's private note. Do not use tools, contact anyone, attach files, dispatch work, or propose actions.",
+	}
+	if len(evidence) != 0 {
+		req.ProductAnswerEvidence = true
+		req.Context[0].Attachments = evidence
 	}
 	if actor == root {
 		req.Instructions = "Relay only the recorded project-owner assessment of this quoted answer to the operator. Distinguish the authorization explicitly provided, any unmet prerequisite and the current held state. Do not copy private PO wording unnecessarily. Return substantive text only. Do not use tools, contact anyone, attach files, dispatch work, propose actions or change the hold."

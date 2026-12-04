@@ -13,7 +13,7 @@ type CandidateSource = {
 const issueColumns = ['tracker_source','issue_id','issue_revision','title','brief'] as const;
 type IssueColumn = typeof issueColumns[number];
 type IssueRow = Record<IssueColumn,string>;
-export type LocalCandidate = {project_id:string; report_ids:string[]; source?:CandidateSource; issue_rows?:IssueRow[]};
+export type LocalCandidate = {project_id:string; report_ids:string[]; source?:CandidateSource; issue_rows?:IssueRow[]; approval_before_start?:true};
 
 const issueExportLimit = 64 * 1024;
 const issueLimits = [128,128,128,250,4096];
@@ -64,6 +64,7 @@ export class CandidateComposer {
  private readonly issueImport = document.createElement('details');
  private readonly issueExport = document.createElement('textarea');
  private readonly issueFile = document.createElement('input');
+ private readonly approvalBeforeStart = document.createElement('input');
  private readonly issueStatus = document.createElement('div');
  private readonly issuePreview = document.createElement('ul');
  private issueFileRequest = 0;
@@ -114,8 +115,10 @@ export class CandidateComposer {
    this.updateIssuePreview();
   });
   this.issueFile.addEventListener('change',()=>void this.loadIssueFile());
+  this.approvalBeforeStart.type='checkbox';
   this.issueImport.append(issueLabel,format,this.label('Paste tracker export',this.issueExport),
-   this.label('Upload tracker export',this.issueFile),this.issueStatus,this.issuePreview);
+   this.label('Upload tracker export',this.issueFile),this.issueStatus,this.issuePreview,
+   this.label('Ask me to approve these issues before starting',this.approvalBeforeStart));
   this.body.append(this.issueImport);
 
   const source = document.createElement('details');
@@ -272,6 +275,7 @@ export class CandidateComposer {
   if (!this.project.value) return 'Choose a project or close Local candidate to send a regular message.';
   const issueRows=this.issueRows();
   if (typeof issueRows==='string') return issueRows;
+  if (this.approvalBeforeStart.checked && !issueRows.length) return 'Import exact tracker issues before requesting approval.';
   if (!issueRows.length && this.loading) return 'Wait for the accepted reports to load.';
   if (!issueRows.length && !this.selected.size) return 'Choose at least one accepted report.';
   const source_root=this.root.value.trim();
@@ -282,6 +286,7 @@ export class CandidateComposer {
   }
   const value:LocalCandidate={project_id:this.project.value,report_ids:[...this.selected]};
   if (issueRows.length) value.issue_rows=issueRows;
+  if (this.approvalBeforeStart.checked) value.approval_before_start=true;
   if (source_root) {
    value.source={source_root,source_revision,source_paths};
    if (this.hydrateLFS.checked) {
@@ -307,6 +312,7 @@ export class CandidateComposer {
   this.issueFileLoading=false;
   this.issueFileError='';
   this.issueImport.open=false;
+  this.approvalBeforeStart.checked=false;
   this.issueFile.value='';
   this.issueExport.value='';
   this.updateIssuePreview();
@@ -331,6 +337,7 @@ export function storePendingCandidate(target:string, value?:LocalCandidate):void
   return;
  }
  const data = new URLSearchParams({project:value.project_id});
+ if (value.approval_before_start) data.set('approval','yes');
  for (const id of value.report_ids) data.append('report',id);
  for (const row of value.issue_rows || []) {
   for (const column of issueColumns) data.append(column,row[column]);
@@ -353,6 +360,7 @@ export function readPendingCandidate(target:string):LocalCandidate|undefined {
  if (!raw) return;
  const data=new URLSearchParams(raw);
  const value:LocalCandidate={project_id:data.get('project')||'',report_ids:data.getAll('report')};
+ if (data.get('approval')==='yes') value.approval_before_start=true;
  const issueValues=issueColumns.map(column=>data.getAll(column));
  const issueCount=issueValues[0]!.length;
  if (issueCount && issueValues.every(values=>values.length===issueCount)) {

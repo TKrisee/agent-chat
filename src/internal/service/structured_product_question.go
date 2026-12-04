@@ -100,6 +100,7 @@ type openProductQuestion struct {
 	Answerable        *bool                     `json:"answerable,omitempty"`
 	UnavailableReason string                    `json:"unavailable_reason,omitempty"`
 	reportID          string
+	acceptedFeedback  string
 	projectReady      bool
 }
 
@@ -111,10 +112,11 @@ func (s *Service) listProductQuestions(w http.ResponseWriter, r *http.Request) {
 	}
 	defer tx.Rollback()
 	questions, err := querySlice(tx, `SELECT shown.id,shown.room_id,COALESCE(shown.project_id,''),COALESCE(shown.task_id,''),original.sender,original.text,shown.text,COALESCE(q.report_id,''),
-	shown.project_id IS NULL OR EXISTS(SELECT 1 FROM projects p WHERE p.id=shown.project_id AND p.stopped=0)
+	shown.project_id IS NULL OR EXISTS(SELECT 1 FROM projects p WHERE p.id=shown.project_id AND p.stopped=0),COALESCE(feedback.report_id,'')
 	FROM messages shown
 	LEFT JOIN po_product_questions q ON q.root_message_id=shown.id
 	LEFT JOIN product_choice_cards choice ON choice.message_id=shown.id
+	LEFT JOIN accepted_report_feedback feedback ON feedback.question_id=shown.id
 	JOIN messages original ON original.id=COALESCE(q.po_message_id,choice.origin_id)
 	WHERE shown.sender='root' AND shown.recipient='operator' AND shown.role='root' AND shown.room_id='dm:operator:root'
 	AND (q.po_message_id IS NOT NULL AND q.answer_id IS NULL OR q.po_message_id IS NULL AND choice.answer_id IS NULL)
@@ -122,7 +124,7 @@ func (s *Service) listProductQuestions(w http.ResponseWriter, r *http.Request) {
 	ORDER BY shown.seq DESC`, func(rows *sql.Rows) (openProductQuestion, error) {
 		var v openProductQuestion
 		var original, visible string
-		err := rows.Scan(&v.MessageID, &v.RoomID, &v.Project, &v.Task, &v.Sender, &original, &visible, &v.reportID, &v.projectReady)
+		err := rows.Scan(&v.MessageID, &v.RoomID, &v.Project, &v.Task, &v.Sender, &original, &visible, &v.reportID, &v.projectReady, &v.acceptedFeedback)
 		v.Title, _, _ = strings.Cut(original, "\n\n")
 		if v.Sender != root && !strings.HasPrefix(visible, v.Title+"\n\n") {
 			v.Title, v.Body = "Project decision", visible
@@ -158,6 +160,25 @@ func (s *Service) listProductQuestions(w http.ResponseWriter, r *http.Request) {
 				continue
 			}
 			reason = rows[0]
+		}
+		if reason == "" && question.acceptedFeedback != "" {
+			_, err := readAcceptedFeedbackReport(tx, question.Project, question.Sender, question.acceptedFeedback)
+			if errors.Is(err, errWorkflow) {
+				reason = "The accepted report or its appointed project owner is unavailable."
+			} else if err != nil {
+				httpFailure(w, err)
+				return
+			}
+
+			if reason == "" {
+				_, err := acceptedFeedbackProvider(tx, question.Sender)
+				if errors.Is(err, errWorkflow) {
+					reason = err.Error()
+				} else if err != nil {
+					httpFailure(w, err)
+					return
+				}
+			}
 		}
 		if reason != "" {
 			answerable := false
@@ -274,6 +295,9 @@ func (s *Service) chooseProductOptions(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		if _, err = tx.Exec("UPDATE product_choice_cards SET answer_id=?,note=? WHERE origin_id=? AND answer_id IS NULL", out.AnswerID, input.Note, origin); err != nil {
+			return err
+		}
+		if handled, err := s.routeAcceptedFeedbackChoice(tx, id, out.AnswerID, project); handled || err != nil {
 			return err
 		}
 		if origin != id {

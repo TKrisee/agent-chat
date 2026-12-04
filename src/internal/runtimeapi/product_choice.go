@@ -35,3 +35,18 @@ func RootProductChoiceShape(a Action) bool {
 	}
 	return reflect.DeepEqual(a, Action{})
 }
+
+const AcceptedReportFeedbackKind = "po_accepted_report_feedback"
+const AcceptedReportFeedbackAnswerKind = "po_accepted_report_feedback_answer"
+
+func IsAcceptedReportFeedback(kind string) bool {
+	return kind == AcceptedReportFeedbackKind || kind == AcceptedReportFeedbackAnswerKind
+}
+
+func AcceptedReportFeedbackChoiceShape(a Action) bool {
+	if len(a.ReferenceIDs) == 0 || len(a.ReferenceIDs) > 32 {
+		return false
+	}
+	a.ReferenceIDs = nil
+	return RootProductChoiceShape(a)
+}

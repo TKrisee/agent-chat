@@ -36,6 +36,16 @@ func (s *Service) Run(ctx context.Context, runner runtimeapi.Runner) error {
 	if err := s.cleanupCandidateSourceOrphans(); err != nil {
 		log.Printf("hydrated source orphan cleanup deferred: %v", err)
 	}
+	proposalsContext, cancelProposals := context.WithCancel(ctx)
+	proposalsDone := make(chan struct{})
+	go func() {
+		defer close(proposalsDone)
+		s.runSupplementalIntakes(proposalsContext)
+	}()
+	defer func() {
+		cancelProposals()
+		<-proposalsDone
+	}()
 	var nextCandidateCleanup time.Time
 	startupOutcomesReconciled := false
 	active := make(map[string]bool)
@@ -428,6 +438,37 @@ func (s *Service) claimLockedMode(active map[string]bool, controlOnly bool) (*jo
 					return err
 				}
 				return workflowNotice(tx, candidate.Project, "independent-stale:"+candidate.ID, "An independent worker assignment was not started because its authority changed; request a current assignment before continuing.")
+			}
+		}
+		if candidate.Status == "pending" && candidate.Agent == root && candidate.Project == "" &&
+			(candidate.Kind == "approval_approved" || candidate.Kind == "approval_denied") {
+			if _, err := tx.Exec("UPDATE jobs SET status='completed',diagnostic=? WHERE id=? AND status='pending'",
+				"Private Root approval answer recorded without a project action.", candidate.ID); err != nil {
+				return err
+			}
+			return nil
+		}
+		if candidate.Status == "pending" && candidate.Kind == runtimeapi.ProjectReportDecisionAssessmentKind {
+			if err := reportDecisionAssessmentCurrent(tx, candidate.job); err != nil {
+				if !errors.Is(err, errWorkflow) {
+					return err
+				}
+				if _, err := tx.Exec("UPDATE jobs SET status='completed',diagnostic=? WHERE id=? AND status='pending'", err.Error(), candidate.ID); err != nil {
+					return err
+				}
+				return operatorRootNotice(tx, candidate.Project, candidate.Task, "Your decision was recorded. The original report owner is no longer available for its assessment.")
+			}
+		}
+		if candidate.Status == "pending" && runtimeapi.IsAcceptedReportFeedback(candidate.Kind) {
+			current, err := s.acceptedFeedbackCurrent(tx, candidate.job)
+			if err != nil {
+				return err
+			}
+			if !current {
+				if _, err = tx.Exec(`UPDATE jobs SET status='completed',diagnostic='Accepted report feedback evidence changed before launch.' WHERE id=? AND status='pending'`, candidate.ID); err != nil {
+					return err
+				}
+				return operatorRootNotice(tx, candidate.Project, "", "The accepted report feedback review was withheld because its goal, evidence, or appointed owner changed.")
 			}
 		}
 		if candidate.Status == "pending" && candidate.Kind == "po_evidence" {
@@ -1477,6 +1518,12 @@ func (s *Service) disposition(id, status, diagnostic string, delay time.Duration
 				return err
 			}
 			return s.reconcileAfterCompletion(tx, project.String)
+		}
+		if kind == runtimeapi.ProjectReportDecisionAssessmentKind {
+			if n, err := updated.RowsAffected(); err != nil || n == 0 {
+				return err
+			}
+			return operatorRootNotice(tx, project.String, task.String, "Your decision was recorded. The project owner's assessment ended without a verified next step.")
 		}
 		if kind == "po_review_batch" {
 			_, err = tx.Exec(`UPDATE jobs SET diagnostic='Batched review outcome uncertain; ask Root for reconciliation before retrying.' WHERE id IN (SELECT member_id FROM po_review_batch_members WHERE leader_id=?) AND status='pending'`, id)

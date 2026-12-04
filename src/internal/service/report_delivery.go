@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"reflect"
 	"strings"
 
 	"agentchat/src/internal/runtimeapi"
@@ -18,6 +19,12 @@ CREATE TABLE IF NOT EXISTS accepted_task_reports (
 CREATE TABLE IF NOT EXISTS project_report_deliveries (
  relay_job_id TEXT PRIMARY KEY REFERENCES jobs(id),
  message_id TEXT NOT NULL UNIQUE REFERENCES messages(id)
+);
+CREATE TABLE IF NOT EXISTS project_report_decisions (
+ approval_id TEXT PRIMARY KEY REFERENCES approvals(id),
+ report_message_id TEXT NOT NULL UNIQUE REFERENCES messages(id),
+ decision_message_id TEXT UNIQUE REFERENCES messages(id),
+ owner_message_id TEXT UNIQUE REFERENCES messages(id)
 );
 CREATE TABLE IF NOT EXISTS project_report_delivery_issues (
  relay_job_id TEXT PRIMARY KEY REFERENCES jobs(id),
@@ -48,6 +55,25 @@ func shareAcceptedChildReportAttachments(tx *sql.Tx, j job, po, report string) e
 	 JOIN message_attachments links ON links.message_id=evidence.message_id
 	 ON CONFLICT(message_id,attachment_id) DO NOTHING`, po, directRoom(po, po), j.Task, j.Project, "", report)
 	return err
+}
+
+func validateReportDecision(j job, result runtimeapi.Result, files []attachmentData) error {
+	if len(result.Actions) == 0 {
+		return nil
+	}
+	if len(result.Actions) != 1 || len(result.Attachments) != 0 || len(files) != 0 {
+		return fmt.Errorf("%w: a project report can ask one standalone operator decision", errWorkflow)
+	}
+	return validateReportDecisionAction(j.Project, result.Actions[0])
+}
+
+func validateReportDecisionAction(project string, action runtimeapi.Action) error {
+	want := runtimeapi.Action{Type: "request_approval", Project: action.Project, Title: action.Title, Body: action.Body}
+	if !reflect.DeepEqual(action, want) || (action.Project != "" && action.Project != project) ||
+		strings.TrimSpace(action.Title) == "" || strings.TrimSpace(action.Body) == "" {
+		return fmt.Errorf("%w: a project report decision must use the exact report scope and a specific question", errWorkflow)
+	}
+	return nil
 }
 
 func (s *Service) relayProjectReport(tx *sql.Tx, a agent, j job, text string, files []attachmentData) error {

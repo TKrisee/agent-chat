@@ -217,6 +217,8 @@ func (s *Service) Handler(static http.Handler) http.Handler {
 	mux.HandleFunc("POST /api/projects/{id}/team-reset", s.resetProjectTeam)
 	mux.HandleFunc("POST /api/projects/{id}/archive-duplicate-staffing", s.archiveDuplicateStaffing)
 	mux.HandleFunc("GET /api/local-candidate/reports", s.listLocalCandidateReports)
+	mux.HandleFunc("POST /api/projects/{id}/supplemental-intake-proposals", s.proposeSupplementalIntake)
+	mux.HandleFunc("GET /api/projects/{id}/supplemental-intake-proposals/{approval}", s.getSupplementalIntakeProposal)
 	mux.HandleFunc("POST /api/messages", s.postMessage)
 	mux.HandleFunc("POST /api/messages/{id}/choose", s.chooseProductOptions)
 	mux.HandleFunc("POST /api/product-questions/{id}/resolve-elsewhere", s.resolveProductQuestionElsewhere)
@@ -523,6 +525,9 @@ func (s *Service) decideApproval(w http.ResponseWriter, r *http.Request) {
 		if err := persistApprovalDecision(tx, id, body.Decision, body.Note); err != nil {
 			return err
 		}
+		if handled, err := recordSupplementalIntakeDecision(tx, id, body.Decision); handled || err != nil {
+			return err
+		}
 		if handled, err := s.recordPlanRowOperatorDecision(tx, id, body.Decision, body.Note); handled || err != nil {
 			return err
 		}
@@ -549,6 +554,15 @@ func (s *Service) decideApproval(w http.ResponseWriter, r *http.Request) {
 		}
 		if err := linkProjectApprovalAnswer(tx, id, messageID, body.Decision, body.Note); err != nil {
 			return err
+		}
+		if who == root {
+			if handled, err := s.relayReportDecisionAnswer(tx, id, messageID, project, task, text); handled || err != nil {
+				return err
+			}
+			// A detached chat answer carries no project or host authority.
+			if project == "" {
+				return nil
+			}
 		}
 		kind := "approval_" + body.Decision
 		return s.enqueue(tx, a, project, task, messageID, kind, text)

@@ -691,6 +691,10 @@ CREATE TABLE IF NOT EXISTS backlog_plan_turns (
  source_id TEXT PRIMARY KEY REFERENCES messages(id), snapshot_id TEXT NOT NULL REFERENCES backlog_snapshots(id), first_ordinal INTEGER NOT NULL,
  UNIQUE(snapshot_id,first_ordinal)
 );
+CREATE TABLE IF NOT EXISTS backlog_approval_continuations (
+ failed_job_id TEXT PRIMARY KEY REFERENCES jobs(id),
+ source_id TEXT NOT NULL UNIQUE REFERENCES messages(id)
+);
 CREATE TABLE IF NOT EXISTS backlog_followup_recoveries (
  failed_job_id TEXT PRIMARY KEY REFERENCES jobs(id), snapshot_id TEXT NOT NULL REFERENCES backlog_snapshots(id)
 );
@@ -1015,6 +1019,20 @@ BEGIN
  ON CONFLICT(kind,entity) DO UPDATE SET version=excluded.version;
 END;
 
+CREATE TABLE IF NOT EXISTS supplemental_intake_proposals (
+ approval_id TEXT PRIMARY KEY REFERENCES approvals(id),
+ intake_id TEXT NOT NULL UNIQUE,
+ project_id TEXT NOT NULL REFERENCES projects(id),
+ po_id TEXT NOT NULL REFERENCES agents(id),
+ grant_id TEXT NOT NULL REFERENCES messages(id),
+ goal_revision TEXT NOT NULL,
+ fence_job_id TEXT NOT NULL REFERENCES jobs(id),
+ fence_path TEXT NOT NULL,
+ payload BLOB NOT NULL,
+ status TEXT NOT NULL CHECK(status IN ('pending','ready','launched','denied','blocked')),
+ reason TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS supplemental_intake_ready ON supplemental_intake_proposals(status) WHERE status='ready';
 CREATE TABLE IF NOT EXISTS local_candidate_intents (
  origin_id TEXT PRIMARY KEY REFERENCES messages(id),
  root_job_id TEXT NOT NULL UNIQUE REFERENCES jobs(id),

@@ -2,6 +2,8 @@ package service
 
 import (
 	"database/sql"
+	"errors"
+	"net/http"
 	"strings"
 	"testing"
 
@@ -208,5 +210,78 @@ func TestRootApprovalDeliveryAnchorsNewAndPreviouslyUnlinkedApprovals(t *testing
 	}
 	if len(want) != 0 {
 		t.Fatalf("canonical messages missing: %v", want)
+	}
+}
+
+func TestDetachedRootApprovalCannotAuthorizeProjectMutation(t *testing.T) {
+	f := newFastHandoffE2E(t)
+	defer f.s.Close()
+	if code := postBacklogIntake(f.s, newID(), "Compare the available options and ask me for a decision."); code != http.StatusCreated {
+		t.Fatal(code)
+	}
+
+	current := claimBacklogStep(t, f.s, "operator_message")
+	completeBacklogStep(t, f.s, current, runtimeapi.Result{Actions: []runtimeapi.Action{{
+		Type: "request_approval", Project: "alpha", Title: "Choose a local option", Body: "Select one of the local options.",
+	}}})
+	var id string
+	if err := f.s.db.QueryRow(`SELECT id FROM approvals WHERE requested_by='root' AND project_id IS NULL AND task_id IS NULL AND status='pending'
+		AND body='Select one of the local options.'`).Scan(&id); err != nil {
+		t.Fatal(err)
+	}
+	const decision = `{"decision":"approved"}`
+	for range 2 {
+		response := choiceRequest(f.s, http.MethodPost, "/api/approvals/"+id, decision)
+		if response.Code != http.StatusOK {
+			t.Fatalf("decision returned %d: %s", response.Code, response.Body)
+		}
+	}
+	var source string
+	if err := f.s.db.QueryRow(`SELECT id FROM messages WHERE sender='operator' AND recipient='root' AND text LIKE 'Operator approved%' AND project_id IS NULL`).Scan(&source); err != nil {
+		t.Fatal(err)
+	}
+	var count int
+	if err := f.s.db.QueryRow(`SELECT count(*) FROM jobs WHERE source_id=?`, source).Scan(&count); err != nil || count != 0 {
+		t.Fatalf("unscoped decision queued a job: %d / %v", count, err)
+	}
+
+	// A continuation already queued by an older release must also stay within
+	// its recorded scope. Exercise the service with a concrete mutation.
+	for _, project := range []string{"", "other"} {
+		err := f.s.write(func(tx *sql.Tx) error {
+			requester, err := getAgent(tx, root)
+			if err != nil {
+				return err
+			}
+			return f.s.applyAction(tx, requester, job{Agent: root, Kind: "approval_approved", Project: project, Source: source},
+				runtimeapi.Action{Type: "stop_project", Project: "alpha"})
+		})
+		if !errors.Is(err, errWorkflow) || !strings.Contains(err.Error(), "outside its recorded scope") {
+			t.Fatalf("scope %q allowed an unrelated project action: %v", project, err)
+		}
+	}
+	var stopped bool
+	if err := f.s.db.QueryRow(`SELECT stopped FROM projects WHERE id='alpha'`).Scan(&stopped); err != nil || stopped {
+		t.Fatalf("approval changed unrelated project state: %v / %v", stopped, err)
+	}
+}
+
+func TestDetachedRootApprovalRejectsMixedModelActionsVisibly(t *testing.T) {
+	f := newFastHandoffE2E(t)
+	defer f.s.Close()
+	if code := postBacklogIntake(f.s, newID(), "Ask me for a decision."); code != http.StatusCreated {
+		t.Fatal(code)
+	}
+	j := claimBacklogStep(t, f.s, "operator_message")
+	completeBacklogStep(t, f.s, j, runtimeapi.Result{Actions: []runtimeapi.Action{{
+		Type: "request_approval", Project: "alpha", Title: "Choose", Body: "Select an option.",
+	}, {Type: "stop_project", Project: "alpha"}}})
+	var approval, notice bool
+	if err := f.s.db.QueryRow(`SELECT EXISTS(SELECT 1 FROM approvals WHERE requested_by='root'),
+		EXISTS(SELECT 1 FROM messages WHERE room_id='dm:operator:root' AND sender='service' AND text LIKE '%operator approval must be requested separately%')`).Scan(&approval, &notice); err != nil {
+		t.Fatal(err)
+	}
+	if approval || !notice {
+		t.Fatalf("invalid detached scope approval=%v notice=%v", approval, notice)
 	}
 }

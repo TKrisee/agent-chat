@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"net/http"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -15,6 +16,11 @@ import (
 const privateReport = "Private PO details for Root review"
 
 func reportWithArtifacts(t *testing.T) (*Service, job, []string) {
+	t.Helper()
+	return reportWithArtifactsText(t, privateReport)
+}
+
+func reportWithArtifactsText(t *testing.T, reportText string, typed ...runtimeapi.Action) (*Service, job, []string) {
 	t.Helper()
 	s, review, parent, worker, _ := childReviewFixture(t)
 	t.Cleanup(func() { s.Close() })
@@ -51,10 +57,18 @@ func reportWithArtifacts(t *testing.T) (*Service, job, []string) {
 	if err != nil || planning == nil || planning.Task != parent {
 		t.Fatalf("parent planning job: %+v, %v", planning, err)
 	}
-	submit(*planning, privateReport, refs)
+	if len(typed) == 0 {
+		submit(*planning, reportText, refs)
+	} else if err := s.finish(*planning, runtimeapi.Result{
+		Actions: append([]runtimeapi.Action{{Type: "report", Body: reportText}}, typed...), Attachments: refs,
+	}); err != nil {
+		t.Fatal(err)
+	}
 	relay, err := s.claim(nil)
 	if err != nil || relay == nil || relay.Kind != "project_report" {
-		t.Fatalf("report relay: %+v, %v", relay, err)
+		var diagnostic string
+		_ = s.db.QueryRow("SELECT COALESCE(diagnostic,'') FROM jobs WHERE id=?", planning.ID).Scan(&diagnostic)
+		t.Fatalf("report relay: %+v, %v, plan %s project %s", relay, err, diagnostic, planning.Project)
 	}
 	return s, *relay, names
 }
@@ -215,5 +229,127 @@ func TestProjectReportUncertainRecoveryPreventsAnotherAttempt(t *testing.T) {
 	}
 	if err := request(); !errors.Is(err, errConflict) {
 		t.Fatalf("another recovery accepted after uncertain attempt: %v", err)
+	}
+}
+
+func TestRecoveredCheckoutReportDecisionIsPrivateAndInert(t *testing.T) {
+	const accepted = "Recovered checkout is readable. Host authorization is needed to open the project, run tests, and verify that it plays in the editor."
+	s, relay, _ := reportWithArtifactsText(t, accepted)
+	result := runtimeapi.Result{
+		Text: "The recovered checkout is ready for an editor check once host access is available.",
+		Actions: []runtimeapi.Action{{
+			Type: "request_approval", Project: relay.Project, Title: "Would you like the editor check to proceed?",
+			Body: "Approve to record that you want the editor check. Host access remains a separate requirement.",
+		}},
+	}
+	for range 2 {
+		if err := s.finish(relay, result); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var id, room string
+	if err := s.db.QueryRow(`SELECT a.id,m.room_id FROM project_report_decisions d
+		JOIN approvals a ON a.id=d.approval_id JOIN approval_deliveries link ON link.approval_id=a.id JOIN messages m ON m.id=link.message_id
+		WHERE d.report_message_id=? AND a.project_id=? AND a.task_id=? AND a.status='pending'`, relay.Source, relay.Project, relay.Task).Scan(&id, &room); err != nil {
+		t.Fatal(err)
+	}
+	if room != directRoom(root, operator) {
+		t.Fatalf("report approval room %q", room)
+	}
+	for range 2 {
+		response := choiceRequest(s, http.MethodPost, "/api/approvals/"+id, `{"decision":"approved","note":"Use normal host controls."}`)
+		if response.Code != http.StatusOK {
+			t.Fatalf("decision returned %d: %s", response.Code, response.Body)
+		}
+	}
+	var status, note string
+	if err := s.db.QueryRow(`SELECT a.status,n.note FROM approvals a JOIN approval_decision_notes n ON n.approval_id=a.id WHERE a.id=?`, id).Scan(&status, &note); err != nil {
+		t.Fatal(err)
+	}
+	if status != "approved" || note != "Use normal host controls." {
+		t.Fatalf("unexpected decision %q / %q", status, note)
+	}
+	var count int
+	if err := s.db.QueryRow(`SELECT count(*) FROM jobs WHERE agent_id='root' AND kind IN ('approval_approved','approval_denied')`).Scan(&count); err != nil || count != 0 {
+		t.Fatalf("report decision conferred execution authority: %d / %v", count, err)
+	}
+	assessment := claimBacklogStep(t, s, runtimeapi.ProjectReportDecisionAssessmentKind)
+	if len(assessment.Request.Context) != 2 || assessment.Request.Context[0].ID != relay.Source ||
+		assessment.Request.Context[0].Text != accepted || !strings.Contains(assessment.Request.Context[1].Text, note) ||
+		assessment.Agent != assessment.Request.Context[0].Sender {
+		t.Fatalf("decision assessment lost accepted owner/source/answer: %+v", assessment.Request.Context)
+	}
+	if err := s.finish(assessment, runtimeapi.Result{Text: "The operator can provide host access through the normal controls."}); err != nil {
+		t.Fatal(err)
+	}
+	var nextStep bool
+	if err := s.db.QueryRow(`SELECT EXISTS(SELECT 1 FROM messages WHERE room_id='dm:operator:root' AND task_id=?
+		AND text='The operator can provide host access through the normal controls.')`, relay.Task).Scan(&nextStep); err != nil || !nextStep {
+		t.Fatalf("decision's supported next step was not delivered: %v / %v", nextStep, err)
+	}
+}
+
+func TestReportRejectsActionsOutsideItsDecisionScope(t *testing.T) {
+	for _, action := range []runtimeapi.Action{
+		{Type: "request_approval", Project: "other", Title: "Decision", Body: "Choose an option."},
+		{Type: "delegate", Project: "alpha", Title: "Run the check", Body: "Open the checkout."},
+	} {
+		t.Run(action.Type, func(t *testing.T) {
+			s, relay, _ := reportWithArtifacts(t)
+			if err := s.finish(relay, runtimeapi.Result{Text: "Operator summary", Actions: []runtimeapi.Action{action}}); err != nil {
+				t.Fatal(err)
+			}
+			var delivered, ignored, noticed bool
+			if err := s.db.QueryRow(`SELECT EXISTS(SELECT 1 FROM project_report_deliveries WHERE relay_job_id=?),
+				EXISTS(SELECT 1 FROM project_report_decisions WHERE report_message_id=?),
+				EXISTS(SELECT 1 FROM project_report_delivery_issues WHERE relay_job_id=?)`, relay.ID, relay.Source, relay.ID).
+				Scan(&delivered, &ignored, &noticed); err != nil {
+				t.Fatal(err)
+			}
+			if delivered || ignored || !noticed {
+				t.Fatalf("bad report disposition delivered=%v approval=%v notice=%v", delivered, ignored, noticed)
+			}
+		})
+	}
+}
+
+func TestTypedPOReportDecisionDoesNotDependOnRootClassification(t *testing.T) {
+	request := runtimeapi.Action{Type: "request_approval", Project: "alpha", Title: "Choose whether to check the editor",
+		Body: "This records the choice. Host permission follows the normal host controls."}
+	s, relay, _ := reportWithArtifactsText(t, "The local artifact was produced. Opening the editor requires a separate decision.", request)
+	if !relay.Request.ProjectReportDecisionRecorded {
+		t.Fatal("Root relay was not told an exact decision card already exists")
+	}
+	var id string
+	if err := s.db.QueryRow(`SELECT a.id FROM project_report_decisions d JOIN approvals a ON a.id=d.approval_id
+		WHERE d.report_message_id=? AND a.title=? AND a.body=? AND a.status='pending'`, relay.Source, request.Title, request.Body).Scan(&id); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.finish(relay, runtimeapi.Result{Text: "The local artifact was produced.", Actions: []runtimeapi.Action{request}}); err != nil {
+		t.Fatal(err)
+	}
+	var count int
+	if err := s.db.QueryRow(`SELECT count(*) FROM approvals WHERE project_id=? AND task_id=? AND status='pending'`, relay.Project, relay.Task).Scan(&count); err != nil || count != 1 {
+		t.Fatalf("typed ask was lost or duplicated: %d / %v", count, err)
+	}
+	response := choiceRequest(s, http.MethodPost, "/api/approvals/"+id, `{"decision":"denied","note":"Keep the checkout read-only."}`)
+	if response.Code != http.StatusOK {
+		t.Fatalf("decision returned %d: %s", response.Code, response.Body)
+	}
+	assessment := claimBacklogStep(t, s, runtimeapi.ProjectReportDecisionAssessmentKind)
+	if !strings.Contains(assessment.Request.Context[1].Text, "Operator denied") ||
+		!strings.Contains(assessment.Request.Context[1].Text, "Keep the checkout read-only.") {
+		t.Fatalf("denial changed on owner handoff: %+v", assessment.Request.Context[1])
+	}
+	if err := s.finish(assessment, runtimeapi.Result{Text: "I will change the project.", Actions: []runtimeapi.Action{
+		{Type: "queue_work_item", Project: relay.Project, Title: "Run work", Body: "Open the project."},
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	var refused bool
+	if err := s.db.QueryRow(`SELECT EXISTS(SELECT 1 FROM jobs WHERE id=? AND diagnostic LIKE '%requires private text only%')
+		AND EXISTS(SELECT 1 FROM messages WHERE room_id='dm:operator:root' AND text LIKE '%assessment did not return a usable next step%')`, assessment.ID).
+		Scan(&refused); err != nil || !refused {
+		t.Fatalf("unauthorized follow-through was not refused visibly: %v / %v", refused, err)
 	}
 }

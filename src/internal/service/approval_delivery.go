@@ -3,6 +3,10 @@ package service
 import (
 	"database/sql"
 	"fmt"
+	"reflect"
+	"strings"
+
+	"agentchat/src/internal/runtimeapi"
 )
 
 // deliverApproval uses the explicitly operator-addressed approval fields only.
@@ -67,4 +71,31 @@ func deliverPendingApprovals(tx *sql.Tx) error {
 		}
 	}
 	return nil
+}
+
+// A canonical private question can survive one stray project field. Erase the
+// untrusted field instead of promoting it to context or project authority.
+func normalizeDetachedRootApproval(tx *sql.Tx, j job, result runtimeapi.Result, files []attachmentData) (runtimeapi.Result, error) {
+	if j.Project != "" || j.Task != "" || len(result.Actions) != 1 || len(result.Attachments) != 0 || len(files) != 0 {
+		return result, nil
+	}
+	action := result.Actions[0]
+	if action.Type != "request_approval" || action.Project == "" {
+		return result, nil
+	}
+	action.Project = ""
+	want := runtimeapi.Action{Type: "request_approval", Title: action.Title, Body: action.Body, Recipient: action.Recipient}
+	if !reflect.DeepEqual(action, want) || (action.Recipient != "" && action.Recipient != operator) ||
+		strings.TrimSpace(action.Title) == "" || strings.TrimSpace(action.Body) == "" {
+		return result, nil
+	}
+	var privateInput bool
+	err := tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM messages
+		WHERE id=? AND sender='operator' AND recipient='root' AND role='operator'
+		AND room_id=? AND project_id IS NULL AND task_id IS NULL)`, j.Source, directRoom(operator, root)).Scan(&privateInput)
+	if err != nil || !privateInput {
+		return result, err
+	}
+	result.Actions = []runtimeapi.Action{action}
+	return result, nil
 }
