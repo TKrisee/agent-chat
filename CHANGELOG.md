@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.32.2](https://github.com/TKrisee/agent-chat/compare/v0.32.1...v0.32.2) (2026-12-04)
+
+
+### Bug Fixes
+
+* route receipt file questions to their original worker ([#278](https://github.com/TKrisee/agent-chat/issues/278)) ([81d7198](https://github.com/TKrisee/agent-chat/commit/81d719840df812c84d72bffa2596caefdc51d8a8))
+
 ## [0.32.1](https://github.com/TKrisee/agent-chat/compare/v0.32.0...v0.32.1) (2026-12-04)
 
 
