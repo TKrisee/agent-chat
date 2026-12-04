@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.32.3](https://github.com/TKrisee/agent-chat/compare/v0.32.2...v0.32.3) (2026-12-04)
+
+
+### Bug Fixes
+
+* prioritize project deliverables and dispatch still-valid work ([#280](https://github.com/TKrisee/agent-chat/issues/280)) ([6e2f2bd](https://github.com/TKrisee/agent-chat/commit/6e2f2bd923934f69c1233eeccef8887a47aa08c3))
+
 ## [0.32.2](https://github.com/TKrisee/agent-chat/compare/v0.32.1...v0.32.2) (2026-12-04)
 
 
