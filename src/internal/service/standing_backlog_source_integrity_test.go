@@ -2,8 +2,12 @@ package service
 
 import (
 	"database/sql"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -24,6 +28,26 @@ func TestStandingSourceAuthorityAndPostExportIntegrity(t *testing.T) {
 		return err
 	}); err != errConflict {
 		t.Fatalf("cross-project source authority = %v", err)
+	}
+	if runtime.GOOS != "darwin" {
+		t.Run("unsupported host rejects registration", func(t *testing.T) {
+			form := url.Values{
+				"id": {newID()}, "authority": {authority}, "snapshot": {f.snapshot},
+				"repository": {repository}, "revision": {revision}, "checkout": {checkout},
+			}
+			req := httptest.NewRequest(http.MethodPost, "/api/projects/alpha/backlog-source", strings.NewReader(form.Encode()))
+			req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+			response := httptest.NewRecorder()
+			f.s.Handler(nil).ServeHTTP(response, req)
+			if response.Code != http.StatusConflict || !strings.Contains(response.Body.String(), "cannot isolate a standing read-only source") {
+				t.Fatalf("unsupported source registration did not fail closed: %d %q", response.Code, response.Body.String())
+			}
+			var added int
+			if err := f.s.db.QueryRow("SELECT count(*) FROM standing_backlog_sources").Scan(&added); err != nil || added != 0 {
+				t.Fatalf("unsupported host registered source: count=%d err=%v", added, err)
+			}
+		})
+		return
 	}
 	if _, err := f.s.exportStandingSource(t.Context(), checkout, repository, strings.Repeat("b", 40)); err == nil {
 		t.Fatal("an unrelated revision matched acquired main")
