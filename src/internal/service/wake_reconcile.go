@@ -24,6 +24,9 @@ func (s *Service) reconcileFencedParentOutcomes() error {
 		if err := s.reconcileIncompleteReceiptCorrections(tx, ""); err != nil {
 			return err
 		}
+		if err := s.reconcileStalledSliceReviewRecoveries(tx, ""); err != nil {
+			return err
+		}
 		if err := s.rehomeIndependentReviews(tx, ""); err != nil {
 			return err
 		}
@@ -111,6 +114,9 @@ func (s *Service) reconcileProjectWakes(tx *sql.Tx, project string) error {
 		return err
 	}
 	if err := s.reconcileIncompleteReceiptCorrections(tx, project); err != nil {
+		return err
+	}
+	if err := s.reconcileStalledSliceReviewRecoveries(tx, project); err != nil {
 		return err
 	}
 	if err := s.rehomeIndependentReviews(tx, project); err != nil {

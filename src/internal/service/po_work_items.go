@@ -385,6 +385,15 @@ func (s *Service) maybeFollowParent(tx *sql.Tx, j job) error {
 		return err
 	}
 
+	// The saved snapshot owns re-planning for its preparation slices.
+	// Ordinary parent follow-ups cannot reconstruct their assignment.
+	var snapshotSlice bool
+	if err = tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM backlog_stall_preparation_rows slice
+		JOIN backlog_snapshots saved ON saved.id=slice.snapshot_id AND saved.parent_id=? AND saved.project_id=?
+		WHERE slice.child_id=?)`, parent, j.Project, j.Task).Scan(&snapshotSlice); err != nil || snapshotSlice {
+		return err
+	}
+
 	// A finite supplemental intake publishes each exact review through its own
 	// receipt, so an ordinary parent refill would create an extra work turn.
 	var supplemental bool

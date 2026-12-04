@@ -29,7 +29,11 @@ func readBacklogMilestone(tx *sql.Tx, review job) (backlogMilestoneScope, error)
 		len(review.Request.ReviewBatch) != 0 {
 		return scope, nil
 	}
-	err := tx.QueryRow(`SELECT parent.id,slice.issue_id,receipt.id
+	receipt, err := stalledReviewReceiptSource(tx, review)
+	if err != nil {
+		return scope, err
+	}
+	err = tx.QueryRow(`SELECT parent.id,slice.issue_id,receipt.id
 		FROM backlog_stall_preparation_rows slice
 		JOIN backlog_snapshots saved ON saved.id=slice.snapshot_id AND saved.status='planning'
 		JOIN authorized_root_backlog_intakes grant ON grant.origin_id=saved.grant_origin AND grant.project_id=saved.project_id AND grant.po_id=saved.po_id
@@ -53,7 +57,7 @@ func readBacklogMilestone(tx *sql.Tx, review job) (backlogMilestoneScope, error)
 		 AND (SELECT count(*) FROM jobs prior WHERE prior.task_id=child.id AND prior.kind='work')=1
 		 AND NOT EXISTS(SELECT 1 FROM project_team_retired x WHERE (x.kind='task' AND x.id IN (child.id,parent.id))
 		  OR (x.kind='agent' AND x.id IN (p.po_id,work.agent_id)) OR (x.kind='job' AND x.id IN (planner.id,work.id,?)))`,
-		review.Source, review.Task, review.Project, review.Agent, review.ID).Scan(&scope.parent, &scope.issue, &scope.receipt)
+		receipt, review.Task, review.Project, review.Agent, review.ID).Scan(&scope.parent, &scope.issue, &scope.receipt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return scope, nil
 	}
@@ -187,7 +191,7 @@ func backlogMilestoneSourceCurrent(tx *sql.Tx, j job) (bool, error) {
 	err := tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM backlog_milestone_publications sent
 		JOIN accepted_task_reports accepted ON accepted.message_id=sent.child_report_id AND accepted.job_id=sent.review_job_id AND accepted.task_id=?
 		JOIN jobs review ON review.id=sent.review_job_id AND review.task_id=accepted.task_id
-		 AND review.project_id=? AND review.kind='review' AND review.source_id=sent.worker_receipt_id
+		 AND review.project_id=? AND review.kind='review' AND COALESCE((SELECT old.source_id FROM backlog_stalled_review_recoveries recovery JOIN jobs old ON old.id=recovery.failed_job_id WHERE recovery.review_job_id=review.id),review.source_id)=sent.worker_receipt_id
 		 AND review.status='completed' AND COALESCE(review.diagnostic,'')=''
 		JOIN backlog_stall_preparation_rows slice ON slice.child_id=accepted.task_id
 		JOIN backlog_snapshots saved ON saved.id=slice.snapshot_id AND saved.parent_id=sent.parent_id
@@ -210,4 +214,43 @@ func backlogMilestoneSourceCurrent(tx *sql.Tx, j job) (bool, error) {
 		   EXCEPT SELECT l.attachment_id FROM message_attachments l WHERE l.message_id=sent.message_id)
 	)`, j.Task, j.Project, j.Source).Scan(&current)
 	return current, err
+}
+
+// The saved snapshot owns continuation for a stalled preparation. A PO may
+// accept the exact deliverable privately and optionally post ordinary
+// progress without needing a separate assignment or publishing its files.
+func finishAcceptedBacklogSlice(tx *sql.Tx, j job, po agent, result runtimeapi.Result) (bool, error) {
+	if j.Kind != "review" || len(result.Actions) == 0 || result.Actions[0].Type != "accept_result" ||
+		len(result.Actions) > 2 || len(result.Actions) == 2 && result.Actions[1].Type != "report_progress" {
+		return false, nil
+	}
+	bound, current, err := stalledBacklogSliceCurrent(tx, job{Kind: "work", Task: j.Task})
+	if !bound || err != nil {
+		return bound, err
+	}
+	scope, err := readBacklogMilestone(tx, j)
+	if err != nil {
+		return true, err
+	}
+	if !current || scope.receipt == "" {
+		return true, workItemPlanning("the exact accepted backlog preparation receipt or its saved authority changed")
+	}
+	if len(result.Attachments) != 0 {
+		return true, workItemPlanning("private backlog acceptance retains the original receipt files without new uploads")
+	}
+	body := strings.TrimSpace(result.Text)
+	if len(result.Actions) == 2 {
+		body = strings.TrimSpace(result.Actions[1].Body)
+	}
+	if body == "" {
+		body = "Accepted the worker's original preparation receipt."
+	}
+	if err := moveTask(tx, j, "accepted", "completed", po.ID, po.ID); err != nil {
+		return true, err
+	}
+	report, err := recordAcceptedTaskReport(tx, po, j, po.ID, body, nil)
+	if err != nil {
+		return true, err
+	}
+	return true, shareTaskAttachments(tx, scope.receipt, report)
 }

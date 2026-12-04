@@ -1252,6 +1252,15 @@ func (s *Service) complete(j job, result runtimeapi.Result, uploads []runtimeapi
 				}
 			}
 		}
+		if invalid != nil && j.Kind == "review" {
+			receipt, err := stalledReviewReceiptSource(tx, j)
+			if err != nil {
+				return err
+			}
+			if receipt != j.Source {
+				return s.parkRecoveredSliceReview(tx, j, payload, diagnostic)
+			}
+		}
 		if invalid != nil {
 			handled, err := s.handleEmptyProductionCorrection(tx, j, invalid, payload, applyRolledBack)
 			if handled || err != nil {
@@ -1985,6 +1994,29 @@ func (s *Service) applyResult(tx *sql.Tx, j job, result runtimeapi.Result, files
 	} else if bound && !current {
 		return &staleReceiptCorrection{}
 	}
+	receiptSource, err := stalledReviewReceiptSource(tx, j)
+	if err != nil {
+		return err
+	}
+	recoveredSliceReview := receiptSource != j.Source
+	if recoveredSliceReview {
+		if len(files) != 0 || len(result.Attachments) != 0 {
+			return workItemPlanning("a recovered backlog review permits only the original receipt files")
+		}
+		for _, action := range result.Actions {
+			switch action.Type {
+			case "accept_result", "report", "report_progress":
+			default:
+				return workItemPlanning("a recovered backlog review permits only acceptance, a report, or progress")
+			}
+		}
+		if len(result.Actions) == 0 || result.Actions[0].Type != "accept_result" {
+			return workItemPlanning("the project owner did not accept the recovered backlog receipt")
+		}
+		if len(result.Actions) > 2 || len(result.Actions) == 2 && result.Actions[1].Type != "report" && result.Actions[1].Type != "report_progress" {
+			return workItemPlanning("a recovered backlog review requires one acceptance and at most one report or progress action")
+		}
+	}
 	var independentReview int
 	if err := tx.QueryRow(`SELECT count(*) FROM independent_review_workspaces WHERE job_id=?`, j.ID).Scan(&independentReview); err != nil {
 		return err
@@ -2453,6 +2485,9 @@ func (s *Service) applyResult(tx *sql.Tx, j job, result runtimeapi.Result, files
 				return err
 			}
 		}
+		if handled, err := finishAcceptedBacklogSlice(tx, j, a, result); handled || err != nil {
+			return err
+		}
 		if err := s.maybeFollowParent(tx, j); err != nil {
 			return err
 		}
@@ -2479,7 +2514,7 @@ func (s *Service) applyResult(tx *sql.Tx, j job, result runtimeapi.Result, files
 	if productionCorrection && len(result.Actions) == 1 && result.Actions[0].Type == "report_progress" {
 		return nil
 	}
-	if j.Request.BlockedParentReceiptReview {
+	if j.Request.BlockedParentReceiptReview || recoveredSliceReview {
 		return nil
 	}
 	return s.poFollowThrough(tx, j, a, result)
@@ -2882,7 +2917,10 @@ func (s *Service) applyActionWithApproval(tx *sql.Tx, a agent, j job, action run
 			source := ""
 			switch j.Kind {
 			case "review":
-				source = j.Source
+				source, err = stalledReviewReceiptSource(tx, j)
+				if err != nil {
+					return err
+				}
 			case "po_followup":
 				follow, err := readPOFollowup(tx, j.Source)
 				if err != nil {
@@ -3028,7 +3066,10 @@ func activeReviewWorker(tx *sql.Tx, j job, po string) (string, error) {
 		return "", err
 	}
 	if j.Kind == "review" || j.Kind == "po_followup" {
-		source := j.Source
+		source, err := stalledReviewReceiptSource(tx, j)
+		if err != nil {
+			return "", err
+		}
 		if j.Kind == "po_followup" {
 			f, err := readPOFollowup(tx, j.Source)
 			if err != nil {
