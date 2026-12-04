@@ -430,6 +430,16 @@ func legacyJobSchema(req runtimeapi.Request) string {
 		schema = schema[:last] + `,"retained_checkout"` + schema[last:]
 		schema = strings.Replace(schema, `"depends_on":{"type":"array"`, retainedCheckoutScopeSchema+`,"depends_on":{"type":"array"`, 1)
 	}
+	if req.Role == "worker" && req.Kind == "operator_message" && len(req.SupplementalEvidenceOffers) > 0 {
+		schema = strings.Replace(schema, `"reply_to","depends_on"]`, `"reply_to","depends_on","plan_key"]`, 1)
+		choices := []string{strconv.Quote("")}
+		for _, offer := range req.SupplementalEvidenceOffers {
+			choices = append(choices, strconv.Quote(offer.Key))
+		}
+		schema = strings.Replace(schema, `"depends_on":{"type":"array"`,
+			`"plan_key":{"type":"string","enum":[`+strings.Join(choices, ",")+`]},"depends_on":{"type":"array"`, 1)
+	}
+
 	return strings.Replace(schema, oldEnum, `"enum":[`+strings.Join(allowed, ",")+`]`, 1)
 }
 
@@ -829,6 +839,7 @@ func (r *Runner) readResult(ctx context.Context, dir string, req runtimeapi.Requ
 	projectMismatch := false
 	workerUnoffered := false
 	for _, row := range rows {
+		row = strings.TrimSuffix(row, "\r")
 		fields := strings.Split(row, "\t")
 		if len(fields) == 0 {
 			return result, errors.New("empty result row")
@@ -1098,6 +1109,10 @@ func (r *Runner) readResult(ctx context.Context, dir string, req runtimeapi.Requ
 			if values[0] == "send_operator_previews" && (req.Kind != "work" || !req.OperatorPreviews || values[1] != "" || values[2] != "" || values[3] != "" || values[4] != "" || values[5] != "" || values[6] != "") {
 				return result, errRoleAction
 			}
+			if values[0] == "share_with_po" && values[18] != "" && !slices.ContainsFunc(req.SupplementalEvidenceOffers, func(o runtimeapi.SupplementalEvidenceOffer) bool { return o.Key == values[18] }) {
+				return result, errRoleAction
+			}
+
 			if values[0] == "share_with_po" && (req.Role != "worker" || req.Kind != "operator_message" || values[1] != "" || values[2] != "" || strings.TrimSpace(values[3]) == "" || len(values[3]) > 4096 || values[4] != "" || values[5] != "" || values[6] != "") {
 				return result, errRoleAction
 			}
@@ -1164,7 +1179,7 @@ func (r *Runner) readResult(ctx context.Context, dir string, req runtimeapi.Requ
 					referenceIDs = append(referenceIDs, id)
 				}
 			}
-			if (values[15] != "" || values[16] != "" || values[17] != "" || values[18] != "" || values[19] != "") && (!initialProjectPlanAllowed(req) || (values[0] != "queue_work_item" && values[0] != "request_artifact")) {
+			if (values[15] != "" || values[16] != "" || values[17] != "" || (values[18] != "" && values[0] != "share_with_po") || values[19] != "") && (!initialProjectPlanAllowed(req) || (values[0] != "queue_work_item" && values[0] != "request_artifact")) {
 				return result, errRoleAction
 			}
 			// An oversized title is a row-scoped planning rejection in the

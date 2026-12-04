@@ -297,6 +297,13 @@ func (s *Service) enqueue(tx *sql.Tx, a agent, project, task, source, kind, inst
 		}
 	}
 
+	if a.Role == "worker" && kind == "operator_message" && project != "" && task == "" {
+		req.SupplementalEvidenceOffers, err = supplementalEvidenceOffers(tx, project, a.ID)
+		if err != nil {
+			return err
+		}
+	}
+
 	if runtimeapi.WorkerQuestionForwardAllowed(req) && a.Role == "po" {
 		req.Instructions += "\nIf the exact private worker message that triggered this review explicitly asks for an operator answer, you may use forward_worker_question with its message ID in reply_to, your project, and the operator as recipient (empty or operator), or root for deliberate mediation. Empty body preserves the question unchanged; otherwise faithfully summarize only that one question. Do not select an unrelated message, publish private content beyond the question, or include attachments."
 	}
@@ -1122,6 +1129,18 @@ func (s *Service) complete(j job, result runtimeapi.Result, uploads []runtimeapi
 		}
 		if invalid != nil {
 			diagnostic = invalid.Error()
+			if _, _, bound, err := supplementalReofferBinding(tx, j); err != nil {
+				return err
+			} else if bound {
+				if _, err := tx.Exec("UPDATE jobs SET status='completed',result=?,diagnostic=? WHERE id=?", payload, diagnostic, j.ID); err != nil {
+					return err
+				}
+				if err := operatorRootNotice(tx, j.Project, j.Task, "The evidence-based scheduling turn returned an invalid result. The deferred row and existing assignments are preserved."); err != nil {
+					return err
+				}
+				return s.reconcileAfterCompletion(tx, j.Project)
+			}
+
 			if j.Kind == runtimeapi.SnapshotStaffingKind {
 				bound, err := snapshotStaffingJobBound(tx, j.ID)
 				if err != nil {
@@ -2541,6 +2560,10 @@ func (s *Service) workerResult(tx *sql.Tx, j job, a agent, result runtimeapi.Res
 			if _, err := tx.Exec(`INSERT INTO worker_po_handoffs(message_id,source_id,job_id,project_id) VALUES(?,?,?,?)`, id, j.Source, j.ID, j.Project); err != nil {
 				return err
 			}
+			if err := s.attachSupplementalShare(tx, j, action.PlanKey, id); err != nil {
+				return err
+			}
+
 			if err := s.queuePOEvidence(tx, j.Project); err != nil {
 				return err
 			}

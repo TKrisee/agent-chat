@@ -59,6 +59,11 @@ const ProjectReportDecisionAssessmentKind = "project_report_decision_assessment"
 
 const MaxPOEvidenceImages = 16
 
+type SupplementalEvidenceOffer struct {
+	Key   string `json:"key"`
+	Issue string `json:"issue"`
+}
+
 type Request struct {
 	DirectRootParentAssignment         bool              `json:"direct_root_parent_assignment,omitempty"`
 	RetainedCheckoutWork               bool              `json:"retained_checkout_work,omitempty"`
@@ -111,6 +116,9 @@ type Request struct {
 	IndependentParentOutcome           bool              `json:"independent_parent_outcome,omitempty"`
 	IsolatedDirectAssignment           bool              `json:"isolated_direct_assignment,omitempty"`
 	LocalCandidateReportIDs            []string          `json:"local_candidate_report_ids,omitempty"`
+	// SupplementalEvidenceOffers lists the exact deferred rows a worker may
+	// cite when sharing evidence in this private turn.
+	SupplementalEvidenceOffers []SupplementalEvidenceOffer `json:"supplemental_evidence_offers,omitempty"`
 	// Pinned lists are supplied by the service. They may be empty when no
 	// references or rows are offered. Older requests lack the marker.
 	ActionOffersPinned       bool                `json:"action_offers_pinned,omitempty"`

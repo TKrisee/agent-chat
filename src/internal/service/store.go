@@ -171,6 +171,9 @@ func (s *Service) initialize() error {
 		if _, err := tx.Exec(retainedCheckoutSchema); err != nil {
 			return err
 		}
+		if _, err := tx.Exec(supplementalReofferSchema); err != nil {
+			return err
+		}
 		if _, err := tx.Exec(stateFeedSchema); err != nil {
 			return err
 		}

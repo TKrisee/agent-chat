@@ -224,6 +224,14 @@ func fingerprint(req runtimeapi.Request) string {
 		add("request-kind")
 		add(req.Kind)
 	}
+	if len(req.SupplementalEvidenceOffers) > 0 {
+		add("supplemental-evidence-offer-v1")
+		for _, offer := range req.SupplementalEvidenceOffers {
+			add(offer.Key)
+			add(offer.Issue)
+		}
+	}
+
 	if req.RootFileHandoffProject != "" {
 		add("root-file-handoff")
 		add(req.RootFileHandoffProject)
@@ -1523,6 +1531,13 @@ func taskPromptMode(req runtimeapi.Request, legacy bool) string {
 		}
 	} else if req.Role == "worker" && req.Kind == "operator_message" {
 		b.WriteString("\nReturn the operator reply and at most the one explicitly authorized share_with_po summary; do not propose other actions.\n")
+		if len(req.SupplementalEvidenceOffers) > 0 {
+			b.WriteString("\nIf your factual answer directly addresses one of these approved deferred issues, set plan_key on share_with_po to its exact offered key. Otherwise leave it empty. This only sends new evidence to the project owner.\n")
+			for _, offer := range req.SupplementalEvidenceOffers {
+				fmt.Fprintf(&b, "Issue %s, plan_key %s.\n", offer.Issue, offer.Key)
+			}
+		}
+
 	} else if req.Role == "worker" {
 		b.WriteString("\nReturn only the requested text and workspace attachments; do not propose actions.\n")
 	} else {

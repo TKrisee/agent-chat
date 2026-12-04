@@ -420,6 +420,10 @@ func (s *Service) bindLocalCandidateAssignment(tx *sql.Tx, rootJob job, project,
 }
 
 func localCandidateAssignmentValid(tx *sql.Tx, j job) (bool, bool, error) {
+	if bound, current, err := validSupplementalReoffer(tx, j); bound || err != nil {
+		return bound, current, err
+	}
+
 	in, err := scanLocalCandidateIntent(tx.QueryRow("SELECT "+localCandidateColumns+" FROM local_candidate_intents WHERE assignment_job_id=?", j.ID))
 	if errors.Is(err, sql.ErrNoRows) {
 		return len(j.Request.LocalCandidateReportIDs) != 0, false, nil
@@ -469,6 +473,10 @@ func localCandidateAssignmentValid(tx *sql.Tx, j job) (bool, bool, error) {
 }
 
 func (s *Service) applyLocalCandidateAssignment(tx *sql.Tx, j job, result runtimeapi.Result, files []attachmentData) error {
+	if bound, err := s.applySupplementalReoffer(tx, j, result, files); bound || err != nil {
+		return err
+	}
+
 	_, valid, err := localCandidateAssignmentValid(tx, j)
 	if err != nil {
 		return err
@@ -598,6 +606,17 @@ func localCandidateWorkCurrent(tx *sql.Tx, j job) (bool, bool, error) {
 		j.Request.LocalCandidateSourceRoot != in.sourceExport || j.Request.LocalCandidateSourceRevision != in.sourceRevision {
 		return true, false, nil
 	}
+	var fingerprint string
+	err = tx.QueryRow(`SELECT reoffer.source_fingerprint FROM supplemental_reoffers reoffer JOIN local_candidate_issue_rows row ON row.row_key=reoffer.row_key WHERE row.worker_job_id=?`, j.ID).Scan(&fingerprint)
+	if err == nil {
+		current, e := supplementalReofferSourceDigest(in.sourceExport)
+		if e != nil || current != fingerprint {
+			return true, false, nil
+		}
+	} else if !errors.Is(err, sql.ErrNoRows) {
+		return true, false, err
+	}
+
 	raw, err := scanJob(tx.QueryRow("SELECT "+jobColumns+" FROM jobs WHERE id=? AND status='completed' AND COALESCE(diagnostic,'')=''", in.assignmentJob))
 	if errors.Is(err, sql.ErrNoRows) {
 		return true, false, nil
