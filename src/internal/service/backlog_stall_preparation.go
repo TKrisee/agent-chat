@@ -165,13 +165,37 @@ func (s *Service) scheduleStalledBacklogPreparation(tx *sql.Tx, snapshot, resume
 		return false, err
 	}
 	stateKey := offer.key
+	var handoff runtimeapi.Message
+	if resume == "" {
+		handoff, err = stalledBacklogNextHandoff(tx, snapshot)
+		if err != nil {
+			return false, err
+		}
+		if handoff.ID != "" {
+			stateKey += ":handoff:" + handoff.ID
+		}
+	}
 	if resume != "" {
+		var alreadyHandled bool
+		err = tx.QueryRow(`SELECT EXISTS(
+		 SELECT 1 FROM backlog_stall_preparation_turns t JOIN jobs plan ON plan.id=t.job_id
+		 JOIN messages origin ON origin.id=substr(t.state_key,length(?)+10) AND origin.text=?
+		 WHERE t.snapshot_id=? AND t.state_key LIKE ?
+		   AND (plan.status='uncertain' OR (plan.status='completed' AND COALESCE(plan.diagnostic,'')=''))
+		)`, offer.key, note, snapshot, offer.key+":handoff:%").Scan(&alreadyHandled)
+		if err != nil {
+			return false, err
+		}
+		if alreadyHandled {
+			return false, errConflict
+		}
 		stateKey += ":operator"
 	}
 	var busy bool
 	err = tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM backlog_stall_preparation_turns t JOIN jobs j ON j.id=t.job_id
   WHERE t.snapshot_id=? AND (t.state_key=? OR (? AND t.state_key=?)
-    OR j.status IN ('pending','submitted','running')))`, snapshot, stateKey, resume == "", offer.key+":operator").Scan(&busy)
+    OR (? AND t.state_key LIKE ? AND j.status='completed' AND COALESCE(j.diagnostic,'')='')
+    OR j.status IN ('pending','submitted','running')))`, snapshot, stateKey, resume == "" && handoff.ID == "", offer.key+":operator", resume == "" && handoff.ID == "", offer.key+":handoff:%").Scan(&busy)
 	if err != nil || busy {
 		return false, err
 	}
@@ -198,6 +222,8 @@ func (s *Service) scheduleStalledBacklogPreparation(tx *sql.Tx, snapshot, resume
 		BacklogPlan:  &runtimeapi.BacklogPlanInput{PreparationOnly: true, StalledSourceID: &offer.source.id, SnapshotID: snapshot, ParentTaskID: offer.parent, Issues: offer.issues, Workers: offer.workers}}
 	if resume != "" {
 		req.Context = []runtimeapi.Message{{ID: source, Sender: operator, Role: "operator", Text: note}}
+	} else if handoff.ID != "" {
+		req.Context = []runtimeapi.Message{handoff}
 	} else {
 		// A prior Root-assigned request provides context only. The grant remains
 		// the original exact snapshot grant, even if the request asks for more.
@@ -254,7 +280,13 @@ func (s *Service) stalledBacklogPreparationApplicable(tx *sql.Tx, j job, selecte
 	if p.StalledSourceID != nil && *p.StalledSourceID != offer.source.id {
 		return offer, false, nil
 	}
-	exact := offer.key == strings.TrimSuffix(key, ":operator") && slices.Equal(offer.issues, p.Issues) && slices.Equal(offer.workers, p.Workers)
+	if _, id, bound := strings.Cut(key, ":handoff:"); bound {
+		current, err := stalledBacklogDirectHandoff(tx, snapshot, id)
+		if err != nil || current.ID != id || len(j.Request.Context) == 0 || j.Request.Context[0].ID != id || j.Request.Context[0].Text != current.Text {
+			return offer, false, err
+		}
+	}
+	exact := offer.key == stalledBacklogOfferKey(key) && slices.Equal(offer.issues, p.Issues) && slices.Equal(offer.workers, p.Workers)
 	if !exact && (len(selected) == 0 || p.StalledSourceID == nil ||
 		!stalledBacklogSelectionsCurrent(p, offer, selected)) {
 		return offer, false, nil
@@ -465,4 +497,101 @@ func guardStalledBacklogSliceReservation(tx *sql.Tx, project string, action runt
 		return workItemPlanning("a saved independent slice already reserves this tracked deliverable")
 	}
 	return nil
+}
+
+func stalledBacklogOfferKey(stateKey string) string {
+	key, _, _ := strings.Cut(stateKey, ":")
+	return key
+}
+
+// A text-only Root handoff that could not see any ready rows can inform the
+// existing snapshot planner. It carries context, never a new grant.
+func stalledBacklogDirectHandoff(tx *sql.Tx, snapshot, originID string) (runtimeapi.Message, error) {
+	var message runtimeapi.Message
+	var request, result []byte
+	err := tx.QueryRow(`SELECT origin.id,origin.text,assignment.request,assignment.result
+	 FROM direct_root_assignments d
+	 JOIN backlog_snapshots b ON b.id=? AND b.project_id=d.project_id AND b.po_id=d.po_id AND b.goal_revision=d.goal_revision
+	 JOIN messages captured ON captured.id=b.id
+	 JOIN jobs root_turn ON root_turn.id=d.root_job_id AND root_turn.agent_id='root' AND root_turn.source_id=d.origin_id
+	  AND root_turn.status='completed' AND COALESCE(root_turn.diagnostic,'')=''
+	 JOIN messages origin ON origin.id=root_turn.source_id AND origin.sender='operator' AND origin.recipient='root'
+	  AND origin.role='operator' AND origin.room_id='dm:operator:root' AND origin.seq>captured.seq
+	 JOIN tasks assigned ON assigned.id=d.task_id AND assigned.project_id=b.project_id AND assigned.owner_id=b.po_id AND assigned.status='assigned'
+	 JOIN jobs assignment ON assignment.source_id=d.assignment_id AND assignment.task_id=assigned.id AND assignment.project_id=b.project_id
+	  AND assignment.agent_id=b.po_id AND assignment.kind='assignment' AND assignment.status='completed' AND COALESCE(assignment.diagnostic,'')=''
+	 JOIN isolated_direct_assignments isolated ON isolated.job_id=assignment.id AND isolated.source_id=d.assignment_id
+	  AND isolated.task_id=d.task_id AND isolated.project_id=b.project_id AND isolated.po_id=b.po_id AND isolated.blocked=0
+	 WHERE (?='' OR origin.id=?) AND NOT EXISTS(SELECT 1 FROM message_attachments a WHERE a.message_id=origin.id)
+	   AND NOT EXISTS(SELECT 1 FROM po_work_items child WHERE child.parent_task_id=d.task_id)
+	   AND NOT EXISTS(SELECT 1 FROM task_holds h WHERE h.task_id=d.task_id AND h.status='active')
+	   AND NOT EXISTS(SELECT 1 FROM approvals a WHERE a.task_id=d.task_id AND a.status='pending')
+	   AND NOT EXISTS(SELECT 1 FROM project_team_retired r WHERE r.kind='task' AND r.id=d.task_id)
+	 ORDER BY origin.seq DESC LIMIT 1`, snapshot, originID, originID).Scan(&message.ID, &message.Text, &request, &result)
+	if errors.Is(err, sql.ErrNoRows) {
+		return runtimeapi.Message{}, nil
+	}
+	if err != nil {
+		return runtimeapi.Message{}, err
+	}
+	var req runtimeapi.Request
+	prior, err := decodePersistedResult(result)
+	if err != nil || json.Unmarshal(request, &req) != nil || !req.IsolatedDirectAssignment ||
+		req.IsolatedOperatorIntake || len(req.IsolatedReadyActions) != 0 ||
+		len(prior.Attachments) != 0 || len(prior.Actions) != 1 || prior.Actions[0].Type != "report_progress" {
+		return runtimeapi.Message{}, nil
+	}
+	message.Sender, message.Role = operator, "operator"
+	return message, nil
+}
+
+// For an untargeted handoff there must be exactly one live saved parent. A
+// completed newer direction is a watermark, including after its task settles.
+func stalledBacklogNextHandoff(tx *sql.Tx, snapshot string) (runtimeapi.Message, error) {
+	candidates, err := querySlice(tx, `SELECT candidate.id FROM backlog_snapshots candidate
+	 JOIN backlog_snapshots target ON target.id=? AND target.project_id=candidate.project_id
+	  AND target.po_id=candidate.po_id AND target.goal_revision=candidate.goal_revision
+	 WHERE candidate.status='planning'`, func(r *sql.Rows) (string, error) {
+		var id string
+		err := r.Scan(&id)
+		return id, err
+	}, snapshot)
+	if err != nil {
+		return runtimeapi.Message{}, err
+	}
+	for _, candidate := range candidates {
+		if candidate == snapshot {
+			continue
+		}
+		current, err := backlogSnapshotCurrent(tx, candidate)
+		if err != nil || current {
+			return runtimeapi.Message{}, err
+		}
+	}
+	message, err := stalledBacklogDirectHandoff(tx, snapshot, "")
+	if err != nil || message.ID == "" {
+		return message, err
+	}
+	var handled bool
+	err = tx.QueryRow(`SELECT EXISTS(
+	 SELECT 1 FROM backlog_stall_preparation_turns turn JOIN jobs plan ON plan.id=turn.job_id
+	 JOIN messages origin ON origin.id=?
+	 JOIN messages newer ON newer.id=substr(turn.state_key,instr(turn.state_key,':handoff:')+9)
+	   AND newer.seq>=origin.seq
+	 WHERE turn.snapshot_id=? AND instr(turn.state_key,':handoff:')<>0
+	    AND (plan.status='uncertain' OR (plan.status='completed' AND COALESCE(plan.diagnostic,'')=''))
+	 ) OR EXISTS(
+	 SELECT 1 FROM backlog_stall_preparation_turns turn JOIN jobs plan ON plan.id=turn.job_id
+	 JOIN backlog_snapshots saved ON saved.id=turn.snapshot_id AND plan.project_id=saved.project_id AND plan.agent_id=saved.po_id
+	 JOIN messages origin ON origin.id=?
+	 JOIN messages note ON note.id=plan.source_id AND note.sender='operator' AND note.role='operator'
+	    AND note.recipient=saved.po_id AND note.project_id=saved.project_id AND note.task_id=saved.parent_id
+	    AND note.text=origin.text AND note.seq>origin.seq
+	 WHERE turn.snapshot_id=? AND turn.state_key LIKE '%:operator' AND plan.status='completed'
+	    AND COALESCE(plan.diagnostic,'')=''
+	 )`, message.ID, snapshot, message.ID, snapshot).Scan(&handled)
+	if err != nil || handled {
+		return runtimeapi.Message{}, err
+	}
+	return message, nil
 }

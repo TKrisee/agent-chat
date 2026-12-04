@@ -59,3 +59,51 @@ func TestReceiptEvidenceNativeScopesExactOfferedFile(t *testing.T) {
 		t.Fatal("unmarked review gained clarification capability")
 	}
 }
+
+func TestReceiptReviewProviderSchemaReservesReferencesForClarification(t *testing.T) {
+	r, req, _ := setup(t)
+	req.Role, req.Kind, req.ProjectID, req.TaskID = "po", "review", "project", "task"
+	req.IndependentReviewIsolation = true
+	const original = "275538ad-35c0-4208-aa7e-1f656f507a38"
+	req.ReceiptEvidenceFiles = []string{original}
+	ctx := t.Context()
+	schema, err := providerJobSchema(ctx, r.cfg.JQPath, req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	schemaCheck(t, schema, `.properties.actions.items.anyOf | length==2 and
+	  (map(select(.properties.type.enum|index("accept_result")))[0] |
+	    (.properties|has("reference_ids")|not) and (.required|index("reference_ids")==null) and
+	    (.properties.type.enum|index("report_progress")!=null)) and
+	  (map(select(.properties.type.enum==["request_receipt_evidence"]))[0].properties.reference_ids |
+	    .minItems==1 and .maxItems==1 and (.items.enum==["275538ad-35c0-4208-aa7e-1f656f507a38"]))`)
+	if err := validateGeneratedSchema(ctx, r.cfg.JQPath, req, schema); err != nil {
+		t.Fatal(err)
+	}
+	const accepted = `{"text":"","actions":[{"type":"accept_result","project":"project","title":"","body":"","recipient":"","task":"","reply_to":"","depends_on":[],"reuse_workspace_job":""},{"type":"report_progress","project":"project","title":"","body":"Scoped review passed.","recipient":"root","task":"","reply_to":"","depends_on":[],"reuse_workspace_job":""}],"attachments":[]}`
+	invalid := strings.Replace(accepted, `"type":"accept_result",`, `"type":"accept_result","reference_ids":["`+original+`"],`, 1)
+	for _, tc := range []struct{ name, stored string }{{"current", schema}, {"historical-flat", newJobSchema(req)}} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			if err := os.WriteFile(filepath.Join(dir, "schema.json"), []byte(tc.stored), 0600); err != nil {
+				t.Fatal(err)
+			}
+			for _, wire := range []struct {
+				body string
+				want int
+			}{{invalid, 0}, {accepted, 2}} {
+				if err := os.WriteFile(filepath.Join(dir, "result.json"), []byte(wire.body), 0600); err != nil {
+					t.Fatal(err)
+				}
+				result, err := r.readResult(ctx, dir, req)
+				if wire.want == 0 {
+					if err != errRoleAction || len(result.Actions) != 0 {
+						t.Fatalf("acceptance gained a reference or partially applied: %+v %v", result, err)
+					}
+				} else if err != nil || len(result.Actions) != wire.want {
+					t.Fatalf("valid review result failed: %+v %v", result, err)
+				}
+			}
+		})
+	}
+}

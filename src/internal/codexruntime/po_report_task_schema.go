@@ -48,16 +48,34 @@ const poTransferTaskProjection = `
 )
 `
 
+const poReceiptReferenceProjection = `
+.properties.actions.items |= (
+  . as $shape |
+  {anyOf: [
+    ($shape | .properties.type.enum -= ["request_receipt_evidence"] |
+      del(.properties.reference_ids) | .required -= ["reference_ids"]),
+    ($shape | .properties.type.enum = ["request_receipt_evidence"] |
+      .properties.reference_ids |= (.minItems = 1 | .maxItems = 1 | .items.enum = $ARGS.positional))
+  ]}
+)
+`
+
 func providerJobSchema(ctx context.Context, jq string, req runtimeapi.Request) (string, error) {
 	schema := newJobSchema(req)
-	if !poReportTaskProjection(req) || !schemaActionOffered(req, runtimeapi.TransferSnapshotWorkAction) {
+	var args []string
+	switch {
+	case schemaActionOffered(req, runtimeapi.RequestReceiptEvidenceAction):
+		args = append([]string{"-c", "-e", "--args", poReceiptReferenceProjection}, req.ReceiptEvidenceFiles...)
+	case poReportTaskProjection(req) && schemaActionOffered(req, runtimeapi.TransferSnapshotWorkAction):
+		args = []string{"-c", "-e", poTransferTaskProjection}
+	default:
 		return schema, nil
 	}
-	cmd := exec.CommandContext(ctx, jq, "-c", "-e", poTransferTaskProjection)
+	cmd := exec.CommandContext(ctx, jq, args...)
 	cmd.Stdin = strings.NewReader(schema)
 	output, err := cmd.Output()
 	if err != nil {
-		return "", noLaunchError{"Native run was withheld: could not project the PO action task scope."}
+		return "", noLaunchError{"Native run was withheld: could not project the PO action scope."}
 	}
 	return strings.TrimSuffix(strings.TrimSuffix(string(output), "\n"), "\r"), nil
 }
@@ -78,6 +96,11 @@ func currentPOReportTaskProjection(ctx context.Context, jq, dir string, req runt
 	}
 	if delegation, ok := mixedDelegationFor(req); ok && string(saved) == mixedDelegationSchema(req, delegation) {
 		return false, nil
+	}
+	// Older receipt reviews used the flat provider schema. Keep its saved
+	// task projection and result validation when recovering that journal.
+	if schemaActionOffered(req, runtimeapi.RequestReceiptEvidenceAction) && string(saved) == newJobSchema(req) {
+		return true, nil
 	}
 	current, err := providerJobSchema(ctx, jq, req)
 	if err != nil {
