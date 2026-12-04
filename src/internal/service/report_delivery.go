@@ -33,6 +33,23 @@ CREATE TABLE IF NOT EXISTS project_report_decisions (
  decision_message_id TEXT UNIQUE REFERENCES messages(id),
  owner_message_id TEXT UNIQUE REFERENCES messages(id)
 );
+CREATE TABLE IF NOT EXISTS project_report_choices (
+ report_message_id TEXT PRIMARY KEY REFERENCES messages(id),
+ card_message_id TEXT NOT NULL UNIQUE REFERENCES product_choice_cards(origin_id),
+ owner_message_id TEXT UNIQUE REFERENCES messages(id)
+);
+CREATE TABLE IF NOT EXISTS historical_report_choice_labels (
+ card_message_id TEXT PRIMARY KEY REFERENCES messages(id),
+ approval_id TEXT NOT NULL UNIQUE REFERENCES approvals(id),
+ decision_message_id TEXT NOT NULL UNIQUE REFERENCES messages(id),
+ option_a TEXT NOT NULL,
+ option_b TEXT NOT NULL
+);
+CREATE TRIGGER IF NOT EXISTS state_historical_report_choice_labels_insert
+AFTER INSERT ON historical_report_choice_labels BEGIN
+ INSERT INTO state_feed(kind,entity) VALUES('message',NEW.card_message_id)
+ ON CONFLICT(kind,entity) DO UPDATE SET version=excluded.version;
+END;
 CREATE TABLE IF NOT EXISTS detached_root_decision_receipts (
  approval_id TEXT PRIMARY KEY REFERENCES approvals(id),
  decision_message_id TEXT NOT NULL UNIQUE REFERENCES messages(id)
@@ -81,7 +98,15 @@ func validateReportDecision(j job, result runtimeapi.Result, files []attachmentD
 	if len(result.Actions) != 1 || len(result.Attachments) != 0 || len(files) != 0 {
 		return fmt.Errorf("%w: a project report can ask one standalone operator decision", errWorkflow)
 	}
-	return validateReportDecisionAction(j.Project, result.Actions[0])
+	action := result.Actions[0]
+	if action.Type == runtimeapi.RequestProductChoiceAction {
+		if !runtimeapi.ProjectReportChoiceShape(action, j.Project) || len(action.Title) > 160 ||
+			len(action.Body) > 8192 || strings.ContainsAny(action.Title, "\r\n\x00") {
+			return workItemPlanning("a report choice requires a single informational selection in the exact report scope")
+		}
+		return validateProductChoice(action.ProductChoice)
+	}
+	return validateReportDecisionAction(j.Project, action)
 }
 
 func validateReportDecisionAction(project string, action runtimeapi.Action) error {

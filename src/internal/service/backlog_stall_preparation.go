@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -13,6 +14,7 @@ import (
 
 type stalledBacklogOffer struct {
 	project, parent, po, key string
+	source                   standingBacklogSource
 	issues                   []runtimeapi.BacklogIssue
 	workers                  []runtimeapi.BacklogWorker
 }
@@ -71,6 +73,13 @@ func (s *Service) stalledBacklogOffer(tx *sql.Tx, snapshot string) (out stalledB
 		return out, err
 	}
 	h := sha256.New()
+	out.source, err = currentStandingSource(tx, snapshot)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return out, err
+	}
+	if out.source.id != "" {
+		fmt.Fprintf(h, "%q %q %q\n", out.source.id, out.source.Revision, out.source.ManifestSHA256)
+	}
 	// An accepted, genuinely delivered slice is new evidence of the current
 	// state; emitting empty plans or failed attempts cannot change this key.
 	completed, err := querySlice(tx, `SELECT r.message_id FROM backlog_stall_preparation_rows saved
@@ -132,13 +141,14 @@ func (s *Service) stalledBacklogOffer(tx *sql.Tx, snapshot string) (out stalledB
    AND NOT EXISTS(SELECT 1 FROM one_shot_workers w WHERE w.agent_id=a.id)
    AND NOT EXISTS(SELECT 1 FROM jobs j WHERE j.agent_id=a.id AND j.status IN ('pending','submitted','running','uncertain'))
    AND NOT EXISTS(SELECT 1 FROM persistent_workspace_faults f WHERE f.project_id=a.project_id AND f.agent_id=a.id)
+   AND (? OR NOT EXISTS(SELECT 1 FROM agent_model_providers route WHERE route.agent_id=a.id))
    AND NOT EXISTS(SELECT 1 FROM agent_model_providers route WHERE route.agent_id=a.id
     AND NOT EXISTS(SELECT 1 FROM local_model_providers provider WHERE provider.id=route.provider AND provider.port=route.port AND provider.enabled=1))
   ORDER BY a.id LIMIT 64`, func(r *sql.Rows) (runtimeapi.BacklogWorker, error) {
 		var v runtimeapi.BacklogWorker
 		e := r.Scan(&v.ID, &v.Name)
 		return v, e
-	}, out.project)
+	}, out.project, out.source.id == "")
 	if err != nil || len(out.workers) == 0 {
 		return out, err
 	}
@@ -184,7 +194,7 @@ func (s *Service) scheduleStalledBacklogPreparation(tx *sql.Tx, snapshot, resume
 	}
 	req := runtimeapi.Request{ID: id, AgentID: offer.po, Role: "po", ProjectID: offer.project, Kind: runtimeapi.BacklogPlanKind,
 		Workspace: s.workspace("_root"), Model: po.Model, Effort: po.Effort,
-		Instructions: "Use only this existing operator grant: " + scope + "\nFind useful independently runnable implementation or production deliverables within the offered frozen issue rows. A slice can be code, an asset, tooling, or testing that can finish independently. Preserve original delivery, prerequisites, reviews and all held workspaces. Historical accepted reports below are context. This turn does not stage their attachments or grant access to a held checkout. Choose a slice that can finish with the issued brief and independently approved tools or inputs. If no such slice is ready, explain the concrete missing input or capability.",
+		Instructions: "Use only this existing operator grant: " + scope + "\nFind useful independently runnable implementation or production deliverables within the offered frozen issue rows. A slice can be code, an asset, tooling, or testing that can finish independently. Preserve original delivery, prerequisites, reviews and all held workspaces. Historical accepted reports below are context. This turn does not stage their attachments or grant access to a held checkout. Choose a slice that can finish with the issued brief and independently approved tools or inputs. If no such slice is ready, explain the concrete missing input or capability." + standingSourcePlanningText(offer.source),
 		BacklogPlan:  &runtimeapi.BacklogPlanInput{PreparationOnly: true, SnapshotID: snapshot, ParentTaskID: offer.parent, Issues: offer.issues, Workers: offer.workers}}
 	if resume != "" {
 		req.Context = []runtimeapi.Message{{ID: source, Sender: operator, Role: "operator", Text: note}}

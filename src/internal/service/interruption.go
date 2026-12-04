@@ -70,6 +70,11 @@ func (s *Service) startGateForAttempt(ctx context.Context, j job, start func() e
 			return runtimeapi.ErrStartWithheld
 		}
 	}
+	if j.Request.StandingSource != nil {
+		if err := s.verifyStandingSourceBeforeStart(j); err != nil {
+			return errors.Join(runtimeapi.ErrStartWithheld, &standingSourceStartBlocked{cause: err})
+		}
+	}
 	if j.Kind == "work" {
 		if err := s.write(func(tx *sql.Tx) error {
 			bound, ok, err := stalledBacklogSliceCurrent(tx, j)
@@ -104,6 +109,18 @@ func (s *Service) startGateForAttempt(ctx context.Context, j job, start func() e
 	}
 	s.startMu.Lock()
 	defer s.startMu.Unlock()
+	if j.Request.StandingSource != nil {
+		err := s.write(func(tx *sql.Tx) error {
+			_, current, err := standingSourceWorkCurrent(tx, j)
+			if err == nil && !current {
+				return workItemPlanning("the standing source binding changed immediately before launch")
+			}
+			return err
+		})
+		if err != nil {
+			return errors.Join(runtimeapi.ErrStartWithheld, &standingSourceStartBlocked{cause: err})
+		}
+	}
 	if j.Request.RetainedCheckoutWork && callbackEntered != nil && *callbackEntered {
 		return runtimeapi.ErrStartWithheld
 	}

@@ -30,6 +30,7 @@ type MessageCommand struct {
 }
 
 type Message struct {
+	HistoricalChoice     *HistoricalReportChoice   `json:"historical_choice,omitempty"`
 	ApprovalDecisionEcho bool                      `json:"approval_decision_echo,omitempty"`
 	Choice               *runtimeapi.ProductChoice `json:"choice,omitempty"`
 	hasChoice            bool
@@ -210,6 +211,7 @@ func (s *Service) Handler(static http.Handler) http.Handler {
 	mux.HandleFunc("POST /api/tasks/{id}/retire", s.operatorRetireTask)
 	mux.HandleFunc("POST /api/projects/{id}/workspace", s.setProjectWorkspace)
 	mux.HandleFunc("POST /api/projects/{id}/backlog-snapshot", s.createBacklogSnapshot)
+	mux.HandleFunc("POST /api/projects/{id}/backlog-source", s.registerStandingBacklogSource)
 	mux.HandleFunc("POST /api/projects/{id}/backlog-distinct-scope", s.reconcileBacklogDistinctScope)
 	mux.HandleFunc("POST /api/projects/{id}/backlog-snapshot/identity", s.attestBacklogIdentity)
 	mux.HandleFunc("POST /api/projects/{id}/backlog-snapshot/reconcile", s.reconcileBacklogPlan)
@@ -245,6 +247,7 @@ func (s *Service) Handler(static http.Handler) http.Handler {
 	mux.HandleFunc("POST /api/approvals/{id}", s.decideApproval)
 	mux.HandleFunc("POST /api/approvals/{id}/associate-retained-checkout", s.associateLegacyRetainedCheckout)
 	mux.HandleFunc("POST /api/approvals/{id}/associate-accepted-report", s.associateLegacyReportDecision)
+	mux.HandleFunc("POST /api/approvals/{id}/label-historical-choice", s.labelHistoricalReportChoice)
 	mux.HandleFunc("/api/", func(w http.ResponseWriter, r *http.Request) {
 		respond(w, http.StatusNotFound, map[string]string{"error": "API route not found"})
 	})

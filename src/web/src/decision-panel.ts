@@ -5,6 +5,7 @@ import './decision-panel.css';
 // The server is authoritative; local state only holds drafts, in-flight locks,
 // frozen retry payloads, and short-lived outcome notices.
 
+export type HistoricalChoice = {option_a:string; option_b:string; status:'approved'|'denied'; at:string; note?:string};
 export type ChoiceOption = {id:string; label:string};
 export type Choice = {mode:'single'|'multiple'; options:ChoiceOption[]; min_selections:number; max_selections:number; selected_ids?:string[]};
 type DecisionMessage = {id:string; room_id?:string; approval_id?:string; at?:string;};
@@ -415,6 +416,14 @@ export function choiceMarkup(message:{id:string; room_id?:string; choice?:unknow
  if(!choice)return '';
  return `<div class="choice-summary pending">Options: ${choice.options.map(o=>esc(o.label)).join(' · ')}</div>`;
 }
+export function historicalChoiceMarkup(choice:HistoricalChoice, displayTime:string):string {
+ const status = choice.status==='approved' ? 'Approved' : 'Denied';
+ const options = [choice.option_a, choice.option_b].map(label =>
+  `<label class="decision-option"><input type="radio" disabled><span>${esc(label)}</span></label>`
+ ).join('');
+ return `<div class="chat-choice historical-choice"><fieldset disabled><legend>Alternatives originally offered</legend><div class="decision-options">${options}</div></fieldset><div class="approval-status"><span>Original response: ${status} · <time datetime="${esc(choice.at)}">${esc(displayTime)}</time></span>${choice.note ? `<p>${esc(choice.note)}</p>` : ''}</div></div>`;
+}
+
 /** Composer quote fallback for a reply to a question that is not loaded in the chat. */
 export function decisionQuote(id:string):string {
  const q = pendingQuestion(id);

@@ -24,10 +24,10 @@ func TestBacklogMilestonePublicationNativeTextOnly(t *testing.T) {
 		!strings.Contains(prompt(request), "original files already linked") {
 		t.Fatal("milestone prompt advertises approval or lost the published receipt boundary")
 	}
-	if !strings.Contains(prompt(ordinary), "return exactly one request_approval") {
+	if !strings.Contains(prompt(ordinary), "Reserve request_approval") || !strings.Contains(prompt(ordinary), "request_product_choice") {
 		t.Fatal("ordinary Root project report lost existing decision guidance")
 	}
-	schemaCheck(t, newJobSchema(ordinary), `.properties.actions.items.properties.type.enum == ["request_approval"]`)
+	schemaCheck(t, newJobSchema(ordinary), `(.properties.actions.items.properties.type.enum | sort) == ["request_approval","request_product_choice"]`)
 	t.Setenv("FAKE_RESULT", `{"text":"The PO accepted the fixture. The remaining project work stays open.","actions":[],"attachments":[]}`)
 	got, err := runner.Execute(t.Context(), request)
 	if err != nil || len(got.Actions) != 0 || got.Text == "" {

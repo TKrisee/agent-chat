@@ -300,6 +300,9 @@ func (s *Service) chooseProductOptions(w http.ResponseWriter, r *http.Request) {
 		if handled, err := s.routeAcceptedFeedbackChoice(tx, id, out.AnswerID, project); handled || err != nil {
 			return err
 		}
+		if handled, err := s.relayProjectReportChoiceAnswer(tx, id, out.AnswerID, project, task); handled || err != nil {
+			return err
+		}
 		if origin != id {
 			handled, queued, err := s.routeProductQuestionAnswer(tx, out.AnswerID, id, false)
 			if err != nil {

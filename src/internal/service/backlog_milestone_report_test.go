@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -15,21 +16,34 @@ import (
 )
 
 func TestBacklogMilestonePublicationIsExactAndOptional(t *testing.T) {
-	exerciseBacklogMilestonePublication(t, false)
+	exerciseBacklogMilestonePublication(t, false, "")
 }
 
 func TestBacklogMilestonesReviewAndReplanWithPOAndWorkerFences(t *testing.T) {
-	exerciseBacklogMilestonePublication(t, true)
+	exerciseBacklogMilestonePublication(t, true, "")
 }
 
-func exerciseBacklogMilestonePublication(t *testing.T, withPOFence bool) {
+func TestBacklogMilestoneRecoversRejectedProgressWithFreshReview(t *testing.T) {
+	exerciseBacklogMilestonePublication(t, true, "accept")
+}
+
+func TestBacklogMilestoneRecoversAndPublishesOnlyExplicitOriginals(t *testing.T) {
+	exerciseBacklogMilestonePublication(t, true, "publish")
+}
+
+func TestBacklogMilestoneParksDeclinedFreshReviewWithoutStalling(t *testing.T) {
+	exerciseBacklogMilestonePublication(t, true, "decline")
+}
+
+func exerciseBacklogMilestonePublication(t *testing.T, withPOFence bool, recoveryOutcome string) {
 	t.Helper()
 	f := newStalledBackboneFixture(t)
 	var oldPOJob, oldPOWorkspace string
 	if withPOFence {
 		oldPOJob, oldPOWorkspace = startBacklogReviewFixturePOFence(t, f)
 	}
-	var planStarts atomic.Int32
+	recoverOld := recoveryOutcome != ""
+	var planStarts, seeded atomic.Int32
 
 	ctx, cancel := context.WithCancel(t.Context())
 	stop := make(chan error, 1)
@@ -94,13 +108,73 @@ func exerciseBacklogMilestonePublication(t *testing.T, withPOFence bool) {
 				}
 				recipient = root
 			}
+			if withPOFence && worker == f.second {
+				progress := runtimeapi.Result{Actions: []runtimeapi.Action{
+					{Type: "accept_result", Project: "alpha", Recipient: worker},
+					{Type: "report_progress", Project: "alpha", Recipient: root, Body: "Accepted the private preparation checklist. The saved plan remains open."},
+				}}
+				if recoverOld && seeded.Add(1) == 1 {
+					payload, err := json.Marshal(progress)
+					if err != nil {
+						return runtimeapi.Result{}, err
+					}
+					// Seed the exact .51 durable rejection after the real worker
+					// receipt, independent review claim and authorized start.
+					err = f.s.write(func(tx *sql.Tx) error {
+						if _, err := tx.Exec("UPDATE job_attempt_timing SET returned_at=invoked_at+1 WHERE job_id=?", req.ID); err != nil {
+							return err
+						}
+						if _, err := tx.Exec("UPDATE jobs SET status='completed',result=?,diagnostic=? WHERE id=?", payload, rejectedBacklogFollowup, req.ID); err != nil {
+							return err
+						}
+						if _, err := tx.Exec("UPDATE tasks SET status='blocked' WHERE id=? AND status='review'", req.TaskID); err != nil {
+							return err
+						}
+						if err := workflowNotice(tx, "alpha", "blocked:"+req.ID, rejectedBacklogFollowup); err != nil {
+							return err
+						}
+						return f.s.reconcileProjectWakes(tx, "alpha")
+					})
+					return progress, err
+				}
+				if recoverOld {
+					err := f.s.write(func(tx *sql.Tx) error {
+						fresh, err := scanJob(tx.QueryRow("SELECT "+jobColumns+" FROM jobs WHERE id=?", req.ID))
+						if err != nil {
+							return err
+						}
+						if err = fresh.decodeRequest(); err != nil {
+							return err
+						}
+						invalid := runtimeapi.Result{Actions: []runtimeapi.Action{{Type: "request_approval", Title: "Unrelated operation", Body: "Do unrelated work."}}}
+						if err := f.s.applyResult(tx, fresh.job, invalid, nil); !errors.Is(err, errWorkflow) || !strings.Contains(err.Error(), "recovered backlog review") {
+							return fmt.Errorf("unoffered fresh recovery action was not scoped: %v", err)
+						}
+						return nil
+					})
+					if err != nil {
+						return runtimeapi.Result{}, err
+					}
+				}
+				if recoveryOutcome == "decline" {
+					return runtimeapi.Result{Text: "The checklist lacks the representative input needed for acceptance."}, nil
+				}
+				if recoveryOutcome == "publish" {
+					progress.Actions[1] = runtimeapi.Action{Type: "report", Project: "alpha", Recipient: root, Body: "The recovered checklist is ready to share."}
+				}
+				return progress, nil
+			}
 			return runtimeapi.Result{Actions: []runtimeapi.Action{
 				{Type: "accept_result", Project: "alpha", Recipient: worker},
 				{Type: "report", Project: "alpha", Recipient: recipient, Body: "Accepted this bounded preparation result."},
 			}}, nil
 		case req.Kind == "project_report":
+			exactNames := strings.Contains(req.Instructions, shared) && !strings.Contains(req.Instructions, private)
+			if recoveryOutcome == "publish" {
+				exactNames = strings.Contains(req.Instructions, shared) != strings.Contains(req.Instructions, private)
+			}
 			if !req.BacklogMilestonePublication || req.ProjectReportDecisionRecorded || len(req.Context) != 0 ||
-				!strings.Contains(req.Instructions, shared) || strings.Contains(req.Instructions, "verified-static-source.txt") {
+				!exactNames || strings.Contains(req.Instructions, "verified-static-source.txt") {
 				return runtimeapi.Result{}, fmt.Errorf("invalid exact Root milestone payload")
 			}
 			return runtimeapi.Result{Text: "The PO accepted a preparation milestone. Original delivery remains pending."}, nil
@@ -117,12 +191,74 @@ func exerciseBacklogMilestonePublication(t *testing.T, withPOFence bool) {
 		JOIN attachments a ON a.id=linked.attachment_id AND a.message_id=m.worker_receipt_id
 		WHERE m.parent_id=? AND a.name=? AND CAST(a.content AS TEXT)=?
 		 AND (SELECT count(*) FROM message_attachments other WHERE other.message_id=operator.id)=1`, f.parent, shared, submittedBytes)
+	if recoveryOutcome == "decline" {
+		waitProjectPlanCount(t, f.s, 1, `SELECT count(*) FROM backlog_stalled_review_recoveries recovery
+			JOIN jobs old ON old.id=recovery.failed_job_id AND old.diagnostic=? AND old.status='completed'
+			JOIN jobs fresh ON fresh.id=recovery.review_job_id AND fresh.status='completed'
+			 AND instr(fresh.diagnostic,'did not accept the recovered backlog receipt')>0
+			 AND instr(CAST(fresh.result AS TEXT),'lacks the representative input')>0
+			JOIN tasks child ON child.id=fresh.task_id AND child.status='blocked'
+			JOIN workflow_notices notice ON notice.event_key='blocked:'||fresh.id
+			WHERE NOT EXISTS(SELECT 1 FROM accepted_task_reports accepted WHERE accepted.task_id=child.id)`, rejectedBacklogFollowup)
+		waitProjectPlanCount(t, f.s, 2, `SELECT count(*) FROM backlog_stall_preparation_turns t
+			JOIN jobs j ON j.id=t.job_id AND j.status='completed' WHERE t.snapshot_id=?`, f.snapshot)
+		for range 2 {
+			if err := f.s.write(func(tx *sql.Tx) error { return f.s.reconcileStalledSliceReviewRecoveries(tx, "alpha") }); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if seeded.Load() != 2 {
+			t.Fatalf("the declined recovery was retried: %d review invocations", seeded.Load())
+		}
+		return
+	}
 	waitProjectPlanCount(t, f.s, 2, `SELECT count(*) FROM accepted_task_reports a
 		JOIN backlog_stall_preparation_rows r ON r.child_id=a.task_id WHERE r.snapshot_id=?`, f.snapshot)
-	waitProjectPlanCount(t, f.s, 1, "SELECT count(*) FROM backlog_milestone_publications WHERE parent_id=?", f.parent)
+	if recoverOld {
+		for range 2 {
+			if err := f.s.write(func(tx *sql.Tx) error { return f.s.reconcileStalledSliceReviewRecoveries(tx, "alpha") }); err != nil {
+				t.Fatal(err)
+			}
+		}
+		waitProjectPlanCount(t, f.s, 1, `SELECT count(*) FROM backlog_stalled_review_recoveries recovery
+			JOIN jobs old ON old.id=recovery.failed_job_id AND old.diagnostic=? AND old.status='completed'
+			JOIN jobs fresh ON fresh.id=recovery.review_job_id AND fresh.source_id<>old.source_id AND fresh.status='completed'
+			JOIN job_attempt_timing attempt ON attempt.job_id=fresh.id AND attempt.invoked_at IS NOT NULL
+			JOIN accepted_task_reports accepted ON accepted.job_id=fresh.id
+			WHERE old.task_id=fresh.task_id`, rejectedBacklogFollowup)
+		if seeded.Load() != 2 {
+			t.Fatalf("expected one historic and one fresh private review invocation, got %d", seeded.Load())
+		}
+	}
+	publicationCount := 1
+	if recoveryOutcome == "publish" {
+		publicationCount++
+		waitProjectPlanCount(t, f.s, 1, `SELECT count(*) FROM backlog_stalled_review_recoveries recovery
+			JOIN backlog_milestone_publications m ON m.review_job_id=recovery.review_job_id
+			JOIN jobs relay ON relay.source_id=m.message_id AND relay.kind='project_report' AND relay.status='completed'
+			JOIN project_report_deliveries delivered ON delivered.relay_job_id=relay.id
+			JOIN message_attachments linked ON linked.message_id=delivered.message_id
+			JOIN attachments a ON a.id=linked.attachment_id AND a.message_id=m.worker_receipt_id
+			WHERE a.name=? AND CAST(a.content AS TEXT)=?`, private, submittedBytes)
+	}
+	waitProjectPlanCount(t, f.s, publicationCount, "SELECT count(*) FROM backlog_milestone_publications WHERE parent_id=?", f.parent)
+	waitProjectPlanCount(t, f.s, 0, `SELECT count(*) FROM po_parent_outcome_events outcome
+		JOIN backlog_stall_preparation_rows slice ON slice.child_id=outcome.child_task_id WHERE slice.snapshot_id=?`, f.snapshot)
 	waitProjectPlanCount(t, f.s, 1, "SELECT count(*) FROM tasks WHERE id=? AND status='assigned'", f.parent)
 	waitProjectPlanCount(t, f.s, 0, "SELECT count(*) FROM approvals WHERE project_id='alpha'")
 	if withPOFence {
+		waitProjectPlanCount(t, f.s, 1, `SELECT count(*) FROM accepted_task_reports accepted
+			JOIN messages report ON report.id=accepted.message_id AND report.recipient=report.sender
+			JOIN message_attachments linked ON linked.message_id=report.id
+			JOIN attachments a ON a.id=linked.attachment_id
+			JOIN backlog_stall_preparation_rows r ON r.child_id=accepted.task_id
+			WHERE r.snapshot_id=? AND a.name=? AND CAST(a.content AS TEXT)=?`, f.snapshot, private, submittedBytes)
+		if recoveryOutcome != "publish" {
+			waitProjectPlanCount(t, f.s, 1, `SELECT count(*) FROM po_explicit_progress progress
+			JOIN messages m ON m.id=progress.message_id AND m.recipient='root'
+			JOIN backlog_stall_preparation_rows r ON r.child_id=m.task_id
+			WHERE r.snapshot_id=? AND m.text LIKE 'Accepted the private preparation checklist.%'`, f.snapshot)
+		}
 		waitProjectPlanCount(t, f.s, 2, `SELECT count(*) FROM independent_review_workspaces custody
 			JOIN backlog_stall_preparation_rows r ON r.child_id=custody.child_task_id
 			JOIN jobs review ON review.id=custody.job_id AND review.status='completed' AND COALESCE(review.diagnostic,'')=''
@@ -146,7 +282,7 @@ func exerciseBacklogMilestonePublication(t *testing.T, withPOFence bool) {
 	}
 
 	if err := f.s.write(func(tx *sql.Tx) error {
-		persisted, err := scanJob(tx.QueryRow("SELECT "+jobColumns+" FROM jobs WHERE source_id=(SELECT message_id FROM backlog_milestone_publications WHERE parent_id=?)", f.parent))
+		persisted, err := scanJob(tx.QueryRow("SELECT "+jobColumns+" FROM jobs WHERE source_id=(SELECT message_id FROM backlog_milestone_publications WHERE parent_id=? ORDER BY rowid LIMIT 1)", f.parent))
 		if err != nil {
 			return err
 		}

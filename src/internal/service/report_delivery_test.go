@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"net/http"
 	"path/filepath"
 	"slices"
@@ -269,6 +270,33 @@ func TestRecoveredCheckoutReportDecisionIsPrivateAndInert(t *testing.T) {
 	if status != "approved" || note != "Use normal host controls." {
 		t.Fatalf("unexpected decision %q / %q", status, note)
 	}
+	var card, receipt string
+	if err := s.db.QueryRow(`SELECT d.message_id,r.decision_message_id FROM project_report_decisions r
+		JOIN approval_deliveries d ON d.approval_id=r.approval_id WHERE r.approval_id=?`, id).Scan(&card, &receipt); err != nil {
+		t.Fatal(err)
+	}
+	historyPath := "/api/approvals/" + id + "/label-historical-choice"
+	historyBody := fmt.Sprintf(`{"card_message_id":%q,"decision_message_id":%q,"option_a":"Perform the editor check when access is ready","option_b":"Defer the editor check"}`, card, receipt)
+	if w := choiceRequest(s, http.MethodPost, historyPath, strings.Replace(historyBody, receipt, newID(), 1)); w.Code != http.StatusConflict {
+		t.Fatalf("unrelated annotation receipt returned %d", w.Code)
+	}
+	for range 2 {
+		if w := choiceRequest(s, http.MethodPost, historyPath, historyBody); w.Code != http.StatusNoContent {
+			t.Fatalf("annotate returned %d: %s", w.Code, w.Body)
+		}
+	}
+	if w := choiceRequest(s, http.MethodPost, historyPath, strings.Replace(historyBody, "Defer the editor check", "Abandon the editor check", 1)); w.Code != http.StatusConflict {
+		t.Fatalf("annotation overwrite returned %d", w.Code)
+	}
+	state := choiceRequest(s, http.MethodGet, "/api/state", "").Body.String()
+	for _, text := range []string{`"historical_choice":{`, `"option_a":"Perform the editor check when access is ready"`, `"option_b":"Defer the editor check"`, `"status":"approved","at":`, note} {
+		if !strings.Contains(state, text) {
+			t.Fatalf("historical projection omitted %q", text)
+		}
+	}
+	if w := choiceRequest(s, http.MethodPost, "/api/messages/"+card+"/choose", `{"selected_ids":["a"]}`); w.Code == http.StatusOK {
+		t.Fatal("historical annotation reopened the answer")
+	}
 	var count int
 	if err := s.db.QueryRow(`SELECT count(*) FROM jobs WHERE agent_id='root' AND kind IN ('approval_approved','approval_denied')`).Scan(&count); err != nil || count != 0 {
 		t.Fatalf("report decision conferred execution authority: %d / %v", count, err)
@@ -351,5 +379,57 @@ func TestTypedPOReportDecisionDoesNotDependOnRootClassification(t *testing.T) {
 		AND EXISTS(SELECT 1 FROM messages WHERE room_id='dm:operator:root' AND text LIKE '%assessment did not return a usable next step%')`, assessment.ID).
 		Scan(&refused); err != nil || !refused {
 		t.Fatalf("unauthorized follow-through was not refused visibly: %v / %v", refused, err)
+	}
+}
+
+func TestAcceptedProjectReportOffersInformationalChoice(t *testing.T) {
+	s, relay, _ := reportWithArtifactsText(t, "The project can keep the current layout or switch to the proposed layout.")
+	defer s.Close()
+	result := runtimeapi.Result{
+		Text: "The layouts are ready to compare.",
+		Actions: []runtimeapi.Action{{
+			Type: runtimeapi.RequestProductChoiceAction, Project: relay.Project, Title: "Which layout should we plan around?",
+			Body: "This records a preference for planning.",
+			ProductChoice: &runtimeapi.ProductChoice{
+				Mode: "single", MinSelections: 1, MaxSelections: 1,
+				Options: []runtimeapi.ProductChoiceOption{{ID: "current", Label: "Keep the current layout"}, {ID: "proposed", Label: "Use the proposed layout"}},
+			},
+		}},
+	}
+	for range 2 {
+		if err := s.finish(relay, result); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var card, room string
+	if err := s.db.QueryRow(`SELECT c.card_message_id,m.room_id FROM project_report_choices c
+		JOIN messages m ON m.id=c.card_message_id WHERE c.report_message_id=?`, relay.Source).Scan(&card, &room); err != nil || room != "dm:operator:root" {
+		t.Fatalf("card room %q: %v", room, err)
+	}
+	for range 2 {
+		w := choiceRequest(s, http.MethodPost, "/api/messages/"+card+"/choose", `{"selected_ids":["proposed"],"note":"Use it only for comparison."}`)
+		if w.Code != http.StatusOK {
+			t.Fatalf("choice returned %d: %s", w.Code, w.Body)
+		}
+	}
+	if w := choiceRequest(s, http.MethodPost, "/api/messages/"+card+"/choose", `{"selected_ids":["current"]}`); w.Code != http.StatusConflict {
+		t.Fatalf("changed choice returned %d", w.Code)
+	}
+	assessment := claimBacklogStep(t, s, runtimeapi.ProjectReportDecisionAssessmentKind)
+	ctx := assessment.Request.Context
+	if len(ctx) != 3 || ctx[0].ID != relay.Source || ctx[0].Sender != assessment.Agent ||
+		ctx[1].ID != card || !strings.Contains(ctx[2].Text, "Use the proposed layout") ||
+		!strings.Contains(ctx[2].Text, "Use it only for comparison.") {
+		t.Fatalf("wrong assessment receipt: %+v", ctx)
+	}
+	if err := s.finish(assessment, runtimeapi.Result{Text: "We can compare the proposed layout."}); err != nil {
+		t.Fatal(err)
+	}
+	var assessments, approvals int
+	if err := s.db.QueryRow(`SELECT
+		(SELECT count(*) FROM jobs WHERE kind=?),
+		(SELECT count(*) FROM approvals WHERE task_id=?)`,
+		runtimeapi.ProjectReportDecisionAssessmentKind, relay.Task).Scan(&assessments, &approvals); err != nil || assessments != 1 || approvals != 0 {
+		t.Fatalf("assessment count %d, approvals %d: %v", assessments, approvals, err)
 	}
 }

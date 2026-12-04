@@ -21,7 +21,10 @@ func (s *Service) independentReviewReceipt(tx *sql.Tx, j job) (independentReceip
 	if j.Request.Role != "po" || (j.Kind != "review" && j.Kind != "po_followup") || j.Task == "" {
 		return out, false, nil
 	}
-	receipt := j.Source
+	receipt, err := stalledReviewReceiptSource(tx, j)
+	if err != nil {
+		return out, false, err
+	}
 	if j.Kind == "po_followup" {
 		var count int
 		if err := tx.QueryRow(`SELECT count(*) FROM po_child_receipt_corrections WHERE source_id=? AND task_id=?`, j.Source, j.Task).Scan(&count); err != nil {
@@ -41,7 +44,7 @@ func (s *Service) independentReviewReceipt(tx *sql.Tx, j job) (independentReceip
 	}
 	var n int
 	var parentStatus string
-	err := tx.QueryRow(`SELECT count(*),COALESCE(min(i.parent_task_id),''),COALESCE(min(w.id),''),COALESCE(min(w.source_id),''),COALESCE(min(parent.status),'') FROM tasks c JOIN po_work_items i ON i.child_task_id=c.id JOIN tasks parent ON parent.id=i.parent_task_id AND parent.status IN ('assigned','blocked') JOIN projects p ON p.id=c.project_id AND p.id=parent.project_id AND p.po_id=? AND p.stopped=0 JOIN messages receipt ON receipt.id=? AND receipt.task_id=c.id AND receipt.project_id=p.id AND receipt.recipient=p.po_id AND receipt.role='worker' JOIN agents worker ON worker.id=receipt.sender AND worker.role='worker' AND worker.project_id=p.id JOIN jobs w ON w.task_id=c.id AND w.agent_id=worker.id AND w.project_id=p.id AND w.kind='work' AND w.status='completed' AND COALESCE(w.diagnostic,'')='' JOIN messages input ON input.id=w.source_id AND input.task_id=c.id AND input.seq<receipt.seq WHERE c.id=? AND c.status='review' AND c.owner_id=p.po_id AND parent.owner_id=p.po_id AND NOT EXISTS(SELECT 1 FROM task_holds h WHERE h.status='active' AND h.task_id IN (c.id,parent.id)) AND NOT EXISTS(SELECT 1 FROM approvals a WHERE a.status='pending' AND a.task_id IN (c.id,parent.id)) AND NOT EXISTS(SELECT 1 FROM project_team_retired r WHERE (r.kind='agent' AND r.id IN (p.po_id,worker.id)) OR (r.kind='task' AND r.id IN (c.id,parent.id)) OR (r.kind='job' AND r.id IN (w.id,?)))`, j.Agent, receipt, j.Task, j.ID).Scan(&n, &out.parent, &out.work, &out.input, &parentStatus)
+	err = tx.QueryRow(`SELECT count(*),COALESCE(min(i.parent_task_id),''),COALESCE(min(w.id),''),COALESCE(min(w.source_id),''),COALESCE(min(parent.status),'') FROM tasks c JOIN po_work_items i ON i.child_task_id=c.id JOIN tasks parent ON parent.id=i.parent_task_id AND parent.status IN ('assigned','blocked') JOIN projects p ON p.id=c.project_id AND p.id=parent.project_id AND p.po_id=? AND p.stopped=0 JOIN messages receipt ON receipt.id=? AND receipt.task_id=c.id AND receipt.project_id=p.id AND receipt.recipient=p.po_id AND receipt.role='worker' JOIN agents worker ON worker.id=receipt.sender AND worker.role='worker' AND worker.project_id=p.id JOIN jobs w ON w.task_id=c.id AND w.agent_id=worker.id AND w.project_id=p.id AND w.kind='work' AND w.status='completed' AND COALESCE(w.diagnostic,'')='' JOIN messages input ON input.id=w.source_id AND input.task_id=c.id AND input.seq<receipt.seq WHERE c.id=? AND c.status='review' AND c.owner_id=p.po_id AND parent.owner_id=p.po_id AND NOT EXISTS(SELECT 1 FROM task_holds h WHERE h.status='active' AND h.task_id IN (c.id,parent.id)) AND NOT EXISTS(SELECT 1 FROM approvals a WHERE a.status='pending' AND a.task_id IN (c.id,parent.id)) AND NOT EXISTS(SELECT 1 FROM project_team_retired r WHERE (r.kind='agent' AND r.id IN (p.po_id,worker.id)) OR (r.kind='task' AND r.id IN (c.id,parent.id)) OR (r.kind='job' AND r.id IN (w.id,?)))`, j.Agent, receipt, j.Task, j.ID).Scan(&n, &out.parent, &out.work, &out.input, &parentStatus)
 	if err != nil {
 		return out, false, err
 	}
@@ -149,6 +152,15 @@ func (s *Service) validIndependentReview(tx *sql.Tx, j job) (bool, error) {
 	}
 	if current.parent != parent || current.receipt != receipt || current.work != work || current.input != input {
 		return false, nil
+	}
+	if j.Kind == "review" && j.Source != receipt {
+		owner, err := getAgent(tx, j.Agent)
+		if err != nil {
+			return false, err
+		}
+		if owner.Provider != "" || owner.Model != j.Request.Model || j.Request.Provider != "" || j.Request.ProviderID != "" {
+			return false, nil
+		}
 	}
 	var blockedScoped, oldUncertain bool
 	if err := tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM independent_blocked_parent_reviews WHERE job_id=?),

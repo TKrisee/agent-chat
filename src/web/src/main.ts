@@ -9,10 +9,10 @@ import {renderMessageMarkdown, mentionsOperator} from './message-markdown';
 import {modelPreferencesDirty, mountModelPreferences} from './model-preferences';
 import {concurrencySettingsDirty, mountConcurrencySettings} from './concurrency-settings';
 import {agentPath, groupPath, routeAt, settingsPath, settingsSections, type AppRoute, type SettingsSection} from './routes';
-import {approvalBusy, approvalDrafts, approvalErrors, captureChatChoiceFocus, restoreChatChoiceFocus, choiceMarkup, decisionPanelBusy, decisionQuote, decisionStateRefreshed, initDecisionPanel, mountDecisionPanel, setApprovalNote, submitApproval} from './decision-panel';
+import {approvalBusy, approvalDrafts, approvalErrors, captureChatChoiceFocus, restoreChatChoiceFocus, choiceMarkup, historicalChoiceMarkup, type HistoricalChoice, decisionPanelBusy, decisionQuote, decisionStateRefreshed, initDecisionPanel, mountDecisionPanel, setApprovalNote, submitApproval} from './decision-panel';
 type Attachment = {id:string; name:string; media_type:string; url:string};
 type MessageCommand = {kind:'backlog'|'recover_report'; project_id?:string; task_id?:string};
-type Message = {approval_decision_echo?:boolean; forwarded_worker?:string; forward_reply_status?:'pending'|'delivered'|'unavailable'; forward_reply_reason?:string; id:string; position?:number; room_id:string; notice_detail?:'scope_request'; sender:string; recipient:string; role:string; text:string; at:string; task_id?:string; project_id?:string; attachments?:Attachment[]; reply_to?:string; operator_read_at?:string; mention_ids?:string[]; approval_id?:string; command?:MessageCommand; choice?:unknown};
+type Message = {historical_choice?:HistoricalChoice; approval_decision_echo?:boolean; forwarded_worker?:string; forward_reply_status?:'pending'|'delivered'|'unavailable'; forward_reply_reason?:string; id:string; position?:number; room_id:string; notice_detail?:'scope_request'; sender:string; recipient:string; role:string; text:string; at:string; task_id?:string; project_id?:string; attachments?:Attachment[]; reply_to?:string; operator_read_at?:string; mention_ids?:string[]; approval_id?:string; command?:MessageCommand; choice?:unknown};
 type Project = ActivityProject & {status:string};
 type Task = {id:string; position?:number; project_id:string; title:string; status:string; owner_id:string; waiting_on_dependencies?:boolean; waiting_on_approval?:boolean; retry_handoff_eligible?:boolean; continue_po_eligible?:boolean; resolve_hold_eligible?:boolean; retired?:boolean};
 type Job = ActivityJob & {position?:number};
@@ -634,6 +634,9 @@ function supplementalApprovalMessage(id:string,project:string):Message|undefined
   m.sender==='root' && m.recipient==='operator');
 }
 function approvalMarkup(m:Message):string {
+ if(m.historical_choice && recipient==='root' && m.room_id===roomFor('root') && m.sender==='root' && m.recipient==='operator') {
+  return historicalChoiceMarkup(m.historical_choice, date(m.historical_choice.at));
+ }
  const choice=m.room_id===roomFor('root')?choiceMarkup(m):'';
  const approval=linkedApproval(m);
  if(!approval) return choice;

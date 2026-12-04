@@ -274,7 +274,11 @@ func (s *Service) scheduleBacklogPlanTurn(tx *sql.Tx, snapshot, replacedSource s
 			return errConflict
 		}
 	}
-	req := runtimeapi.Request{ID: jobID, AgentID: po, Role: "po", ProjectID: project, Kind: "po_backlog_plan", Workspace: s.workspace(project), Model: actor.Model, Effort: actor.Effort, Instructions: "Plan only the pinned issue snapshot within this existing operator grant: " + scope, BacklogPlan: &runtimeapi.BacklogPlanInput{SnapshotID: snapshot, ParentTaskID: parent, Cursor: cursor, Issues: issues, Workers: workers, ExistingTasks: existing, DependencyIssueIDs: ids}}
+	standingSource, err := currentStandingSource(tx, snapshot)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return err
+	}
+	req := runtimeapi.Request{ID: jobID, AgentID: po, Role: "po", ProjectID: project, Kind: "po_backlog_plan", Workspace: s.workspace(project), Model: actor.Model, Effort: actor.Effort, Instructions: "Plan only the pinned issue snapshot within this existing operator grant: " + scope + standingSourcePlanningText(standingSource), BacklogPlan: &runtimeapi.BacklogPlanInput{SnapshotID: snapshot, ParentTaskID: parent, Cursor: cursor, Issues: issues, Workers: workers, ExistingTasks: existing, DependencyIssueIDs: ids}}
 	body, err := json.Marshal(req)
 	if err != nil {
 		return err

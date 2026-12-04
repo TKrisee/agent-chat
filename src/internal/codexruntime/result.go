@@ -224,7 +224,7 @@ func newJobSchema(req runtimeapi.Request) string {
 }
 
 func legacyJobSchema(req runtimeapi.Request) string {
-	if req.LocalCandidateWork || req.RetainedCheckoutWork {
+	if req.LocalCandidateWork || req.StandingSource != nil || req.RetainedCheckoutWork {
 		return strings.Replace(workerOutputSchema, `"actions":{"type":"array","items":`, `"actions":{"type":"array","maxItems":0,"items":`, 1)
 	}
 	if req.LocalCandidateIntake {
@@ -453,14 +453,14 @@ func schemaActionOffered(req runtimeapi.Request, action string) bool {
 		return req.Kind == runtimeapi.AcceptedReportFeedbackKind && req.Role == "po" && req.ProjectID != "" && req.TaskID == "" && action == runtimeapi.RequestProductChoiceAction
 	}
 
-	if req.LocalCandidateWork || req.RetainedCheckoutWork {
+	if req.LocalCandidateWork || req.StandingSource != nil || req.RetainedCheckoutWork {
 		return false
 	}
 	if req.LocalCandidateIntake {
 		return action == "delegate"
 	}
 	if rootReportPublication(req) {
-		return !req.ProjectReportDecisionRecorded && action == "request_approval"
+		return !req.ProjectReportDecisionRecorded && (action == "request_approval" || action == runtimeapi.RequestProductChoiceAction)
 	}
 	if req.Kind == runtimeapi.RootProductChoiceAnswerKind || req.Kind == runtimeapi.ProjectReportDecisionAssessmentKind {
 		return false
@@ -1214,6 +1214,10 @@ func (r *Runner) readResult(ctx context.Context, dir string, req runtimeapi.Requ
 					if !runtimeapi.AcceptedReportFeedbackChoiceShape(action) || action.Project != req.ProjectID {
 						return result, errRoleAction
 					}
+				} else if rootReportPublication(req) {
+					if !runtimeapi.ProjectReportChoiceShape(action, req.ProjectID) {
+						return result, errRoleAction
+					}
 				} else if !runtimeapi.RootProductChoiceShape(action) {
 					return result, errRoleAction
 				}
@@ -1289,7 +1293,7 @@ func (r *Runner) readResult(ctx context.Context, dir string, req runtimeapi.Requ
 		}
 		return result, nil
 	}
-	if (req.LocalCandidateWork || req.RetainedCheckoutWork) && len(result.Actions) != 0 {
+	if (req.LocalCandidateWork || req.StandingSource != nil || req.RetainedCheckoutWork) && len(result.Actions) != 0 {
 		return result, errRoleAction
 	}
 	if slices.ContainsFunc(result.Actions, func(a runtimeapi.Action) bool { return a.RetainedCheckout != nil }) {

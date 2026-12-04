@@ -100,8 +100,12 @@ func storeCandidateSourceManifest(tx *sql.Tx, id, exported string) error {
 
 // Scope removal to the named exporter, even when recovering after a crash.
 func (s *Service) managedHydratedHolder(holder string) bool {
+	return s.managedSourceHolder(holder, candidateHydratedPrefix)
+}
+
+func (s *Service) managedSourceHolder(holder, prefix string) bool {
 	root, err := filepath.EvalSymlinks(s.dir)
-	if err != nil || filepath.Dir(holder) != root || !strings.HasPrefix(filepath.Base(holder), candidateHydratedPrefix) {
+	if err != nil || filepath.Dir(holder) != root || !strings.HasPrefix(filepath.Base(holder), prefix) {
 		return false
 	}
 	actual, err := filepath.EvalSymlinks(holder)
@@ -132,7 +136,22 @@ func (s *Service) cleanupCandidateSourceOrphans() error {
 	}
 	for _, entry := range items {
 		holder := filepath.Join(root, entry.Name())
-		if !entry.IsDir() || !s.managedHydratedHolder(holder) {
+		if !entry.IsDir() {
+			continue
+		}
+		if s.managedSourceHolder(holder, standingBacklogSourcePrefix) {
+			var retained bool
+			if err = s.db.QueryRow("SELECT EXISTS(SELECT 1 FROM standing_backlog_sources WHERE source_root=?)", filepath.Join(holder, "source")).Scan(&retained); err != nil {
+				return err
+			}
+			if !retained {
+				if err = discardStandingSource(holder); err != nil {
+					return err
+				}
+			}
+			continue
+		}
+		if !s.managedHydratedHolder(holder) {
 			continue
 		}
 		var retained bool
