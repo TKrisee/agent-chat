@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"net/http"
 	"strings"
@@ -103,6 +104,20 @@ func TestLegacyReportDecisionAssociationReusesOriginalCard(t *testing.T) {
 				!strings.Contains(assessment.Request.Context[1].Text, body) ||
 				!strings.Contains(assessment.Request.Context[1].Text, "Do not run the editor until the cache is verified.") {
 				t.Fatalf("legacy assessment diverged from the accepted report and precise scoped answer: %+v", assessment.Request.Context)
+			}
+			if scenario == "before approved" {
+				if _, err := s.db.Exec("UPDATE agents SET model=? WHERE id=?", "different-model", assessment.Agent); err != nil {
+					t.Fatal(err)
+				}
+				started := false
+				enter := false
+				err := s.startGateForAttempt(t.Context(), assessment, func() error { started = true; return nil }, &enter)
+				if !errors.Is(err, runtimeapi.ErrStartWithheld) || started || enter {
+					t.Fatalf("changed model route reached the native start callback: started=%v entered=%v error=%v", started, enter, err)
+				}
+				if _, err := s.db.Exec("UPDATE agents SET model=? WHERE id=?", assessment.Request.Model, assessment.Agent); err != nil {
+					t.Fatal(err)
+				}
 			}
 			completeBacklogStep(t, s, assessment, runtimeapi.Result{Text: "Further work still follows the original host and project controls."})
 			var cards, reviews, originalNotes int

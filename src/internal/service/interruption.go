@@ -151,6 +151,11 @@ func (s *Service) startGateForAttempt(ctx context.Context, j job, start func() e
 			return errors.Join(runtimeapi.ErrStartWithheld, err)
 		}
 	}
+	if j.Kind == runtimeapi.ProjectReportDecisionAssessmentKind {
+		if err := s.write(func(tx *sql.Tx) error { return reportDecisionAssessmentCurrent(tx, j) }); err != nil {
+			return errors.Join(runtimeapi.ErrStartWithheld, err)
+		}
+	}
 	if runtimeapi.IsAcceptedReportFeedback(j.Kind) {
 		err := s.write(func(tx *sql.Tx) error {
 			current, err := s.acceptedFeedbackCurrent(tx, j)

@@ -134,5 +134,15 @@ func reportDecisionAssessmentCurrent(tx *sql.Tx, j job) error {
 	if err != nil {
 		return err
 	}
-	return verifyProjectReportSource(tx, job{Source: report, Project: j.Project, Task: j.Task})
+	if err := verifyProjectReportSource(tx, job{Source: report, Project: j.Project, Task: j.Task}); err != nil {
+		return err
+	}
+	owner, err := acceptedFeedbackProvider(tx, j.Agent)
+	if err != nil {
+		return err
+	}
+	if !acceptedFeedbackProviderMatches(j.Request, owner) {
+		return fmt.Errorf("%w: the report decision assessment model route changed", errWorkflow)
+	}
+	return nil
 }
