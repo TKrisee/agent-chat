@@ -33,6 +33,8 @@ func TestRootExistingTaskOfferNamesRelevanceWithoutDispatch(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newFastHandoffE2E(t)
+			defer f.s.Close()
+
 			if err := f.s.write(func(tx *sql.Tx) error {
 				if _, err := tx.Exec("UPDATE tasks SET title='Prepare fictional release note' WHERE id=?", f.task); err != nil {
 					return err

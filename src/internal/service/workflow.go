@@ -259,6 +259,15 @@ func (s *Service) enqueue(tx *sql.Tx, a agent, project, task, source, kind, inst
 		Workspace: workspace, Model: a.Model, Effort: a.Effort, Context: history, ModelSelection: modelSelection,
 		StandingGuidanceSource: standingGuidanceSource, StandingGuidanceProjectIDs: standingGuidanceProjects,
 		Instructions: guide + "\n\nEvent: " + kind + "\n" + instructions}
+	if standingGuidanceSource != "" {
+		for _, m := range history {
+			if m.ID == standingGuidanceSource && m.Text == instructions {
+				req.CurrentRootRequestSource = source
+				req.Instructions = guide + "\n\nEvent: " + kind
+				break
+			}
+		}
+	}
 	if a.Role == "po" && kind == "assignment" {
 		if err := tx.QueryRow(`SELECT EXISTS(
 		 SELECT 1 FROM direct_root_assignments d
@@ -1289,6 +1298,9 @@ func (s *Service) complete(j job, result runtimeapi.Result, uploads []runtimeapi
 				}
 			}
 		}
+		if errors.Is(invalid, errStalledReceiptCorrectionMissing) || errors.Is(invalid, errStalledReceiptCorrectionRepeated) {
+			return s.settleMissingStalledReceiptCorrection(tx, j, payload, diagnostic, errors.Is(invalid, errStalledReceiptCorrectionMissing))
+		}
 		if errors.Is(invalid, errStalledRevisionUnavailable) {
 			if err := addMessage(tx, newID(), "service", j.Agent, "system",
 				"The requested correction could not be assigned to the original worker with the original authorized inputs. The submission remains unaccepted. Resolve the worker route or input before asking for this correction again.",
@@ -1658,6 +1670,17 @@ func (s *Service) applyResult(tx *sql.Tx, j job, result runtimeapi.Result, files
 	if j.Kind == runtimeapi.ReceiptEvidenceReplyKind {
 
 		return s.applyReceiptEvidenceReply(tx, j, result, files)
+	}
+	if j.Request.StalledReceiptDecision && j.Request.ReceiptRevision != nil &&
+		len(result.Actions) == 0 && len(result.Attachments) == 0 && len(files) == 0 && strings.TrimSpace(result.Text) == "" {
+		_, current, err := s.stalledRevisionAuthority(tx, j)
+		if err != nil {
+			return err
+		}
+		if !current {
+			return errStalledReceiptScopeChanged
+		}
+		return errStalledReceiptCorrectionMissing
 	}
 	if slices.ContainsFunc(result.Actions, func(a runtimeapi.Action) bool { return a.Type == runtimeapi.RequestReceiptRevisionAction }) {
 		return s.requestStalledReceiptRevision(tx, j, result, files)

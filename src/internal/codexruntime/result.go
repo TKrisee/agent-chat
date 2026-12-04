@@ -787,6 +787,13 @@ func (r *Runner) readResult(ctx context.Context, dir string, req runtimeapi.Requ
 	if !info.Mode().IsRegular() || info.Size() < 1 || info.Size() > r.cfg.MaxOutputBytes {
 		return result, errors.New("native final result is not a bounded regular file")
 	}
+	if scopedStalledReceiptDecision(req) {
+		schema, err := os.ReadFile(filepath.Join(dir, "schema.json"))
+		if err != nil || string(schema) != stalledReceiptDecisionSchema(req) {
+			return result, errActionContractShape
+		}
+		return r.readStalledReceiptDecision(ctx, req, file)
+	}
 	worker := "no"
 	if req.Role == "worker" {
 		worker = "yes"
@@ -865,6 +872,9 @@ func (r *Runner) readResult(ctx context.Context, dir string, req runtimeapi.Requ
 			shape = strings.ReplaceAll(shape, `.type == "delegate" or .type == "create_project"`, `.type == "delegate" or .type == "create_project" or .type == "fast_delegate"`)
 		}
 		filter = shape + extractFilter + `) else error("invalid standing guidance shape") end`
+		if ordinaryDisposition(req) {
+			filter = ordinaryDispositionExtraction + filter
+		}
 	}
 	if receiptRevisionOffered(req) {
 		args = append(args, "--arg", "receipt_revision_project", req.ProjectID)

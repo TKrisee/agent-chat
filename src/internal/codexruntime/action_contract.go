@@ -32,7 +32,7 @@ func journalMixedDelegation(ctx context.Context, jq, dir string, req runtimeapi.
 	if err != nil {
 		return contract, false, currentStandingGuidance, err
 	}
-	if req.RootExistingTask != nil {
+	if req.CurrentRootRequestSource != "" || req.RootExistingTask != nil {
 		current, err := providerJobSchema(ctx, jq, req)
 		if err != nil {
 			return contract, false, currentStandingGuidance, err

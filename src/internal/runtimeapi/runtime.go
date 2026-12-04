@@ -75,9 +75,12 @@ type StandingSourceInput struct {
 type Request struct {
 	StandingSource             *StandingSourceInput `json:"standing_source,omitempty"`
 	StandingGuidanceSource     string               `json:"standing_guidance_source,omitempty"`
+	CurrentRootRequestSource   string               `json:"current_root_request_source,omitempty"`
 	StandingGuidanceProjectIDs *[]string            `json:"standing_guidance_project_ids,omitempty"`
 
 	ReceiptEvidenceReassessment        bool                         `json:"receipt_evidence_reassessment,omitempty"`
+	StalledReceiptHistory              string                       `json:"stalled_receipt_history,omitempty"`
+	StalledReceiptDecision             bool                         `json:"stalled_receipt_decision,omitempty"`
 	StalledReceiptRecovery             string                       `json:"stalled_receipt_recovery,omitempty"`
 	ReceiptRevision                    *ReceiptRevisionOffer        `json:"receipt_revision,omitempty"`
 	ReceiptEvidenceFiles               []string                     `json:"receipt_evidence_files,omitempty"`
@@ -316,7 +319,10 @@ type RetainedCheckoutScope struct {
 }
 
 type Action struct {
-	StandingGuidance *StandingGuidanceSelection `json:"standing_guidance,omitempty"`
+	ReceiptRevisionObserved       string                     `json:"receipt_revision_observed,omitempty"`
+	ReceiptRevisionRequired       string                     `json:"receipt_revision_required,omitempty"`
+	ReceiptRevisionExpectedResult string                     `json:"receipt_revision_expected_result,omitempty"`
+	StandingGuidance              *StandingGuidanceSelection `json:"standing_guidance,omitempty"`
 
 	RetainedCheckout           *RetainedCheckoutScope `json:"retained_checkout,omitempty"`
 	ProductChoice              *ProductChoice         `json:"product_choice,omitempty"`

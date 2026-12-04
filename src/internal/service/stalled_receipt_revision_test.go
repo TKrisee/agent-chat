@@ -25,9 +25,15 @@ func TestStalledReceiptRevisionReturnsOnlyExactOriginalToSameWorker(t *testing.T
 	for _, test := range []struct {
 		name                                                      string
 		historical, withSource, stale, unavailable, legacyUpgrade bool
-		upgradeControl, freshDisposition                          string
+		upgradeControl, freshDisposition, malformed, repeated     string
 	}{
 		{name: "current"},
+		{name: "identical-correction-unchanged-evidence", repeated: "unchanged"},
+		{name: "distinct-correction-unchanged-evidence", repeated: "different"},
+		{name: "equivalent-observed-and-required", malformed: "equal"},
+		{name: "malformed-then-accept", malformed: "accept"},
+		{name: "malformed-twice-settles", malformed: "again"},
+		{name: "blank-then-defer", malformed: "defer"},
 		{name: "historical", historical: true},
 		{name: "historical-stale-hold", historical: true, stale: true},
 		{name: "historical-worker-route-changed", historical: true, unavailable: true},
@@ -68,6 +74,9 @@ func TestStalledReceiptRevisionReturnsOnlyExactOriginalToSameWorker(t *testing.T
 			const original = "fixture = original with a documented error\n"
 			const corrected = "fixture = corrected\n"
 			const change = "Correct only the documented fixture serialization."
+			revisionAction := runtimeapi.Action{Type: runtimeapi.RequestReceiptRevisionAction, Project: "alpha", Body: change,
+				ReceiptRevisionExpectedResult: "Return the corrected fixture text.", ReceiptRevisionObserved: "Fixture serializes the invalid token.",
+				ReceiptRevisionRequired: "Fixture serializes the valid token."}
 			var plans, workStarts, reviews atomic.Int32
 			busyStarted, releaseBusy := make(chan struct{}), make(chan struct{})
 
@@ -156,8 +165,11 @@ func TestStalledReceiptRevisionReturnsOnlyExactOriginalToSameWorker(t *testing.T
 								return runtimeapi.Result{}, fmt.Errorf("revision lacks its exact input or correction")
 							}
 						}
-						if n > 2 {
+						if n > 2 && test.repeated != "different" || n > 3 {
 							return runtimeapi.Result{}, fmt.Errorf("extra work after receipt revision")
+						}
+						if test.repeated != "" {
+							file, contents = "original-fixture.txt", original
 						}
 						path := filepath.Join(req.Workspace, file)
 						if err := os.WriteFile(path, []byte(contents), 0600); err != nil {
@@ -175,11 +187,58 @@ func TestStalledReceiptRevisionReturnsOnlyExactOriginalToSameWorker(t *testing.T
 						}
 						n := reviews.Add(1)
 						if latest {
+							if test.repeated != "" {
+								if !strings.Contains(req.StalledReceiptHistory, "Original authorized brief") || !strings.Contains(req.StalledReceiptHistory, change) ||
+									!strings.Contains(req.StalledReceiptHistory, "digest") || len(req.Context) != 2 {
+									return runtimeapi.Result{}, fmt.Errorf("scoped history lost prior correction, proof, or isolated context")
+								}
+								if test.repeated == "different" {
+									if n == 3 {
+										return runtimeapi.Result{Actions: []runtimeapi.Action{{Type: "accept_result", Project: "alpha", Recipient: f.first}}}, nil
+									}
+									action := revisionAction
+									action.Body = "Correct the separately documented fixture identifier."
+									action.ReceiptRevisionObserved = "north-tray"
+									action.ReceiptRevisionRequired = "south-tray"
+									action.ReceiptRevisionExpectedResult = "Return the new fixture identifier."
+									return runtimeapi.Result{Actions: []runtimeapi.Action{action}}, nil
+								}
+								return runtimeapi.Result{Actions: []runtimeapi.Action{revisionAction}}, nil
+							}
 							return runtimeapi.Result{Actions: []runtimeapi.Action{{Type: "accept_result", Project: "alpha", Recipient: f.first}}}, nil
 						}
 						if req.ReceiptRevision == nil || req.ReceiptRevision.WorkerID != f.first ||
 							req.ReceiptRevision.IssueID != stalledFirstIssue || req.ReceiptRevision.ReceiptID == "" {
 							return runtimeapi.Result{}, fmt.Errorf("missing original-writer correction offer")
+						}
+						if test.malformed != "" {
+							if !req.StalledReceiptDecision {
+								return runtimeapi.Result{}, fmt.Errorf("missing bounded decision marker")
+							}
+							if n == 1 {
+								if test.malformed == "equal" {
+									action := revisionAction
+									action.ReceiptRevisionRequired = "FIXTURE serializes the invalid token!"
+									return runtimeapi.Result{Actions: []runtimeapi.Action{action}}, nil
+								}
+								if test.malformed == "defer" {
+									return runtimeapi.Result{}, nil
+								}
+								return runtimeapi.Result{Text: "The submitted evidence meets the requested criterion.",
+									Actions: []runtimeapi.Action{{Type: runtimeapi.RequestReceiptRevisionAction, Project: "alpha", Body: "???"}}}, nil
+							}
+							if n != 2 || !strings.Contains(req.StalledReceiptHistory, "previous review returned no actionable change") {
+								return runtimeapi.Result{}, fmt.Errorf("expected one scoped same-receipt decision retry")
+							}
+							switch test.malformed {
+							case "accept":
+								return runtimeapi.Result{Actions: []runtimeapi.Action{{Type: "accept_result", Project: "alpha", Recipient: f.first}}}, nil
+							case "defer":
+								return runtimeapi.Result{Text: "The required evidence remains unavailable."}, nil
+							default:
+								return runtimeapi.Result{Text: "The submitted evidence meets the requested criterion.",
+									Actions: []runtimeapi.Action{{Type: runtimeapi.RequestReceiptRevisionAction, Project: "alpha", Body: "For " + stalledFirstIssue}}}, nil
+							}
 						}
 						if historical && n == 1 {
 							result := runtimeapi.Result{Actions: []runtimeapi.Action{{Type: "report_progress", Project: "alpha", Recipient: root, Body: "The fixture cannot be accepted because its serialization is invalid."}}}
@@ -280,7 +339,7 @@ func TestStalledReceiptRevisionReturnsOnlyExactOriginalToSameWorker(t *testing.T
 								return runtimeapi.Result{}, ctx.Err()
 							}
 						}
-						revision := runtimeapi.Action{Type: runtimeapi.RequestReceiptRevisionAction, Project: "alpha", Body: change}
+						revision := revisionAction
 						err := f.s.write(func(tx *sql.Tx) error {
 							current, err := referenceAuthorizingJob(tx, req.ID)
 							if err != nil {
@@ -315,12 +374,53 @@ func TestStalledReceiptRevisionReturnsOnlyExactOriginalToSameWorker(t *testing.T
 					}
 				}))
 			}()
-			if !historical {
+			if !historical && test.malformed == "" {
 				waitProjectPlanCount(t, f.s, 1, `SELECT count(*) FROM stalled_receipt_revisions r
                     JOIN jobs queued ON queued.id=r.work_job_id AND queued.status='pending'
                     JOIN jobs busy ON busy.agent_id=queued.agent_id AND busy.kind='operator_message' AND busy.status IN ('running','submitted')
                     WHERE NOT EXISTS(SELECT 1 FROM job_attempt_timing attempt WHERE attempt.job_id=queued.id)`)
 				close(releaseBusy)
+			}
+			if test.repeated == "different" {
+				waitProjectPlanCount(t, f.s, 1, `SELECT count(*) FROM accepted_task_reports a
+	  JOIN jobs review ON review.id=a.job_id JOIN stalled_receipt_revisions r ON r.result_receipt_id=review.source_id`)
+				waitProjectPlanCount(t, f.s, 2, "SELECT count(*) FROM stalled_receipt_revisions")
+				if workStarts.Load() != 3 || reviews.Load() != 3 {
+					t.Fatalf("new verified defect did not use normal handoff: worker %d review %d", workStarts.Load(), reviews.Load())
+				}
+				return
+			}
+			if test.repeated != "" {
+				waitProjectPlanCount(t, f.s, 1, `SELECT count(*) FROM jobs j JOIN tasks t ON t.id=j.task_id
+	  WHERE j.kind='review' AND j.status='completed' AND j.diagnostic=? AND t.status='blocked'`, errStalledReceiptCorrectionRepeated.Error())
+				waitProjectPlanCount(t, f.s, 1, "SELECT count(*) FROM stalled_receipt_revisions")
+				waitProjectPlanCount(t, f.s, 0, "SELECT count(*) FROM stalled_receipt_disposition_retries")
+				if workStarts.Load() != 2 || reviews.Load() != 2 {
+					t.Fatalf("repeat started a new turn: worker %d review %d", workStarts.Load(), reviews.Load())
+				}
+				return
+			}
+			if test.malformed != "" {
+				status := "blocked"
+				if test.malformed == "accept" {
+					status = "completed"
+				}
+				waitProjectPlanCount(t, f.s, 1, `SELECT count(*) FROM stalled_receipt_disposition_retries retry
+	 JOIN jobs first ON first.id=retry.rejected_review_id AND first.status='completed' AND first.diagnostic=?
+	 JOIN jobs fresh ON fresh.id=retry.review_job_id AND fresh.status='completed'
+	 JOIN tasks child ON child.id=fresh.task_id AND child.status=?
+	 WHERE EXISTS(SELECT 1 FROM accepted_task_reports accepted WHERE accepted.job_id=fresh.id)=(?='accept')`,
+					errStalledReceiptCorrectionMissing.Error(), status, test.malformed)
+				for range 2 {
+					if err := f.s.write(func(tx *sql.Tx) error { return f.s.reconcileProjectWakes(tx, "alpha") }); err != nil {
+						t.Fatal(err)
+					}
+				}
+				waitProjectPlanCount(t, f.s, 0, "SELECT count(*) FROM stalled_receipt_revisions")
+				if workStarts.Load() != 1 || reviews.Load() != 2 {
+					t.Fatalf("work or review repeated: worker %d review %d", workStarts.Load(), reviews.Load())
+				}
+				return
 			}
 			if test.freshDisposition != "" {
 				waitProjectPlanCount(t, f.s, 1, `SELECT count(*) FROM stalled_receipt_revision_upgrades u

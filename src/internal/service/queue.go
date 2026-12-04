@@ -1156,6 +1156,22 @@ func (s *Service) claimLockedMode(active map[string]bool, controlOnly bool) (*jo
 				if offerRevision {
 					offer := revision.offer()
 					candidate.Request.ReceiptRevision = &offer
+					candidate.Request.StalledReceiptDecision = true
+					history, err := stalledRevisionReviewHistory(tx, candidate.job, revision)
+					if err != nil {
+						return err
+					}
+					var retry bool
+					err = tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM stalled_receipt_disposition_retries WHERE review_job_id=? AND receipt_id=?)`,
+						candidate.ID, revision.receipt).Scan(&retry)
+					if err != nil {
+						return err
+					}
+					if retry {
+						history = "The previous review returned no actionable change. If the receipt meets the assigned criteria, use the offered acceptance disposition. If it does not, identify one concrete correction and its expected result. If the evidence is insufficient, defer with the specific missing evidence. Do not copy the earlier invalid action.\n" + history
+					}
+					candidate.Request.StalledReceiptHistory = history
+
 				}
 				guide := ""
 				if !privateStalledReceiptReassessment(candidate.Request.Instructions) {

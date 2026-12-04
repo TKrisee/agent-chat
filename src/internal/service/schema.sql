@@ -721,6 +721,11 @@ CREATE TABLE IF NOT EXISTS stalled_receipt_revisions (
  work_job_id TEXT NOT NULL UNIQUE REFERENCES jobs(id),
  result_receipt_id TEXT UNIQUE REFERENCES messages(id)
 );
+CREATE TABLE IF NOT EXISTS stalled_receipt_disposition_retries (
+    receipt_id TEXT PRIMARY KEY NOT NULL,
+    rejected_review_id TEXT NOT NULL UNIQUE,
+    review_job_id TEXT NOT NULL UNIQUE
+);
 CREATE TABLE IF NOT EXISTS backlog_standing_directions (
  id TEXT PRIMARY KEY, snapshot_id TEXT REFERENCES backlog_snapshots(id), project_id TEXT REFERENCES projects(id),
  origin_id TEXT NOT NULL REFERENCES messages(id), text TEXT NOT NULL,

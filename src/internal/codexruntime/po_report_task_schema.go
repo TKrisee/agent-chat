@@ -61,9 +61,18 @@ const poReceiptReferenceProjection = `
 `
 
 func providerJobSchema(ctx context.Context, jq string, req runtimeapi.Request) (string, error) {
+	if scopedStalledReceiptDecision(req) {
+		return stalledReceiptDecisionSchema(req), nil
+	}
 	schema, err := providerBaseJobSchema(ctx, jq, req)
-	if err != nil || !rootExistingTaskOffered(req) {
+	if err != nil {
 		return schema, err
+	}
+	if ordinaryDisposition(req) {
+		return projectOrdinaryDisposition(ctx, jq, schema)
+	}
+	if !rootExistingTaskOffered(req) {
+		return schema, nil
 	}
 	return projectRootExistingTaskSchema(ctx, jq, req, schema)
 }
