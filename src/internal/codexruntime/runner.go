@@ -271,6 +271,17 @@ func fingerprint(req runtimeapi.Request) string {
 	for _, key := range req.LocalCandidateIssueKeys {
 		add(key)
 	}
+	if req.ActionOffersPinned {
+		add("native-action-offer-v1")
+		add(strconv.Itoa(len(req.ActionPlanKeys)))
+		for _, key := range req.ActionPlanKeys {
+			add(key)
+		}
+		add(strconv.Itoa(len(req.ActionReferenceIDs)))
+		for _, id := range req.ActionReferenceIDs {
+			add(id)
+		}
+	}
 	if req.IsolatedDirectAssignment {
 		add("isolated-direct-assignment")
 	}
@@ -1021,6 +1032,12 @@ func rootReportPrompt(req runtimeapi.Request) string {
 }
 
 func prompt(req runtimeapi.Request) string {
+	return jobPrompt(req, false)
+}
+
+func jobPrompt(req runtimeapi.Request, legacy bool) string {
+	contract, scoped := runtimeapi.NativeActionContract(req)
+	scoped = scoped && !legacy
 	if req.RetainedCheckoutWork {
 		var b strings.Builder
 		fmt.Fprintf(&b, "Approved retained checkout work. Exact shell working directory: %q. Use that directory for every command and write only inside it. Work offline. Do not fetch, push, publish, request escalation or substitute another checkout. Attach only evidence files from this checkout. Report actual tools, checks and outcomes. If a necessary tool or input is unavailable, state the concrete blocker.\n\nApproved brief: %s", req.Workspace, req.Instructions)
@@ -1041,6 +1058,9 @@ func prompt(req runtimeapi.Request) string {
 				}
 			}
 		}
+		if scoped {
+			b.WriteString("\n\n" + contract.Guidance())
+		}
 		return b.String()
 	}
 	if req.Kind == runtimeapi.ProjectReportDecisionAssessmentKind {
@@ -1054,7 +1074,13 @@ func prompt(req runtimeapi.Request) string {
 	if rootReportPublication(req) {
 		return rootReportPrompt(req)
 	}
-	body := taskPrompt(req)
+	body := taskPromptMode(req, legacy)
+	if delegation, ok := mixedDelegationFor(req); ok && !legacy {
+		body += "\n\n" + delegation.Guidance()
+	}
+	if scoped && !req.IsolatedOperatorIntake {
+		body += "\n\n" + contract.Guidance()
+	}
 	if req.RetainedCheckoutApproval {
 		body += "\nIf a parent report needs a new, bounded local operation in a retained checkout, return report followed by one request_approval. Set retained_checkout on the approval to the exact prior source job, accepted child report, worker and relative checkout path from recorded evidence. Use the current project on both actions. If any scope fact is missing, keep retained_checkout null and report the gap. Return no other actions with a typed retained-checkout request. This request does not authorize or start the work."
 	}
@@ -1069,6 +1095,10 @@ func prompt(req runtimeapi.Request) string {
 }
 
 func taskPrompt(req runtimeapi.Request) string {
+	return taskPromptMode(req, false)
+}
+
+func taskPromptMode(req runtimeapi.Request, legacy bool) string {
 	if req.Kind == runtimeapi.RootProductChoiceAnswerKind {
 		var b strings.Builder
 		b.WriteString("Acknowledge this exact informational choice in plain text. The selection grants no new execution authority. No actions, files, tools or downstream work.\n")
@@ -1124,6 +1154,10 @@ func taskPrompt(req runtimeapi.Request) string {
 		b.WriteString("\nOnly choose an offered registered worker:")
 		for _, worker := range req.Context[3:] {
 			fmt.Fprintf(&b, "\nworker id=%q name=%q", worker.ID, worker.Text)
+		}
+		if contract, ok := runtimeapi.NativeActionContract(req); ok && !legacy {
+			b.WriteString("\n\n" + contract.Guidance())
+			return b.String()
 		}
 		if len(req.LocalCandidateIssueKeys) != 0 {
 			fmt.Fprintf(&b, "\nFor each selected row set type=queue_work_item and project=%q, with the exact offered worker UUID and plan_key. Leave title, body, task, and reply_to empty. Select only exact offered reference IDs and prerequisites.\n", req.ProjectID)
@@ -1589,6 +1623,15 @@ func (r *Runner) Execute(ctx context.Context, req runtimeapi.Request) (runtimeap
 			return zero, fmt.Errorf("%w: %v", ErrUnknown, err)
 		}
 		schema := newJobSchema(req)
+		if err = validateGeneratedSchema(runCtx, r.cfg.JQPath, req, schema); err != nil {
+			if runCtx.Err() != nil {
+				return zero, runtimeapi.StartCancellation(runCtx)
+			}
+			if e := persistWithheld(dir); e != nil {
+				return zero, fmt.Errorf("%w: persist withheld start: %v", ErrUnknown, e)
+			}
+			return zero, err
+		}
 		if err = syncFile(filepath.Join(dir, "schema.json"), []byte(schema)); err != nil {
 			return zero, fmt.Errorf("%w: %v", ErrUnknown, err)
 		}
@@ -1602,6 +1645,23 @@ func (r *Runner) Execute(ctx context.Context, req runtimeapi.Request) (runtimeap
 		intent, e := os.ReadFile(filepath.Join(dir, "intent"))
 		if e != nil || string(intent) != fingerprint(req) {
 			return zero, fmt.Errorf("%w: exact request changed", ErrUnknown)
+		}
+		if _, ok := runtimeapi.NativeActionContract(req); ok {
+			_, current, err := journalActionContract(dir, req)
+			if err != nil {
+				return zero, ErrUnknown
+			}
+			if !current {
+				body = jobPrompt(req, true)
+			}
+		} else if _, ok := mixedDelegationFor(req); ok {
+			_, current, err := journalMixedDelegation(dir, req)
+			if err != nil {
+				return zero, ErrUnknown
+			}
+			if !current {
+				body = jobPrompt(req, true)
+			}
 		}
 		canRetry, e := retryable(dir)
 		if e != nil || !canRetry {

@@ -6,6 +6,9 @@ import "database/sql"
 // work, once when the runtime starts. Normal parent gates remain authoritative.
 func (s *Service) reconcileFencedParentOutcomes() error {
 	return s.write(func(tx *sql.Tx) error {
+		if err := s.reconcileRejectedFeedbackReferences(tx); err != nil {
+			return err
+		}
 		if err := s.reconcileArtifactRejection(tx, ""); err != nil {
 			return err
 		}

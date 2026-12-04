@@ -13,7 +13,14 @@ import (
 
 func TestNativeAcceptedFeedbackContract(t *testing.T) {
 	dir := t.TempDir()
+	const original = "7ba3ce80-3da5-4c0c-8e96-e18c3a95af2a"
+	const other = "c8326a75-3494-45af-84c9-69ed085f5b09"
+	const historical = "28d4b8aa-db79-4efb-9028-039c861a1763"
 	req := runtimeapi.Request{Role: "po", ProjectID: "alpha", Kind: runtimeapi.AcceptedReportFeedbackKind, Workspace: dir}
+	req.Context = []runtimeapi.Message{
+		{Attachments: []runtimeapi.AttachmentRef{{ID: original}, {ID: other}}},
+		{Attachments: []runtimeapi.AttachmentRef{{ID: historical}}},
+	}
 	schema := exec.Command("jq", "-e", `
 		.properties.actions.maxItems==1 and
 		.properties.actions.items.properties.type.enum==["request_product_choice"] and
@@ -24,25 +31,26 @@ func TestNativeAcceptedFeedbackContract(t *testing.T) {
 	if output, err := schema.CombinedOutput(); err != nil {
 		t.Fatalf("accepted report feedback schema: %v %s", err, output)
 	}
-	const original = "7ba3ce80-3da5-4c0c-8e96-e18c3a95af2a"
 	const proposed = `{"text":"The revisions need a selection.","actions":[{"type":"request_product_choice",
-		"project":"alpha","title":"Layout","body":"Which do you prefer?","recipient":"","task":"","reply_to":"","depends_on":[],
+		"title":"Layout","body":"Which do you prefer?",
 		"reference_ids":["` + original + `"],"product_choice":{"mode":"single","min_selections":1,"max_selections":1,
 		"options":[{"id":"a","label":"A"},{"id":"b","label":"B"}]}}],"attachments":[]}`
-	if err := os.WriteFile(filepath.Join(dir, "result.json"), []byte(proposed), 0600); err != nil {
-		t.Fatal(err)
-	}
-	r := Runner{cfg: Config{JQPath: "jq", MaxOutputBytes: 1 << 20}}
-	result, err := r.readResult(context.Background(), dir, req)
-	if err != nil || len(result.Actions) != 1 || len(result.Actions[0].ReferenceIDs) != 1 || result.Actions[0].ReferenceIDs[0] != original {
+	result, err := readContractRaw(t, req, proposed)
+	if err != nil || len(result.Actions) != 1 || result.Actions[0].Project != req.ProjectID || len(result.Actions[0].ReferenceIDs) != 1 || result.Actions[0].ReferenceIDs[0] != original {
 		t.Fatalf("native choice did not survive validation: %v", err)
 	}
+	spliced := original[:19] + other[19:]
+	for _, invalid := range []string{spliced, historical} {
+		if got, err := readContractRaw(t, req, strings.Replace(proposed, original, invalid, 1)); err == nil || len(got.Actions) != 0 {
+			t.Fatalf("non-original evidence survived native validation: %v", err)
+		}
+	}
 	req.Kind = runtimeapi.AcceptedReportFeedbackAnswerKind
-	if _, err := r.readResult(context.Background(), dir, req); err == nil {
+	if _, err := readContractRaw(t, req, proposed); err == nil {
 		t.Fatal("the answer turn emitted another question")
 	}
 	req.Kind = "po_evidence"
-	if _, err := r.readResult(context.Background(), dir, req); err == nil {
+	if _, err := readRaw(t, req, proposed); err == nil {
 		t.Fatal("ordinary PO evidence gained a choice capability")
 	}
 }

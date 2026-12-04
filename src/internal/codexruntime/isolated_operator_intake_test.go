@@ -21,10 +21,10 @@ func TestIsolatedOperatorIntakeNativeWorkerSelection(t *testing.T) {
 		{ID: "denial", Sender: "operator", Role: "operator", Text: "Separate denial"},
 		{ID: "worker", Sender: "service", Role: "system", Text: "Registered Worker"},
 	}
-	schemaCheck(t, newJobSchema(req), `.properties.actions.maxItems == 1 and .properties.actions.items.properties.type.enum == ["queue_work_item"] and .properties.actions.items.properties.title.enum == [""] and .properties.attachments.maxItems == 0`)
+	schemaCheck(t, newJobSchema(req), `.properties.actions.maxItems == 1 and .properties.actions.items.properties.type.enum == ["queue_work_item"] and (.properties.actions.items.properties | keys) == ["recipient","type"] and .properties.attachments.maxItems == 0`)
 	argsPath := filepath.Join(dir, "args")
 	t.Setenv("FAKE_ARGS", argsPath)
-	raw := `{"text":"","actions":[{"type":"queue_work_item","project":"fixture","title":"","body":"","recipient":"worker","task":"","reply_to":"","depends_on":[]}],"attachments":[]}`
+	raw := `{"text":"","actions":[{"type":"queue_work_item","recipient":"worker"}],"attachments":[]}`
 	t.Setenv("FAKE_RESULT", raw)
 	got, err := r.Execute(context.Background(), req)
 	if err != nil || len(got.Actions) != 1 || got.Actions[0].Recipient != "worker" {
@@ -42,7 +42,7 @@ func TestIsolatedOperatorIntakeNativeWorkerSelection(t *testing.T) {
 	if strings.Contains(string(args), "--enable\nmulti_agent_v2") {
 		t.Fatal("native subagent delegation was re-enabled")
 	}
-	if _, err = readRaw(t, req, strings.Replace(raw, `"body":""`, `"body":"Altered scope"`, 1)); err == nil {
+	if _, err = readContractRaw(t, req, strings.Replace(raw, `"recipient":"worker"`, `"recipient":"worker","body":"Altered scope"`, 1)); err == nil {
 		t.Fatal("worker selection broadened work")
 	}
 }

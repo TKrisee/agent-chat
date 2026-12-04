@@ -66,7 +66,7 @@ func TestLocalCandidateNativeContract(t *testing.T) {
 		req    runtimeapi.Request
 		filter string
 	}{
-		{root, `.properties.actions.maxItems==1 and .properties.actions.items.properties.project.enum==["fixture"] and .properties.attachments.maxItems==0`},
+		{root, `.properties.actions.maxItems==1 and (.properties.actions.items.properties | keys)==["title","type"] and .properties.attachments.maxItems==0`},
 		{worker, `.properties.actions.maxItems==0 and .properties.attachments.items.properties.path.type=="string"`},
 	} {
 		cmd := exec.Command(jq, "-e", row.filter)

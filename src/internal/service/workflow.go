@@ -1436,6 +1436,15 @@ func (s *Service) complete(j job, result runtimeapi.Result, uploads []runtimeapi
 			return err
 		}
 		if invalid != nil {
+			if j.Kind == runtimeapi.AcceptedReportFeedbackKind && applyRolledBack && diagnostic == acceptedFeedbackReferenceDiagnostic {
+				corrected, err := s.correctRejectedFeedbackReferences(tx, j.ID)
+				if err != nil {
+					return err
+				}
+				if corrected {
+					return s.reconcileAfterCompletion(tx, j.Project)
+				}
+			}
 			if runtimeapi.IsAcceptedReportFeedback(j.Kind) {
 				if err = operatorRootNotice(tx, j.Project, "", "The project owner could not complete the accepted report feedback review. The evidence or result is unavailable."); err != nil {
 					return err

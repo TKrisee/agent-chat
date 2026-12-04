@@ -13,17 +13,29 @@ import (
 )
 
 var validationReasons = map[string]string{
-	"worker_action_not_allowed": "Worker output contained an orchestration action; inspect the completed native result and use a fresh authorized run if needed.",
-	"role_action_not_allowed":   "Native output contained an action outside the recorded role; inspect the result before any new run.",
-	"invalid_result_shape":      "Native output did not match the required structured response; inspect the result before any new run.",
-	"invalid_attachment":        "Native output named an unavailable or out-of-workspace attachment; inspect the result before any new run.",
-	"validator_unavailable":     "Native output validation could not run; restore the validator and inspect the run before any new run.",
-	"validation_interrupted":    "Native result validation was interrupted; inspect the run before any new run.",
-	"validation_failed":         "Native result could not be validated; inspect the run before any new run.",
+	"action_contract_shape":            "Native output did not match the recorded turn contract; no action was applied.",
+	"action_contract_binding":          "Native output did not match the offered action inputs; no action was applied.",
+	"action_contract_project_mismatch": "Native output named a different project than the pinned supplemental intake; no action was applied.",
+	"action_contract_worker_unoffered": "Native output named a worker outside the offered supplemental intake roster; no action was applied.",
+	"worker_action_not_allowed":        "Worker output contained an orchestration action; inspect the completed native result and use a fresh authorized run if needed.",
+	"role_action_not_allowed":          "Native output contained an action outside the recorded role; inspect the result before any new run.",
+	"invalid_result_shape":             "Native output did not match the required structured response; inspect the result before any new run.",
+	"invalid_attachment":               "Native output named an unavailable or out-of-workspace attachment; inspect the result before any new run.",
+	"validator_unavailable":            "Native output validation could not run; restore the validator and inspect the run before any new run.",
+	"validation_interrupted":           "Native result validation was interrupted; inspect the run before any new run.",
+	"validation_failed":                "Native result could not be validated; inspect the run before any new run.",
 }
 
 func validationCode(err error) string {
 	switch {
+	case errors.Is(err, errActionContractProject):
+		return "action_contract_project_mismatch"
+	case errors.Is(err, errActionContractWorker):
+		return "action_contract_worker_unoffered"
+	case errors.Is(err, errActionContractBinding):
+		return "action_contract_binding"
+	case errors.Is(err, errActionContractShape):
+		return "action_contract_shape"
 	case errors.Is(err, errWorkerAction):
 		return "worker_action_not_allowed"
 	case errors.Is(err, errRoleAction):

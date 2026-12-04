@@ -16,6 +16,23 @@ import (
 )
 
 func TestSupplementalIntakeRecoversUnappliedLegacyAssessment(t *testing.T) {
+	testSupplementalIntakeRecoversUnappliedAssessment(t, "", false)
+}
+
+func TestSupplementalIntakeCorrectsOnlyProvenActionRejection(t *testing.T) {
+	t.Run("authoritative rejection", func(t *testing.T) {
+		testSupplementalIntakeRecoversUnappliedAssessment(t, supplementalWrongProject, false)
+	})
+	t.Run("unoffered worker", func(t *testing.T) {
+		testSupplementalIntakeRecoversUnappliedAssessment(t, supplementalUnknownWorker, false)
+	})
+	t.Run("completion receipt forbids correction", func(t *testing.T) {
+		testSupplementalIntakeRecoversUnappliedAssessment(t, supplementalWrongProject, true)
+	})
+}
+
+func testSupplementalIntakeRecoversUnappliedAssessment(t *testing.T, rejection supplementalPreapplyRejection, completed bool) {
+	t.Helper()
 	f, grant := supplementalProposalFixture(t)
 	proposal := newID()
 	const third = `,{"tracker_source":"fixture","issue_id":"SAFE-3","issue_revision":"v3","title":"Third local issue","brief":"Produce the third artifact locally."}]`
@@ -53,40 +70,78 @@ func TestSupplementalIntakeRecoversUnappliedLegacyAssessment(t *testing.T) {
 		t.Fatal(err)
 	}
 	rejected := fmt.Sprintf(`{"text":"This retained proposal is not an input.","actions":[{"type":"queue_work_item","project":"","plan_key":%q,"recipient":%q}],"attachments":[]}`, keys[1], f.worker)
-	for name, bytes := range map[string][]byte{"intent": []byte(strings.Repeat("a", 64)), "schema.json": schema, "validation": []byte("role_action_not_allowed"), "result.json": []byte(rejected)} {
+	marker := "role_action_not_allowed"
+	if rejection != "" {
+		contract, ok := runtimeapi.NativeActionContract(old.Request)
+		if !ok {
+			t.Fatal("missing supplemental action contract")
+		}
+		schema = []byte(contract.OutputSchema())
+		marker = string(rejection)
+		switch rejection {
+		case supplementalWrongProject:
+			rejected = strings.Replace(rejected, `"project":""`, `"project":"foreign"`, 1)
+		case supplementalUnknownWorker:
+			rejected = strings.Replace(rejected, f.worker, "foreign-worker", 1)
+		}
+	}
+	for name, bytes := range map[string][]byte{"intent": []byte(strings.Repeat("a", 64)), "schema.json": schema, "validation": []byte(marker), "result.json": []byte(rejected)} {
 		if err := os.WriteFile(filepath.Join(journal, name), bytes, 0600); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if err := f.s.write(func(tx *sql.Tx) error {
-		if _, err := tx.Exec(`UPDATE job_attempt_timing SET invoked_at=claimed_at+1,returned_at=claimed_at+2,settled_at=claimed_at+3,outcome='uncertain' WHERE job_id=? AND ordinal=1`, old.ID); err != nil {
-			return err
+	if rejection != "" {
+		if completed {
+			if err := os.WriteFile(filepath.Join(journal, "complete"), []byte("receipt"), 0600); err != nil {
+				t.Fatal(err)
+			}
 		}
-		if _, err := tx.Exec(`UPDATE jobs SET status='uncertain',diagnostic='Native output contained an action outside the recorded role; inspect the result before any new run.' WHERE id=?`, old.ID); err != nil {
+		if err := f.s.write(func(tx *sql.Tx) error {
+			_, err := tx.Exec(`UPDATE job_attempt_timing SET invoked_at=claimed_at,returned_at=claimed_at WHERE job_id=? AND ordinal=1`, old.ID)
 			return err
+		}); err != nil {
+			t.Fatal(err)
 		}
-		_, err := tx.Exec("UPDATE tasks SET status='blocked' WHERE id=?", old.Task)
-		return err
-	}); err != nil {
-		t.Fatal(err)
+		if err := f.s.disposition(old.ID, "uncertain", rejection.diagnostic(), 0); err != nil {
+			t.Fatal(err)
+		}
+		if completed {
+			waitProjectPlanCount(t, f.s, 0, "SELECT count(*) FROM supplemental_intake_assignment_recoveries WHERE approval_id=?", proposal)
+			return
+		}
+	} else {
+		if err := f.s.write(func(tx *sql.Tx) error {
+			if _, err := tx.Exec(`UPDATE job_attempt_timing SET invoked_at=claimed_at+1,returned_at=claimed_at+2,settled_at=claimed_at+3,outcome='uncertain' WHERE job_id=? AND ordinal=1`, old.ID); err != nil {
+				return err
+			}
+			if _, err := tx.Exec(`UPDATE jobs SET status='uncertain',diagnostic='Native output contained an action outside the recorded role; inspect the result before any new run.' WHERE id=?`, old.ID); err != nil {
+				return err
+			}
+			_, err := tx.Exec("UPDATE tasks SET status='blocked' WHERE id=?", old.Task)
+			return err
+		}); err != nil {
+			t.Fatal(err)
+		}
 	}
 	recovery := path + "/" + proposal + "/recover-assignment"
 	input := fmt.Sprintf(`{"assignment_job_id":%q}`, old.ID)
-	if got := choiceRequest(f.s, http.MethodPost, recovery, fmt.Sprintf(`{"assignment_job_id":%q}`, newID())); got.Code != 409 {
-		t.Fatalf("wrong job: %d %s", got.Code, got.Body)
-	}
-	if err := os.WriteFile(filepath.Join(journal, "complete"), []byte("existing receipt"), 0600); err != nil {
-		t.Fatal(err)
-	}
-	if got := choiceRequest(f.s, http.MethodPost, recovery, input); got.Code != 409 {
-		t.Fatalf("completed native receipt: %d %s", got.Code, got.Body)
-	}
-	if err := os.Remove(filepath.Join(journal, "complete")); err != nil {
-		t.Fatal(err)
-	}
-	for _, code := range []int{202, 200} {
-		if got := choiceRequest(f.s, http.MethodPost, recovery, input); got.Code != code {
-			t.Fatalf("approved recovery: expected %d got %d %s", code, got.Code, got.Body)
+	if rejection == "" {
+		if got := choiceRequest(f.s, http.MethodPost, recovery, fmt.Sprintf(`{"assignment_job_id":%q}`, newID())); got.Code != 409 {
+			t.Fatalf("wrong job: %d %s", got.Code, got.Body)
+		}
+		if err := os.WriteFile(filepath.Join(journal, "complete"), []byte("existing receipt"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if got := choiceRequest(f.s, http.MethodPost, recovery, input); got.Code != 409 {
+			t.Fatalf("completed native receipt: %d %s", got.Code, got.Body)
+		}
+		if err := os.Remove(filepath.Join(journal, "complete")); err != nil {
+			t.Fatal(err)
+		}
+		for _, code := range []int{202, 200} {
+			if got := choiceRequest(f.s, http.MethodPost, recovery, input); got.Code != code {
+				t.Fatalf("approved recovery: expected %d got %d %s", code, got.Code, got.Body)
+			}
 		}
 	}
 	waitProjectPlanCount(t, f.s, 1, "SELECT count(*) FROM supplemental_intake_assignment_recoveries WHERE approval_id=? AND old_job_id=?", proposal, old.ID)

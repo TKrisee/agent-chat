@@ -1551,6 +1551,19 @@ func (s *Service) disposition(id, status, diagnostic string, delay time.Duration
 			if _, err := tx.Exec("UPDATE tasks SET status='blocked' WHERE id=? AND status!='completed'", task.String); err != nil {
 				return err
 			}
+			if rejection := supplementalActionRejection(diagnostic); kind == "assignment" && rejection != "" {
+				n, err := updated.RowsAffected()
+				if err != nil || n == 0 {
+					return err
+				}
+				corrected, err := s.maybeCorrectSupplementalAction(tx, id, rejection)
+				if err != nil {
+					return err
+				}
+				if corrected {
+					return s.reconcileProjectWakes(tx, project.String)
+				}
+			}
 			if kind == "po_hold_investigation" {
 				if err := recordHoldInvestigationStopped(tx, project.String, id, source); err != nil {
 					return err

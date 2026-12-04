@@ -214,6 +214,16 @@ func technicalHoldResolutionAllowed(req runtimeapi.Request) bool {
 }
 
 func newJobSchema(req runtimeapi.Request) string {
+	if contract, ok := runtimeapi.NativeActionContract(req); ok {
+		return contract.OutputSchema()
+	}
+	if contract, ok := mixedDelegationFor(req); ok {
+		return mixedDelegationSchema(req, contract)
+	}
+	return legacyJobSchema(req)
+}
+
+func legacyJobSchema(req runtimeapi.Request) string {
 	if req.LocalCandidateWork || req.RetainedCheckoutWork {
 		return strings.Replace(workerOutputSchema, `"actions":{"type":"array","items":`, `"actions":{"type":"array","maxItems":0,"items":`, 1)
 	}
@@ -772,7 +782,30 @@ func (r *Runner) readResult(ctx context.Context, dir string, req runtimeapi.Requ
 			return result, errResultShape
 		}
 	}
-	cmd := exec.CommandContext(ctx, r.cfg.JQPath, "-r", "-e", "--arg", "worker", worker, filter, file)
+	args := []string{"-r", "-e", "--arg", "worker", worker}
+	contract, scoped, err := journalActionContract(dir, req)
+	if err != nil {
+		return result, err
+	}
+	delegation, mixed, err := journalMixedDelegation(dir, req)
+	if err != nil {
+		return result, err
+	}
+	if scoped {
+		supplemental := "no"
+		if req.IsolatedOperatorIntake && len(req.LocalCandidateIssueKeys) != 0 {
+			supplemental = "yes"
+		}
+		args = append(args, "--argjson", "contract", contract.OutputSchema(), "--arg", "supplemental", supplemental)
+		filter = contractResultFilter + extractFilter + ")"
+	} else if mixed && delegation.Action() == "queue_work_item" {
+		// The strict flat object still carries project for sibling actions.
+		// Only this action can omit it because the authenticated task pins it.
+		filter = `if (.actions | type) == "array" then
+			.actions |= map(if .type == "queue_work_item" and (has("project") | not) then .project = "" else . end)
+		else . end | ` + extractFilter
+	}
+	cmd := exec.CommandContext(ctx, r.cfg.JQPath, append(args, filter, file)...)
 	output := &limitedBuffer{max: r.cfg.MaxOutputBytes*4 + 1024}
 	cmd.Stdout = output
 	if err = cmd.Run(); err != nil {
@@ -781,12 +814,17 @@ func (r *Runner) readResult(ctx context.Context, dir string, req runtimeapi.Requ
 		}
 		var exit *exec.ExitError
 		if errors.As(err, &exit) && (exit.ExitCode() == 4 || exit.ExitCode() == 5) {
+			if scoped {
+				return result, errActionContractShape
+			}
 			return result, errResultShape
 		}
 		return result, errValidationUnavailable
 	}
 	rows := strings.Split(strings.TrimSuffix(output.b.String(), "\n"), "\n")
 	strayTracker := false
+	projectMismatch := false
+	workerUnoffered := false
 	for _, row := range rows {
 		fields := strings.Split(row, "\t")
 		if len(fields) == 0 {
@@ -801,6 +839,11 @@ func (r *Runner) readResult(ctx context.Context, dir string, req runtimeapi.Requ
 			values[i] = string(decoded)
 		}
 		switch fields[0] {
+		case "contract_worker_unoffered":
+			if !scoped || len(values) != 0 {
+				return runtimeapi.Result{}, errActionContractShape
+			}
+			workerUnoffered = true
 		case "text":
 			if len(values) != 1 {
 				return result, errors.New("malformed text")
@@ -824,6 +867,15 @@ func (r *Runner) readResult(ctx context.Context, dir string, req runtimeapi.Requ
 			}
 			result.Actions = append(result.Actions, action)
 		case "action":
+			if scoped {
+				action, mismatch, err := decodeContractAction(values, contract, req)
+				if err != nil {
+					return runtimeapi.Result{}, err
+				}
+				projectMismatch = projectMismatch || mismatch
+				result.Actions = append(result.Actions, action)
+				continue
+			}
 			if req.POApprovalDenialAck {
 				return result, errRoleAction
 			}
@@ -1145,6 +1197,13 @@ func (r *Runner) readResult(ctx context.Context, dir string, req runtimeapi.Requ
 				(!runtimeapi.SnapshotTransferAllowed(req) || action.Project != req.ProjectID || !runtimeapi.SnapshotTransferActionShape(action)) {
 				return result, errRoleAction
 			}
+			if mixed {
+				normalized, ok := delegation.Normalize(action)
+				if !ok {
+					return runtimeapi.Result{}, errActionContractBinding
+				}
+				action = normalized
+			}
 			result.Actions = append(result.Actions, action)
 		case "attachment":
 			if rootReportPublication(req) || req.Kind == runtimeapi.ProjectReportDecisionAssessmentKind || req.ProjectApprovalAnswer || req.Kind == "root_coordination" || req.Kind == "po_coordination" || req.IndependentParentOutcome || req.IsolatedDirectAssignment || req.PlanRetirementOnly {
@@ -1180,6 +1239,21 @@ func (r *Runner) readResult(ctx context.Context, dir string, req runtimeapi.Requ
 		default:
 			return result, errors.New("unknown structured result row")
 		}
+	}
+	if scoped {
+		if !contract.ValidateResult(result) {
+			return runtimeapi.Result{}, errActionContractBinding
+		}
+		if projectMismatch && workerUnoffered {
+			return runtimeapi.Result{}, errActionContractBinding
+		}
+		if projectMismatch {
+			return runtimeapi.Result{}, errActionContractProject
+		}
+		if workerUnoffered {
+			return runtimeapi.Result{}, errActionContractWorker
+		}
+		return result, nil
 	}
 	if (req.LocalCandidateWork || req.RetainedCheckoutWork) && len(result.Actions) != 0 {
 		return result, errRoleAction

@@ -330,19 +330,24 @@ func (s *Service) bindLocalCandidateAssignment(tx *sql.Tx, rootJob job, project,
 		return err
 	}
 	offer := ""
+	references := []string{}
 	if len(in.reportIDs) != 0 {
 		if len(rows) == 0 {
-			offer, err = candidateReportReferenceOffer(tx, project, po, in.reportIDs)
+			references, offer, err = candidateReportEvidence(tx, project, po, in.reportIDs)
 		} else {
-			_, offer, err = supplementalCandidateReferences(tx, j, in.reportIDs)
+			references, offer, err = supplementalCandidateReferences(tx, j, in.reportIDs)
 		}
 		if err != nil {
 			return err
 		}
 	}
 	keys := make([]string, 0, len(rows))
+	var offeredKeys []string
 	for _, row := range rows {
 		keys = append(keys, row.key)
+		if row.disposition == "offered" {
+			offeredKeys = append(offeredKeys, row.key)
+		}
 		offer += fmt.Sprintf("\nIssue %s at %s, plan_key=%s, status=%s. Title=%s. Authorized scope=%s",
 			snapshotQuote(row.Issue, 128), snapshotQuote(row.Revision, 128), row.key, row.disposition, snapshotQuote(row.Title, 250), snapshotQuote(row.Brief, 4096))
 	}
@@ -367,16 +372,22 @@ func (s *Service) bindLocalCandidateAssignment(tx *sql.Tx, rootJob job, project,
 		Workspace: filepath.Join(workspaceRoot, "clean", j.ID), Model: j.Request.Model, Effort: j.Request.Effort,
 		Provider: j.Request.Provider, ProviderID: j.Request.ProviderID, ProviderPort: j.Request.ProviderPort,
 		IsolatedDirectAssignment: true, IsolatedOperatorIntake: true, LocalCandidateReportIDs: slices.Clone(in.reportIDs), LocalCandidateIssueKeys: keys,
+		ActionReferenceIDs: references, ActionPlanKeys: offeredKeys, ActionOffersPinned: true,
 		Context: append([]runtimeapi.Message{
 			{ID: assignment, Sender: root, Role: "root", Text: brief},
 			{ID: in.origin, Sender: operator, Role: "operator", Text: operatorText},
 			{ID: in.uncertain, Sender: "service", Role: "system", Text: "The earlier workspace remains fenced and is not an input."},
 		}, workers...),
-		Instructions: "Choose one offered worker for the exact local candidate. Set only type, project, recipient and exact reference_ids from the accepted report offer. The service supplies the original brief and a separate writable workspace. Do not run tools, retry earlier effects, publish, push, deploy, change external tickets or use earlier workspaces. If the required immutable inputs are absent, return text only and identify what is missing.\n\n" + offer,
+		Instructions: "Evaluate the exact local candidate using the original brief and admitted evidence. The service supplies any new writable workspace. Do not run tools, retry earlier effects, publish, push, deploy, change external tickets or use earlier workspaces. If the required immutable inputs are absent, return text only and identify what is missing.",
 	}
 	if len(keys) != 0 {
-		req.Instructions = "Select eligible registered staff for these exact immutable supplemental rows. Use queue_work_item with the exact plan_key and worker UUID. Select only exact eligible file references, if needed. Leave other fields empty except depends_on, where a genuine prerequisite can name an earlier offered plan_key. Emit prerequisites first. Skip and explain conflicts or rows that cannot safely be assigned. Use clean local workspaces only. Do not start work yourself, replay effects or expand the supplied scope.\n" + offer
+		req.Instructions = "Assess every offered immutable supplemental row independently. Skip and explain conflicts or rows that cannot safely be assigned. Use clean local workspaces only. Do not start work yourself, replay effects or expand the supplied scope."
 	}
+	contract, ok := runtimeapi.NativeActionContract(req)
+	if !ok {
+		return workItemPlanning("the isolated candidate assignment has no native action contract")
+	}
+	req.Instructions += "\n\n" + contract.Guidance() + "\n" + offer
 
 	custody, err := s.localCandidateSourceOffer(tx, in)
 	if err != nil {

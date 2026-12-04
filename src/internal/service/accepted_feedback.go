@@ -14,7 +14,11 @@ import (
 
 const acceptedFeedbackCue = "operator_feedback"
 const acceptedFeedbackCommand = "/review-accepted-report"
-const acceptedFeedbackInstructions = "Review only the exact accepted deliverables and same-issue prior answers supplied here. Decide whether an authenticated same-goal-revision answer already settles the actual question about these deliverables. Earlier answers labeled historical provide background only. If no further choice is needed, record why in plain text. Otherwise use one request_product_choice action for this exact project with an operator-facing title and body, typed single or multiple choice, and reference_ids selecting only exact original attachment IDs from the new accepted report. Explain how each option maps to the attached evidence. Do not copy private notes into the operator-facing card. Use empty recipient, task, reply_to and depends_on. The question is informational only and grants no work, approvals, or disposition. Return a substantive private rationale, no new attachments, and do not use tools."
+const legacyAcceptedFeedbackInstructions = "Review only the exact accepted deliverables and same-issue prior answers supplied here. Decide whether an authenticated same-goal-revision answer already settles the actual question about these deliverables. Earlier answers labeled historical provide background only. If no further choice is needed, record why in plain text. Otherwise use one request_product_choice action for this exact project with an operator-facing title and body, typed single or multiple choice, and reference_ids selecting only exact original attachment IDs from the new accepted report. Explain how each option maps to the attached evidence. Do not copy private notes into the operator-facing card. Use empty recipient, task, reply_to and depends_on. The question is informational only and grants no work, approvals, or disposition. Return a substantive private rationale, no new attachments, and do not use tools."
+const acceptedFeedbackInstructions = "Review only the exact accepted deliverables and same-issue prior answers supplied here. Decide whether an authenticated same-goal-revision answer already settles the actual question about these deliverables. Earlier answers labeled historical provide background only. If no further choice is needed, record why in plain text. Otherwise ask one informational question and explain how each option maps to the new accepted report evidence. Keep private notes out of the operator-facing question. The question grants no work, approvals, or disposition. Return a substantive private rationale, no new attachments, and do not use tools."
+
+const acceptedFeedbackReferenceDiagnostic = "the feedback choice can share only distinct originals from its exact accepted report"
+const acceptedFeedbackReferenceCorrection = acceptedFeedbackInstructions + "\n\nThe previous question did not apply because a reference ID was not one of the offered files from this report. Use only the exact offered attachment IDs from the new accepted report. Historical attachment IDs are context. Reassess the choice from the evidence."
 const acceptedFeedbackAnswerInstructions = "Record what the exact authenticated operator selection supplies for this accepted report in plain text. This is informational only. Do not start work, change tasks, use tools, return actions, or attach files."
 
 const acceptedFeedbackSchema = `
@@ -26,6 +30,11 @@ CREATE TABLE IF NOT EXISTS accepted_report_feedback (
  question_id TEXT UNIQUE REFERENCES messages(id),
  answer_job_id TEXT UNIQUE REFERENCES jobs(id),
  acknowledgment_id TEXT REFERENCES messages(id)
+);
+CREATE TABLE IF NOT EXISTS accepted_report_feedback_reference_corrections (
+ report_id TEXT PRIMARY KEY REFERENCES accepted_report_feedback(report_id),
+ prior_job_id TEXT NOT NULL UNIQUE REFERENCES jobs(id),
+ replacement_job_id TEXT NOT NULL UNIQUE REFERENCES jobs(id)
 );
 CREATE TABLE IF NOT EXISTS accepted_report_feedback_schema_recoveries (
  report_id TEXT PRIMARY KEY REFERENCES accepted_report_feedback(report_id),
@@ -471,6 +480,16 @@ func (s *Service) acceptedFeedbackAnswerContext(tx *sql.Tx, report, project, po,
 }
 
 func acceptedFeedbackSourceCurrent(tx *sql.Tx, j job, report, canonical string) (bool, error) {
+	if j.Kind == runtimeapi.AcceptedReportFeedbackKind && j.Request.Instructions == acceptedFeedbackReferenceCorrection {
+		var proven bool
+		err := tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM accepted_report_feedback_reference_corrections c
+			JOIN jobs old ON old.id=c.prior_job_id AND old.project_id=? AND old.agent_id=? AND old.kind=? AND old.diagnostic=?
+			JOIN messages notice ON notice.id=? AND notice.project_id=old.project_id AND notice.sender='service'
+			 AND notice.recipient='operator' AND notice.room_id='dm:operator:root' AND notice.task_id IS NULL
+			WHERE c.report_id=? AND c.replacement_job_id=?)`,
+			j.Project, j.Agent, j.Kind, acceptedFeedbackReferenceDiagnostic, j.Source, report, j.ID).Scan(&proven)
+		return proven, err
+	}
 	if j.Source == canonical {
 		return true, nil
 	}
@@ -500,7 +519,7 @@ func (s *Service) acceptedFeedbackCurrent(tx *sql.Tx, j job) (bool, error) {
 	}
 	var report, question, revision, canonical string
 	var context []runtimeapi.Message
-	if j.Kind == runtimeapi.AcceptedReportFeedbackKind && j.Request.Instructions == acceptedFeedbackInstructions {
+	if j.Kind == runtimeapi.AcceptedReportFeedbackKind && (j.Request.Instructions == acceptedFeedbackInstructions || j.Request.Instructions == legacyAcceptedFeedbackInstructions || j.Request.Instructions == acceptedFeedbackReferenceCorrection) {
 		err = tx.QueryRow(`SELECT report_id,goal_revision FROM accepted_report_feedback WHERE review_job_id=? AND assessment_id IS NULL`,
 			j.ID).Scan(&report, &revision)
 		if err == nil {
@@ -587,7 +606,7 @@ func (s *Service) publishAcceptedFeedbackChoice(tx *sql.Tx, j job, action runtim
 	for _, id := range action.ReferenceIDs {
 		if seen[id] || !slices.Contains(evidence.ids, id) ||
 			!slices.ContainsFunc(j.Request.Context[0].Attachments, func(ref runtimeapi.AttachmentRef) bool { return ref.ID == id }) {
-			return "", workItemPlanning("the feedback choice can share only distinct originals from its exact accepted report")
+			return "", workItemPlanning(acceptedFeedbackReferenceDiagnostic)
 		}
 		seen[id] = true
 	}
