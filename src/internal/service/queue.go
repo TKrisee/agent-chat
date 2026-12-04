@@ -481,6 +481,15 @@ func (s *Service) claimLockedMode(active map[string]bool, controlOnly bool) (*jo
 				return operatorRootNotice(tx, candidate.Project, "", "The accepted report feedback review was withheld because its goal, evidence, or appointed owner changed.")
 			}
 		}
+		if candidate.Status == "pending" && candidate.Request.BacklogMilestonePublication {
+			if err := s.backlogMilestoneRequestCurrent(tx, candidate.job); err != nil {
+				if !errors.Is(err, errWorkflow) {
+					return err
+				}
+				_, err = tx.Exec("UPDATE jobs SET status='completed',diagnostic=? WHERE id=? AND status='pending'", err.Error(), candidate.ID)
+				return err
+			}
+		}
 		if candidate.Status == "pending" && candidate.Kind == "po_evidence" {
 			if bound, valid, err := s.fencedPOEvidenceCurrent(tx, candidate.job); err != nil {
 				return err
@@ -1047,6 +1056,26 @@ func (s *Service) claimLockedMode(active map[string]bool, controlOnly bool) (*jo
 				}
 				if offer != "" {
 					candidate.Request.Instructions += offer
+					candidate.request, err = json.Marshal(candidate.Request)
+					if err != nil {
+						return err
+					}
+				}
+			}
+		}
+
+		if candidate.Status == "pending" && candidate.Kind == "review" {
+			var attempted bool
+			if err = tx.QueryRow("SELECT EXISTS(SELECT 1 FROM job_attempt_timing WHERE job_id=?)", candidate.ID).Scan(&attempted); err != nil {
+				return err
+			}
+			if !attempted {
+				scope, err := readBacklogMilestone(tx, candidate.job)
+				if err != nil {
+					return err
+				}
+				if guide := scope.optIn(); guide != "" {
+					candidate.Request.Instructions += guide
 					candidate.request, err = json.Marshal(candidate.Request)
 					if err != nil {
 						return err

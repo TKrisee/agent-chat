@@ -65,6 +65,9 @@ func journalActionContract(dir string, req runtimeapi.Request) (runtimeapi.TurnA
 	}
 	schema, err := os.ReadFile(filepath.Join(dir, "schema.json"))
 	if errors.Is(err, os.ErrNotExist) {
+		if req.BacklogMilestonePublication {
+			return contract, false, errActionContractShape
+		}
 		return contract, false, nil
 	}
 	if err != nil {
@@ -74,6 +77,9 @@ func journalActionContract(dir string, req runtimeapi.Request) (runtimeapi.TurnA
 	case contract.OutputSchema():
 		return contract, true, nil
 	case legacyJobSchema(req):
+		if req.BacklogMilestonePublication {
+			return contract, false, errActionContractShape
+		}
 		return contract, false, nil
 	default:
 		return contract, false, errActionContractShape

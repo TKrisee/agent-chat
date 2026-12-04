@@ -279,7 +279,7 @@ func (s *Service) applyStalledBacklogPreparation(tx *sql.Tx, j job, result runti
 
 func (s *Service) queueStalledBacklogSlice(tx *sql.Tx, turn job, po agent, parent string, action runtimeapi.Action) error {
 	snapshot := turn.Request.BacklogPlan.SnapshotID
-	key := strings.ToLower(strings.Join(strings.Fields(action.Title), " "))
+	key := stalledDeliverableTitle(action.BacklogIssueID, action.Title)
 	var duplicate bool
 	err := tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM backlog_stall_preparation_rows WHERE snapshot_id=? AND issue_id=?
 	 AND (deliverable_key=? OR trim(brief)=trim(?)))`, snapshot, action.BacklogIssueID, key, action.Body).Scan(&duplicate)
@@ -288,6 +288,17 @@ func (s *Service) queueStalledBacklogSlice(tx *sql.Tx, turn job, po agent, paren
 	}
 	if duplicate {
 		return fmt.Errorf("%w: this independent deliverable already has a saved work item", errWorkflow)
+	}
+	competing, err := querySlice(tx, `SELECT child.title,m.text FROM project_tracked_issue_work ordinary
+	 JOIN tasks child ON child.id=ordinary.child_task_id AND child.status<>'completed'
+	 JOIN jobs work ON work.task_id=child.id AND work.kind='work'
+	 JOIN messages m ON m.id=work.source_id
+	 WHERE ordinary.project_id=? AND upper(ordinary.issue_id)=upper(?)`, scanStalledDeliverable, turn.Project, action.BacklogIssueID)
+	if err != nil {
+		return err
+	}
+	if matchesStalledDeliverable(competing, action.BacklogIssueID, action.Title, action.Body) {
+		return workItemPlanning("an ordinary assignment already has this independent deliverable")
 	}
 	overlaps, err := backlogIssueOverlaps(tx, snapshot, turn.Project, parent, action.BacklogIssueID, "")
 	if err != nil {
@@ -373,4 +384,43 @@ func (s *Service) stalledBacklogContinuation(tx *sql.Tx, task string) (string, b
 	err = tx.QueryRow(`SELECT NOT EXISTS(SELECT 1 FROM backlog_stall_preparation_turns t JOIN jobs j ON j.id=t.job_id
 	 WHERE t.snapshot_id=? AND (t.state_key=? OR j.status IN ('pending','submitted','running')))`, snapshot, offer.key+":operator").Scan(&available)
 	return snapshot, available, err
+}
+
+type stalledDeliverable struct{ title, body string }
+
+func scanStalledDeliverable(r *sql.Rows) (stalledDeliverable, error) {
+	var out stalledDeliverable
+	err := r.Scan(&out.title, &out.body)
+	return out, err
+}
+
+func stalledDeliverableTitle(issue, title string) string {
+	name := strings.ToLower(strings.Join(strings.Fields(title), " "))
+	name = strings.TrimPrefix(name, strings.ToLower(issue)+" ")
+	return strings.TrimPrefix(name, "preparation: ")
+}
+
+func matchesStalledDeliverable(items []stalledDeliverable, issue, title, body string) bool {
+	key := stalledDeliverableTitle(issue, title)
+	return slices.ContainsFunc(items, func(item stalledDeliverable) bool {
+		return stalledDeliverableTitle(issue, item.title) == key ||
+			strings.EqualFold(strings.TrimSpace(item.body), strings.TrimSpace(body))
+	})
+}
+
+func guardStalledBacklogSliceReservation(tx *sql.Tx, project string, action runtimeapi.Action) error {
+	if action.ExternalIssueID == "" {
+		return nil
+	}
+	items, err := querySlice(tx, `SELECT r.title,r.brief FROM backlog_stall_preparation_rows r
+	 JOIN backlog_snapshots b ON b.id=r.snapshot_id JOIN tasks child ON child.id=r.child_id
+	 WHERE b.project_id=? AND upper(r.issue_id)=upper(?) AND child.status<>'completed'`,
+		scanStalledDeliverable, project, action.ExternalIssueID)
+	if err != nil {
+		return err
+	}
+	if matchesStalledDeliverable(items, action.ExternalIssueID, action.Title, action.Body) {
+		return workItemPlanning("a saved independent slice already reserves this tracked deliverable")
+	}
+	return nil
 }

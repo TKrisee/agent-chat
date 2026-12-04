@@ -65,6 +65,7 @@ type SupplementalEvidenceOffer struct {
 }
 
 type Request struct {
+	BacklogMilestonePublication        bool              `json:"backlog_milestone_publication,omitempty"`
 	DirectRootParentAssignment         bool              `json:"direct_root_parent_assignment,omitempty"`
 	RetainedCheckoutWork               bool              `json:"retained_checkout_work,omitempty"`
 	RetainedCheckoutIdentity           string            `json:"retained_checkout_identity,omitempty"`

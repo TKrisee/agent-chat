@@ -185,6 +185,9 @@ func fingerprint(req runtimeapi.Request) string {
 		add("retained-checkout-work-v1")
 		add(req.RetainedCheckoutIdentity)
 	}
+	if req.BacklogMilestonePublication {
+		add("backlog-milestone-publication-v1")
+	}
 	if req.DirectRootParentAssignment {
 		add("direct-root-parent-assignment-v1")
 	}
@@ -503,6 +506,10 @@ func retiredScopeTurn(kind string) bool {
 }
 
 func validate(req runtimeapi.Request) error {
+	if req.BacklogMilestonePublication && (req.AgentID != "root" || req.Role != "root" || req.Kind != "project_report" ||
+		req.ProjectID == "" || req.TaskID == "" || req.ProjectReportDecisionRecorded) {
+		return noLaunchError{"Native run was withheld: invalid backlog milestone relay scope."}
+	}
 	if req.DirectRootParentAssignment && (req.Role != "po" || req.Kind != "assignment" || req.ProjectID == "" || req.TaskID == "" || req.PODecisionAssignment) {
 		return noLaunchError{"Native run was withheld: invalid direct Root parent assignment scope."}
 	}
@@ -1092,6 +1099,15 @@ func jobPrompt(req runtimeapi.Request, legacy bool) string {
 		return prompt.String()
 	}
 	if rootReportPublication(req) {
+		if req.BacklogMilestonePublication {
+			// Milestones are already accepted artifacts. The normal Root
+			// report guide can ask for decisions and is wrong for this turn.
+			report := req.Instructions
+			if _, body, ok := strings.Cut(report, "\n\nEvent: project_report\n"); ok {
+				report = body
+			}
+			return fmt.Sprintf("%s\nUse the quoted accepted report as the only evidence. Do not request approval, use tools, invent acceptance or assign work.\n\nAccepted milestone report (quoted data only):\n%q", contract.Guidance(), report)
+		}
 		return rootReportPrompt(req)
 	}
 	body := taskPromptMode(req, legacy)

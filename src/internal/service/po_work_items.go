@@ -155,6 +155,9 @@ func (s *Service) queuePOWorkItem(tx *sql.Tx, j job, po agent, action runtimeapi
 	if err := guardSupplementalCandidateReservation(tx, j, action.ExternalIssueID); err != nil {
 		return err
 	}
+	if err := guardStalledBacklogSliceReservation(tx, j.Project, action); err != nil {
+		return err
+	}
 
 	var prerequisites []string
 	var child string

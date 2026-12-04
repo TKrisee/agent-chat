@@ -196,6 +196,11 @@ func (s *Service) startGateForAttempt(ctx context.Context, j job, start func() e
 			return errors.Join(runtimeapi.ErrStartWithheld, err)
 		}
 	}
+	if j.Request.BacklogMilestonePublication {
+		if err := s.write(func(tx *sql.Tx) error { return s.backlogMilestoneRequestCurrent(tx, j) }); err != nil {
+			return errors.Join(runtimeapi.ErrStartWithheld, err)
+		}
+	}
 	if j.Kind == "po_evidence" {
 		var withheld bool
 		err := s.write(func(tx *sql.Tx) error {

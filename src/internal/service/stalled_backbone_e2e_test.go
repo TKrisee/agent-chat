@@ -257,6 +257,24 @@ func exerciseStalledBackbone(t *testing.T, outcome string) {
 			}
 			return runtimeapi.Result{Actions: preparations}, nil
 		case req.Kind == "work":
+			if outcome == "admit" && req.AgentID == f.first {
+				err := f.s.write(func(tx *sql.Tx) error {
+					po, err := getAgent(tx, f.po)
+					if err != nil {
+						return err
+					}
+					if err := guardStalledBacklogSliceReservation(tx, "alpha", runtimeapi.Action{ExternalIssueID: stalledFirstIssue, Title: "Unrelated deliverable", Body: "Produce a genuinely separate output."}); err != nil {
+						return fmt.Errorf("distinct same-ticket scope was reserved: %w", err)
+					}
+					return f.s.queuePOWorkItem(tx, job{Agent: f.po, Project: "alpha", Task: f.parent, Kind: "po_followup"}, po,
+						runtimeapi.Action{Type: "queue_work_item", Project: "alpha", Title: stalledFirstIssue + " Inventory static movement seams",
+							Body: "Produce another worker item from the same unresolved scope.", Recipient: f.second,
+							ExternalIssueID: stalledFirstIssue, ExternalIssueSource: "fixture-data", ExternalIssueRole: "implementation"})
+				})
+				if err == nil || !strings.Contains(err.Error(), "saved independent slice already reserves this tracked deliverable") {
+					return fail("ordinary assignment bypassed unsettled scope reservation: %v", err)
+				}
+			}
 			st, err := os.Stat(req.Workspace)
 			if err != nil || !st.IsDir() || req.Workspace == f.fencedWorkspace || (req.AgentID != f.first && req.AgentID != f.second) || req.TaskID == "" {
 				return fail("worker opened an unauthorized or reused workspace: %s (%v)", req.Workspace, err)
