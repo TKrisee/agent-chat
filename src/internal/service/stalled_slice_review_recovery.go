@@ -88,18 +88,17 @@ func (s *Service) reconcileStalledSliceReviewRecoveries(tx *sql.Tx, project stri
 			old.Request.Provider != "" || old.Request.ProviderID != "" || old.Request.Scratch != "" {
 			continue
 		}
+		var references []string
 		if old.Status == "uncertain" {
-			file := s.legacyStalledReviewReferenceRejection(old.job)
-			if file == "" {
+			references = s.legacyStalledReviewReferenceRejection(old.job)
+			if len(references) == 0 {
 				continue
 			}
 			var workspaceRoot string
 			var exact bool
-			if err := tx.QueryRow(`SELECT project.path,EXISTS(SELECT 1 FROM attachments a
-			 JOIN message_attachments link ON link.message_id=a.message_id AND link.attachment_id=a.id
-			 WHERE a.id=? AND a.message_id=?) AND clean.path=?
+			if err := tx.QueryRow(`SELECT project.path,clean.path=?
 			 FROM persistent_project_workspaces project JOIN clean_workspace_jobs clean ON clean.job_id=?
-			 WHERE project.project_id=?`, file, old.Source, old.Request.Workspace, old.ID, old.Project).Scan(&workspaceRoot, &exact); err != nil {
+			 WHERE project.project_id=?`, old.Request.Workspace, old.ID, old.Project).Scan(&workspaceRoot, &exact); err != nil {
 				if errors.Is(err, sql.ErrNoRows) {
 					continue
 				}
@@ -125,7 +124,7 @@ func (s *Service) reconcileStalledSliceReviewRecoveries(tx *sql.Tx, project stri
 		if po.Role != "po" || po.Project != old.Project || po.Provider != "" || po.Model != old.Request.Model {
 			continue
 		}
-		if err := s.enqueueStalledSliceReviewRecovery(tx, old.job, po); err != nil {
+		if err := s.enqueueStalledSliceReviewRecovery(tx, old.job, po, references); err != nil {
 			return err
 		}
 	}
@@ -135,18 +134,18 @@ func (s *Service) reconcileStalledSliceReviewRecoveries(tx *sql.Tx, project stri
 // This journal is proof of decoder rejection before service apply. Its
 // rejected proposal is inspected only to identify the narrow schema defect.
 // The replacement receives the original authorized receipt, never this output.
-func (s *Service) legacyStalledReviewReferenceRejection(old job) string {
+func (s *Service) legacyStalledReviewReferenceRejection(old job) []string {
 	if !continuationID.MatchString(old.ID) || old.Request.ReceiptEvidenceReassessment || len(old.Request.ReceiptEvidenceFiles) == 0 {
-		return ""
+		return nil
 	}
 	dir := filepath.Join(s.dir, "codex", fmt.Sprintf("%x", sha256.Sum256([]byte(old.ID))))
 	info, err := os.Lstat(dir)
 	if err != nil || !info.IsDir() {
-		return ""
+		return nil
 	}
 	for _, name := range []string{"complete", "retryable", "execution"} {
 		if _, err := os.Lstat(filepath.Join(dir, name)); !errors.Is(err, os.ErrNotExist) {
-			return ""
+			return nil
 		}
 	}
 	read := func(name string, limit int64) []byte {
@@ -165,35 +164,49 @@ func (s *Service) legacyStalledReviewReferenceRejection(old job) string {
 	if err != nil || len(intent) != sha256.Size ||
 		string(read("validation", 23)) != preApplyRejections[nativeStalledReviewRejected] ||
 		fmt.Sprintf("%x", sha256.Sum256(read("schema.json", 2048))) != legacyStalledReviewEvidenceSchema {
-		return ""
+		return nil
 	}
 	r, err := decodePersistedResult(read("result.json", 64<<10))
 	if err != nil || len(r.Attachments) != 0 || len(r.Actions) != 2 {
-		return ""
+		return nil
 	}
-	accept, progress := r.Actions[0], r.Actions[1]
-	if accept.Type != "accept_result" || accept.Recipient != "" || len(accept.ReferenceIDs) != 1 ||
-		progress.Type != "report_progress" || progress.Recipient != root || len(progress.ReferenceIDs) != 0 {
-		return ""
+	accept, followup := r.Actions[0], r.Actions[1]
+	if accept.Type != "accept_result" || accept.Recipient != "" {
+		return nil
 	}
-	file := accept.ReferenceIDs[0]
-	if !slices.Contains(old.Request.ReceiptEvidenceFiles, file) || !continuationID.MatchString(file) {
-		return ""
+	var references []string
+	switch {
+	case followup.Type == "report_progress" && (followup.Recipient == "" || followup.Recipient == root) && len(followup.ReferenceIDs) == 0:
+		references = accept.ReferenceIDs
+	case followup.Type == "report" && followup.Recipient == root && len(accept.ReferenceIDs) == 0:
+		references = followup.ReferenceIDs
+	default:
+		return nil
+	}
+	if len(references) == 0 || len(references) > 32 {
+		return nil
+	}
+	seen := make(map[string]bool, len(references))
+	for _, file := range references {
+		if seen[file] || !continuationID.MatchString(file) || !slices.Contains(old.Request.ReceiptEvidenceFiles, file) {
+			return nil
+		}
+		seen[file] = true
 	}
 	for _, action := range r.Actions {
 		if action.Project != old.Project || len(action.DependsOn) != 0 {
-			return ""
+			return nil
 		}
 		action.Type, action.Project, action.Title, action.Body, action.Recipient = "", "", "", "", ""
 		action.DependsOn, action.ReferenceIDs = nil, nil
 		if !reflect.DeepEqual(action, runtimeapi.Action{}) {
-			return ""
+			return nil
 		}
 	}
-	return file
+	return references
 }
 
-func (s *Service) enqueueStalledSliceReviewRecovery(tx *sql.Tx, old job, po agent) error {
+func (s *Service) enqueueStalledSliceReviewRecovery(tx *sql.Tx, old job, po agent, references []string) error {
 	bound, current, err := stalledBacklogSliceCurrent(tx, job{Kind: "work", Task: old.Task})
 	if err != nil || !bound || !current {
 		return err
@@ -219,7 +232,11 @@ func (s *Service) enqueueStalledSliceReviewRecovery(tx *sql.Tx, old job, po agen
 	if err != nil {
 		return err
 	}
-	if scope.receipt != old.Source {
+	exact := scope.receipt == old.Source
+	for _, id := range references {
+		exact = exact && slices.ContainsFunc(scope.files, func(file backlogMilestoneFile) bool { return file.id == id })
+	}
+	if !exact {
 		if _, err = tx.Exec("ROLLBACK TO stalled_receipt_retry"); err != nil {
 			return err
 		}
