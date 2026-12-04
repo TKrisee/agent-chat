@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.32.0](https://github.com/TKrisee/agent-chat/compare/v0.31.51...v0.32.0) (2026-12-04)
+
+
+### Features
+
+* share read-only project source and distinguish choices from permissions ([#273](https://github.com/TKrisee/agent-chat/issues/273)) ([b2e9187](https://github.com/TKrisee/agent-chat/commit/b2e918750465670091a38b30edf57164569a777d))
+
 ## [0.31.51](https://github.com/TKrisee/agent-chat/compare/v0.31.50...v0.31.51) (2026-12-04)
 
 
