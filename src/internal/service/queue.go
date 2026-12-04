@@ -1424,6 +1424,15 @@ func (s *Service) disposition(id, status, diagnostic string, delay time.Duration
 		if err = tx.QueryRow("SELECT project_id,task_id,kind,source_id,status,agent_id FROM jobs WHERE id=?", id).Scan(&project, &task, &kind, &source, &recordedStatus, &agentID); err != nil {
 			return err
 		}
+		if _, _, bound, err := supplementalReofferBinding(tx, job{ID: id}); err != nil {
+			return err
+		} else if bound {
+			if n, err := updated.RowsAffected(); err != nil || n == 0 {
+				return err
+			}
+			return operatorRootNotice(tx, project.String, task.String, "The evidence-based scheduling turn ended without a verified readiness decision. The deferred row and existing assignments are preserved.")
+		}
+
 		if kind == "po_followup" {
 			bound, current, err := planRetirementGroupingCurrent(tx, job{ID: id, Task: task.String, Project: project.String, Agent: agentID, Source: source, Kind: kind})
 			// Preserve the uncertainty fence. Stale grouping authority cannot
@@ -1550,6 +1559,19 @@ func (s *Service) disposition(id, status, diagnostic string, delay time.Duration
 		} else if kind != projectReportRecovery && project.Valid && task.Valid {
 			if _, err := tx.Exec("UPDATE tasks SET status='blocked' WHERE id=? AND status!='completed'", task.String); err != nil {
 				return err
+			}
+			if rejection := supplementalActionRejection(diagnostic); kind == "assignment" && rejection != "" {
+				n, err := updated.RowsAffected()
+				if err != nil || n == 0 {
+					return err
+				}
+				corrected, err := s.maybeCorrectSupplementalAction(tx, id, rejection)
+				if err != nil {
+					return err
+				}
+				if corrected {
+					return s.reconcileProjectWakes(tx, project.String)
+				}
 			}
 			if kind == "po_hold_investigation" {
 				if err := recordHoldInvestigationStopped(tx, project.String, id, source); err != nil {

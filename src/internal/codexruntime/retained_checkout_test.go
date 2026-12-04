@@ -40,7 +40,9 @@ func TestNativeRetainedCheckoutWorkerProcess(t *testing.T) {
 		}
 		return nil, nil
 	}
-	t.Setenv("FAKE_RESULT", `{"text":"local check returned","actions":[],"attachments":[{"path":"proof.txt","name":"proof.txt","media_type":"text/plain"}]}`)
+	const withFile = `{"text":"local check returned","actions":[],"attachments":[{"path":"proof.txt","name":"proof.txt","media_type":"text/plain"}]}`
+	const receipt = `{"text":"local check returned; proof.txt SHA-256 verified","actions":[],"attachments":[]}`
+	t.Setenv("FAKE_RESULT", receipt)
 	if err := os.WriteFile(filepath.Join(workspace, "proof.txt"), []byte("synthetic evidence"), 0600); err != nil {
 		t.Fatal(err)
 	}
@@ -80,8 +82,33 @@ func TestNativeRetainedCheckoutWorkerProcess(t *testing.T) {
 	request.ID += "-approved"
 	ok := runtimeapi.WithStartGate(context.Background(), func(start func() error) error { return start() })
 	result, err := runner.Execute(ok, request)
-	if err != nil || len(result.Attachments) != 1 || result.Attachments[0].Path != filepath.Join(workspace, "proof.txt") {
-		t.Fatalf("native attachment: %+v, %v", result, err)
+	if err != nil || len(result.Attachments) != 0 || !strings.Contains(result.Text, "proof.txt") {
+		t.Fatalf("native receipt: %+v, %v", result, err)
+	}
+	savedSchema, err := os.ReadFile(filepath.Join(runner.dir(request.ID), "schema.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	schemaCheck(t, string(savedSchema), `.properties.text.minLength == 1 and (.properties.text.description | contains("SHA-256")) and .properties.attachments.maxItems == 0 and .properties.actions.maxItems == 0`)
+	if text := prompt(request); strings.Contains(text, "Attach only") || !strings.Contains(text, "relative path and SHA-256") {
+		t.Fatal("retained receipt guidance disagrees with structured output")
+	}
+	if result, err := readContractRaw(t, request, withFile); !errors.Is(err, errActionContractShape) || len(result.Attachments) != 0 {
+		t.Fatalf("new retained receipt accepted an attachment: %+v %v", result, err)
+	}
+	for name, content := range map[string]string{"schema.json": legacyJobSchema(request), "result.json": withFile} {
+		if err = os.WriteFile(filepath.Join(fixture, name), []byte(content), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	legacy, err := runner.readResult(ok, fixture, request)
+	if err != nil || len(legacy.Attachments) != 1 || legacy.Attachments[0].Path != filepath.Join(workspace, "proof.txt") {
+		t.Fatalf("historical retained journal changed: %+v %v", legacy, err)
+	}
+	ordinary := request
+	ordinary.RetainedCheckoutWork, ordinary.RetainedCheckoutIdentity = false, ""
+	if result, err := readContractRaw(t, ordinary, withFile); err != nil || len(result.Attachments) != 1 {
+		t.Fatalf("ordinary worker attachment no longer accepted: %+v %v", result, err)
 	}
 	args, err := os.ReadFile(argsFile)
 	if err != nil {

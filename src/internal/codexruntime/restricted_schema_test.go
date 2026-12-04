@@ -22,6 +22,7 @@ func TestRestrictedNativeOutputSchemasAreStrict(t *testing.T) {
 		t.Run(tc.kind, func(t *testing.T) {
 			req := base
 			req.Role, req.Kind, req.TaskID = tc.role, tc.kind, tc.task
+			req.Context = []runtimeapi.Message{{Attachments: []runtimeapi.AttachmentRef{{ID: "a552eb9f-c530-4c51-b5ea-d66c34710a10"}}}}
 			schema := newJobSchema(req)
 			schemaCheck(t, schema, `(.type == "object") and all(.. | objects | select(.type == "object");
 				.additionalProperties == false and ((.properties | keys) == (.required | sort)))`)
@@ -31,7 +32,7 @@ func TestRestrictedNativeOutputSchemasAreStrict(t *testing.T) {
 			if req.Kind == runtimeapi.AcceptedReportFeedbackKind {
 				schemaCheck(t, schema, `.properties.actions.maxItems == 1 and
 					(.properties.actions.items.properties.type.enum == ["request_product_choice"]) and
-					(.properties.actions.items.properties.product_choice.anyOf | any(.type == "null"))`)
+					.properties.actions.items.properties.product_choice.type == "object"`)
 			}
 		})
 	}

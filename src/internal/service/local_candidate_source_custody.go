@@ -165,7 +165,9 @@ func (s *Service) cleanupOneCandidateSourceLocked() error {
 		LEFT JOIN jobs assignment ON assignment.id=grant.assignment_job_id
 		LEFT JOIN tasks parent ON parent.id=assignment.task_id
 		LEFT JOIN jobs work ON work.id=grant.worker_job_id
-		WHERE m.released=0 AND (
+		WHERE m.released=0 AND NOT EXISTS(SELECT 1 FROM supplemental_reoffers reoffer
+      JOIN local_candidate_issue_rows row ON row.row_key=reoffer.row_key AND row.origin_id=grant.origin_id
+      JOIN jobs active ON active.id=reoffer.assignment_job_id AND active.status IN ('pending','submitted','running','uncertain')) AND (
 			(relay.status='completed' AND grant.assignment_job_id IS NULL AND grant.worker_job_id IS NULL)
 			OR (assignment.status='completed' AND COALESCE(assignment.diagnostic,'')='' AND assignment.result IS NOT NULL
 				AND grant.worker_job_id IS NULL AND NOT EXISTS(SELECT 1 FROM local_candidate_batch_grants batch WHERE batch.origin_id=grant.origin_id)

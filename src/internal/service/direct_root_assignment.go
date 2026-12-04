@@ -35,6 +35,12 @@ func directRootAssignmentValid(tx *sql.Tx, j job) (bool, bool, error) {
 // A blocked status is requested only after a receipt-specific fence check.
 // The ordinary direct assignment and child dispatch paths require assigned.
 func directRootAssignmentValidAtStatus(tx *sql.Tx, j job, taskStatus string) (bool, bool, error) {
+	if taskStatus == "assigned" {
+		if bound, current, err := validSupplementalReoffer(tx, j); bound || err != nil {
+			return bound, current, err
+		}
+	}
+
 	return directRootAuthority(tx, j, taskStatus, "")
 }
 

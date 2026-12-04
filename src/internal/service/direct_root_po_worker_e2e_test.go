@@ -32,8 +32,8 @@ func TestOrdinaryMultilineRootAssignmentStartsWorker(t *testing.T) {
 		case "operator_message":
 			return runtimeapi.Result{Actions: []runtimeapi.Action{{Type: "delegate", Project: "alpha", Title: "New authorized fixture", Body: "Deliver both approved fixture outcomes with evidence."}}}, nil
 		case "assignment":
-			if req.AgentID != f.po {
-				return runtimeapi.Result{}, fmt.Errorf("wrong appointed PO")
+			if req.AgentID != f.po || !req.DirectRootParentAssignment {
+				return runtimeapi.Result{}, fmt.Errorf("wrong appointed PO or missing direct parent assignment scope")
 			}
 			return runtimeapi.Result{Actions: []runtimeapi.Action{{Type: "queue_work_item", Project: "alpha", Recipient: f.worker, Title: "First fixture", Body: "Complete the first bounded fixture."}, {Type: "queue_work_item", Project: "alpha", Recipient: second, Title: "Second fixture", Body: "Complete the second bounded fixture."}}}, nil
 		case "scope_review", "scope_decision":
@@ -47,6 +47,9 @@ func TestOrdinaryMultilineRootAssignmentStartsWorker(t *testing.T) {
 			starts.Add(1)
 			return runtimeapi.Result{Text: "Fixture complete."}, nil
 		case "review":
+			if req.DirectRootParentAssignment {
+				return runtimeapi.Result{}, fmt.Errorf("receipt review confused with direct parent assignment")
+			}
 			return runtimeapi.Result{Actions: []runtimeapi.Action{{Type: "accept_result", Recipient: f.worker}, {Type: "report", Body: "Accepted evidence."}}}, nil
 		default:
 			return runtimeapi.Result{Text: "Done."}, nil

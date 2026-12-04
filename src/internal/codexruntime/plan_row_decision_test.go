@@ -31,10 +31,10 @@ func TestPlanRowDecisionNativeIsolationAndTypedIntent(t *testing.T) {
 	}
 	req.Kind = runtimeapi.PlanRowDecisionKind
 	req.Context = []runtimeapi.Message{{ID: "evidence", Role: "po", Sender: req.AgentID, Text: "Concrete choice A or B."}}
-	schemaCheck(t, newJobSchema(req), `.properties.actions.items.properties.type.enum == ["request_approval"] and .properties.actions.maxItems == 1 and .properties.attachments.maxItems == 0 and .properties.actions.items.properties.task.enum == [""] and .properties.actions.items.properties.reply_to.enum == [""]`)
+	schemaCheck(t, newJobSchema(req), `.properties.actions.items.properties.type.enum == ["request_approval"] and .properties.actions.maxItems == 1 and .properties.attachments.maxItems == 0 and (.properties.actions.items.properties | keys) == ["body","title","type"]`)
 	argsFile := filepath.Join(dir, "args")
 	t.Setenv("FAKE_ARGS", argsFile)
-	t.Setenv("FAKE_RESULT", `{"text":"","actions":[{"type":"request_approval","project":"project","title":"Choose","body":"Choose option A or B.","recipient":"","task":"","reply_to":"","depends_on":[]}],"attachments":[]}`)
+	t.Setenv("FAKE_RESULT", `{"text":"","actions":[{"type":"request_approval","title":"Choose","body":"Choose option A or B."}],"attachments":[]}`)
 	got, err = r.Execute(context.Background(), req)
 	if err != nil || len(got.Actions) != 1 {
 		t.Fatalf("decision result %+v: %v", got, err)

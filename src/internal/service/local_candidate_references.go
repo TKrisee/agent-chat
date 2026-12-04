@@ -14,11 +14,6 @@ func candidateReportReferences(tx *sql.Tx, project, po string, reportIDs []strin
 	return ids, err
 }
 
-func candidateReportReferenceOffer(tx *sql.Tx, project, po string, reportIDs []string) (string, error) {
-	_, offer, err := candidateReportEvidence(tx, project, po, reportIDs)
-	return offer, err
-}
-
 func candidateReportEvidence(tx *sql.Tx, project, po string, reportIDs []string) ([]string, string, error) {
 	if len(reportIDs) == 0 || len(reportIDs) > maxCitedAcceptedReports {
 		return nil, "", workItemPlanning("a candidate requires one or more exact accepted reports within the reference limit")

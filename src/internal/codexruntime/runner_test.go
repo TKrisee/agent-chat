@@ -503,7 +503,10 @@ func TestGenuineWorkerReportActionIsRejectedWithDurableSafeReason(t *testing.T) 
 
 func TestUnavailableValidatorIsNotReportedAsMalformedModelOutput(t *testing.T) {
 	r, req, _ := setup(t)
-	r.cfg.JQPath = r.cfg.CodexPath
+	r.start = func(cmd *exec.Cmd) error {
+		r.cfg.JQPath = r.cfg.CodexPath
+		return cmd.Start()
+	}
 	if _, err := r.Execute(context.Background(), req); !errors.Is(err, ErrUnknown) {
 		t.Fatalf("validation failure: %v", err)
 	}

@@ -244,6 +244,20 @@ func (s *Service) enqueue(tx *sql.Tx, a agent, project, task, source, kind, inst
 	req := runtimeapi.Request{ID: id, AgentID: a.ID, Role: a.Role, ProjectID: project, TaskID: task, Kind: kind,
 		Workspace: workspace, Model: a.Model, Effort: a.Effort, Context: history, ModelSelection: modelSelection,
 		Instructions: guide + "\n\nEvent: " + kind + "\n" + instructions}
+	if a.Role == "po" && kind == "assignment" {
+		if err := tx.QueryRow(`SELECT EXISTS(
+		 SELECT 1 FROM direct_root_assignments d
+		 JOIN tasks t ON t.id=d.task_id AND t.project_id=d.project_id AND t.owner_id=d.po_id AND t.status='assigned'
+		 JOIN projects p ON p.id=d.project_id AND p.po_id=d.po_id AND p.stopped=0
+		 JOIN messages m ON m.id=d.assignment_id AND m.task_id=t.id AND m.project_id=p.id
+		  AND m.sender='root' AND m.recipient=d.po_id AND m.role='root'
+		 WHERE d.task_id=? AND d.project_id=? AND d.po_id=? AND d.assignment_id=?
+		  AND NOT EXISTS(SELECT 1 FROM po_work_items child WHERE child.child_task_id=t.id)
+		  AND NOT EXISTS(SELECT 1 FROM po_decision_assignments decision WHERE decision.task_id=t.id))`,
+			task, project, a.ID, source).Scan(&req.DirectRootParentAssignment); err != nil {
+			return err
+		}
+	}
 	if a.ID == root && kind == "project_report" {
 		if err := tx.QueryRow("SELECT EXISTS(SELECT 1 FROM project_report_decisions WHERE report_message_id=?)", source).
 			Scan(&req.ProjectReportDecisionRecorded); err != nil {
@@ -279,6 +293,13 @@ func (s *Service) enqueue(tx *sql.Tx, a agent, project, task, source, kind, inst
 
 	if a.Role == "po" && retainedCheckoutProposalTurn(kind) && task != "" {
 		if err := offerRetainedCheckoutProposal(tx, &req); err != nil {
+			return err
+		}
+	}
+
+	if a.Role == "worker" && kind == "operator_message" && project != "" && task == "" {
+		req.SupplementalEvidenceOffers, err = supplementalEvidenceOffers(tx, project, a.ID)
+		if err != nil {
 			return err
 		}
 	}
@@ -1108,6 +1129,18 @@ func (s *Service) complete(j job, result runtimeapi.Result, uploads []runtimeapi
 		}
 		if invalid != nil {
 			diagnostic = invalid.Error()
+			if _, _, bound, err := supplementalReofferBinding(tx, j); err != nil {
+				return err
+			} else if bound {
+				if _, err := tx.Exec("UPDATE jobs SET status='completed',result=?,diagnostic=? WHERE id=?", payload, diagnostic, j.ID); err != nil {
+					return err
+				}
+				if err := operatorRootNotice(tx, j.Project, j.Task, "The evidence-based scheduling turn returned an invalid result. The deferred row and existing assignments are preserved."); err != nil {
+					return err
+				}
+				return s.reconcileAfterCompletion(tx, j.Project)
+			}
+
 			if j.Kind == runtimeapi.SnapshotStaffingKind {
 				bound, err := snapshotStaffingJobBound(tx, j.ID)
 				if err != nil {
@@ -1436,6 +1469,15 @@ func (s *Service) complete(j job, result runtimeapi.Result, uploads []runtimeapi
 			return err
 		}
 		if invalid != nil {
+			if j.Kind == runtimeapi.AcceptedReportFeedbackKind && applyRolledBack && diagnostic == acceptedFeedbackReferenceDiagnostic {
+				corrected, err := s.correctRejectedFeedbackReferences(tx, j.ID)
+				if err != nil {
+					return err
+				}
+				if corrected {
+					return s.reconcileAfterCompletion(tx, j.Project)
+				}
+			}
 			if runtimeapi.IsAcceptedReportFeedback(j.Kind) {
 				if err = operatorRootNotice(tx, j.Project, "", "The project owner could not complete the accepted report feedback review. The evidence or result is unavailable."); err != nil {
 					return err
@@ -2518,7 +2560,7 @@ func (s *Service) workerResult(tx *sql.Tx, j job, a agent, result runtimeapi.Res
 			if _, err := tx.Exec(`INSERT INTO worker_po_handoffs(message_id,source_id,job_id,project_id) VALUES(?,?,?,?)`, id, j.Source, j.ID, j.Project); err != nil {
 				return err
 			}
-			if err := s.queuePOEvidence(tx, j.Project); err != nil {
+			if err := s.attachSupplementalShare(tx, j, action.PlanKey, id); err != nil {
 				return err
 			}
 		}

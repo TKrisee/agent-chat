@@ -164,21 +164,69 @@ func exerciseAcceptedFeedback(t *testing.T, f fastHandoffE2E, mode string, origi
 		waitProjectPlanCount(t, f.s, 1, "SELECT count(*) FROM accepted_report_feedback WHERE assessment_id IS NOT NULL AND question_id IS NULL")
 		return
 	}
+	completeChoice := func(j job, selected string) {
+		t.Helper()
+		completeBacklogStep(t, f.s, j, runtimeapi.Result{Text: "The old request asks for revisions and does not choose among revised options.",
+			Actions: []runtimeapi.Action{{
+				Type: runtimeapi.RequestProductChoiceAction, Project: "alpha", Title: "Settings layout", Body: "Which revised layout works best?",
+				ReferenceIDs: []string{selected},
+				ProductChoice: &runtimeapi.ProductChoice{Mode: "single", MinSelections: 1, MaxSelections: 1,
+					Options: []runtimeapi.ProductChoiceOption{{ID: "a", Label: "Compact"}, {ID: "b", Label: "Expanded"}}},
+			}}})
+	}
 	selected := image
-	if mode == "feedback-foreign-file" {
+	retry := mode == "feedback-reference-correction" || mode == "feedback-reference-after-upgrade"
+	if retry || mode == "feedback-foreign-file" {
 		selected = priorImage
 	}
-	completeBacklogStep(t, f.s, *review, runtimeapi.Result{Text: "The old request asks for revisions and does not choose among revised options.",
-		Actions: []runtimeapi.Action{{
-			Type: runtimeapi.RequestProductChoiceAction, Project: "alpha", Title: "Settings layout", Body: "Which revised layout works best?",
-			ReferenceIDs: []string{selected},
-			ProductChoice: &runtimeapi.ProductChoice{Mode: "single", MinSelections: 1, MaxSelections: 1,
-				Options: []runtimeapi.ProductChoiceOption{{ID: "a", Label: "Compact"}, {ID: "b", Label: "Expanded"}}},
-		}}})
-	if mode == "feedback-foreign-file" {
-		waitProjectPlanCount(t, f.s, 1, "SELECT count(*) FROM jobs WHERE id=? AND diagnostic LIKE '%exact accepted report%'", review.ID)
+	oldID := review.ID
+	setTiming := func() {
+		t.Helper()
+		if _, err := f.s.db.Exec(`UPDATE job_attempt_timing SET invoked_at=claimed_at,returned_at=claimed_at WHERE job_id=? AND ordinal=1`, oldID); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if mode == "feedback-reference-correction" {
+		setTiming()
+	}
+	completeChoice(*review, selected)
+	if selected != image {
+		waitProjectPlanCount(t, f.s, 1, "SELECT count(*) FROM jobs WHERE id=? AND diagnostic LIKE '%exact accepted report%'", oldID)
 		waitProjectPlanCount(t, f.s, 0, "SELECT count(*) FROM product_choice_cards")
-		return
+		if !retry {
+			return
+		}
+		if mode == "feedback-reference-after-upgrade" {
+			waitProjectPlanCount(t, f.s, 0, "SELECT count(*) FROM accepted_report_feedback_reference_corrections")
+			setTiming()
+		}
+		for range 2 {
+			if err := f.s.reconcileFencedParentOutcomes(); err != nil {
+				t.Fatal(err)
+			}
+		}
+		waitProjectPlanCount(t, f.s, 1, "SELECT count(*) FROM accepted_report_feedback_reference_corrections WHERE prior_job_id=?", oldID)
+		var next *job
+		for range 6 {
+			claimed, err := f.s.claim(map[string]bool{root: true, f.worker: true})
+			if err != nil || claimed == nil {
+				t.Fatalf("corrective turn missing: %v", err)
+			}
+			if claimed.Kind == runtimeapi.AcceptedReportFeedbackKind {
+				next = claimed
+				break
+			}
+			if claimed.Kind != "po_followup" {
+				t.Fatalf("unexpected corrective queue item %s", claimed.Kind)
+			}
+			completeBacklogStep(t, f.s, *claimed, runtimeapi.Result{Text: "Keep independent work recorded."})
+		}
+		if next == nil || next.ID == oldID || next.Agent != review.Agent || next.Task != "" || next.Request.Provider != review.Request.Provider ||
+			!reflect.DeepEqual(next.Request.Context, review.Request.Context) || next.Request.Instructions != acceptedFeedbackReferenceCorrection {
+			t.Fatal("corrective turn changed the approved report, route, or offered evidence")
+		}
+		completeChoice(*next, image)
+		review = next
 	}
 
 	var question string

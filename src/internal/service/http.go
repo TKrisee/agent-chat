@@ -219,6 +219,7 @@ func (s *Service) Handler(static http.Handler) http.Handler {
 	mux.HandleFunc("POST /api/projects/{id}/archive-duplicate-staffing", s.archiveDuplicateStaffing)
 	mux.HandleFunc("GET /api/local-candidate/reports", s.listLocalCandidateReports)
 	mux.HandleFunc("POST /api/projects/{id}/supplemental-intake-proposals", s.proposeSupplementalIntake)
+	mux.HandleFunc("POST /api/projects/{id}/supplemental-reoffers/{row}", s.associateSupplementalReoffer)
 	mux.HandleFunc("GET /api/projects/{id}/supplemental-intake-proposals/{approval}", s.getSupplementalIntakeProposal)
 	mux.HandleFunc("POST /api/projects/{id}/supplemental-intake-proposals/{approval}/recover-assignment", s.recoverSupplementalIntakeAssignment)
 	mux.HandleFunc("POST /api/messages", s.postMessage)

@@ -214,6 +214,16 @@ func technicalHoldResolutionAllowed(req runtimeapi.Request) bool {
 }
 
 func newJobSchema(req runtimeapi.Request) string {
+	if contract, ok := runtimeapi.NativeActionContract(req); ok {
+		return contract.OutputSchema()
+	}
+	if contract, ok := mixedDelegationFor(req); ok {
+		return mixedDelegationSchema(req, contract)
+	}
+	return legacyJobSchema(req)
+}
+
+func legacyJobSchema(req runtimeapi.Request) string {
 	if req.LocalCandidateWork || req.RetainedCheckoutWork {
 		return strings.Replace(workerOutputSchema, `"actions":{"type":"array","items":`, `"actions":{"type":"array","maxItems":0,"items":`, 1)
 	}
@@ -420,12 +430,25 @@ func newJobSchema(req runtimeapi.Request) string {
 		schema = schema[:last] + `,"retained_checkout"` + schema[last:]
 		schema = strings.Replace(schema, `"depends_on":{"type":"array"`, retainedCheckoutScopeSchema+`,"depends_on":{"type":"array"`, 1)
 	}
+	if req.Role == "worker" && req.Kind == "operator_message" && len(req.SupplementalEvidenceOffers) > 0 {
+		schema = strings.Replace(schema, `"reply_to","depends_on"]`, `"reply_to","depends_on","plan_key"]`, 1)
+		choices := []string{strconv.Quote("")}
+		for _, offer := range req.SupplementalEvidenceOffers {
+			choices = append(choices, strconv.Quote(offer.Key))
+		}
+		schema = strings.Replace(schema, `"depends_on":{"type":"array"`,
+			`"plan_key":{"type":"string","enum":[`+strings.Join(choices, ",")+`]},"depends_on":{"type":"array"`, 1)
+	}
+
 	return strings.Replace(schema, oldEnum, `"enum":[`+strings.Join(allowed, ",")+`]`, 1)
 }
 
 // schemaActionOffered reports whether the action type enum of the job schema
 // includes action for this request.
 func schemaActionOffered(req runtimeapi.Request, action string) bool {
+	if !directRootParentActionAllowed(req, action) {
+		return false
+	}
 	if runtimeapi.IsAcceptedReportFeedback(req.Kind) {
 		return req.Kind == runtimeapi.AcceptedReportFeedbackKind && req.Role == "po" && req.ProjectID != "" && req.TaskID == "" && action == runtimeapi.RequestProductChoiceAction
 	}
@@ -772,7 +795,30 @@ func (r *Runner) readResult(ctx context.Context, dir string, req runtimeapi.Requ
 			return result, errResultShape
 		}
 	}
-	cmd := exec.CommandContext(ctx, r.cfg.JQPath, "-r", "-e", "--arg", "worker", worker, filter, file)
+	args := []string{"-r", "-e", "--arg", "worker", worker}
+	contract, scoped, err := journalActionContract(dir, req)
+	if err != nil {
+		return result, err
+	}
+	delegation, mixed, err := journalMixedDelegation(dir, req)
+	if err != nil {
+		return result, err
+	}
+	if scoped {
+		supplemental := "no"
+		if req.IsolatedOperatorIntake && len(req.LocalCandidateIssueKeys) != 0 {
+			supplemental = "yes"
+		}
+		args = append(args, "--argjson", "contract", contract.OutputSchema(), "--arg", "supplemental", supplemental)
+		filter = contractResultFilter + extractFilter + ")"
+	} else if mixed && delegation.Action() == "queue_work_item" {
+		// The strict flat object still carries project for sibling actions.
+		// Only this action can omit it because the authenticated task pins it.
+		filter = `if (.actions | type) == "array" then
+			.actions |= map(if .type == "queue_work_item" and (has("project") | not) then .project = "" else . end)
+		else . end | ` + extractFilter
+	}
+	cmd := exec.CommandContext(ctx, r.cfg.JQPath, append(args, filter, file)...)
 	output := &limitedBuffer{max: r.cfg.MaxOutputBytes*4 + 1024}
 	cmd.Stdout = output
 	if err = cmd.Run(); err != nil {
@@ -781,13 +827,19 @@ func (r *Runner) readResult(ctx context.Context, dir string, req runtimeapi.Requ
 		}
 		var exit *exec.ExitError
 		if errors.As(err, &exit) && (exit.ExitCode() == 4 || exit.ExitCode() == 5) {
+			if scoped {
+				return result, errActionContractShape
+			}
 			return result, errResultShape
 		}
 		return result, errValidationUnavailable
 	}
 	rows := strings.Split(strings.TrimSuffix(output.b.String(), "\n"), "\n")
 	strayTracker := false
+	projectMismatch := false
+	workerUnoffered := false
 	for _, row := range rows {
+		row = strings.TrimSuffix(row, "\r")
 		fields := strings.Split(row, "\t")
 		if len(fields) == 0 {
 			return result, errors.New("empty result row")
@@ -801,6 +853,11 @@ func (r *Runner) readResult(ctx context.Context, dir string, req runtimeapi.Requ
 			values[i] = string(decoded)
 		}
 		switch fields[0] {
+		case "contract_worker_unoffered":
+			if !scoped || len(values) != 0 {
+				return runtimeapi.Result{}, errActionContractShape
+			}
+			workerUnoffered = true
 		case "text":
 			if len(values) != 1 {
 				return result, errors.New("malformed text")
@@ -824,6 +881,15 @@ func (r *Runner) readResult(ctx context.Context, dir string, req runtimeapi.Requ
 			}
 			result.Actions = append(result.Actions, action)
 		case "action":
+			if scoped {
+				action, mismatch, err := decodeContractAction(values, contract, req)
+				if err != nil {
+					return runtimeapi.Result{}, err
+				}
+				projectMismatch = projectMismatch || mismatch
+				result.Actions = append(result.Actions, action)
+				continue
+			}
 			if req.POApprovalDenialAck {
 				return result, errRoleAction
 			}
@@ -967,6 +1033,9 @@ func (r *Runner) readResult(ctx context.Context, dir string, req runtimeapi.Requ
 			if req.Kind == runtimeapi.LocalHoldDecisionReviewKind && (values[0] != "request_approval" || values[5] != "" || values[7] != "") {
 				return result, errRoleAction
 			}
+			if !directRootParentActionAllowed(req, values[0]) {
+				return result, errRoleAction
+			}
 			if !actionAllowed(req.Role, values[0]) && !(technicalHoldResolutionAllowed(req) && values[0] == "resolve_hold") {
 				if req.Role == "worker" {
 					return result, errWorkerAction
@@ -1040,6 +1109,10 @@ func (r *Runner) readResult(ctx context.Context, dir string, req runtimeapi.Requ
 			if values[0] == "send_operator_previews" && (req.Kind != "work" || !req.OperatorPreviews || values[1] != "" || values[2] != "" || values[3] != "" || values[4] != "" || values[5] != "" || values[6] != "") {
 				return result, errRoleAction
 			}
+			if values[0] == "share_with_po" && values[18] != "" && !slices.ContainsFunc(req.SupplementalEvidenceOffers, func(o runtimeapi.SupplementalEvidenceOffer) bool { return o.Key == values[18] }) {
+				return result, errRoleAction
+			}
+
 			if values[0] == "share_with_po" && (req.Role != "worker" || req.Kind != "operator_message" || values[1] != "" || values[2] != "" || strings.TrimSpace(values[3]) == "" || len(values[3]) > 4096 || values[4] != "" || values[5] != "" || values[6] != "") {
 				return result, errRoleAction
 			}
@@ -1106,7 +1179,7 @@ func (r *Runner) readResult(ctx context.Context, dir string, req runtimeapi.Requ
 					referenceIDs = append(referenceIDs, id)
 				}
 			}
-			if (values[15] != "" || values[16] != "" || values[17] != "" || values[18] != "" || values[19] != "") && (!initialProjectPlanAllowed(req) || (values[0] != "queue_work_item" && values[0] != "request_artifact")) {
+			if (values[15] != "" || values[16] != "" || values[17] != "" || (values[18] != "" && values[0] != "share_with_po") || values[19] != "") && (!initialProjectPlanAllowed(req) || (values[0] != "queue_work_item" && values[0] != "request_artifact")) {
 				return result, errRoleAction
 			}
 			// An oversized title is a row-scoped planning rejection in the
@@ -1145,6 +1218,13 @@ func (r *Runner) readResult(ctx context.Context, dir string, req runtimeapi.Requ
 				(!runtimeapi.SnapshotTransferAllowed(req) || action.Project != req.ProjectID || !runtimeapi.SnapshotTransferActionShape(action)) {
 				return result, errRoleAction
 			}
+			if mixed {
+				normalized, ok := delegation.Normalize(action)
+				if !ok {
+					return runtimeapi.Result{}, errActionContractBinding
+				}
+				action = normalized
+			}
 			result.Actions = append(result.Actions, action)
 		case "attachment":
 			if rootReportPublication(req) || req.Kind == runtimeapi.ProjectReportDecisionAssessmentKind || req.ProjectApprovalAnswer || req.Kind == "root_coordination" || req.Kind == "po_coordination" || req.IndependentParentOutcome || req.IsolatedDirectAssignment || req.PlanRetirementOnly {
@@ -1180,6 +1260,21 @@ func (r *Runner) readResult(ctx context.Context, dir string, req runtimeapi.Requ
 		default:
 			return result, errors.New("unknown structured result row")
 		}
+	}
+	if scoped {
+		if !contract.ValidateResult(result) {
+			return runtimeapi.Result{}, errActionContractBinding
+		}
+		if projectMismatch && workerUnoffered {
+			return runtimeapi.Result{}, errActionContractBinding
+		}
+		if projectMismatch {
+			return runtimeapi.Result{}, errActionContractProject
+		}
+		if workerUnoffered {
+			return runtimeapi.Result{}, errActionContractWorker
+		}
+		return result, nil
 	}
 	if (req.LocalCandidateWork || req.RetainedCheckoutWork) && len(result.Actions) != 0 {
 		return result, errRoleAction
