@@ -242,6 +242,7 @@ func (s *Service) Handler(static http.Handler) http.Handler {
 	})
 	mux.HandleFunc("POST /api/approvals/{id}/allow-existing-work", s.allowPendingApprovalWork)
 	mux.HandleFunc("POST /api/approvals/{id}", s.decideApproval)
+	mux.HandleFunc("POST /api/approvals/{id}/associate-retained-checkout", s.associateLegacyRetainedCheckout)
 	mux.HandleFunc("POST /api/approvals/{id}/associate-accepted-report", s.associateLegacyReportDecision)
 	mux.HandleFunc("/api/", func(w http.ResponseWriter, r *http.Request) {
 		respond(w, http.StatusNotFound, map[string]string{"error": "API route not found"})

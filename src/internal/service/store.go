@@ -168,6 +168,9 @@ func (s *Service) initialize() error {
 		if _, err := tx.Exec(reportDeliverySchema); err != nil {
 			return err
 		}
+		if _, err := tx.Exec(retainedCheckoutSchema); err != nil {
+			return err
+		}
 		if _, err := tx.Exec(stateFeedSchema); err != nil {
 			return err
 		}

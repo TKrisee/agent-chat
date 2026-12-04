@@ -89,6 +89,19 @@ func (s *Service) startGateForAttempt(ctx context.Context, j job, start func() e
 	}
 	s.startMu.Lock()
 	defer s.startMu.Unlock()
+	if j.Request.RetainedCheckoutWork && callbackEntered != nil && *callbackEntered {
+		return runtimeapi.ErrStartWithheld
+	}
+
+	if j.Kind == "work" {
+		if err := s.write(func(tx *sql.Tx) error { return s.verifyRetainedCheckout(tx, j, true) }); err != nil {
+			if errors.Is(err, errWorkflow) || errors.Is(err, errConflict) {
+				return errors.Join(runtimeapi.ErrStartWithheld, &retainedCheckoutStartBlocked{err})
+			}
+			return errors.Join(runtimeapi.ErrStartWithheld, err)
+		}
+	}
+
 	if j.Kind == "po_followup" {
 		if err := s.write(func(tx *sql.Tx) error {
 			bound, current, err := emptyProductionCorrectionCurrent(tx, j)

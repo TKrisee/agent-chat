@@ -55,6 +55,9 @@ const ProjectReportDecisionAssessmentKind = "project_report_decision_assessment"
 const MaxPOEvidenceImages = 16
 
 type Request struct {
+	RetainedCheckoutWork               bool                `json:"retained_checkout_work,omitempty"`
+	RetainedCheckoutIdentity           string              `json:"retained_checkout_identity,omitempty"`
+	RetainedCheckoutApproval           bool                `json:"retained_checkout_approval,omitempty"`
 	ProjectReportDecisionRecorded      bool                `json:"project_report_decision_recorded,omitempty"`
 	ProductAnswerEvidence              bool                `json:"product_answer_evidence,omitempty"`
 	IsolatedOperatorIntake             bool                `json:"isolated_operator_intake,omitempty"`
@@ -250,37 +253,45 @@ type Result struct {
 // plan the operator explicitly asked to reconsider. PlanPredecessor cites an
 // offered reconsideration row on queue_work_item or an offered retirement row
 // on retire_plan_row. Neither field grants authority.
+type RetainedCheckoutScope struct {
+	SourceJob      string `json:"source_job"`
+	AcceptedReport string `json:"accepted_report"`
+	Worker         string `json:"worker"`
+	RelativePath   string `json:"relative_path"`
+}
+
 type Action struct {
-	ProductChoice              *ProductChoice `json:"product_choice,omitempty"`
-	TechnicalHold              bool           `json:"technical_hold,omitempty"`
-	CleanWorkspace             bool           `json:"clean_workspace,omitempty"`
-	ExternalIssueSource        string         `json:"external_issue_source,omitempty"`
-	ExternalIssueID            string         `json:"external_issue_id,omitempty"`
-	ExternalIssueRole          string         `json:"external_issue_role,omitempty"`
-	PlanKey                    string         `json:"plan_key,omitempty"`
-	IndependentProductReportID string         `json:"independent_product_report_id,omitempty"`
-	PlanDecisionEvidence       string         `json:"plan_decision_evidence,omitempty"`
-	PlanBlockedReason          string         `json:"plan_blocked_reason,omitempty"`
-	ReplanFromTask             string         `json:"replan_from_task,omitempty"`
-	PlanPredecessor            string         `json:"plan_predecessor,omitempty"`
-	BacklogIssueID             string         `json:"backlog_issue_id,omitempty"`
-	BacklogIssueRevision       string         `json:"backlog_issue_revision,omitempty"`
-	BacklogDisposition         string         `json:"backlog_disposition,omitempty"`
-	Effort                     string         `json:"effort,omitempty"`
-	Provider                   string         `json:"provider,omitempty"`
-	Type                       string         `json:"type"`
-	Model                      string         `json:"model,omitempty"`
-	Category                   string         `json:"category,omitempty"`
-	ModelReason                string         `json:"model_reason,omitempty"`
-	ReuseWorkspaceJob          string         `json:"reuse_workspace_job,omitempty"`
-	ReferenceIDs               []string       `json:"reference_ids,omitempty"`
-	DependsOn                  []string       `json:"depends_on,omitempty"`
-	ReplyTo                    string         `json:"reply_to,omitempty"`
-	Task                       string         `json:"task,omitempty"`
-	Project                    string         `json:"project"`
-	Title                      string         `json:"title"`
-	Body                       string         `json:"body"`
-	Recipient                  string         `json:"recipient"`
+	RetainedCheckout           *RetainedCheckoutScope `json:"retained_checkout,omitempty"`
+	ProductChoice              *ProductChoice         `json:"product_choice,omitempty"`
+	TechnicalHold              bool                   `json:"technical_hold,omitempty"`
+	CleanWorkspace             bool                   `json:"clean_workspace,omitempty"`
+	ExternalIssueSource        string                 `json:"external_issue_source,omitempty"`
+	ExternalIssueID            string                 `json:"external_issue_id,omitempty"`
+	ExternalIssueRole          string                 `json:"external_issue_role,omitempty"`
+	PlanKey                    string                 `json:"plan_key,omitempty"`
+	IndependentProductReportID string                 `json:"independent_product_report_id,omitempty"`
+	PlanDecisionEvidence       string                 `json:"plan_decision_evidence,omitempty"`
+	PlanBlockedReason          string                 `json:"plan_blocked_reason,omitempty"`
+	ReplanFromTask             string                 `json:"replan_from_task,omitempty"`
+	PlanPredecessor            string                 `json:"plan_predecessor,omitempty"`
+	BacklogIssueID             string                 `json:"backlog_issue_id,omitempty"`
+	BacklogIssueRevision       string                 `json:"backlog_issue_revision,omitempty"`
+	BacklogDisposition         string                 `json:"backlog_disposition,omitempty"`
+	Effort                     string                 `json:"effort,omitempty"`
+	Provider                   string                 `json:"provider,omitempty"`
+	Type                       string                 `json:"type"`
+	Model                      string                 `json:"model,omitempty"`
+	Category                   string                 `json:"category,omitempty"`
+	ModelReason                string                 `json:"model_reason,omitempty"`
+	ReuseWorkspaceJob          string                 `json:"reuse_workspace_job,omitempty"`
+	ReferenceIDs               []string               `json:"reference_ids,omitempty"`
+	DependsOn                  []string               `json:"depends_on,omitempty"`
+	ReplyTo                    string                 `json:"reply_to,omitempty"`
+	Task                       string                 `json:"task,omitempty"`
+	Project                    string                 `json:"project"`
+	Title                      string                 `json:"title"`
+	Body                       string                 `json:"body"`
+	Recipient                  string                 `json:"recipient"`
 
 	SavedSnapshotID       string `json:"saved_snapshot_id,omitempty"`
 	SavedSnapshotRevision string `json:"saved_snapshot_revision,omitempty"`
@@ -349,6 +360,10 @@ type startGateKey struct{}
 
 func WithStartGate(ctx context.Context, gate func(func() error) error) context.Context {
 	return context.WithValue(ctx, startGateKey{}, gate)
+}
+func HasStartGate(ctx context.Context) bool {
+	gate, ok := ctx.Value(startGateKey{}).(func(func() error) error)
+	return ok && gate != nil
 }
 func StartThroughGate(ctx context.Context, start func() error) error {
 	checked := func() error {

@@ -72,15 +72,16 @@ type Config struct {
 }
 
 type Runner struct {
-	cfg                Config
-	start              func(*exec.Cmd) error
-	prune              func(string, string) error
-	afterRetryConsumed func()
-	setupMu            sync.RWMutex
-	setupState         runtimeapi.CodexSetupStatus
-	setupCtx           context.Context
-	setupPath          string
-	setupGeneration    uint64
+	retainedBoundaryProbe func(context.Context, string, string, runtimeapi.Request) ([]string, error)
+	cfg                   Config
+	start                 func(*exec.Cmd) error
+	prune                 func(string, string) error
+	afterRetryConsumed    func()
+	setupMu               sync.RWMutex
+	setupState            runtimeapi.CodexSetupStatus
+	setupCtx              context.Context
+	setupPath             string
+	setupGeneration       uint64
 }
 
 type permanentRecoveryError struct{ reason string }
@@ -134,6 +135,7 @@ func New(cfg Config) (*Runner, error) {
 		source = "override"
 	}
 	r := &Runner{cfg: cfg, start: func(cmd *exec.Cmd) error { return cmd.Start() }, prune: pruneCapacity, setupState: runtimeapi.CodexSetupStatus{State: "downloading", Source: source}}
+	r.retainedBoundaryProbe = prepareLocalCandidateSandbox
 	if cfg.CodexPath != "" {
 		if _, err := exec.LookPath(cfg.CodexPath); err != nil {
 			r.setupState.State = "error"
@@ -178,6 +180,13 @@ func fingerprint(req runtimeapi.Request) string {
 		add(strconv.FormatBool(req.LocalCandidateWork))
 		add(req.LocalCandidateSourceRoot)
 		add(req.LocalCandidateSourceRevision)
+	}
+	if req.RetainedCheckoutWork {
+		add("retained-checkout-work-v1")
+		add(req.RetainedCheckoutIdentity)
+	}
+	if req.RetainedCheckoutApproval {
+		add("retained-checkout-approval-v1")
 	}
 	add(strconv.Itoa(len(req.Context)))
 	for _, m := range req.Context {
@@ -472,6 +481,9 @@ func retiredScopeTurn(kind string) bool {
 }
 
 func validate(req runtimeapi.Request) error {
+	if err := validateRetainedCheckoutRequest(req); err != nil {
+		return err
+	}
 	if err := validateLocalCandidateRequest(req); err != nil {
 		return err
 	}
@@ -1009,6 +1021,14 @@ func rootReportPrompt(req runtimeapi.Request) string {
 }
 
 func prompt(req runtimeapi.Request) string {
+	if req.RetainedCheckoutWork {
+		var b strings.Builder
+		fmt.Fprintf(&b, "Approved retained checkout work. Exact shell working directory: %q. Use that directory for every command and write only inside it. Work offline. Do not fetch, push, publish, request escalation or substitute another checkout. Attach only evidence files from this checkout. Report actual tools, checks and outcomes. If a necessary tool or input is unavailable, state the concrete blocker.\n\nApproved brief: %s", req.Workspace, req.Instructions)
+		for _, message := range req.Context {
+			fmt.Fprintf(&b, "\n\nQuoted %s input: %q", message.Role, message.Text)
+		}
+		return b.String()
+	}
 	if runtimeapi.IsAcceptedReportFeedback(req.Kind) {
 		var b strings.Builder
 		fmt.Fprintf(&b, "Agent Chat accepted report feedback. Project=%q.\n%s\n", req.ProjectID, req.Instructions)
@@ -1035,6 +1055,9 @@ func prompt(req runtimeapi.Request) string {
 		return rootReportPrompt(req)
 	}
 	body := taskPrompt(req)
+	if req.RetainedCheckoutApproval {
+		body += "\nIf a parent report needs a new, bounded local operation in a retained checkout, return report followed by one request_approval. Set retained_checkout on the approval to the exact prior source job, accepted child report, worker and relative checkout path from recorded evidence. Use the current project on both actions. If any scope fact is missing, keep retained_checkout null and report the gap. Return no other actions with a typed retained-checkout request. This request does not authorize or start the work."
+	}
 	if req.Role == "root" {
 		switch req.Kind {
 		case "operator_message", "approval_approved", "task_blocked", "project_report_recovery",
@@ -1397,8 +1420,10 @@ func taskPrompt(req runtimeapi.Request) string {
 		b.WriteString("For hold_task, leave recipient empty for a task-local technical hold; set recipient to root only when the needed scoped decision is delegated to Root. ")
 		if runtimeapi.ProductQuestionAllowed(req) {
 			b.WriteString("Use a standalone request_approval for execution authority, with the exact question and context. ")
-		} else {
+		} else if !req.RetainedCheckoutApproval {
 			b.WriteString("Use the existing hold or approval workflow for a scoped operator decision. A request_approval must be standalone and include the exact question and context. ")
+		} else {
+			b.WriteString("Use a standalone request_approval for ordinary decisions. The typed retained-checkout request is the only approval paired with a final report. ")
 		}
 		b.WriteString("Never use a Root-owned hold to bypass stops, retry limits or approval requirements.\n")
 		if req.ParentPlanning || req.Kind == "assignment" || req.Kind == "po_continue" {
@@ -1484,7 +1509,7 @@ func (r *Runner) Execute(ctx context.Context, req runtimeapi.Request) (runtimeap
 	po := req.Role == "po"
 	questionConversation := runtimeapi.WorkerQuestionConversation(req.Kind)
 	reportPublication := rootReportPublication(req)
-	if po || reportPublication || questionConversation || req.LocalCandidateIntake {
+	if po || reportPublication || questionConversation || req.LocalCandidateIntake || req.RetainedCheckoutWork {
 		// Native project configuration can launch MCP tools outside the
 		// shell sandbox. Discover config from a fresh, application-owned
 		// directory instead of the project checkout.
@@ -1499,6 +1524,12 @@ func (r *Runner) Execute(ctx context.Context, req runtimeapi.Request) (runtimeap
 	var candidateArgs []string
 	if req.LocalCandidateWork {
 		candidateArgs, err = prepareLocalCandidateSandbox(runCtx, codexPath, r.cfg.StateDir, req)
+		if err != nil {
+			return zero, err
+		}
+	}
+	if req.RetainedCheckoutWork {
+		candidateArgs, err = prepareRetainedCheckoutSandbox(runCtx, codexPath, r.cfg.StateDir, req, r.retainedBoundaryProbe)
 		if err != nil {
 			return zero, err
 		}
@@ -1611,7 +1642,7 @@ func (r *Runner) Execute(ctx context.Context, req runtimeapi.Request) (runtimeap
 	if po || reportPublication || req.IsolatedDirectAssignment || pinnedDecisionOrCorrectionTurn {
 		args = append(args, "-c", "project_doc_max_bytes=0")
 	}
-	if reportPublication || pinnedDecisionOrCorrectionTurn || req.IsolatedOperatorIntake {
+	if reportPublication || pinnedDecisionOrCorrectionTurn || req.IsolatedOperatorIntake || req.RetainedCheckoutApproval {
 		args = append(args, "--disable", "shell_tool", "-c", `web_search="disabled"`)
 	} else if po {
 		args = append(args, "-c", `web_search="cached"`)
@@ -1665,7 +1696,7 @@ func (r *Runner) Execute(ctx context.Context, req runtimeapi.Request) (runtimeap
 		args = append(args[:len(args)-1], "--json", "-")
 	}
 	cmd := exec.Command(codexPath, args...)
-	if po || questionConversation || req.LocalCandidateIntake || req.LocalCandidateWork {
+	if po || questionConversation || req.LocalCandidateIntake || req.LocalCandidateWork || req.RetainedCheckoutWork {
 		cmd.Dir = launchDir
 	}
 	configureProcess(cmd)
@@ -1686,6 +1717,11 @@ func (r *Runner) Execute(ctx context.Context, req runtimeapi.Request) (runtimeap
 	}
 	var cleanup func()
 	if err = runtimeapi.StartThroughGate(runCtx, func() error {
+		if req.RetainedCheckoutWork {
+			if err := verifyRetainedCheckout(req); err != nil {
+				return err
+			}
+		}
 		if err := r.start(cmd); err != nil {
 			return err
 		}
