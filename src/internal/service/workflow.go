@@ -277,6 +277,12 @@ func (s *Service) enqueue(tx *sql.Tx, a agent, project, task, source, kind, inst
 		}
 	}
 
+	if a.Role == "po" && retainedCheckoutProposalTurn(kind) && task != "" {
+		if err := offerRetainedCheckoutProposal(tx, &req); err != nil {
+			return err
+		}
+	}
+
 	if runtimeapi.WorkerQuestionForwardAllowed(req) && a.Role == "po" {
 		req.Instructions += "\nIf the exact private worker message that triggered this review explicitly asks for an operator answer, you may use forward_worker_question with its message ID in reply_to, your project, and the operator as recipient (empty or operator), or root for deliberate mediation. Empty body preserves the question unchanged; otherwise faithfully summarize only that one question. Do not select an unrelated message, publish private content beyond the question, or include attachments."
 	}
@@ -1508,6 +1514,21 @@ func (s *Service) reconcileAfterCompletion(tx *sql.Tx, project string) error {
 }
 
 func (s *Service) applyResult(tx *sql.Tx, j job, result runtimeapi.Result, files []attachmentData) error {
+	for index, action := range result.Actions {
+		if action.RetainedCheckout != nil && !(j.Request.Role == "po" && j.Request.RetainedCheckoutApproval && retainedCheckoutProposalTurn(j.Kind) && hasPOReportDecision(result) && index == 1) {
+			return workItemPlanning("retained checkout authority is valid only on the exact project-owner report request")
+		}
+	}
+	if j.Request.RetainedCheckoutWork && (len(result.Actions) != 0 || len(result.Attachments) != 0 || len(files) != 0) {
+		return workItemPlanning("retained checkout work may return a text receipt only")
+	}
+
+	if j.Kind == "review" {
+		if err := validateRetainedCheckoutReview(tx, j, result, files); err != nil {
+			return err
+		}
+	}
+
 	if runtimeapi.IsAcceptedReportFeedback(j.Kind) {
 		a, err := getAgent(tx, j.Agent)
 		if err != nil {
@@ -2567,6 +2588,9 @@ func (s *Service) applyAction(tx *sql.Tx, a agent, j job, action runtimeapi.Acti
 }
 
 func (s *Service) applyActionWithApproval(tx *sql.Tx, a agent, j job, action runtimeapi.Action, initialGoal *runtimeapi.Action, approvalIDs []string, reportFiles ...attachmentData) error {
+	if action.RetainedCheckout != nil {
+		return workItemPlanning("retained checkout authority is valid only on the exact project-owner report request")
+	}
 	if a.ID == root && (j.Kind == "approval_approved" || j.Kind == "approval_denied") {
 		if j.Project == "" || action.Project != "" && action.Project != j.Project {
 			return fmt.Errorf("%w: a Root approval answer cannot authorize an action outside its recorded scope", errWorkflow)
@@ -2864,7 +2888,7 @@ func (s *Service) applyActionWithApproval(tx *sql.Tx, a agent, j job, action run
 			return err
 		}
 		if j.reportDecision != nil {
-			if err := createPOReportDecision(tx, j, id, *j.reportDecision); err != nil {
+			if err := s.createPOReportDecision(tx, j, id, *j.reportDecision); err != nil {
 				return err
 			}
 		}

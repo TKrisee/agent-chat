@@ -202,7 +202,7 @@ const pendingClaimPredicate = `j.status='pending' AND (j.kind<>'work' OR NOT (` 
 				         (lane.status IN ('submitted','running','uncertain') OR (lane.status='pending' AND lane.rowid<j.rowid AND NOT (` + lateSnapshotEarlierWorkDeferred + ` OR ` + lateSuccessorEarlierWorkDeferred + `)
 				          AND EXISTS(SELECT 1 FROM jobs replan_worker WHERE replan_worker.id=lane.id AND ` + replanChildReady + `)
 				          AND NOT EXISTS (SELECT 1 FROM po_work_dependencies d JOIN tasks prerequisite ON prerequisite.id=d.prerequisite_task_id WHERE d.child_task_id=lane.task_id AND prerequisite.status!='completed') AND NOT EXISTS (SELECT 1 FROM backlog_bound_children bi JOIN backlog_snapshots b ON b.id=bi.snapshot_id WHERE bi.child_id=lane.task_id AND (EXISTS(SELECT 1 FROM task_holds h WHERE h.task_id=b.parent_id AND h.status='active') OR EXISTS(SELECT 1 FROM approvals ap WHERE ap.task_id=b.parent_id AND ap.status='pending') OR EXISTS(SELECT 1 FROM project_goals g WHERE g.project_id=b.project_id AND g.status='paused'))) AND NOT EXISTS (SELECT 1 FROM direct_root_children dc WHERE dc.job_id=lane.id AND (EXISTS(SELECT 1 FROM task_holds dh WHERE dh.task_id=dc.parent_task_id AND dh.status='active') OR ` + earlierChildPendingApproval + ` OR ` + earlierDirectChildLocalGate + `)) AND NOT EXISTS (SELECT 1 FROM po_coordination_children cc JOIN po_coordination_requests cr ON cr.response_id=cc.response_id WHERE cc.job_id=lane.id AND (EXISTS(SELECT 1 FROM task_holds h WHERE h.task_id=cr.task_id AND h.status='active') OR EXISTS(SELECT 1 FROM approvals ap WHERE ap.task_id=cr.task_id AND ap.status='pending') OR EXISTS(SELECT 1 FROM project_goals g WHERE g.project_id=cr.project_id AND g.status='paused'))))))) AND
-			        (j.kind!='work' OR EXISTS(SELECT 1 FROM project_workspace_roots r WHERE r.project_id=j.project_id) OR EXISTS(SELECT 1 FROM persistent_workspace_jobs pw WHERE pw.job_id=j.id) OR EXISTS(SELECT 1 FROM clean_workspace_jobs cw WHERE cw.job_id=j.id) OR NOT EXISTS
+			        (j.kind!='work' OR EXISTS(SELECT 1 FROM project_workspace_roots r WHERE r.project_id=j.project_id) OR EXISTS(SELECT 1 FROM persistent_workspace_jobs pw WHERE pw.job_id=j.id) OR EXISTS(SELECT 1 FROM clean_workspace_jobs cw WHERE cw.job_id=j.id) OR EXISTS(SELECT 1 FROM retained_checkout_intents lease WHERE lease.work_job_id=j.id) OR NOT EXISTS
 				         (SELECT 1 FROM jobs w WHERE w.id!=j.id AND w.project_id=j.project_id AND w.kind='work' AND w.status IN ('submitted','running','uncertain')
 				          AND NOT EXISTS(SELECT 1 FROM project_team_retired x WHERE x.kind='job' AND x.id=w.id)))`
 
@@ -1152,13 +1152,15 @@ func (s *Service) runJob(ctx context.Context, runner runtimeapi.Runner, j job) e
 				return s.disposition(j.ID, "pending", workspacePrepareDiagnostic, s.opts.Poll)
 			}
 			j.Request.Scratch = ""
-			if err := s.prepareScratch(j.ID); err != nil {
-				log.Printf("optional scratch unavailable for work job: %v", err)
-			} else {
-				var created int
-				err := s.db.QueryRow("SELECT created FROM job_scratch WHERE job_id=? AND cleaned=0", j.ID).Scan(&created)
-				if err == nil && created == 1 {
-					j.Request.Scratch = filepath.Join(s.dir, "scratch", j.ID)
+			if !j.Request.RetainedCheckoutWork {
+				if err := s.prepareScratch(j.ID); err != nil {
+					log.Printf("optional scratch unavailable for work job: %v", err)
+				} else {
+					var created int
+					err := s.db.QueryRow("SELECT created FROM job_scratch WHERE job_id=? AND cleaned=0", j.ID).Scan(&created)
+					if err == nil && created == 1 {
+						j.Request.Scratch = filepath.Join(s.dir, "scratch", j.ID)
+					}
 				}
 			}
 			if err := s.persistPreparedWorkRequest(&j, rebound); err != nil {
@@ -1296,6 +1298,10 @@ func (s *Service) runJob(ctx context.Context, runner runtimeapi.Runner, j job) e
 			return s.finish(j, result)
 		}
 		if errors.Is(err, runtimeapi.ErrStartWithheld) {
+			var checkoutBlocked *retainedCheckoutStartBlocked
+			if errors.As(err, &checkoutBlocked) {
+				return s.complete(j, runtimeapi.Result{}, nil, nil, checkoutBlocked)
+			}
 			if j.Kind == runtimeapi.SnapshotStaffingKind {
 				var current bool
 				if err := s.write(func(tx *sql.Tx) error {
@@ -1580,6 +1586,15 @@ func (s *Service) finish(j job, result runtimeapi.Result) error {
 	if j.Kind == "po_review_batch" {
 		return s.finishReviewBatch(j, result)
 	}
+	if j.Request.RetainedCheckoutWork {
+		if err := s.write(func(tx *sql.Tx) error { return s.verifyRetainedCheckout(tx, j, false) }); err != nil {
+			return s.disposition(j.ID, "uncertain", "Retained checkout custody changed. Inspect the original attempt before any new work.", 0)
+		}
+		if len(result.Attachments) != 0 {
+			return s.complete(j, result, nil, nil, workItemPlanning("retained checkout outputs must remain in the checkout"))
+		}
+	}
+
 	if reused, err := s.validateWorkspaceReuseMode(j.ID, j.Request.Workspace, true); reused && err != nil {
 		return s.disposition(j.ID, "uncertain", "Retained workspace identity or lease changed; inspect before any new run.", 0)
 	}
@@ -1593,6 +1608,9 @@ func (s *Service) finish(j job, result runtimeapi.Result) error {
 	var identity string
 	if err := s.db.QueryRow(`SELECT identity FROM workspace_reuse_leases WHERE job_id=?`, j.ID).Scan(&identity); err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return err
+	}
+	if j.Request.RetainedCheckoutWork {
+		identity = j.Request.RetainedCheckoutIdentity
 	}
 	files, invalid := readAttachmentsWithIdentity(j.Request.Workspace, uploads, identity)
 	return s.complete(j, result, uploads, files, invalid)

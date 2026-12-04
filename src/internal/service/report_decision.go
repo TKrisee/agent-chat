@@ -28,7 +28,12 @@ func extractPOReportDecision(tx *sql.Tx, j job, result runtimeapi.Result) (job, 
 		return j, result, workItemPlanning("a report can ask an operator decision only when reporting the exact project parent")
 	}
 	action := result.Actions[1]
-	if err := validateReportDecisionAction(j.Project, action); err != nil {
+	plain := action
+	plain.RetainedCheckout = nil
+	if action.RetainedCheckout != nil && !j.Request.RetainedCheckoutApproval {
+		return j, result, workItemPlanning("this project report was not offered a typed retained checkout request")
+	}
+	if err := validateReportDecisionAction(j.Project, plain); err != nil {
 		return j, result, workItemPlanning(err.Error())
 	}
 	j.reportDecision = &action
@@ -36,7 +41,10 @@ func extractPOReportDecision(tx *sql.Tx, j job, result runtimeapi.Result) (job, 
 	return j, result, nil
 }
 
-func createPOReportDecision(tx *sql.Tx, j job, report string, action runtimeapi.Action) error {
+func (s *Service) createPOReportDecision(tx *sql.Tx, j job, report string, action runtimeapi.Action) error {
+	if scope := action.RetainedCheckout; scope != nil {
+		action.Body += fmt.Sprintf("\n\nRetained checkout: %q.\nRegistered worker: %s.\nAccepted report: %s.\nSource work: %s.\nOne offline, workspace-only operation. No extra writable locations, network access, signing or publication.", scope.RelativePath, scope.Worker, scope.AcceptedReport, scope.SourceJob)
+	}
 	if len(action.Title) > 250 || len(action.Body) > 64*1024 {
 		return workItemPlanning("project report decision exceeds the approval size limits")
 	}
@@ -46,6 +54,11 @@ func createPOReportDecision(tx *sql.Tx, j job, report string, action runtimeapi.
 	}
 	if _, err := tx.Exec(`INSERT INTO project_report_decisions(approval_id,report_message_id) VALUES(?,?)`, id, report); err != nil {
 		return err
+	}
+	if scope := action.RetainedCheckout; scope != nil {
+		if err := s.freezeRetainedCheckout(tx, id, j.Project, j.Agent, j.Task, *scope); err != nil {
+			return err
+		}
 	}
 	return deliverRootApproval(tx, id, j.Project, j.Task, action.Title, action.Body, nil)
 }
@@ -86,6 +99,9 @@ func (s *Service) relayReportDecisionAnswer(tx *sql.Tx, approval, decision, proj
 		return true, err
 	}
 	if _, err := tx.Exec(`UPDATE project_report_decisions SET decision_message_id=?,owner_message_id=? WHERE approval_id=? AND decision_message_id IS NULL`, decision, source, approval); err != nil {
+		return true, err
+	}
+	if handled, err := s.activateRetainedCheckout(tx, approval); handled || err != nil {
 		return true, err
 	}
 	req := runtimeapi.Request{

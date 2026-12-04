@@ -69,10 +69,13 @@ func (s *Service) independentReviewReceipt(tx *sql.Tx, j job) (independentReceip
 	if err != nil {
 		return out, false, err
 	}
-	if !current {
-		return out, false, nil
+	if !current && j.Kind == "review" && parentStatus == "assigned" {
+		current, err = s.retainedCheckoutReviewAllowed(tx, j, out.work)
+		if err != nil {
+			return out, false, err
+		}
 	}
-	return out, true, nil
+	return out, current, nil
 }
 
 // A blocked parent can supply authority for a receipt review only when one

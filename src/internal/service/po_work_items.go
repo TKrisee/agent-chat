@@ -358,6 +358,10 @@ func (s *Service) maybeFollowParent(tx *sql.Tx, j job) error {
 	if err != nil {
 		return err
 	}
+	if handled, err := s.finishRetainedCheckoutParent(tx, j, parent); handled || err != nil {
+		return err
+	}
+
 	// A finite supplemental intake publishes each exact review through its own
 	// receipt, so an ordinary parent refill would create an extra work turn.
 	var supplemental bool

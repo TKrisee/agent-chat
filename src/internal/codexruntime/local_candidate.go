@@ -190,6 +190,10 @@ func prepareLocalCandidateSandbox(ctx context.Context, executable, stateDir stri
 	if err != nil || string(data) != "ok" {
 		return nil, noLaunchError{"Native run was withheld: the local candidate sandbox returned no valid proof."}
 	}
+	return scopedWorkspaceArgs(home, rules, network), nil
+}
+
+func scopedWorkspaceArgs(home, rules, network string) []string {
 	env := `shell_environment_policy.set={HOME=` + strconv.Quote(home) + `,TMPDIR=` + strconv.Quote(home) +
 		`,DOTNET_CLI_HOME=` + strconv.Quote(home) +
 		`,DOTNET_SKIP_FIRST_TIME_EXPERIENCE="1",GIT_CONFIG_NOSYSTEM="1",GIT_CONFIG_GLOBAL="/dev/null",GIT_LFS_SKIP_SMUDGE="1",PATH="/usr/bin:/bin:/usr/sbin:/sbin:/opt/homebrew/bin:/usr/local/bin:/usr/local/share/dotnet:/opt/dotnet"}`
@@ -198,5 +202,5 @@ func prepareLocalCandidateSandbox(ctx context.Context, executable, stateDir stri
 		"--disable", "image_generation", "--disable", "skill_mcp_dependency_install",
 		"-c", `default_permissions="` + candidateProfile + `"`, "-c", rules, "-c", network, "-c", env,
 		"-c", `approval_policy="never"`, "-c", `web_search="disabled"`, "-c", "project_doc_max_bytes=0",
-		"-c", `mcp_servers={}`, "-c", `shell_environment_policy.inherit="none"`}, nil
+		"-c", `mcp_servers={}`, "-c", `shell_environment_policy.inherit="none"`}
 }

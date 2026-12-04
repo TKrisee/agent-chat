@@ -214,7 +214,7 @@ func technicalHoldResolutionAllowed(req runtimeapi.Request) bool {
 }
 
 func newJobSchema(req runtimeapi.Request) string {
-	if req.LocalCandidateWork {
+	if req.LocalCandidateWork || req.RetainedCheckoutWork {
 		return strings.Replace(workerOutputSchema, `"actions":{"type":"array","items":`, `"actions":{"type":"array","maxItems":0,"items":`, 1)
 	}
 	if req.LocalCandidateIntake {
@@ -414,6 +414,12 @@ func newJobSchema(req runtimeapi.Request) string {
 			schema = schema[:last] + `,"product_choice"` + schema[last:]
 		}
 	}
+	if req.RetainedCheckoutApproval {
+		first := strings.Index(schema, `"required":["type","project"`)
+		last := first + strings.Index(schema[first:], "]")
+		schema = schema[:last] + `,"retained_checkout"` + schema[last:]
+		schema = strings.Replace(schema, `"depends_on":{"type":"array"`, retainedCheckoutScopeSchema+`,"depends_on":{"type":"array"`, 1)
+	}
 	return strings.Replace(schema, oldEnum, `"enum":[`+strings.Join(allowed, ",")+`]`, 1)
 }
 
@@ -424,7 +430,7 @@ func schemaActionOffered(req runtimeapi.Request, action string) bool {
 		return req.Kind == runtimeapi.AcceptedReportFeedbackKind && req.Role == "po" && req.ProjectID != "" && req.TaskID == "" && action == runtimeapi.RequestProductChoiceAction
 	}
 
-	if req.LocalCandidateWork {
+	if req.LocalCandidateWork || req.RetainedCheckoutWork {
 		return false
 	}
 	if req.LocalCandidateIntake {
@@ -562,13 +568,13 @@ const extractFilter = `
  def exact($keys): type == "object" and (keys | sort) == ($keys | sort);
  def strings_for($keys): . as $v | all($keys[]; ($v[.] | type) == "string");
  if ((exact(["text","actions","attachments"]) or ($worker=="yes" and exact(["text","attachments"]))) and (.text|type)=="string" and ((has("actions") and (.actions|type)=="array") or ($worker=="yes" and (has("actions")|not))) and (.attachments|type)=="array" and
-     all((.actions // [])[]; ((keys - ["type","project","title","body","recipient","task","reply_to","depends_on","model","category","model_reason","provider","effort","reuse_workspace_job","reference_ids","external_issue_source","external_issue_id","external_issue_role","plan_key","plan_blocked_reason","clean_workspace","technical_hold","replan_from_task","plan_predecessor","plan_decision_evidence","saved_snapshot_id","saved_snapshot_revision","saved_snapshot_evidence","saved_snapshot_identity","saved_snapshot_criteria","product_choice","independent_product_report_id"]) == []) and (. as $v | all(["external_issue_source","external_issue_id","external_issue_role","plan_key","plan_blocked_reason","replan_from_task","plan_predecessor","plan_decision_evidence","saved_snapshot_id","saved_snapshot_revision","saved_snapshot_evidence","saved_snapshot_identity","saved_snapshot_criteria","independent_product_report_id"][]; . as $k | ($v|has($k)|not) or ($v[$k]|type)=="string")) and ((has("clean_workspace")|not) or (.clean_workspace|type)=="boolean") and ((has("technical_hold")|not) or (.technical_hold|type)=="boolean") and ((.product_choice // null)==null or (.product_choice |
+     all((.actions // [])[]; ((keys - ["type","project","title","body","recipient","task","reply_to","depends_on","model","category","model_reason","provider","effort","reuse_workspace_job","reference_ids","external_issue_source","external_issue_id","external_issue_role","plan_key","plan_blocked_reason","clean_workspace","technical_hold","replan_from_task","plan_predecessor","plan_decision_evidence","saved_snapshot_id","saved_snapshot_revision","saved_snapshot_evidence","saved_snapshot_identity","saved_snapshot_criteria","product_choice","independent_product_report_id","retained_checkout"]) == []) and (. as $v | all(["external_issue_source","external_issue_id","external_issue_role","plan_key","plan_blocked_reason","replan_from_task","plan_predecessor","plan_decision_evidence","saved_snapshot_id","saved_snapshot_revision","saved_snapshot_evidence","saved_snapshot_identity","saved_snapshot_criteria","independent_product_report_id"][]; . as $k | ($v|has($k)|not) or ($v[$k]|type)=="string")) and ((has("clean_workspace")|not) or (.clean_workspace|type)=="boolean") and ((has("technical_hold")|not) or (.technical_hold|type)=="boolean") and ((.retained_checkout|type)=="null" or (.retained_checkout | (type=="object" and keys==["accepted_report","relative_path","source_job","worker"] and all(.[];type=="string")))) and ((.product_choice // null)==null or (.product_choice |
  (type=="object" and (keys==["max_selections","min_selections","mode","options"]) and
  (.mode|type=="string") and all(.min_selections,.max_selections; type=="number" and floor==. and .>=1 and .<=12)
  and (.options|type=="array" and length>=2 and length<=12 and all(.[]; type=="object" and keys==["id","label"] and strings_for(["id","label"])))))) and strings_for(["type","project","title","body","recipient"]) and ((has("task")|not) or (.task|type)=="string") and ((has("reply_to")|not) or (.reply_to|type)=="string") and ((has("reuse_workspace_job")|not) or (.reuse_workspace_job|type)=="string") and ((has("effort")|not) or (.effort|type)=="string") and ((has("provider")|not) or (.provider|type)=="string") and ((has("model")|not) or (.model|type)=="string") and ((has("category")|not) or (.category|type)=="string") and ((has("model_reason")|not) or (.model_reason|type)=="string") and ((has("depends_on")|not) or ((.depends_on|type)=="array" and all(.depends_on[]; type=="string" and length>0))) and ((has("reference_ids")|not) or ((.reference_ids|type)=="array" and all(.reference_ids[]; type=="string")))) and
      all(.attachments[]; exact(["path","name","media_type"]) and strings_for(["path","name","media_type"])))
  then (["text",(.text|@base64)]|@tsv),
-      ((.actions // [])[] | ["action",(.type|@base64),(.project|@base64),(.title|@base64),(.body|@base64),(.recipient|@base64),((.task // "")|@base64),((.reply_to // "")|@base64),(((.depends_on // [])|map(@base64)|join(","))|@base64),((.model // "")|@base64),((.category // "")|@base64),((.model_reason // "")|@base64),((.provider // "")|@base64),((.effort // "")|@base64),((.reuse_workspace_job // "")|@base64),(((.reference_ids // [])|map(@base64)|join(","))|@base64),((.external_issue_source // "")|@base64),((.external_issue_id // "")|@base64),((.external_issue_role // "")|@base64),((.plan_key // "")|@base64),((.plan_blocked_reason // "")|@base64),((if has("clean_workspace") then (.clean_workspace|tostring) else "" end)|@base64),((.replan_from_task // "")|@base64),((.plan_predecessor // "")|@base64),((if has("technical_hold") then (.technical_hold|tostring) else "" end)|@base64),((.plan_decision_evidence // "")|@base64),((.saved_snapshot_id // "")|@base64),((.saved_snapshot_revision // "")|@base64),((.saved_snapshot_evidence // "")|@base64),((.saved_snapshot_identity // "")|@base64),((.saved_snapshot_criteria // "")|@base64),((.product_choice.mode // "")|@base64),((.product_choice.min_selections // ""|tostring)|@base64),((.product_choice.max_selections // ""|tostring)|@base64),((.product_choice.options // []|map((.id|@base64)+":"+(.label|@base64))|join(","))|@base64),((.independent_product_report_id // "")|@base64)]|@tsv),
+      ((.actions // [])[] | ["action",(.type|@base64),(.project|@base64),(.title|@base64),(.body|@base64),(.recipient|@base64),((.task // "")|@base64),((.reply_to // "")|@base64),(((.depends_on // [])|map(@base64)|join(","))|@base64),((.model // "")|@base64),((.category // "")|@base64),((.model_reason // "")|@base64),((.provider // "")|@base64),((.effort // "")|@base64),((.reuse_workspace_job // "")|@base64),(((.reference_ids // [])|map(@base64)|join(","))|@base64),((.external_issue_source // "")|@base64),((.external_issue_id // "")|@base64),((.external_issue_role // "")|@base64),((.plan_key // "")|@base64),((.plan_blocked_reason // "")|@base64),((if has("clean_workspace") then (.clean_workspace|tostring) else "" end)|@base64),((.replan_from_task // "")|@base64),((.plan_predecessor // "")|@base64),((if has("technical_hold") then (.technical_hold|tostring) else "" end)|@base64),((.plan_decision_evidence // "")|@base64),((.saved_snapshot_id // "")|@base64),((.saved_snapshot_revision // "")|@base64),((.saved_snapshot_evidence // "")|@base64),((.saved_snapshot_identity // "")|@base64),((.saved_snapshot_criteria // "")|@base64),((.product_choice.mode // "")|@base64),((.product_choice.min_selections // ""|tostring)|@base64),((.product_choice.max_selections // ""|tostring)|@base64),((.product_choice.options // []|map((.id|@base64)+":"+(.label|@base64))|join(","))|@base64),((.independent_product_report_id // "")|@base64),((if .retained_checkout==null then "" else "set" end)|@base64),((.retained_checkout.source_job // "")|@base64),((.retained_checkout.accepted_report // "")|@base64),((.retained_checkout.worker // "")|@base64),((.retained_checkout.relative_path // "")|@base64)]|@tsv),
       (.attachments[] | ["attachment",(.path|@base64),(.name|@base64),(.media_type|@base64)]|@tsv)
  else error("invalid structured result") end`
 
@@ -726,6 +732,11 @@ func extractedAction(values []string, dependencies, references []string) runtime
 
 func (r *Runner) readResult(ctx context.Context, dir string, req runtimeapi.Request) (runtimeapi.Result, error) {
 	result := runtimeapi.Result{Actions: make([]runtimeapi.Action, 0), Attachments: make([]runtimeapi.Attachment, 0)}
+	if req.RetainedCheckoutWork {
+		if err := verifyRetainedCheckout(req); err != nil {
+			return result, err
+		}
+	}
 	file := filepath.Join(dir, "result.json")
 	info, err := os.Lstat(file)
 	if err != nil {
@@ -828,8 +839,15 @@ func (r *Runner) readResult(ctx context.Context, dir string, req runtimeapi.Requ
 			if req.Kind == "project_report_recovery" || req.Kind == runtimeapi.ProjectReportDecisionAssessmentKind || (req.Kind == "po_hold_investigation" && !technicalHoldResolutionAllowed(req)) || req.Kind == "po_uncertain_evidence" {
 				return result, errRoleAction
 			}
-			if len(values) != 35 {
+			if len(values) != 40 {
 				return result, errors.New("malformed action")
+			}
+			var retainedCheckout *runtimeapi.RetainedCheckoutScope
+			if values[35] != "" {
+				retainedCheckout = &runtimeapi.RetainedCheckoutScope{SourceJob: values[36], AcceptedReport: values[37], Worker: values[38], RelativePath: values[39]}
+				if !req.RetainedCheckoutApproval || values[0] != "request_approval" || values[1] != req.ProjectID || validateRetainedScope(*retainedCheckout) != nil {
+					return result, errRoleAction
+				}
 			}
 			if (rootReportPublication(req) || runtimeapi.IsAcceptedReportFeedback(req.Kind)) && !schemaActionOffered(req, values[0]) {
 				return result, errRoleAction
@@ -1104,6 +1122,7 @@ func (r *Runner) readResult(ctx context.Context, dir string, req runtimeapi.Requ
 			}
 			action := extractedAction(values, dependencies, referenceIDs)
 			action.ProductChoice = choice
+			action.RetainedCheckout = retainedCheckout
 			if action.Type == runtimeapi.RequestProductChoiceAction {
 				if req.Kind == runtimeapi.AcceptedReportFeedbackKind {
 					if !runtimeapi.AcceptedReportFeedbackChoiceShape(action) || action.Project != req.ProjectID {
@@ -1162,8 +1181,13 @@ func (r *Runner) readResult(ctx context.Context, dir string, req runtimeapi.Requ
 			return result, errors.New("unknown structured result row")
 		}
 	}
-	if req.LocalCandidateWork && len(result.Actions) != 0 {
+	if (req.LocalCandidateWork || req.RetainedCheckoutWork) && len(result.Actions) != 0 {
 		return result, errRoleAction
+	}
+	if slices.ContainsFunc(result.Actions, func(a runtimeapi.Action) bool { return a.RetainedCheckout != nil }) {
+		if len(result.Actions) != 2 || result.Actions[0].Type != "report" || result.Actions[1].RetainedCheckout == nil {
+			return result, errRoleAction
+		}
 	}
 	if req.LocalCandidateIntake && !validLocalCandidateIntakeResult(req, result) {
 		return result, errRoleAction
