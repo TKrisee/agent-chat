@@ -1573,7 +1573,18 @@ func taskPromptMode(req runtimeapi.Request, legacy bool) string {
 		}
 	}
 	b.WriteString("Task instructions:\n")
-	b.WriteString(req.Instructions)
+	instructions := req.Instructions
+	if req.CurrentRootRequestSource != "" {
+		if origin, ok := standingGuidanceOrigin(req); ok {
+			// Only remove the exact service-generated event suffix. All other
+			// instructions, including historical or user-authored text, remain.
+			suffix := "\n\nEvent: operator_message\n" + origin.Text
+			if strings.HasSuffix(instructions, suffix) {
+				instructions = strings.TrimSuffix(instructions, suffix) + "\n\nEvent: operator_message"
+			}
+		}
+	}
+	b.WriteString(instructions)
 	if req.CurrentRootRequestSource != "" {
 		if origin, ok := standingGuidanceOrigin(req); ok {
 			fmt.Fprintf(&b, "\nCURRENT OPERATOR REQUEST TO ADDRESS NOW (only this text can supply standing-guidance excerpts): %q\nChoose the disposition for this request, not the historical messages. For requested deliverables or implementation, use the offered project handoff action with its title and brief. Standalone guidance does not dispatch work. Use it only for an instruction-only addition, correction or withdrawal. A handoff may carry an explicitly enduring instruction. For status, clarification or refusal, respond without inventing work or standing guidance.\n", origin.Text)

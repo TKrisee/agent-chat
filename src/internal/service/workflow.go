@@ -263,7 +263,6 @@ func (s *Service) enqueue(tx *sql.Tx, a agent, project, task, source, kind, inst
 		for _, m := range history {
 			if m.ID == standingGuidanceSource && m.Text == instructions {
 				req.CurrentRootRequestSource = source
-				req.Instructions = guide + "\n\nEvent: " + kind
 				break
 			}
 		}

@@ -18,7 +18,7 @@ func TestCurrentRootRequestMarkedPrompt(t *testing.T) {
 	projects := []string{"project"}
 	req.StandingGuidanceProjectIDs = &projects
 	req.Context = []runtimeapi.Message{{ID: req.StandingGuidanceSource, Sender: "operator", Role: "operator", Text: "Make a fictional welcome note."}, {ID: "9a7b6c5d-2222-4222-8222-222222222222", Sender: "operator", Role: "operator", Text: "Historical unrelated note."}}
-	req.Instructions = "Event: operator_message"
+	req.Instructions = "Preserve unrelated instructions.\n\nEvent: operator_message\nMake a fictional welcome note."
 	old := fingerprint(req)
 	oldSchema, err := providerJobSchema(t.Context(), "jq", req)
 	if err != nil {
@@ -54,7 +54,7 @@ func TestCurrentRootRequestMarkedPrompt(t *testing.T) {
 		t.Fatalf("old unmarked journal rejected: %v", err)
 	}
 	prompt := jobPrompt(req, false)
-	if strings.Count(prompt, "Make a fictional welcome note.") != 1 || !strings.Contains(prompt, "CURRENT OPERATOR REQUEST TO ADDRESS NOW") || !strings.Contains(prompt, "Historical unrelated note.") {
+	if strings.Count(prompt, "Make a fictional welcome note.") != 1 || !strings.Contains(prompt, "CURRENT OPERATOR REQUEST TO ADDRESS NOW") || !strings.Contains(prompt, "Historical unrelated note.") || !strings.Contains(prompt, "Preserve unrelated instructions.") {
 		t.Fatal("current/historical prompt separation failed")
 	}
 	req.CurrentRootRequestSource = "9a7b6c5d-3333-4333-8333-333333333333"

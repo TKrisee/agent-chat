@@ -47,6 +47,15 @@ func TestCurrentRootMarkerRequiresAuthenticatedSource(t *testing.T) {
 			if (got == source) != tc.marked {
 				t.Fatalf("unexpected marker %q", got)
 			}
+			cmd = exec.Command("jq", "-er", `.instructions`)
+			cmd.Stdin = bytes.NewReader(request)
+			out, err = cmd.Output()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !strings.HasSuffix(strings.TrimSuffix(string(out), "\n"), "Event: operator_message\n"+tc.text) {
+				t.Fatalf("Runner event text not preserved: %q", out)
+			}
 		})
 	}
 }
