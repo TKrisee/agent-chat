@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.32.1](https://github.com/TKrisee/agent-chat/compare/v0.32.0...v0.32.1) (2026-12-04)
+
+
+### Bug Fixes
+
+* resume planning after recovered reviews and share pinned source ([#276](https://github.com/TKrisee/agent-chat/issues/276)) ([540eac5](https://github.com/TKrisee/agent-chat/commit/540eac5eaa9e66901bc3148724210212826f44b3))
+
 ## [0.32.0](https://github.com/TKrisee/agent-chat/compare/v0.31.51...v0.32.0) (2026-12-04)
 
 
