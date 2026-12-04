@@ -54,7 +54,8 @@ func readBacklogMilestone(tx *sql.Tx, review job) (backlogMilestoneScope, error)
 		 AND assignment.project_id=p.id AND assignment.sender=p.po_id AND assignment.recipient=work.agent_id
 		 AND assignment.role='po' AND assignment.seq<receipt.seq
 		WHERE child.id=? AND p.id=? AND p.po_id=?
-		 AND (SELECT count(*) FROM jobs prior WHERE prior.task_id=child.id AND prior.kind='work')=1
+		 AND ((SELECT count(*) FROM jobs prior WHERE prior.task_id=child.id AND prior.kind='work')=1
+           OR EXISTS(SELECT 1 FROM stalled_receipt_revisions revision WHERE revision.work_job_id=work.id AND revision.result_receipt_id=receipt.id))
 		 AND NOT EXISTS(SELECT 1 FROM project_team_retired x WHERE (x.kind='task' AND x.id IN (child.id,parent.id))
 		  OR (x.kind='agent' AND x.id IN (p.po_id,work.agent_id)) OR (x.kind='job' AND x.id IN (planner.id,work.id,?)))`,
 		receipt, review.Task, review.Project, review.Agent, review.ID).Scan(&scope.parent, &scope.issue, &scope.receipt)

@@ -552,7 +552,13 @@ func (s *Service) verifyWorkerReferencesAtStart(tx *sql.Tx, worker job) error {
 	if err = rows.Close(); err != nil {
 		return err
 	}
-	preparation, err := verifyBacklogPreparationEvidence(tx, worker, groups)
+	preparation, err := s.verifyStalledRevisionReferences(tx, worker, ids)
+	if err != nil {
+		return err
+	}
+	if !preparation {
+		preparation, err = verifyBacklogPreparationEvidence(tx, worker, groups)
+	}
 	if err != nil {
 		return err
 	}

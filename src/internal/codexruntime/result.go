@@ -37,7 +37,7 @@ var errValidationUnavailable = errors.New("native output validator was unavailab
 // actionTypes is the single role allowlist used for new schemas and decoding.
 var actionTypes = map[string][]string{
 	"root":   {"create_project", "delegate", "delegate_decision", "fast_delegate", "stop_project", "resume_project", "set_project_goal", "set_project_goal_status", "request_approval", "resolve_hold", runtimeapi.RequestProductChoiceAction, "handoff_evidence", "investigate_hold", "answer_po_decision", runtimeapi.ForwardWorkerQuestionAction},
-	"po":     {runtimeapi.RequestReceiptEvidenceAction, runtimeapi.RequestProductChoiceAction, runtimeapi.ProductQuestionAction, runtimeapi.ProjectApprovalAssessmentAction, runtimeapi.FulfillSnapshotScopeAction, runtimeapi.TransferSnapshotWorkAction, "queue_worker", "create_worker", "create_one_shot_worker", "queue_work_item", "accept_result", "report", "report_progress", "request_approval", "post_group", "hold_task", "propose_work", "request_root_decision", "request_artifact", "retire_plan_row", runtimeapi.PlanDecisionAction, runtimeapi.ForwardWorkerQuestionAction, runtimeapi.RelayWorkerAnswerAction},
+	"po":     {runtimeapi.RequestReceiptRevisionAction, runtimeapi.RequestReceiptEvidenceAction, runtimeapi.RequestProductChoiceAction, runtimeapi.ProductQuestionAction, runtimeapi.ProjectApprovalAssessmentAction, runtimeapi.FulfillSnapshotScopeAction, runtimeapi.TransferSnapshotWorkAction, "queue_worker", "create_worker", "create_one_shot_worker", "queue_work_item", "accept_result", "report", "report_progress", "request_approval", "post_group", "hold_task", "propose_work", "request_root_decision", "request_artifact", "retire_plan_row", runtimeapi.PlanDecisionAction, runtimeapi.ForwardWorkerQuestionAction, runtimeapi.RelayWorkerAnswerAction},
 	"worker": {"post_group", "send_operator_previews", "share_with_po"},
 }
 
@@ -400,7 +400,7 @@ func legacyJobSchema(req runtimeapi.Request) string {
 	}
 	allowed := make([]string, 0)
 	for _, action := range actionTypes[req.Role] {
-		if schemaActionOffered(req, action) {
+		if action != runtimeapi.RequestReceiptRevisionAction && schemaActionOffered(req, action) {
 			allowed = append(allowed, `"`+action+`"`)
 		}
 	}
@@ -453,6 +453,14 @@ func schemaActionOffered(req runtimeapi.Request, action string) bool {
 		_, valid := standingGuidanceOrigin(req)
 		return valid
 	}
+	if action == runtimeapi.RequestReceiptRevisionAction {
+		return receiptRevisionOffered(req)
+	}
+	if recoveredStalledReceiptReview(req) {
+		return action == "accept_result" || action == "report" ||
+			action == "report_progress" && req.StalledReceiptRecovery == runtimeapi.StalledReceiptRecoveryStandard
+	}
+
 	if action == runtimeapi.RequestReceiptEvidenceAction {
 		return req.Role == "po" && req.Kind == "review" && req.IndependentReviewIsolation && len(req.ReceiptEvidenceFiles) > 0
 	}
@@ -855,6 +863,10 @@ func (r *Runner) readResult(ctx context.Context, dir string, req runtimeapi.Requ
 		}
 		filter = shape + extractFilter + `) else error("invalid standing guidance shape") end`
 	}
+	if receiptRevisionOffered(req) {
+		args = append(args, "--arg", "receipt_revision_project", req.ProjectID)
+		filter = receiptRevisionExtraction + filter
+	}
 	cmd := exec.CommandContext(ctx, r.cfg.JQPath, append(args, filter, file)...)
 	output := &limitedBuffer{max: r.cfg.MaxOutputBytes*4 + 1024}
 	cmd.Stdout = output
@@ -1141,7 +1153,7 @@ func (r *Runner) readResult(ctx context.Context, dir string, req runtimeapi.Requ
 			if req.BlockedParentReceiptReview && !schemaActionOffered(req, values[0]) {
 				return result, errRoleAction
 			}
-			if req.IndependentReviewIsolation && req.Kind == "review" && values[0] != "accept_result" && values[0] != "report" && values[0] != "report_progress" && values[0] != "hold_task" && values[0] != "request_approval" && values[0] != runtimeapi.RequestReceiptEvidenceAction {
+			if req.IndependentReviewIsolation && req.Kind == "review" && values[0] != "accept_result" && values[0] != "report" && values[0] != "report_progress" && values[0] != "hold_task" && values[0] != "request_approval" && values[0] != runtimeapi.RequestReceiptEvidenceAction && values[0] != runtimeapi.RequestReceiptRevisionAction {
 				return result, errRoleAction
 			}
 			if len(req.ReviewBatch) > 0 {
@@ -1289,6 +1301,10 @@ func (r *Runner) readResult(ctx context.Context, dir string, req runtimeapi.Requ
 			action := extractedAction(values, dependencies, referenceIDs)
 			action.ProductChoice = choice
 			action.RetainedCheckout = retainedCheckout
+			if action.Type == runtimeapi.RequestReceiptRevisionAction && (!receiptRevisionOffered(req) ||
+				!runtimeapi.ReceiptRevisionActionValid(action, req.ProjectID)) {
+				return result, errRoleAction
+			}
 			if action.Type == runtimeapi.RequestReceiptEvidenceAction && (!schemaActionOffered(req, action.Type) ||
 				!runtimeapi.ReceiptEvidenceActionValid(action, req.ProjectID) || !slices.Contains(req.ReceiptEvidenceFiles, action.ReferenceIDs[0])) {
 				return result, errRoleAction
@@ -1362,6 +1378,9 @@ func (r *Runner) readResult(ctx context.Context, dir string, req runtimeapi.Requ
 		default:
 			return result, errors.New("unknown structured result row")
 		}
+	}
+	if recoveredStalledReceiptReview(req) && !recoveredStalledReceiptResultAllowed(req, result) {
+		return runtimeapi.Result{}, errRoleAction
 	}
 	if scoped {
 		if !contract.ValidateResult(result) {

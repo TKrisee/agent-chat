@@ -1111,11 +1111,19 @@ func (s *Service) claimLockedMode(active map[string]bool, controlOnly bool) (*jo
 						}
 					}
 				}
+				revision, offerRevision, err := s.currentStalledRevisionScope(tx, candidate.job)
+				if err != nil {
+					return err
+				}
+				if offerRevision {
+					offer := revision.offer()
+					candidate.Request.ReceiptRevision = &offer
+				}
 				guide := ""
-				if !strings.HasPrefix(candidate.Request.Instructions, stalledReceiptContentRecovery) {
+				if !privateStalledReceiptReassessment(candidate.Request.Instructions) {
 					guide = scope.optIn()
 				}
-				if guide != "" || projected {
+				if guide != "" || projected || offerRevision {
 					candidate.Request.Instructions += guide
 					candidate.request, err = json.Marshal(candidate.Request)
 					if err != nil {

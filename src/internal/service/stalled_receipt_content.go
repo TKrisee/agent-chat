@@ -121,7 +121,7 @@ func structuredStalledReceiptMedia(kind string) bool {
 }
 
 func protectedStalledReceiptProse(req runtimeapi.Request, receipt string) bool {
-	if strings.HasPrefix(req.Instructions, stalledReceiptContentRecovery) {
+	if privateStalledReceiptReassessment(req.Instructions) {
 		return true
 	}
 	for _, message := range req.Context {
