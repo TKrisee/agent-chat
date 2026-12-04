@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.31.48](https://github.com/TKrisee/agent-chat/compare/v0.31.47...v0.31.48) (2026-12-04)
+
+
+### Bug Fixes
+
+* let a project worker continue once in its approved checkout ([#265](https://github.com/TKrisee/agent-chat/issues/265)) ([3cbb98a](https://github.com/TKrisee/agent-chat/commit/3cbb98a2b9d7258a166217bbb3b6e79b63dfe628))
+
 ## [0.31.47](https://github.com/TKrisee/agent-chat/compare/v0.31.46...v0.31.47) (2026-12-04)
 
 
