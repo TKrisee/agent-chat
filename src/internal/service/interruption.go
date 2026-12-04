@@ -77,7 +77,11 @@ func (s *Service) startGateForAttempt(ctx context.Context, j job, start func() e
 		var ok bool
 		err := s.write(func(tx *sql.Tx) error {
 			var e error
-			ok, e = backlogSnapshotCurrent(tx, j.Request.BacklogPlan.SnapshotID)
+			if j.Request.BacklogPlan.PreparationOnly {
+				_, ok, e = s.stalledBacklogPreparationCurrent(tx, j)
+			} else {
+				ok, e = backlogSnapshotCurrent(tx, j.Request.BacklogPlan.SnapshotID)
+			}
 			return e
 		})
 		if err != nil {

@@ -192,6 +192,7 @@ const MaxBacklogPlanChunk = 24
 // BacklogPlanInput contains one chunk of an authenticated app-owned snapshot.
 // DependencyIssueIDs can include issues outside this chunk in the same snapshot.
 type BacklogPlanInput struct {
+	PreparationOnly    bool                  `json:"preparation_only,omitempty"`
 	SnapshotID         string                `json:"snapshot_id"`
 	ParentTaskID       string                `json:"parent_task_id"`
 	Cursor             int                   `json:"cursor"`

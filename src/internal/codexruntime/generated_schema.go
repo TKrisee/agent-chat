@@ -39,6 +39,9 @@ func validateGeneratedSchema(ctx context.Context, jq string, req runtimeapi.Requ
 			allowed = slices.Contains(contract.ActionTypes(), action)
 		case req.Kind == runtimeapi.BacklogPlanKind:
 			allowed = action == runtimeapi.BacklogPlanIssueAction || action == runtimeapi.BacklogPlanPreparationAction
+			if req.BacklogPlan != nil && req.BacklogPlan.PreparationOnly {
+				allowed = action == runtimeapi.BacklogPlanPreparationAction
+			}
 		case req.Kind == runtimeapi.SnapshotStaffingKind:
 			allowed = action == runtimeapi.ReassignSnapshotRowAction
 		case action == "resolve_hold" && technicalHoldResolutionAllowed(req):

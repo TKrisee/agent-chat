@@ -687,6 +687,15 @@ CREATE TABLE IF NOT EXISTS backlog_preparation_delivery_inputs (
  report_id TEXT NOT NULL REFERENCES messages(id), review_job_id TEXT NOT NULL REFERENCES jobs(id),
  report_digest TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS backlog_stall_preparation_turns (
+ job_id TEXT PRIMARY KEY REFERENCES jobs(id), snapshot_id TEXT NOT NULL REFERENCES backlog_snapshots(id),
+ state_key TEXT NOT NULL, UNIQUE(snapshot_id,state_key)
+);
+CREATE TABLE IF NOT EXISTS backlog_stall_preparation_rows (
+ snapshot_id TEXT NOT NULL, issue_id TEXT NOT NULL, job_id TEXT NOT NULL REFERENCES backlog_stall_preparation_turns(job_id),
+ PRIMARY KEY(snapshot_id,issue_id),
+ FOREIGN KEY(snapshot_id,issue_id) REFERENCES backlog_issue_preparations(snapshot_id,issue_id)
+);
 CREATE TABLE IF NOT EXISTS backlog_plan_turns (
  source_id TEXT PRIMARY KEY REFERENCES messages(id), snapshot_id TEXT NOT NULL REFERENCES backlog_snapshots(id), first_ordinal INTEGER NOT NULL,
  UNIQUE(snapshot_id,first_ordinal)

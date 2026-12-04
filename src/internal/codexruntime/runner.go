@@ -1636,6 +1636,9 @@ func (r *Runner) Execute(ctx context.Context, req runtimeapi.Request) (runtimeap
 		if e != nil {
 			return zero, ErrUnknown
 		}
+		if req.BacklogPlan.PreparationOnly && string(schema) != backlogPlanSelectorSchema(req) {
+			return zero, ErrUnknown
+		}
 		switch string(schema) {
 		case backlogPlanSchema:
 			body = backlogPlanPromptMode(req, false, true)

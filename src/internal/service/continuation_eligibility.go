@@ -6,6 +6,9 @@ import "database/sql"
 // per-case predicates used by the operator continuation endpoint.
 func (s *Service) continuationEligible(tx *sql.Tx, task, status string) (bool, error) {
 	if status == "assigned" {
+		if _, ok, err := s.stalledBacklogContinuation(tx, task); err != nil || ok {
+			return ok, err
+		}
 		_, _, _, ok, err := poContinuation(tx, task)
 		return ok, err
 	}

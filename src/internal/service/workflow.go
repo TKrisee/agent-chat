@@ -1812,6 +1812,9 @@ func (s *Service) applyResult(tx *sql.Tx, j job, result runtimeapi.Result, files
 		}
 	}
 	if j.Kind == "po_backlog_plan" {
+		if j.Request.BacklogPlan != nil && j.Request.BacklogPlan.PreparationOnly {
+			return s.applyStalledBacklogPreparation(tx, j, result, files)
+		}
 		return s.applyBacklogPlan(tx, j, result, files)
 	}
 	if j.Kind == "po_followup" || j.Kind == "root_independent_backlog" {

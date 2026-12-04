@@ -573,17 +573,28 @@ func (s *Service) claimLockedMode(active map[string]bool, controlOnly bool) (*jo
 			if p == nil {
 				return fmt.Errorf("invalid backlog plan request")
 			}
-			ok, err := backlogSnapshotCurrent(tx, p.SnapshotID)
-			if err != nil {
-				return err
-			}
-			var n int
-			if err = tx.QueryRow(`SELECT count(*) FROM backlog_plan_turns t JOIN backlog_snapshots b ON b.id=t.snapshot_id WHERE t.source_id=? AND b.id=? AND b.parent_id=? AND b.project_id=? AND b.po_id=? AND t.first_ordinal=?`, candidate.Source, p.SnapshotID, p.ParentTaskID, candidate.Project, candidate.Agent, p.Cursor).Scan(&n); err != nil {
-				return err
-			}
-			if !ok || n != 1 {
-				_, err = tx.Exec(`UPDATE jobs SET status='completed',diagnostic='Backlog snapshot authority changed; no planning effect was applied.' WHERE id=? AND status='pending'`, candidate.ID)
-				return err
+			if p.PreparationOnly {
+				_, valid, err := s.stalledBacklogPreparationCurrent(tx, candidate.job)
+				if err != nil {
+					return err
+				}
+				if !valid {
+					_, err = tx.Exec(`UPDATE jobs SET status='completed',diagnostic='Saved backlog conditions changed before the independent planning turn started.' WHERE id=? AND status='pending'`, candidate.ID)
+					return err
+				}
+			} else {
+				ok, err := backlogSnapshotCurrent(tx, p.SnapshotID)
+				if err != nil {
+					return err
+				}
+				var n int
+				if err = tx.QueryRow(`SELECT count(*) FROM backlog_plan_turns t JOIN backlog_snapshots b ON b.id=t.snapshot_id WHERE t.source_id=? AND b.id=? AND b.parent_id=? AND b.project_id=? AND b.po_id=? AND t.first_ordinal=?`, candidate.Source, p.SnapshotID, p.ParentTaskID, candidate.Project, candidate.Agent, p.Cursor).Scan(&n); err != nil {
+					return err
+				}
+				if !ok || n != 1 {
+					_, err = tx.Exec(`UPDATE jobs SET status='completed',diagnostic='Backlog snapshot authority changed; no planning effect was applied.' WHERE id=? AND status='pending'`, candidate.ID)
+					return err
+				}
 			}
 		}
 		if candidate.Status == "pending" && (candidate.Kind == "po_followup" || candidate.Kind == "root_independent_backlog") {

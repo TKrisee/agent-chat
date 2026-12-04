@@ -783,14 +783,17 @@ func (r *Runner) readResult(ctx context.Context, dir string, req runtimeapi.Requ
 		if e != nil {
 			return result, errResultShape
 		}
+		if req.BacklogPlan.PreparationOnly && string(schema) != backlogPlanSelectorSchema(req) {
+			return result, errResultShape
+		}
 		switch string(schema) {
+		case backlogPlanSelectorSchema(req):
+			selectorMode = true
 		case backlogPlanSchema:
 		case withoutBacklogPreparation(backlogPlanSchema):
 			legacyBacklogSchema = true
 		case withoutBacklogPreparation(backlogPlanSelectorSchema(req)):
 			legacyBacklogSchema, selectorMode = true, true
-		case backlogPlanSelectorSchema(req):
-			selectorMode = true
 		default:
 			return result, errResultShape
 		}
