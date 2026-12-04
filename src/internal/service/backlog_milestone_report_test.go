@@ -30,6 +30,10 @@ func TestBacklogMilestoneRecoversRejectedProgressWithFreshReview(t *testing.T) {
 	exerciseBacklogMilestonePublication(t, true, "accept")
 }
 
+func TestBacklogMilestoneRecoversRejectedNativeReceiptReference(t *testing.T) {
+	exerciseBacklogMilestonePublication(t, true, "native_reference")
+}
+
 func TestBacklogMilestoneRecoversAndPublishesOnlyExplicitOriginals(t *testing.T) {
 	exerciseBacklogMilestonePublication(t, true, "publish")
 }
@@ -192,6 +196,9 @@ func exerciseBacklogMilestonePublication(t *testing.T, withPOFence bool, recover
 					{Type: "report_progress", Project: "alpha", Recipient: root, Body: "Accepted the private preparation checklist. The saved plan remains open."},
 				}}
 				if recoverOld && seeded.Add(1) == 1 {
+					if recoveryOutcome == "native_reference" {
+						return runtimeapi.Result{}, seedNativeStalledReviewRejection(f.s, req, progress)
+					}
 					payload, err := json.Marshal(progress)
 					if err != nil {
 						return runtimeapi.Result{}, err
@@ -214,6 +221,9 @@ func exerciseBacklogMilestonePublication(t *testing.T, withPOFence bool, recover
 						return f.s.reconcileProjectWakes(tx, "alpha")
 					})
 					return progress, err
+				}
+				if recoveryOutcome == "native_reference" && len(req.ReceiptEvidenceFiles) != 0 {
+					return runtimeapi.Result{}, fmt.Errorf("restricted fresh review advertised unavailable clarification action")
 				}
 				if recoverOld {
 					err := f.s.write(func(tx *sql.Tx) error {
@@ -379,12 +389,25 @@ func exerciseBacklogMilestonePublication(t *testing.T, withPOFence bool, recover
 				t.Fatal(err)
 			}
 		}
+		diagnostic, status := rejectedBacklogFollowup, "completed"
+		if recoveryOutcome == "native_reference" {
+			diagnostic, status = nativeStalledReviewRejected, "uncertain"
+		}
 		waitProjectPlanCount(t, f.s, 1, `SELECT count(*) FROM backlog_stalled_review_recoveries recovery
-			JOIN jobs old ON old.id=recovery.failed_job_id AND old.diagnostic=? AND old.status='completed'
+			JOIN jobs old ON old.id=recovery.failed_job_id AND old.diagnostic=? AND old.status=?
 			JOIN jobs fresh ON fresh.id=recovery.review_job_id AND fresh.source_id<>old.source_id AND fresh.status='completed'
 			JOIN job_attempt_timing attempt ON attempt.job_id=fresh.id AND attempt.invoked_at IS NOT NULL
 			JOIN accepted_task_reports accepted ON accepted.job_id=fresh.id
-			WHERE old.task_id=fresh.task_id`, rejectedBacklogFollowup)
+			WHERE old.task_id=fresh.task_id`, diagnostic, status)
+		if recoveryOutcome == "native_reference" {
+			waitProjectPlanCount(t, f.s, 1, `SELECT count(*) FROM backlog_stalled_review_recoveries retry
+			 JOIN jobs old ON old.id=retry.failed_job_id AND old.result IS NULL AND old.status='uncertain'
+			 JOIN clean_workspace_jobs oldclean ON oldclean.job_id=old.id
+			 JOIN clean_workspace_jobs fresh ON fresh.job_id=retry.review_job_id AND fresh.path<>oldclean.path
+			 JOIN accepted_task_reports accepted ON accepted.job_id=fresh.job_id
+			 JOIN attachments orig ON orig.message_id=old.source_id AND orig.name=?
+			 JOIN message_attachments linked ON linked.message_id=accepted.message_id AND linked.attachment_id=orig.id`, private)
+		}
 		if recoveryOutcome == "accept" {
 			waitProjectPlanCount(t, f.s, 1, `SELECT count(*) FROM backlog_stall_preparation_rows slice
 				JOIN tasks child ON child.id=slice.child_id AND child.title LIKE '%Independent rule implementation'
@@ -480,6 +503,55 @@ func exerciseBacklogMilestonePublication(t *testing.T, withPOFence bool, recover
 		t.Fatal(err)
 	}
 
+}
+
+func seedNativeStalledReviewRejection(s *Service, req runtimeapi.Request, proposal runtimeapi.Result) error {
+	if len(req.ReceiptEvidenceFiles) != 1 {
+		return fmt.Errorf("expected exactly one original evidence reference: %v", req.ReceiptEvidenceFiles)
+	}
+	proposal.Actions[0].Recipient = ""
+	proposal.Actions[0].ReferenceIDs = req.ReceiptEvidenceFiles
+	raw, err := json.Marshal(proposal)
+	if err != nil {
+		return err
+	}
+	schema, err := os.ReadFile("testdata/stalled_receipt_review_0322_schema.json")
+	if err != nil {
+		return err
+	}
+	dir := filepath.Join(s.dir, "codex", fmt.Sprintf("%x", sha256.Sum256([]byte(req.ID))))
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		return err
+	}
+	for name, bytes := range map[string][]byte{"schema.json": schema, "result.json": raw, "intent": []byte(strings.Repeat("a", 64)), "validation": []byte("invalid_result_shape")} {
+		if err := os.WriteFile(filepath.Join(dir, name), bytes, 0600); err != nil {
+			return err
+		}
+	}
+	s.timingReturn(req.ID, s.timingInvoke(req.ID))
+	if err := s.disposition(req.ID, "uncertain", nativeStalledReviewRejected, 0); err != nil {
+		return err
+	}
+	var fresh int
+	if err := s.db.QueryRow("SELECT count(*) FROM backlog_stalled_review_recoveries WHERE failed_job_id=?", req.ID).Scan(&fresh); err != nil || fresh != 0 {
+		return fmt.Errorf("mismatched journal admitted a replacement: count=%d, error=%v", fresh, err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "validation"), []byte("role_action_not_allowed"), 0600); err != nil {
+		return err
+	}
+	// Competing wake calls use the same durable recovery receipt.
+	done := make(chan error, 2)
+	for range 2 {
+		go func() {
+			done <- s.write(func(tx *sql.Tx) error { return s.reconcileStalledSliceReviewRecoveries(tx, req.ProjectID) })
+		}()
+	}
+	for range 2 {
+		if err := <-done; err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // Restore the already-recorded historical fence. Current work, reviews,

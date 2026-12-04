@@ -269,7 +269,7 @@ func (s *Service) enqueueReceiptEvidenceReassessment(tx *sql.Tx, old job, po age
 }
 
 func offerReceiptEvidence(tx *sql.Tx, review *job, scope backlogMilestoneScope) error {
-	if !review.Request.IndependentReviewIsolation || review.Request.BlockedParentReceiptReview || scope.receipt == "" || len(scope.files) == 0 {
+	if !review.Request.IndependentReviewIsolation || review.Request.BlockedParentReceiptReview || scope.receipt == "" || review.Source != scope.receipt || len(scope.files) == 0 {
 		return nil
 	}
 	var used bool

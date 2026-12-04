@@ -1443,6 +1443,9 @@ func taskPromptMode(req runtimeapi.Request, legacy bool) string {
 		b.WriteString("\nReturn the operator-facing summary in text, an empty actions array, and any authorized stored report nominations in attachments. Preserve each nominated attachment's exact path, name, and media type.")
 		return b.String()
 	}
+	if schemaActionOffered(req, runtimeapi.RequestReceiptEvidenceAction) {
+		b.WriteString("\nWhen asking a technical receipt question, return one standalone request_receipt_evidence with the single offered original file ID. When accepting the receipt, use accept_result for the current review; the app already binds its original files. Use report_progress for any separate progress summary. The clarification action alone carries reference_ids.\n")
+	}
 	if req.ParentPlanning {
 		b.WriteString("\nThis is parent planning, not a child review. Completed child receipts are already recorded; do not accept them again. Continue authorized planning or report the parent outcome when ready.\n")
 		b.WriteString("For the final parent report to Root, write the summary in report.body. Leave attachments empty when the evidence is already on accepted child reports or their receipts. The app forwards that evidence with the report. Do not re-upload, copy or recreate managed artifacts or rerun workers to obtain them.\n")
