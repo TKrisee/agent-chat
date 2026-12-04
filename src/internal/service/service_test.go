@@ -333,7 +333,7 @@ func TestCapacityRetryAndProjectStopKeepOtherProjectMoving(t *testing.T) {
 			attempts = append(attempts, req.ID)
 			lock.Unlock()
 			if !available.Load() {
-				return runtimeapi.Result{}, &runtimeapi.CapacityError{RetryAfter: 75 * time.Millisecond, Reason: "capacity rejected"}
+				return runtimeapi.Result{}, &runtimeapi.CapacityError{RetryAfter: time.Hour, Reason: "capacity rejected"}
 			}
 		}
 		return f.Execute(ctx, req)
@@ -366,6 +366,23 @@ func TestCapacityRetryAndProjectStopKeepOtherProjectMoving(t *testing.T) {
 	})
 	if completedTasks(state) != 1 {
 		t.Fatalf("stopped project admitted more work: %+v", state.Tasks)
+	}
+	// Expire the fixture's retry deadline while the project is still stopped.
+	// Keep the queue-only stop deterministic without sleeping.
+	if err := s.write(func(tx *sql.Tx) error {
+		result, err := tx.Exec(`UPDATE jobs SET next_at=0
+			WHERE project_id='hold' AND kind='work' AND status='pending' AND diagnostic='capacity rejected'
+			  AND EXISTS(SELECT 1 FROM projects WHERE id='hold' AND stopped=1)`)
+		if err != nil {
+			return err
+		}
+		n, err := result.RowsAffected()
+		if err == nil && n != 1 {
+			return fmt.Errorf("expected one stopped queued retry, found %d", n)
+		}
+		return err
+	}); err != nil {
+		t.Fatal(err)
 	}
 	call(t, server.URL+"/api/projects/hold/resume", "POST", nil, 200)
 	await(t, server.URL, func(s State) bool {
