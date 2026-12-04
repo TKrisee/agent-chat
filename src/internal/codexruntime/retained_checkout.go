@@ -14,6 +14,10 @@ import (
 var retainedCheckoutIdentity = regexp.MustCompile(`^[0-9]+:[0-9]+$`)
 
 func validateRetainedCheckoutRequest(req runtimeapi.Request) error {
+	if (req.RetainedCheckoutApproval || req.RetainedCheckoutWork) && !runtimeapi.RetainedCheckoutHostSupported {
+		return noLaunchError{"Native run was withheld: retained checkout operations are available on macOS only."}
+	}
+
 	if req.RetainedCheckoutApproval && (req.Role != "po" || req.ProjectID == "" || req.TaskID == "" ||
 		req.Scratch != "" || req.Workspace == "" || !retainedCheckoutApprovalKind(req.Kind) ||
 		req.RetainedCheckoutWork || req.FastHandoff || req.FastRouting || req.ReportOnly) {

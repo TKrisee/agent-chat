@@ -49,6 +49,9 @@ func loadRetainedCheckout(tx *sql.Tx, where, key string) (retainedCheckoutIntent
 }
 
 func (s *Service) freezeRetainedCheckout(tx *sql.Tx, approval, project, po, parent string, scope runtimeapi.RetainedCheckoutScope) error {
+	if !runtimeapi.RetainedCheckoutHostSupported {
+		return workItemPlanning("retained checkout operations are available on macOS only")
+	}
 	if !continuationID.MatchString(scope.Worker) || !continuationID.MatchString(scope.SourceJob) || !continuationID.MatchString(scope.AcceptedReport) || len(scope.RelativePath) > 1024 {
 		return workItemPlanning("retained checkout needs an exact source job, accepted report, worker and relative checkout path")
 	}
@@ -153,6 +156,9 @@ func (s *Service) retainedCheckoutCurrent(tx *sql.Tx, i retainedCheckoutIntent) 
 }
 
 func (s *Service) queueRetainedCheckout(tx *sql.Tx, i retainedCheckoutIntent) error {
+	if !runtimeapi.RetainedCheckoutHostSupported {
+		return workItemPlanning("retained checkout operations are available on macOS only")
+	}
 	decision, title, brief, err := s.retainedCheckoutCurrent(tx, i)
 	if err != nil {
 		return err
@@ -264,6 +270,10 @@ func (s *Service) verifyRetainedCheckout(tx *sql.Tx, j job, full bool) error {
 // Associates one already approved legacy report decision with an explicit
 // verified scope. No approval status, answer or note is written by this path.
 func (s *Service) associateLegacyRetainedCheckout(w http.ResponseWriter, r *http.Request) {
+	if !runtimeapi.RetainedCheckoutHostSupported {
+		httpFailure(w, fmt.Errorf("%w: retained checkout operations are available on macOS only", errConflict))
+		return
+	}
 	approval := r.PathValue("id")
 	var input struct {
 		Decision           string                           `json:"decision_message_id"`
@@ -329,6 +339,10 @@ func retainedCheckoutProposalTurn(kind string) bool {
 }
 
 func offerRetainedCheckoutProposal(tx *sql.Tx, req *runtimeapi.Request) error {
+	if !runtimeapi.RetainedCheckoutHostSupported {
+		req.RetainedCheckoutApproval = false
+		return nil
+	}
 	return tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM po_work_items item
   JOIN accepted_task_reports accepted ON accepted.task_id=item.child_task_id
   JOIN message_attachments link ON link.message_id=accepted.message_id

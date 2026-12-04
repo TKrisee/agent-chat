@@ -4,8 +4,13 @@ package runtimeapi
 import (
 	"context"
 	"errors"
+	"runtime"
 	"time"
 )
+
+// RetainedCheckoutHostSupported is true where the native runner can enforce the
+// retained checkout’s workspace-only offline process boundary.
+const RetainedCheckoutHostSupported = runtime.GOOS == "darwin"
 
 type State string
 
