@@ -175,6 +175,7 @@ func inspectDecisionNative(t *testing.T, s *Service, j job, mode string, result 
 	if err != nil {
 		t.Fatal(err)
 	}
+	payload = providerFixtureWire(t, j, payload)
 	if err = os.WriteFile(filepath.Join(d, "reply"), payload, 0600); err != nil {
 		t.Fatal(err)
 	}

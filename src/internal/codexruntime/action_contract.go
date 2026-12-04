@@ -32,6 +32,16 @@ func journalMixedDelegation(ctx context.Context, jq, dir string, req runtimeapi.
 	if err != nil {
 		return contract, false, currentStandingGuidance, err
 	}
+	if req.CurrentRootRequestSource != "" || req.RootExistingTask != nil {
+		current, err := providerJobSchema(ctx, jq, req)
+		if err != nil {
+			return contract, false, currentStandingGuidance, err
+		}
+		if string(schema) != current {
+			return contract, false, currentStandingGuidance, errActionContractShape
+		}
+		return contract, true, currentStandingGuidance, nil
+	}
 	switch string(schema) {
 	case mixedDelegationSchema(req, contract):
 		if req.StandingGuidanceSource != "" {
@@ -50,6 +60,15 @@ func journalMixedDelegation(ctx context.Context, jq, dir string, req runtimeapi.
 		}
 		if string(schema) == current {
 			return contract, true, currentStandingGuidance, nil
+		}
+		if req.StandingGuidanceSource != "" && req.StandingGuidanceProjectIDs != nil {
+			previous, err := previousPinnedStandingGuidanceSchema(ctx, jq, req)
+			if err != nil {
+				return contract, false, currentStandingGuidance, err
+			}
+			if string(schema) == previous {
+				return contract, true, currentStandingGuidance, nil
+			}
 		}
 		if req.StandingGuidanceSource != "" && req.StandingGuidanceProjectIDs == nil {
 			for _, prior := range []struct {
@@ -124,6 +143,9 @@ func decodeContractAction(values []string, contract runtimeapi.TurnActionContrac
 	}
 	action := extractedAction(values, dependencies, references)
 	action.ProductChoice = choice
+	if action.Type == runtimeapi.FencedPODirectReceiptLinkAction {
+		action.BacklogIssueID, action.ExternalIssueID = action.ExternalIssueID, ""
+	}
 	projectMismatch := req.IsolatedOperatorIntake && len(req.LocalCandidateIssueKeys) != 0 &&
 		action.Project != "" && action.Project != req.ProjectID
 	if projectMismatch {
@@ -181,7 +203,8 @@ else . end |
   .key as $index |
   ($wire.actions[$index] | if has("project") then .project else "" end) as $project |
   select($project | type == "string") |
-  {project:$project,title:"",body:"",recipient:""} + .value
+  {project:$project,title:"",body:"",recipient:""} +
+    (.value | if has("issue") then .external_issue_id=.issue | del(.issue) else . end)
 ) |
 select((.actions | length) == ($wire.actions | length))) as $checked |
 (if $projection.worker_unoffered then "contract_worker_unoffered" else empty end),

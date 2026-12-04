@@ -33,6 +33,9 @@ func (s *Service) reconcileFencedParentOutcomes() error {
 		if err := s.settleObsoleteLocalCandidateFollowups(tx, ""); err != nil {
 			return err
 		}
+		if err := s.reconcileFencedPODirectReceipts(tx, ""); err != nil {
+			return err
+		}
 		if err := s.rehomeFencedPOEvidence(tx, ""); err != nil {
 			return err
 		}
@@ -123,6 +126,9 @@ func (s *Service) reconcileProjectWakes(tx *sql.Tx, project string) error {
 		return err
 	}
 	if err := s.settleObsoleteLocalCandidateFollowups(tx, project); err != nil {
+		return err
+	}
+	if err := s.reconcileFencedPODirectReceipts(tx, project); err != nil {
 		return err
 	}
 	if err := s.rehomeFencedPOEvidence(tx, project); err != nil {

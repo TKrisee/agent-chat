@@ -241,7 +241,29 @@ func (s *Service) startGateForAttempt(ctx context.Context, j job, start func() e
 			return errors.Join(runtimeapi.ErrStartWithheld, err)
 		}
 	}
+	if j.Kind == runtimeapi.FencedPODirectReceiptKind {
+		var withheld bool
+		err := s.write(func(tx *sql.Tx) error {
+			current, err := s.fencedPODirectReceiptCurrent(tx, j)
+			if err != nil {
+				return err
+			}
+			fenced, err := fencedPODirectReceiptFenceCurrent(tx, j.ID)
+			if err != nil {
+				return err
+			}
+			withheld = !current || !fenced
+			if withheld {
+				return s.finishInvalidFencedPODirectReceipt(tx, j.ID)
+			}
+			return nil
+		})
+		if err != nil || withheld {
+			return errors.Join(runtimeapi.ErrStartWithheld, err)
+		}
+	}
 	if j.Kind == "po_evidence" {
+
 		var withheld bool
 		err := s.write(func(tx *sql.Tx) error {
 			bound, valid, err := s.fencedPOEvidenceCurrent(tx, j)

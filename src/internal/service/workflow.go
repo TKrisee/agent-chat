@@ -259,6 +259,14 @@ func (s *Service) enqueue(tx *sql.Tx, a agent, project, task, source, kind, inst
 		Workspace: workspace, Model: a.Model, Effort: a.Effort, Context: history, ModelSelection: modelSelection,
 		StandingGuidanceSource: standingGuidanceSource, StandingGuidanceProjectIDs: standingGuidanceProjects,
 		Instructions: guide + "\n\nEvent: " + kind + "\n" + instructions}
+	if standingGuidanceSource != "" {
+		for _, m := range history {
+			if m.ID == standingGuidanceSource && m.Text == instructions {
+				req.CurrentRootRequestSource = source
+				break
+			}
+		}
+	}
 	if a.Role == "po" && kind == "assignment" {
 		if err := tx.QueryRow(`SELECT EXISTS(
 		 SELECT 1 FROM direct_root_assignments d
@@ -694,6 +702,17 @@ func (s *Service) runtimeContextForApplying(tx *sql.Tx, a agent, project, task, 
 		}
 	}
 	query = "SELECT * FROM (" + query + ")"
+	if a.Role == "po" && task != "" {
+		query += ` UNION SELECT * FROM (SELECT m.id,m.sender,m.role,m.text,m.seq,'' AS group_recipient,m.recipient,m.room_id
+	 FROM fenced_po_direct_receipts d JOIN messages m ON m.id=d.source_id JOIN projects p ON p.id=m.project_id AND p.po_id=?
+	 JOIN tasks t ON t.id=d.linked_task_id AND t.project_id=p.id AND t.owner_id=p.po_id
+	 WHERE t.id=? AND d.reply_id IS NOT NULL AND m.recipient=p.po_id AND m.sender='operator' AND m.role='operator' AND m.task_id IS NULL
+ AND NOT EXISTS (SELECT 1 FROM project_team_retired r WHERE r.kind='task' AND r.id=t.id)
+	 AND NOT EXISTS(SELECT 1 FROM project_team_resets r WHERE r.project_id=p.id AND m.seq<=r.operator_seq)
+	 ORDER BY m.seq DESC LIMIT 4)`
+		args = append(args, a.ID, task)
+	}
+
 	if a.ID == root && kind == "operator_message" && project == "" {
 		// PO progress is private to Root; preserve project/task identity in the runtime view.
 		query += ` UNION SELECT * FROM (SELECT id,sender,role,('[Project '||project_id||'; task '||task_id||'] '||text) AS text,seq,'' AS group_recipient,recipient,room_id FROM messages WHERE id IN (SELECT message_id FROM po_progress_notes) AND recipient=? AND role='po' AND room_id='dm:'||CASE WHEN sender<recipient THEN sender||':'||recipient ELSE recipient||':'||sender END ORDER BY seq DESC LIMIT 24)`
@@ -1278,6 +1297,9 @@ func (s *Service) complete(j job, result runtimeapi.Result, uploads []runtimeapi
 				}
 			}
 		}
+		if errors.Is(invalid, errStalledReceiptCorrectionMissing) || errors.Is(invalid, errStalledReceiptCorrectionRepeated) {
+			return s.settleMissingStalledReceiptCorrection(tx, j, payload, diagnostic, errors.Is(invalid, errStalledReceiptCorrectionMissing))
+		}
 		if errors.Is(invalid, errStalledRevisionUnavailable) {
 			if err := addMessage(tx, newID(), "service", j.Agent, "system",
 				"The requested correction could not be assigned to the original worker with the original authorized inputs. The submission remains unaccepted. Resolve the worker route or input before asking for this correction again.",
@@ -1626,8 +1648,38 @@ func (s *Service) reconcileAfterCompletion(tx *sql.Tx, project string) error {
 }
 
 func (s *Service) applyResult(tx *sql.Tx, j job, result runtimeapi.Result, files []attachmentData) error {
+	if j.Kind == runtimeapi.FencedPODirectReceiptKind {
+		a, err := getAgent(tx, j.Agent)
+		if err != nil {
+			return err
+		}
+		return s.applyFencedPODirectReceipt(tx, a, j, result, files)
+	}
+	if j.Kind == "operator_message" && j.Task == "" && j.Request.Role == "po" && len(result.Attachments) == 0 && len(files) == 0 {
+		var prior string
+		err := tx.QueryRow(`SELECT reply.text FROM fenced_po_direct_receipts d JOIN messages reply ON reply.id=d.reply_id
+	 WHERE d.original_job_id=? AND d.source_id=? AND reply.sender=? AND reply.recipient='operator'`, j.ID, j.Source, j.Agent).Scan(&prior)
+		if err != nil && err != sql.ErrNoRows {
+			return err
+		}
+		if err == nil && strings.TrimSpace(prior) == strings.TrimSpace(result.Text) {
+			result.Text = ""
+		}
+	}
 	if j.Kind == runtimeapi.ReceiptEvidenceReplyKind {
+
 		return s.applyReceiptEvidenceReply(tx, j, result, files)
+	}
+	if j.Request.StalledReceiptDecision && j.Request.ReceiptRevision != nil &&
+		len(result.Actions) == 0 && len(result.Attachments) == 0 && len(files) == 0 && strings.TrimSpace(result.Text) == "" {
+		_, current, err := s.stalledRevisionAuthority(tx, j)
+		if err != nil {
+			return err
+		}
+		if !current {
+			return errStalledReceiptScopeChanged
+		}
+		return errStalledReceiptCorrectionMissing
 	}
 	if slices.ContainsFunc(result.Actions, func(a runtimeapi.Action) bool { return a.Type == runtimeapi.RequestReceiptRevisionAction }) {
 		return s.requestStalledReceiptRevision(tx, j, result, files)
@@ -1641,6 +1693,20 @@ func (s *Service) applyResult(tx *sql.Tx, j job, result runtimeapi.Result, files
 			return workItemPlanning("the exact original isolated receipt is unavailable")
 		}
 		return s.requestReceiptEvidence(tx, j, result, files)
+	}
+
+	if offer := j.Request.RootExistingTask; offer != nil && offer.Confirmed {
+		if len(result.Actions) > 1 || (len(result.Actions) == 1 && result.Actions[0].Type != "fast_delegate") || len(result.Attachments) != 0 || len(files) != 0 {
+			return fmt.Errorf("%w: a confirmed existing assignment offers only its bounded continuation", errWorkflow)
+		}
+	}
+
+	if offer := j.Request.RootExistingTask; offer != nil {
+		for _, action := range result.Actions {
+			if action.Type == "delegate" && action.Project == offer.ProjectID && strings.EqualFold(strings.TrimSpace(action.Title), strings.TrimSpace(offer.Title)) {
+				return fmt.Errorf("%w: this request names an existing assignment; use the offered continuation", errWorkflow)
+			}
+		}
 	}
 
 	for index, action := range result.Actions {
@@ -2812,7 +2878,7 @@ func (s *Service) applyAction(tx *sql.Tx, a agent, j job, action runtimeapi.Acti
 }
 
 func (s *Service) applyActionWithApproval(tx *sql.Tx, a agent, j job, action runtimeapi.Action, initialGoal *runtimeapi.Action, approvalIDs []string, reportFiles ...attachmentData) error {
-	if action.StandingGuidance != nil && (a.ID != root || j.Kind != "operator_message" || (action.Type != "delegate" && action.Type != "create_project" && action.Type != runtimeapi.RecordStandingGuidanceAction)) {
+	if action.StandingGuidance != nil && (a.ID != root || j.Kind != "operator_message" || (action.Type != "delegate" && action.Type != "fast_delegate" && action.Type != "create_project" && action.Type != runtimeapi.RecordStandingGuidanceAction)) {
 		return errWorkflow
 	}
 
@@ -3297,31 +3363,8 @@ func (s *Service) rootAssignmentWithGoal(tx *sql.Tx, a agent, j job, action runt
 	if err := recordDirectRootAssignment(tx, j, action.Project, task, po.ID, id); err != nil {
 		return err
 	}
-	if direction := action.StandingGuidance; direction != nil {
-		if _, err := tx.Exec("SAVEPOINT standing_annotation"); err != nil {
-			return err
-		}
-		var annotationErr error
-		if (action.Type == "create_project" && !direction.ProjectWide) ||
-			(action.Type == "delegate" && !offeredStandingGuidanceProject(j.Request, action.Project)) {
-			annotationErr = errInvalid
-		} else {
-			annotationErr = recordRootStandingDirection(tx, j, action.Project, po.ID, direction.Texts, direction.Supersedes, direction.ProjectWide, false)
-		}
-		if annotationErr != nil {
-			if !errors.Is(annotationErr, errWorkflow) && !errors.Is(annotationErr, errInvalid) && !errors.Is(annotationErr, errConflict) {
-				return annotationErr
-			}
-			if _, err := tx.Exec("ROLLBACK TO standing_annotation"); err != nil {
-				return err
-			}
-			if err := operatorRootNotice(tx, action.Project, "", "The project handoff was saved. Its optional standing guidance could not be saved in the selected scope."); err != nil {
-				return err
-			}
-		}
-		if _, err := tx.Exec("RELEASE standing_annotation"); err != nil {
-			return err
-		}
+	if err := saveOptionalRootStandingDirection(tx, j, action, po.ID, false); err != nil {
+		return err
 	}
 
 	if action.Type == "delegate_decision" {
@@ -3442,4 +3485,34 @@ func postGroupAction(tx *sql.Tx, a agent, j job, action runtimeapi.Action) error
 		return err
 	}
 	return attachGroupReply(tx, id, action.ReplyTo, j.Project)
+}
+
+func saveOptionalRootStandingDirection(tx *sql.Tx, j job, action runtimeapi.Action, po string, attachedContinuation bool) error {
+	if direction := action.StandingGuidance; direction != nil {
+		if _, err := tx.Exec("SAVEPOINT standing_annotation"); err != nil {
+			return err
+		}
+		var annotationErr error
+		if (action.Type == "create_project" && !direction.ProjectWide) ||
+			((action.Type == "delegate" || action.Type == "fast_delegate") && !offeredStandingGuidanceProject(j.Request, action.Project)) {
+			annotationErr = errInvalid
+		} else {
+			annotationErr = recordRootStandingDirection(tx, j, action.Project, po, direction.Texts, direction.Supersedes, direction.ProjectWide, attachedContinuation)
+		}
+		if annotationErr != nil {
+			if !errors.Is(annotationErr, errWorkflow) && !errors.Is(annotationErr, errInvalid) && !errors.Is(annotationErr, errConflict) {
+				return annotationErr
+			}
+			if _, err := tx.Exec("ROLLBACK TO standing_annotation"); err != nil {
+				return err
+			}
+			if err := operatorRootNotice(tx, action.Project, "", "The project handoff was saved. Its optional standing guidance could not be saved in the selected scope."); err != nil {
+				return err
+			}
+		}
+		if _, err := tx.Exec("RELEASE standing_annotation"); err != nil {
+			return err
+		}
+	}
+	return nil
 }

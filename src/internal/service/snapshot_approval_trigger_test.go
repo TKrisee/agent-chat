@@ -58,6 +58,7 @@ func runNative(t *testing.T, f stallFixture, j job, result runtimeapi.Result) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	body = providerFixtureWire(t, j, body)
 	dir := t.TempDir()
 	output := filepath.Join(dir, "result.json")
 	if err = os.WriteFile(output, body, 0600); err != nil {

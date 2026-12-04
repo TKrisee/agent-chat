@@ -44,3 +44,7 @@ if any(.actions[]?; .type == "request_receipt_revision") then
   else error("invalid receipt revision action") end
 else . end |
 `
+
+func scopedStalledReceiptDecision(req runtimeapi.Request) bool {
+	return req.StalledReceiptDecision && receiptRevisionOffered(req)
+}

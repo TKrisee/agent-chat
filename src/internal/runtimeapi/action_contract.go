@@ -43,6 +43,28 @@ type actionField struct {
 func NativeActionContract(req Request) (TurnActionContract, bool) {
 	contract := TurnActionContract{project: req.ProjectID}
 	switch {
+	case req.Kind == FencedPODirectReceiptKind || req.FencedPODirectReceipt:
+		contract.text, contract.maxText, contract.requiresText = "Address the original sender privately. Confirm receipt and distinguish what remains pending from work already done.", 4096, true
+		if !FencedPODirectReceiptValid(req) || len(req.FencedPODirectReceiptTasks) == 0 {
+			return contract, true
+		}
+		tasks := make([]string, 0, len(req.FencedPODirectReceiptTasks))
+		for _, task := range req.FencedPODirectReceiptTasks {
+			tasks = append(tasks, task.ID)
+		}
+		contract.maxActions = 1
+		contract.action = actionDefinition{name: FencedPODirectReceiptLinkAction, description: "Link the original private message to one explicitly identified relevant task. This starts no work.", fields: []actionField{
+			actionIDField("task", "Exact offered task to associate with this private receipt.", tasks, func(a Action) string { return a.Task }, func(a *Action, v string) { a.Task = v }),
+		}}
+		if len(req.FencedPODirectReceiptIssues) > 0 {
+			issues := make([]string, 1, len(req.FencedPODirectReceiptIssues)+1)
+			for _, issue := range req.FencedPODirectReceiptIssues {
+				issues = append(issues, issue.ID)
+			}
+			contract.action.fields = append(contract.action.fields,
+				actionIDField("issue", "Optional exact saved issue for these private notes. Use empty when none applies.", issues, func(a Action) string { return a.BacklogIssueID }, func(a *Action, v string) { a.BacklogIssueID = v }))
+		}
+		return contract, true
 	case req.BacklogMilestonePublication:
 		contract.text = "Summarize the exact accepted milestone for the operator and distinguish any remaining work. Leave actions and attachments empty. The app forwards the original files already linked to this report."
 		contract.requiresText = true

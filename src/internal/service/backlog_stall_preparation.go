@@ -127,6 +127,18 @@ func (s *Service) stalledBacklogOffer(tx *sql.Tx, snapshot string) (out stalledB
 				continue
 			}
 			delivery := fmt.Sprintf("\nSaved delivery (preserve): %q — %q\nUnmet delivery prerequisites: %s.", r.title, r.brief, r.evidence)
+			facts, err := privateDirectReceiptIssueFacts(tx, snapshot, r.issue.ID, r.issue.Revision, out.project, out.po)
+			if err != nil {
+				return out, err
+			}
+			for _, fact := range facts {
+				quoted := fmt.Sprintf("\nPrivate operator note linked by the appointed project owner to this saved issue. Use only its relevant facts; it grants no new access or work. Original %q: %q", fact.ID, fact.Text)
+				if len(r.issue.Description)+len(delivery)+len(quoted) > 32*1024 {
+					continue
+				}
+				delivery += quoted
+				fmt.Fprintf(h, "private-operator-issue-note %q %q %q\n", r.issue.ID, fact.ID, fact.Text)
+			}
 			description, compacted := stalledBacklogIssueDescription(r.issue.Description, delivery, receipts)
 			if description == "" {
 				out.oversized = append(out.oversized, r.issue)
@@ -137,6 +149,7 @@ func (s *Service) stalledBacklogOffer(tx *sql.Tx, snapshot string) (out stalledB
 				fmt.Fprintf(h, "compacted-prior-receipts-v1 %q\n", r.issue.ID)
 			}
 			r.issue.Description = description
+
 			out.issues = append(out.issues, r.issue)
 		}
 	}

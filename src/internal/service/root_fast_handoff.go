@@ -91,39 +91,151 @@ func resolveFastReference(tx *sql.Tx, reference string) (string, bool, error) {
 	return ids[0], true, nil
 }
 
-// Root sees only its own previously issued assignment, never PO-private input.
-func fastAssignmentOptions(tx *sql.Tx, rootJob, reference string) (string, error) {
-	if _, err := tx.Exec(`DELETE FROM root_fast_options WHERE root_job_id=?`, rootJob); err != nil {
-		return "", err
+func referencedExistingTask(tx *sql.Tx, input string) (task string, confirmed bool, err error) {
+	if ref, ok := continuationReference(input); ok {
+		id, unique, err := resolveFastReference(tx, ref)
+		if unique || err != nil {
+			return id, unique, err
+		}
 	}
-	id, unique, err := resolveFastReference(tx, reference)
+	ref, namedProject := plainExistingTaskReference(input)
+	if ref == "" {
+		return "", false, nil
+	}
+	id, unique, err := resolveFastReference(tx, ref)
 	if err != nil || !unique {
-		return "", err
+		return "", false, err
+	}
+	if namedProject != "" {
+		var project, name string
+		err = tx.QueryRow(`SELECT p.id,p.name FROM tasks t JOIN projects p ON p.id=t.project_id WHERE t.id=?`, id).Scan(&project, &name)
+		if err != nil {
+			return "", false, err
+		}
+		if !strings.EqualFold(namedProject, project) && !strings.EqualFold(namedProject, name) {
+			return "", false, nil
+		}
+	}
+	return id, false, nil
+}
+
+// Parse only a direct, single-object assignment request. Passive references,
+// hypothetical work and competing targets stay in ordinary conversation.
+func plainExistingTaskReference(input string) (reference, project string) {
+	text := strings.TrimSpace(input)
+	if strings.ContainsAny(text, "\r\n?") {
+		return "", ""
+	}
+	if rest, ok := trimTaskPrefix(text, "for project "); ok {
+		named, body, found := strings.Cut(rest, ",")
+		project = strings.TrimSpace(named)
+		if !found || project == "" {
+			return "", ""
+		}
+		text = strings.TrimSpace(body)
+	}
+	if rest, ok := trimTaskPrefix(text, "please "); ok {
+		text = rest
+	}
+	for _, wrapper := range []string{"have the project owner ", "have the PO ", "ask the project owner to ", "ask the PO to "} {
+		if rest, ok := trimTaskPrefix(text, wrapper); ok {
+			text = rest
+			break
+		}
+	}
+	var action string
+	for _, verb := range []string{"assign", "finish", "resume", "continue"} {
+		if rest, ok := trimTaskPrefix(text, verb+" "); ok {
+			text, action = rest, verb
+			break
+		}
+	}
+	if action == "" {
+		return "", ""
+	}
+	for _, noun := range []string{"the existing task ", "the existing ", "task "} {
+		if rest, ok := trimTaskPrefix(text, noun); ok {
+			text = rest
+			break
+		}
+	}
+	text = strings.TrimSpace(strings.TrimRight(text, ".!"))
+	for _, output := range []string{" and send me the resulting text file", " and send me the resulting file", " and send me the result", " and return the result"} {
+		if rest, ok := trimTaskSuffix(text, output); ok {
+			text = rest
+			break
+		}
+	}
+	if action == "assign" {
+		for _, recipient := range []string{" to a worker", " to an available worker"} {
+			if rest, ok := trimTaskSuffix(text, recipient); ok {
+				text = rest
+				break
+			}
+		}
+	}
+	if len(text) > len(" task") && strings.EqualFold(text[len(text)-len(" task"):], " task") {
+		candidate := strings.TrimSpace(text[:len(text)-len(" task")])
+		if continuationID.MatchString(candidate) || strings.HasSuffix(candidate, "\"") || strings.HasSuffix(candidate, "”") || strings.HasSuffix(candidate, "`") {
+			text = candidate
+		}
+	}
+	for _, quotes := range [][2]string{{"\"", "\""}, {"“", "”"}, {"`", "`"}} {
+		if len(text) > len(quotes[0])+len(quotes[1]) && strings.HasPrefix(text, quotes[0]) && strings.HasSuffix(text, quotes[1]) {
+			text = text[len(quotes[0]) : len(text)-len(quotes[1])]
+			break
+		}
+	}
+	if strings.ContainsAny(text, "\"“”`") {
+		return "", ""
+	}
+	return text, project
+}
+
+func trimTaskPrefix(s, prefix string) (string, bool) {
+	if len(s) < len(prefix) || !strings.EqualFold(s[:len(prefix)], prefix) {
+		return "", false
+	}
+	return strings.TrimSpace(s[len(prefix):]), true
+}
+
+func trimTaskSuffix(s, suffix string) (string, bool) {
+	if len(s) <= len(suffix) || !strings.EqualFold(s[len(s)-len(suffix):], suffix) {
+		return "", false
+	}
+	return strings.TrimSpace(s[:len(s)-len(suffix)]), true
+}
+
+// Root sees only its own previously issued assignment, never PO-private input.
+func fastAssignmentOptions(tx *sql.Tx, rootJob, input string) (string, *runtimeapi.RootExistingTaskOffer, error) {
+	if _, err := tx.Exec(`DELETE FROM root_fast_options WHERE root_job_id=?`, rootJob); err != nil {
+		return "", nil, err
+	}
+	id, confirmed, err := referencedExistingTask(tx, input)
+	if err != nil || id == "" {
+		return "", nil, err
 	}
 	f, eligible, err := fastAssignmentAt(tx, id, "")
-	if err != nil || !eligible {
-		return "", err
+	if err != nil || !eligible || len(f.brief) > 8192 {
+		return "", nil, err
 	}
-	if len(f.brief) > 8192 {
-		return "", nil
-	} // Do not truncate authority.
-	if _, err = tx.Exec(`INSERT INTO root_fast_options(root_job_id,task_id,assignment_id,prior_origin_id,project_id,po_id,goal_revision) VALUES(?,?,?,?,?,?,?)`, rootJob, id, f.assignment, f.priorOrigin, f.project, f.po, f.goalRevision); err != nil {
-		return "", err
+	if _, err := tx.Exec(`INSERT INTO root_fast_options(root_job_id,task_id,assignment_id,prior_origin_id,project_id,po_id,goal_revision) VALUES(?,?,?,?,?,?,?)`, rootJob, id, f.assignment, f.priorOrigin, f.project, f.po, f.goalRevision); err != nil {
+		return "", nil, err
 	}
-	return fmt.Sprintf("task=%s project=%s title=%s prior_root_assignment=%s\n", strconv.Quote(id), strconv.Quote(f.project), strconv.Quote(f.title), strconv.Quote(f.brief)), nil
+	return fmt.Sprintf("task=%s project=%s title=%s prior_root_assignment=%s\n", strconv.Quote(id), strconv.Quote(f.project), strconv.Quote(f.title), strconv.Quote(f.brief)),
+		&runtimeapi.RootExistingTaskOffer{TaskID: id, ProjectID: f.project, Title: f.title, Confirmed: confirmed}, nil
 }
 
 func (s *Service) fastDelegate(tx *sql.Tx, a agent, j job, action runtimeapi.Action) error {
 	if a.ID != root || j.Kind != "operator_message" || !j.Request.FastRouting || j.Task != "" || action.Task == "" || action.Title != "" || action.Recipient != "" || strings.TrimSpace(action.Body) == "" || len(action.Body) > 64*1024 {
 		return fmt.Errorf("%w: invalid fast continuation", errWorkflow)
 	}
+	if offer := j.Request.RootExistingTask; offer != nil && (offer.TaskID != action.Task || offer.ProjectID != action.Project) {
+		return fmt.Errorf("%w: existing assignment differs from the offered target", errWorkflow)
+	}
 	var source string
 	if err := tx.QueryRow(`SELECT text FROM messages WHERE id=? AND sender='operator' AND recipient='root' AND role='operator' AND room_id='dm:operator:root' AND task_id IS NULL`, j.Source).Scan(&source); err != nil {
 		return err
-	}
-	reference, explicit := continuationReference(source)
-	if !explicit {
-		return fmt.Errorf("%w: operator source unavailable", errWorkflow)
 	}
 	var files int
 	if err := tx.QueryRow(`SELECT count(*) FROM message_attachments WHERE message_id=?`, j.Source).Scan(&files); err != nil {
@@ -132,11 +244,11 @@ func (s *Service) fastDelegate(tx *sql.Tx, a agent, j job, action runtimeapi.Act
 	if files != 0 {
 		return fmt.Errorf("%w: attached input requires ordinary review", errWorkflow)
 	}
-	resolved, unique, err := resolveFastReference(tx, reference)
+	resolved, _, err := referencedExistingTask(tx, source)
 	if err != nil {
 		return err
 	}
-	if !unique || resolved != action.Task {
+	if resolved != action.Task {
 		return fmt.Errorf("%w: assignment reference is ambiguous", errWorkflow)
 	}
 	f, ok, err := fastAssignmentAt(tx, action.Task, "")
@@ -145,9 +257,6 @@ func (s *Service) fastDelegate(tx *sql.Tx, a agent, j job, action runtimeapi.Act
 	}
 	if !ok || f.project != action.Project {
 		return fmt.Errorf("%w: existing assignment is no longer eligible", errWorkflow)
-	}
-	if reference != action.Task && reference != f.title {
-		return fmt.Errorf("%w: operator named a different assignment", errWorkflow)
 	}
 	var offered int
 	if err = tx.QueryRow(`SELECT count(*) FROM root_fast_options WHERE root_job_id=? AND task_id=? AND assignment_id=? AND prior_origin_id=? AND project_id=? AND po_id=? AND goal_revision=?`, j.ID, action.Task, f.assignment, f.priorOrigin, f.project, f.po, f.goalRevision).Scan(&offered); err != nil {
@@ -161,6 +270,9 @@ func (s *Service) fastDelegate(tx *sql.Tx, a agent, j job, action runtimeapi.Act
 		return err
 	}
 	if _, err = tx.Exec(`INSERT INTO root_fast_handoffs VALUES(?,?,?,?,?,?,?,?,?)`, id, j.Source, j.ID, action.Task, f.project, f.po, f.assignment, f.priorOrigin, f.goalRevision); err != nil {
+		return err
+	}
+	if err := saveOptionalRootStandingDirection(tx, j, action, f.po, true); err != nil {
 		return err
 	}
 	poAgent, err := getAgent(tx, f.po)
@@ -185,15 +297,11 @@ func validFastHandoff(tx *sql.Tx, source, task, project, po, excludingJob string
 	if err != nil {
 		return "", "", false, err
 	}
-	reference, explicit := continuationReference(text)
-	if !explicit {
-		return "", "", false, nil
-	}
-	resolved, unique, err := resolveFastReference(tx, reference)
+	resolved, _, err := referencedExistingTask(tx, text)
 	if err != nil {
 		return "", "", false, err
 	}
-	if !unique || resolved != task {
+	if resolved != task {
 		return "", "", false, nil
 	}
 	f, ok, err := fastAssignmentAt(tx, task, excludingJob)
@@ -224,15 +332,8 @@ func validFastChild(tx *sql.Tx, id string) (bool, bool, error) {
 	if err != nil {
 		return true, false, err
 	}
-	ref, ok := continuationReference(text)
-	if !ok {
-		return true, false, nil
-	}
-	resolved, unique, err := resolveFastReference(tx, ref)
-	if err != nil {
-		return true, false, err
-	}
-	return true, unique && resolved == task, nil
+	resolved, _, err := referencedExistingTask(tx, text)
+	return true, resolved == task, err
 }
 
 func fastChildGoalRevisionChanged(tx *sql.Tx, id string) (bool, error) {

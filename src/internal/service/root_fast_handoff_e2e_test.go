@@ -19,7 +19,7 @@ import (
 )
 
 func TestRootFastHandoffLaunchesThroughNormalOperatorIngress(t *testing.T) {
-	for _, transport := range []string{"direct", "reply"} {
+	for _, transport := range []string{"direct", "reply", "plain"} {
 		t.Run(transport, func(t *testing.T) {
 			f := newFastHandoffE2E(t)
 			requestID := newID()
@@ -30,6 +30,9 @@ func TestRootFastHandoffLaunchesThroughNormalOperatorIngress(t *testing.T) {
 			if transport == "reply" {
 				message["reply_to"] = f.priorOrigin
 				message["text"] = "Resume " + fastHandoffFixtureTitle + "."
+			}
+			if transport == "plain" {
+				message["text"] = "Have the project owner assign the existing “" + fastHandoffFixtureTitle + "” task to a worker and send me the resulting text file."
 			}
 			const rootBrief = "Finish the approved read-only comparison."
 			const workerBrief = "Inspect the existing sample read-only and report the exact comparison."
@@ -42,7 +45,7 @@ func TestRootFastHandoffLaunchesThroughNormalOperatorIngress(t *testing.T) {
 			runner := fastHandoffTestRunner(func(ctx context.Context, req runtimeapi.Request) (runtimeapi.Result, error) {
 				switch req.Kind {
 				case "operator_message":
-					if !req.FastRouting || !strings.Contains(req.Instructions, f.task) || !hasFastHandoffInput(req, requestID) {
+					if !req.FastRouting || req.RootExistingTask == nil || req.RootExistingTask.TaskID != f.task || req.RootExistingTask.Confirmed != (transport != "plain") || !strings.Contains(req.Instructions, f.task) || !hasFastHandoffInput(req, requestID) {
 						t.Error("Root did not receive the exact current request and eligible prior task")
 					}
 					return runtimeapi.Result{Actions: []runtimeapi.Action{

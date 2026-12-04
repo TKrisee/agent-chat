@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"log"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 	"unicode"
@@ -165,7 +166,7 @@ func (s *Service) claim(active map[string]bool) (*job, error) {
 }
 
 // pendingClaimPredicate uses job alias j and one paused boolean parameter.
-const pendingClaimPredicate = `j.status='pending' AND (j.kind<>'work' OR NOT (` + lateSnapshotScopeDeferred + ` OR ` + lateSuccessorScopeDeferred + `)) AND ((?=0 AND NOT EXISTS (SELECT 1 FROM agent_model_providers route WHERE route.agent_id=j.agent_id)) OR EXISTS (SELECT 1 FROM agent_model_providers route WHERE route.agent_id=j.agent_id AND route.provider LIKE 'local:%')) AND NOT EXISTS
+const pendingClaimPredicate = `j.status='pending' AND (j.kind<>'work' OR NOT (` + lateSnapshotScopeDeferred + ` OR ` + lateSuccessorScopeDeferred + `)) AND ((?=0 AND NOT EXISTS (SELECT 1 FROM agent_model_providers route WHERE route.agent_id=j.agent_id)) OR EXISTS (SELECT 1 FROM agent_model_providers route WHERE route.agent_id=j.agent_id AND route.provider LIKE 'local:%')) AND (j.kind<>'po_direct_receipt' OR NOT EXISTS(SELECT 1 FROM jobs other WHERE other.agent_id=j.agent_id AND other.id<>j.id AND other.status IN ('submitted','running'))) AND NOT EXISTS(SELECT 1 FROM fenced_po_direct_receipts d JOIN jobs reply ON reply.id=d.job_id WHERE d.original_job_id=j.id AND (reply.status IN ('submitted','running') OR (reply.status='pending' AND EXISTS(SELECT 1 FROM jobs fence JOIN persistent_workspace_jobs old ON old.job_id=fence.id JOIN persistent_workspace_jobs own ON own.job_id=d.original_job_id AND own.project_id=old.project_id AND own.agent_id=old.agent_id AND own.path=old.path WHERE fence.id=d.fence_job_id AND fence.status='uncertain')))) AND NOT EXISTS
 			        (SELECT 1 FROM technical_hold_noop_assessments n JOIN jobs other ON other.agent_id=j.agent_id AND other.id<>j.id AND other.status='uncertain' AND NOT ` + localHoldReadOnlyJob + ` WHERE n.source_id=j.source_id) AND NOT EXISTS
 			        (SELECT 1 FROM projects p WHERE p.id=j.project_id AND p.stopped=1) AND
 			        NOT EXISTS(SELECT 1 FROM project_goals goal JOIN backlog_snapshots b ON b.project_id=goal.project_id
@@ -490,7 +491,42 @@ func (s *Service) claimLockedMode(active map[string]bool, controlOnly bool) (*jo
 				return err
 			}
 		}
+		if candidate.Status == "pending" && candidate.Kind == "operator_message" && candidate.Task == "" && candidate.Request.Role == "po" {
+			var reply runtimeapi.Message
+			err := tx.QueryRow(`SELECT m.id,m.sender,m.role,m.text FROM fenced_po_direct_receipts d
+	 JOIN messages m ON m.id=d.reply_id AND m.sender=? AND m.recipient='operator' AND m.project_id=?
+	 WHERE d.original_job_id=? AND d.source_id=?
+ AND NOT EXISTS(SELECT 1 FROM job_attempt_timing timing WHERE timing.job_id=d.original_job_id)`,
+				candidate.Agent, candidate.Project, candidate.ID, candidate.Source).Scan(&reply.ID, &reply.Sender, &reply.Role, &reply.Text)
+			if err != nil && err != sql.ErrNoRows {
+				return err
+			}
+			if err == nil {
+				if !slices.ContainsFunc(candidate.Request.Context, func(m runtimeapi.Message) bool { return m.ID == reply.ID }) {
+					candidate.Request.Context = append(candidate.Request.Context, reply)
+				}
+				candidate.Request.Instructions += "\nThe operator already received the earlier private acknowledgement included in context. Only report materially new information or use the ordinary authorized work route if there is actionable work."
+				candidate.request, err = json.Marshal(candidate.Request)
+				if err != nil {
+					return err
+				}
+			}
+		}
+		if candidate.Status == "pending" && candidate.Kind == runtimeapi.FencedPODirectReceiptKind {
+			current, err := s.fencedPODirectReceiptCurrent(tx, candidate.job)
+			if err != nil {
+				return err
+			}
+			fenced, err := fencedPODirectReceiptFenceCurrent(tx, candidate.ID)
+			if err != nil {
+				return err
+			}
+			if !current || !fenced {
+				return s.finishInvalidFencedPODirectReceipt(tx, candidate.ID)
+			}
+		}
 		if candidate.Status == "pending" && candidate.Kind == "po_evidence" {
+
 			if bound, valid, err := s.fencedPOEvidenceCurrent(tx, candidate.job); err != nil {
 				return err
 			} else if bound && !valid {
@@ -953,7 +989,7 @@ func (s *Service) claimLockedMode(active map[string]bool, controlOnly bool) (*jo
 				return err
 			}
 		}
-		if candidate.Status == "pending" && candidate.Kind == "operator_message" && !candidate.Request.LocalCandidateIntake && ordinaryRootContextRefresh(candidate.Request) {
+		if candidate.Status == "pending" && candidate.Kind == "operator_message" && !candidate.Request.LocalCandidateIntake && candidate.Request.RootExistingTask == nil && ordinaryRootContextRefresh(candidate.Request) {
 			a, err := getAgent(tx, root)
 			if err != nil {
 				return err
@@ -975,22 +1011,24 @@ func (s *Service) claimLockedMode(active map[string]bool, controlOnly bool) (*jo
 			if err = tx.QueryRow(`SELECT text FROM messages WHERE id=? AND sender='operator' AND recipient='root' AND role='operator' AND room_id='dm:operator:root'`, candidate.Source).Scan(&input); err != nil {
 				return err
 			}
-			if reference, ok := continuationReference(input); ok {
-				var files int
-				if err = tx.QueryRow(`SELECT count(*) FROM message_attachments WHERE message_id=?`, candidate.Source).Scan(&files); err != nil {
-					return err
-				}
-				options := ""
-				if files == 0 {
-					options, err = fastAssignmentOptions(tx, candidate.ID, reference)
-				}
+			var canOffer bool
+			if err = tx.QueryRow(`SELECT NOT EXISTS(SELECT 1 FROM message_attachments WHERE message_id=?)
+ AND NOT EXISTS(SELECT 1 FROM job_attempt_timing WHERE job_id=?)`,
+				candidate.Source, candidate.ID).Scan(&canOffer); err != nil {
+				return err
+			}
+			if canOffer {
+				options, existing, err := fastAssignmentOptions(tx, candidate.ID, input)
 				if err != nil {
 					return err
 				}
-				if options != "" {
+				if existing != nil {
 					candidate.Request.FastRouting = true
-					s.fastRoutineEffort(&candidate.Request)
-					snapshot += "\nPreviously authorized assignments eligible for scoped continuation (these are Root-authored, not new authorization):\n" + options
+					candidate.Request.RootExistingTask = existing
+					if existing.Confirmed {
+						s.fastRoutineEffort(&candidate.Request)
+					}
+					snapshot += "\nPreviously authorized assignment eligible for scoped continuation. A reference is context; only an actual request to continue this work authorizes routing.\n" + options
 				}
 			}
 			clarifications, err := pendingRootReplyGuidance(tx, candidate.ID, candidate.Source)
@@ -1118,6 +1156,22 @@ func (s *Service) claimLockedMode(active map[string]bool, controlOnly bool) (*jo
 				if offerRevision {
 					offer := revision.offer()
 					candidate.Request.ReceiptRevision = &offer
+					candidate.Request.StalledReceiptDecision = true
+					history, err := stalledRevisionReviewHistory(tx, candidate.job, revision)
+					if err != nil {
+						return err
+					}
+					var retry bool
+					err = tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM stalled_receipt_disposition_retries WHERE review_job_id=? AND receipt_id=?)`,
+						candidate.ID, revision.receipt).Scan(&retry)
+					if err != nil {
+						return err
+					}
+					if retry {
+						history = "The previous review returned no actionable change. If the receipt meets the assigned criteria, use the offered acceptance disposition. If it does not, identify one concrete correction and its expected result. If the evidence is insufficient, defer with the specific missing evidence. Do not copy the earlier invalid action.\n" + history
+					}
+					candidate.Request.StalledReceiptHistory = history
+
 				}
 				guide := ""
 				if !privateStalledReceiptReassessment(candidate.Request.Instructions) {

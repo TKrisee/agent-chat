@@ -79,7 +79,7 @@ func (s *Service) reconcileStalledReceiptRevisionUpgrades(tx *sql.Tx, project st
 		if po.Role != "po" || po.Project != c.Project || po.Provider != "" || po.Model != c.Request.Model {
 			continue
 		}
-		if err := s.enqueueStalledSliceReviewRecovery(tx, c.job, po, nil, false, c.receipt); err != nil {
+		if err := s.enqueueStalledSliceReviewRecovery(tx, c.job, po, nil, false, c.receipt, ""); err != nil {
 			return err
 		}
 	}

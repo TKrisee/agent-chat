@@ -2,6 +2,7 @@ package codexruntime
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os/exec"
 	"regexp"
@@ -51,7 +52,7 @@ func earlierStandingGuidancePrompt(req runtimeapi.Request) string {
 }
 
 func standingGuidancePrompt(req runtimeapi.Request) string {
-	offer := "Use standalone record_standing_guidance for an existing offered project when the operator only asks to keep, correct or withdraw an enduring instruction. Set only project and standing_guidance; do not delegate work just to record it."
+	offer := "Use standalone record_standing_guidance for an existing offered project only when the operator asks to keep, correct or withdraw an enduring instruction. It must include at least one exact instruction excerpt or one superseded instruction ID. A standalone guidance record does not dispatch work. When the operator asks for work, use the appropriate offered handoff action; do not substitute a guidance-only action."
 	if req.StandingGuidanceProjectIDs != nil && len(*req.StandingGuidanceProjectIDs) == 0 {
 		offer = "This turn offers no existing project for delegation or standalone guidance."
 	}
@@ -194,7 +195,10 @@ def annotated($shape; $type; $selection):
   if ($projects|length)==0 then $work else
     {anyOf:[$work, {type:"array",minItems:1,maxItems:1,items:{
       type:"object",additionalProperties:false,required:["type","project","standing_guidance"],properties:{
-        type:{type:"string",enum:["record_standing_guidance"]},project:{type:"string",enum:$projects},standing_guidance:guidance
+        type:{type:"string",enum:["record_standing_guidance"]},project:{type:"string",enum:$projects},standing_guidance:{anyOf:[
+          (guidance | .properties.texts.minItems = 1 | .properties.supersedes.items.minLength = 1),
+          (guidance | .properties.supersedes.minItems = 1 | .properties.supersedes.items.minLength = 1)
+        ]}
       }
     }}]}
   end
@@ -221,6 +225,24 @@ then
 `
 
 const standingGuidanceOmittedReceipt = "The optional standing guidance did not match the authorized source or scope and was not saved."
+
+// Reconstruct only the immediately preceding pinned-roster schema. Matching is
+// exact and uses the same request and roster; result validation is unchanged.
+func previousPinnedStandingGuidanceSchema(ctx context.Context, jq string, req runtimeapi.Request) (string, error) {
+	const current = `standing_guidance:{anyOf:[
+          (guidance | .properties.texts.minItems = 1 | .properties.supersedes.items.minLength = 1),
+          (guidance | .properties.supersedes.minItems = 1 | .properties.supersedes.items.minLength = 1)
+        ]}`
+	if req.StandingGuidanceProjectIDs == nil || strings.Count(standingGuidanceProjection, current) != 1 {
+		return "", errors.New("invalid previous pinned guidance projection")
+	}
+	projection := strings.Replace(standingGuidanceProjection, current, "standing_guidance:guidance", 1)
+	args := append([]string{"-c", "-e", "--args", projection}, (*req.StandingGuidanceProjectIDs)...)
+	cmd := exec.CommandContext(ctx, jq, args...)
+	cmd.Stdin = strings.NewReader(newJobSchema(req))
+	output, err := cmd.Output()
+	return strings.TrimSuffix(strings.TrimSuffix(string(output), "\n"), "\r"), err
+}
 
 type standingGuidanceDialect int
 

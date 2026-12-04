@@ -27,6 +27,12 @@ else error("non-strict response schema") end
 `
 
 func validateGeneratedSchema(ctx context.Context, jq string, req runtimeapi.Request, schema string) error {
+	if scopedStalledReceiptDecision(req) {
+		if schema != stalledReceiptDecisionSchema(req) {
+			return noLaunchError{"Native run was withheld: invalid scoped receipt disposition schema."}
+		}
+		return nil
+	}
 	check := exec.CommandContext(ctx, jq, "-r", generatedSchemaCheck)
 	check.Stdin = strings.NewReader(schema)
 	output, err := check.Output()

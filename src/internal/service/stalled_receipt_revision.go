@@ -14,6 +14,7 @@ import (
 type stalledRevisionScope struct {
 	parent, issue, revision, receipt, worker, work, source string
 	standingSource                                         standingBacklogSource
+	inputs                                                 []stalledRevisionInput
 }
 
 func (s *Service) currentStalledRevisionScope(tx *sql.Tx, review job) (stalledRevisionScope, bool, error) {
@@ -63,7 +64,7 @@ func (s *Service) currentStalledRevisionScope(tx *sql.Tx, review job) (stalledRe
 			return scope, false, err
 		}
 	}
-	if _, err := stalledRevisionInputs(tx, scope); err != nil {
+	if scope.inputs, err = stalledRevisionInputs(tx, scope); err != nil {
 		if errors.Is(err, errWorkflow) {
 			return scope, false, nil
 		}
@@ -81,56 +82,50 @@ func (s *Service) requestStalledReceiptRevision(tx *sql.Tx, review job, result r
 		return workItemPlanning("a receipt revision requires one exact standalone review decision")
 	}
 	action := result.Actions[0]
-	if !runtimeapi.ReceiptRevisionActionValid(action, review.Project) {
+	shape := action
+	shape.Body = "Correct the specified issue."
+	shape.ReceiptRevisionExpectedResult = ""
+	shape.ReceiptRevisionObserved = ""
+	shape.ReceiptRevisionRequired = ""
+	if !runtimeapi.ReceiptRevisionActionValid(shape, review.Project) {
 		return workItemPlanning("a receipt revision may contain only a bounded correction")
 	}
-	_, authority, err := stalledBacklogSliceCurrent(tx, job{Kind: "work", Task: review.Task})
-	if err != nil {
-		return err
-	}
-	if !authority {
-		return errStalledReceiptScopeChanged
-	}
-	custody, err := s.validIndependentReview(tx, review)
-	if err != nil {
-		return err
-	}
-	if !custody {
-		return errStalledReceiptScopeChanged
-	}
-
-	scope, current, err := s.currentStalledRevisionScope(tx, review)
+	scope, current, err := s.stalledRevisionAuthority(tx, review)
 	if err != nil {
 		return err
 	}
 	if !current {
-		return errStalledRevisionUnavailable
-	}
-	if *review.Request.ReceiptRevision != scope.offer() {
 		return errStalledReceiptScopeChanged
+	}
+	if !stalledRevisionContentPresent(action, review.Request, scope) {
+		return errStalledReceiptCorrectionMissing
 	}
 	po, err := getAgent(tx, review.Agent)
 	if err != nil {
 		return err
 	}
-	var originalBrief string
-	if err := tx.QueryRow(`SELECT message.text FROM jobs original
-        JOIN messages message ON message.id=original.source_id AND message.task_id=original.task_id
-          AND message.project_id=original.project_id AND message.sender=? AND message.recipient=? AND message.role='po'
-        WHERE original.task_id=? AND original.project_id=? AND original.agent_id=? AND original.kind='work'
-        ORDER BY original.rowid LIMIT 1`, review.Agent, scope.worker, review.Task, review.Project, scope.worker).Scan(&originalBrief); err != nil {
-		if errors.Is(err, sql.ErrNoRows) {
-			return errStalledRevisionUnavailable
-		}
-		return err
-	}
-	brief := fmt.Sprintf("Revise only your prior submission for saved issue %s at revision %s. Prior submission: %s. Use the original private receipt files and the original authorized inputs staged with this request. Preserve originals. Return corrected files through normal review. Work only in this clean workspace; there is no new source, build, network, publication or held workspace authority. Preserve the following original assigned scope and acceptance requirements: %q. Follow this exact correction from the appointed project owner:\n\n%s", scope.issue, scope.revision, scope.receipt, originalBrief, action.Body)
-	assignment := runtimeapi.Action{Type: "queue_worker", Project: review.Project, Recipient: scope.worker, Body: brief}
-	source := newID()
-	inputs, err := stalledRevisionInputs(tx, scope)
+	repeated, err := stalledIdenticalCorrection(tx, review, scope, action)
 	if err != nil {
 		return err
 	}
+	if repeated {
+		return errStalledReceiptCorrectionRepeated
+	}
+	originalBrief, err := stalledOriginalBrief(tx, review, scope)
+	if err != nil {
+		return err
+	}
+
+	brief := fmt.Sprintf("Revise only your prior submission for saved issue %s at revision %s. Prior submission: %s. Use the original private receipt files and the original authorized inputs staged with this request. Preserve originals. Return corrected files through normal review. Work only in this clean workspace; there is no new source, build, network, publication or held workspace authority. Preserve the following original assigned scope and acceptance requirements: %q. %s%s",
+		scope.issue, scope.revision, scope.receipt, originalBrief, stalledRevisionCorrectionHeading, action.Body)
+	if review.Request.StalledReceiptDecision {
+		brief += stalledRevisionExpectedHeading + strings.TrimSpace(action.ReceiptRevisionExpectedResult)
+		brief += stalledRevisionObservedHeading + strings.TrimSpace(action.ReceiptRevisionObserved)
+		brief += stalledRevisionRequiredHeading + strings.TrimSpace(action.ReceiptRevisionRequired)
+	}
+	assignment := runtimeapi.Action{Type: "queue_worker", Project: review.Project, Recipient: scope.worker, Body: brief}
+	source := newID()
+	inputs := scope.inputs
 	if err := s.queueWorkerWithSource(tx, review, po, assignment, source, func() error {
 		for _, ref := range inputs {
 			if _, err := tx.Exec("INSERT INTO attachment_shares(message_id,attachment_id) VALUES(?,?)", source, ref.id); err != nil {
@@ -319,4 +314,34 @@ func (s *Service) verifyOriginalStalledRevisionReferences(tx *sql.Tx, task, proj
 		return workItemPlanning("the original saved reference grant is unavailable")
 	}
 	return nil
+}
+
+func (s *Service) stalledRevisionAuthority(tx *sql.Tx, review job) (scope stalledRevisionScope, current bool, err error) {
+	_, authority, err := stalledBacklogSliceCurrent(tx, job{Kind: "work", Task: review.Task})
+	if err != nil {
+		return scope, false, err
+	}
+	if !authority {
+		return scope, false, errStalledReceiptScopeChanged
+	}
+	custody, err := s.validIndependentReview(tx, review)
+	if err != nil {
+		return scope, false, err
+	}
+	if !custody {
+		return scope, false, errStalledReceiptScopeChanged
+	}
+
+	scope, current, err = s.currentStalledRevisionScope(tx, review)
+	if err != nil {
+		return scope, false, err
+	}
+	if !current {
+		return scope, false, errStalledRevisionUnavailable
+	}
+	if *review.Request.ReceiptRevision != scope.offer() {
+		return scope, false, errStalledReceiptScopeChanged
+	}
+
+	return scope, true, nil
 }

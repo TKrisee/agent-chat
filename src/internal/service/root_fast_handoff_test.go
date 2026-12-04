@@ -36,6 +36,8 @@ func TestRootFastHandoffExistingAssignment(t *testing.T) {
 			message := newID()
 			input := "Please continue " + task + "."
 			switch mode {
+			case "ordinary":
+				input = "Start a new separately authorized fixture check."
 			case "status":
 				input = "What is the status of the work?"
 			case "new-scope":
@@ -52,7 +54,7 @@ func TestRootFastHandoffExistingAssignment(t *testing.T) {
 				t.Fatalf("idempotent post=%d", got)
 			}
 			rootJob, err := s.claim(nil)
-			wantsFast := mode != "status" && mode != "new-scope" && mode != "quoted" && mode != "mixed"
+			wantsFast := mode != "ordinary" && mode != "status" && mode != "new-scope" && mode != "quoted" && mode != "mixed"
 			if err != nil || rootJob == nil || rootJob.Agent != root || rootJob.Request.FastRouting != wantsFast {
 				t.Fatalf("root=%+v %v", rootJob, err)
 			}
