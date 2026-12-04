@@ -1398,18 +1398,22 @@ async function projectCommand(target:string, projectId:string, text:string):Prom
  sessionStorage.setItem(key+':id',requestId);
  sessionStorage.setItem(key+':task',task.id);
  sessionStorage.setItem(key+':note',note);
+ const clearRetry=()=>{
+   if(sessionStorage.getItem(key+':id')!==requestId || sessionStorage.getItem(key+':task')!==task.id || sessionStorage.getItem(key+':note')!==note)return;
+   sessionStorage.removeItem(key+':id');
+   sessionStorage.removeItem(key+':task');
+   sessionStorage.removeItem(key+':note');
+ };
  commandSending=true;clearCommandReceipt(target);if(recipient===target)render();
  try{const response=await fetch(`/api/tasks/${encodeURIComponent(task.id)}/continue-po`,{method:'POST',body:new URLSearchParams({id:requestId,note})});
   if(response.status===202){
     if(channelDraft(target).trim()===text)clearDraft(target);
-    sessionStorage.removeItem(key+':id');
-    sessionStorage.removeItem(key+':task');
-    sessionStorage.removeItem(key+':note');
+    clearRetry();
     const restored=response.headers.get('X-Agent-Chat-Continuation')==='saved-backlog-restored';
     report(restored?'Saved backlog scheduling restored.':'PO continuation queued.',true);
     await refresh();
   }
-  else if(response.status===409){report('This task is no longer eligible. The command remains in your draft.');await refresh();}
+  else if(response.status===409){clearRetry();report('This task is no longer eligible. The command remains in your draft.');await refresh();}
   else report(`Could not confirm the request (HTTP ${response.status}). The command remains in your draft.`);
  }catch{report('Could not confirm the request. The command remains in your draft; press Enter to retry.');}
  finally{commandSending=false;if(recipient===target)render();}

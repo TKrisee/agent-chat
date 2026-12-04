@@ -149,10 +149,16 @@ test('project panel shows current work once and preserves earlier uncertainty', 
   await page.route('**/api/tasks/*/retry-handoff', route=>{retries++;return route.fulfill({status:404,body:'Retired'});});
   let releasePO;
   const heldPO=new Promise(resolve=>{releasePO=resolve;});
-  let continuations=0, submittedNote='';
+  let continuations=0, submittedNote='', conflictedID='';
+  const conflictedNote='Check the original notes';
   const restoreNote='Restore saved backlog scheduling after approval callback 66666666-6666-4666-8666-666666666666';
   await page.route('**/api/tasks/22222222-2222-4222-8222-222222222222/continue-po', async route=>{continuations++;submittedNote=route.request().postData()||'';await heldPO;
     const form=new URLSearchParams(submittedNote);
+    if(form.get('note')===conflictedNote){
+      conflictedID=form.get('id');
+      await route.fulfill({status:409,body:'PO continuation is unavailable.'});
+      return;
+    }
     if(form.get('note')===restoreNote){
       restorationRequestIDs.push(form.get('id'));
       if(restorationRequestIDs.length===1){
@@ -203,6 +209,12 @@ test('project panel shows current work once and preserves earlier uncertainty', 
   expect(submitted.get('note')).toBe('Review the existing evidence');
   releasePO();
   await expect(page.getByRole('status').filter({hasText:'PO continuation queued.'})).toBeVisible();
+  const conflictedCommand=`/continue ${conflictedNote}`;
+  await composer.fill(conflictedCommand);
+  await composer.press('Enter');
+  await expect(page.getByRole('status').filter({hasText:'This task is no longer eligible.'})).toBeVisible();
+  await expect(composer).toHaveValue(conflictedCommand);
+  expect(continuations).toBe(2);
   const restoreCommand=`/continue 22222222-2222-4222-8222-222222222222 ${restoreNote}`;
   await composer.fill(restoreCommand);
   await composer.press('Enter');
@@ -212,16 +224,17 @@ test('project panel shows current work once and preserves earlier uncertainty', 
   await composer.fill(`${restoreCommand} changed`);
   await composer.press('Enter');
   await expect(page.getByRole('status').filter({hasText:'Retry its original instruction.'})).toBeVisible();
-  expect(continuations).toBe(2);
+  expect(continuations).toBe(3);
   await composer.fill(restoreCommand);
   await composer.press('Enter');
   await expect(page.getByRole('status').filter({hasText:'Saved backlog scheduling restored.'})).toBeVisible();
   await expect(page.getByRole('status').filter({hasText:'PO continuation queued.'})).toHaveCount(0);
   expect(restorationRequestIDs).toEqual([restorationRequestIDs[0],restorationRequestIDs[0]]);
+  expect(restorationRequestIDs[0]).not.toBe(conflictedID);
   await composer.fill(restoreCommand);
   await composer.press('Enter');
   await expect(page.getByRole('status').filter({hasText:'No matching eligible task.'})).toBeVisible();
-  expect(continuations).toBe(3);
+  expect(continuations).toBe(4);
   await composer.fill('/retry-handoff ');
   await composer.press('Enter');
   await expect(page.getByRole('status').filter({hasText:'This legacy handoff command is retired.'})).toBeVisible();
