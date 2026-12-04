@@ -20,47 +20,52 @@ func mixedDelegationSchema(req runtimeapi.Request, contract runtimeapi.Delegatio
 	return `{"description":` + strconv.Quote(contract.Guidance()) + "," + legacy[1:]
 }
 
-func journalMixedDelegation(ctx context.Context, jq, dir string, req runtimeapi.Request) (runtimeapi.DelegationActionContract, bool, bool, error) {
+func journalMixedDelegation(ctx context.Context, jq, dir string, req runtimeapi.Request) (runtimeapi.DelegationActionContract, bool, standingGuidanceDialect, error) {
 	contract, found := mixedDelegationFor(req)
 	if !found {
-		return contract, false, false, nil
+		return contract, false, currentStandingGuidance, nil
 	}
 	schema, err := os.ReadFile(filepath.Join(dir, "schema.json"))
 	if errors.Is(err, os.ErrNotExist) {
-		return contract, false, false, nil
+		return contract, false, currentStandingGuidance, nil
 	}
 	if err != nil {
-		return contract, false, false, err
+		return contract, false, currentStandingGuidance, err
 	}
 	switch string(schema) {
 	case mixedDelegationSchema(req, contract):
 		if req.StandingGuidanceSource != "" {
-			return contract, false, false, errActionContractShape
+			return contract, false, currentStandingGuidance, errActionContractShape
 		}
-		return contract, true, false, nil
+		return contract, true, currentStandingGuidance, nil
 	case legacyJobSchema(req):
 		if req.StandingGuidanceSource != "" {
-			return contract, false, false, errActionContractShape
+			return contract, false, currentStandingGuidance, errActionContractShape
 		}
-		return contract, false, false, nil
+		return contract, false, currentStandingGuidance, nil
 	default:
 		current, err := providerJobSchema(ctx, jq, req)
 		if err != nil {
-			return contract, false, false, err
+			return contract, false, currentStandingGuidance, err
 		}
 		if string(schema) == current {
-			return contract, true, false, nil
+			return contract, true, currentStandingGuidance, nil
 		}
-		if req.StandingGuidanceSource != "" {
-			legacy, err := legacyStandingGuidanceSchema(ctx, jq, req)
-			if err != nil {
-				return contract, false, false, err
-			}
-			if string(schema) == legacy {
-				return contract, true, true, nil
+		if req.StandingGuidanceSource != "" && req.StandingGuidanceProjectIDs == nil {
+			for _, prior := range []struct {
+				dialect    standingGuidanceDialect
+				projection string
+			}{{earlierStandingGuidance, earlierStandingGuidanceProjection}, {legacyStandingGuidance, legacyStandingGuidanceProjection}} {
+				older, err := projectPriorStandingGuidanceSchema(ctx, jq, req, prior.projection)
+				if err != nil {
+					return contract, false, currentStandingGuidance, err
+				}
+				if string(schema) == older {
+					return contract, true, prior.dialect, nil
+				}
 			}
 		}
-		return contract, false, false, errActionContractShape
+		return contract, false, currentStandingGuidance, errActionContractShape
 	}
 }
 

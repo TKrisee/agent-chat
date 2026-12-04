@@ -73,8 +73,9 @@ type StandingSourceInput struct {
 }
 
 type Request struct {
-	StandingSource         *StandingSourceInput `json:"standing_source,omitempty"`
-	StandingGuidanceSource string               `json:"standing_guidance_source,omitempty"`
+	StandingSource             *StandingSourceInput `json:"standing_source,omitempty"`
+	StandingGuidanceSource     string               `json:"standing_guidance_source,omitempty"`
+	StandingGuidanceProjectIDs *[]string            `json:"standing_guidance_project_ids,omitempty"`
 
 	ReceiptEvidenceReassessment        bool              `json:"receipt_evidence_reassessment,omitempty"`
 	ReceiptEvidenceFiles               []string          `json:"receipt_evidence_files,omitempty"`

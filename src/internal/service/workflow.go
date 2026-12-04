@@ -243,18 +243,21 @@ func (s *Service) enqueue(tx *sql.Tx, a agent, project, task, source, kind, inst
 		}
 	}
 	standingGuidanceSource := ""
-	if a.ID == root && kind == "operator_message" && !isRootBacklogIntake(instructions) {
-		standards, offered, err := rootStandingDirectionOffer(tx, source, history)
+	var standingGuidanceProjects *[]string
+	if a.ID == root && kind == "operator_message" && task == "" && !isRootBacklogIntake(instructions) {
+		standards, projects, err := rootStandingDirectionOffer(tx, source, history)
 		if err != nil {
 			return err
 		}
-		if offered {
+		if projects != nil {
 			standingGuidanceSource = source
+			standingGuidanceProjects = projects
 			guide += standards
 		}
 	}
 	req := runtimeapi.Request{ID: id, AgentID: a.ID, Role: a.Role, ProjectID: project, TaskID: task, Kind: kind,
-		Workspace: workspace, Model: a.Model, Effort: a.Effort, Context: history, ModelSelection: modelSelection, StandingGuidanceSource: standingGuidanceSource,
+		Workspace: workspace, Model: a.Model, Effort: a.Effort, Context: history, ModelSelection: modelSelection,
+		StandingGuidanceSource: standingGuidanceSource, StandingGuidanceProjectIDs: standingGuidanceProjects,
 		Instructions: guide + "\n\nEvent: " + kind + "\n" + instructions}
 	if a.Role == "po" && kind == "assignment" {
 		if err := tx.QueryRow(`SELECT EXISTS(
@@ -2747,7 +2750,7 @@ func (s *Service) applyAction(tx *sql.Tx, a agent, j job, action runtimeapi.Acti
 }
 
 func (s *Service) applyActionWithApproval(tx *sql.Tx, a agent, j job, action runtimeapi.Action, initialGoal *runtimeapi.Action, approvalIDs []string, reportFiles ...attachmentData) error {
-	if action.StandingGuidance != nil && (a.ID != root || j.Kind != "operator_message" || (action.Type != "delegate" && action.Type != runtimeapi.RecordStandingGuidanceAction)) {
+	if action.StandingGuidance != nil && (a.ID != root || j.Kind != "operator_message" || (action.Type != "delegate" && action.Type != "create_project" && action.Type != runtimeapi.RecordStandingGuidanceAction)) {
 		return errWorkflow
 	}
 
@@ -2845,10 +2848,10 @@ func (s *Service) applyActionWithApproval(tx *sql.Tx, a agent, j job, action run
 		case "set_project_goal", "set_project_goal_status":
 			return setProjectGoal(tx, action)
 		case runtimeapi.RecordStandingGuidanceAction:
-			if action.StandingGuidance == nil {
+			if action.StandingGuidance == nil || !offeredStandingGuidanceProject(j.Request, action.Project) {
 				return errWorkflow
 			}
-			if err := recordRootStandingDirection(tx, j, action.Project, "", action.StandingGuidance.Texts, action.StandingGuidance.Supersedes, true); err != nil {
+			if err := recordRootStandingDirection(tx, j, action.Project, "", action.StandingGuidance.Texts, action.StandingGuidance.Supersedes, action.StandingGuidance.ProjectWide, true); err != nil {
 				return standingDirectionActionError(err)
 			}
 			return nil
@@ -3233,11 +3236,29 @@ func (s *Service) rootAssignmentWithGoal(tx *sql.Tx, a agent, j job, action runt
 		return err
 	}
 	if direction := action.StandingGuidance; direction != nil {
-		if action.Type != "delegate" {
-			return errWorkflow
+		if _, err := tx.Exec("SAVEPOINT standing_annotation"); err != nil {
+			return err
 		}
-		if err := recordRootStandingDirection(tx, j, action.Project, po.ID, direction.Texts, direction.Supersedes, false); err != nil {
-			return standingDirectionActionError(err)
+		var annotationErr error
+		if (action.Type == "create_project" && !direction.ProjectWide) ||
+			(action.Type == "delegate" && !offeredStandingGuidanceProject(j.Request, action.Project)) {
+			annotationErr = errInvalid
+		} else {
+			annotationErr = recordRootStandingDirection(tx, j, action.Project, po.ID, direction.Texts, direction.Supersedes, direction.ProjectWide, false)
+		}
+		if annotationErr != nil {
+			if !errors.Is(annotationErr, errWorkflow) && !errors.Is(annotationErr, errInvalid) && !errors.Is(annotationErr, errConflict) {
+				return annotationErr
+			}
+			if _, err := tx.Exec("ROLLBACK TO standing_annotation"); err != nil {
+				return err
+			}
+			if err := operatorRootNotice(tx, action.Project, "", "The project handoff was saved. Its optional standing guidance could not be saved in the selected scope."); err != nil {
+				return err
+			}
+		}
+		if _, err := tx.Exec("RELEASE standing_annotation"); err != nil {
+			return err
 		}
 	}
 

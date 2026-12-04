@@ -68,7 +68,10 @@ func providerJobSchema(ctx context.Context, jq string, req runtimeapi.Request) (
 		if _, ok := standingGuidanceOrigin(req); !ok || !schemaActionOffered(req, "delegate") {
 			return "", noLaunchError{"Native run was withheld: invalid standing guidance source."}
 		}
-		args = []string{"-c", "-e", standingGuidanceProjection}
+		args = []string{"-c", "-e", priorProjectStandingGuidanceProjection}
+		if req.StandingGuidanceProjectIDs != nil {
+			args = append([]string{"-c", "-e", "--args", standingGuidanceProjection}, (*req.StandingGuidanceProjectIDs)...)
+		}
 	case schemaActionOffered(req, runtimeapi.RequestReceiptEvidenceAction):
 		args = append([]string{"-c", "-e", "--args", poReceiptReferenceProjection}, req.ReceiptEvidenceFiles...)
 	case poReportTaskProjection(req) && schemaActionOffered(req, runtimeapi.TransferSnapshotWorkAction):

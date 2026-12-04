@@ -1108,6 +1108,26 @@ func (s *Service) claimLockedMode(active map[string]bool, controlOnly bool) (*jo
 			}
 		}
 
+		if candidate.Status == "pending" && ordinaryPOStandingGuidance(candidate.job) {
+			var attempted bool
+			if err := tx.QueryRow("SELECT EXISTS(SELECT 1 FROM job_attempt_timing WHERE job_id=?)", candidate.ID).Scan(&attempted); err != nil {
+				return err
+			}
+			if !attempted {
+				text, err := currentPOProjectStandingGuidance(tx, candidate.job)
+				if err != nil {
+					return err
+				}
+				if text != "" {
+					candidate.Request.Instructions += text
+					candidate.request, err = json.Marshal(candidate.Request)
+					if err != nil {
+						return err
+					}
+				}
+			}
+		}
+
 		if _, err := tx.Exec("UPDATE jobs SET status=?,next_at=?,request=? WHERE id=?",
 			next, now()+s.opts.Poll.Milliseconds(), candidate.request, candidate.ID); err != nil {
 			return err

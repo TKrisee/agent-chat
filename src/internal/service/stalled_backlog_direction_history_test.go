@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"testing"
 
@@ -138,9 +139,9 @@ func TestStandingBacklogRecoveryRequiresExactDeliveredOrigin(t *testing.T) {
 	completeBacklogStep(t, f.s, *claimed, runtimeapi.Result{Actions: []runtimeapi.Action{{
 		Type: "delegate", Project: "alpha", Title: "Record the operator direction", Body: "Share the field guide direction.",
 	}}})
-	post := func(id, parent, origin, quote, prior string) int {
+	post := func(id, parent, origin, quote, prior string, projectWide ...bool) int {
 		t.Helper()
-		body := fmt.Sprintf(`{"id":%q,"origin":%q,"text":%q,"supersedes":%q}`, id, origin, quote, prior)
+		body := fmt.Sprintf(`{"id":%q,"origin":%q,"text":%q,"supersedes":%q,"project_wide":%t}`, id, origin, quote, prior, len(projectWide) > 0 && projectWide[0])
 		req := httptest.NewRequest(http.MethodPost, "/api/tasks/"+parent+"/standing-guidance", strings.NewReader(body))
 		req.Header.Set("Content-Type", "application/json")
 		w := httptest.NewRecorder()
@@ -179,6 +180,17 @@ func TestStandingBacklogRecoveryRequiresExactDeliveredOrigin(t *testing.T) {
 		t.Fatalf("second exact excerpt from the same origin returned %d", got)
 	}
 	waitProjectPlanCount(t, f.s, 2, "SELECT count(*) FROM backlog_standing_directions WHERE snapshot_id=?", f.snapshot)
+	if got := post(newID(), f.parent, foreignOrigin, text, "", true); got != http.StatusConflict {
+		t.Fatalf("foreign project historical origin returned %d for project-wide guidance", got)
+	}
+	wide := newID()
+	for range 2 {
+		if got := post(wide, f.parent, source, text, "", true); got != http.StatusAccepted {
+			t.Fatalf("project-wide historical guidance or retry returned %d", got)
+		}
+	}
+	waitProjectPlanCount(t, f.s, 1, "SELECT count(*) FROM backlog_standing_directions WHERE id=? AND project_id='alpha' AND snapshot_id IS NULL", wide)
+
 	waitProjectPlanCount(t, f.s, 1, "SELECT count(*) FROM backlog_stall_preparation_turns WHERE snapshot_id=?", f.snapshot)
 	completeBacklogStep(t, f.s, initial, runtimeapi.Result{Text: "The earlier plan did not propose any work."})
 }
@@ -334,4 +346,175 @@ func TestStandingBacklogDirectionRefreshesSamePlanningOpportunity(t *testing.T) 
 		t.Fatal("fresh planning slot never started its eligible worker")
 	}
 	waitProjectPlanCount(t, f.s, 1, "SELECT count(*) FROM backlog_stall_preparation_rows WHERE snapshot_id=?", f.snapshot)
+}
+
+func TestStandingBacklogProjectScopeSurvivesNewGoalAndOwner(t *testing.T) {
+	f := newStalledBackboneFixture(t)
+	_ = pauseStandingDirectionFixturePlan(t, f)
+	active := map[string]bool{f.po: true, f.worker: true}
+	post := func(text string, action runtimeapi.Action) string {
+		t.Helper()
+		id := newID()
+		if code := postBacklogIntake(f.s, id, text); code != http.StatusCreated {
+			t.Fatalf("ordinary Root ingress: %d", code)
+		}
+		job, err := f.s.claim(active)
+		if err != nil || job == nil || job.Source != id || job.Request.StandingGuidanceSource != id {
+			t.Fatalf("ordinary Root handoff: %+v, %v", job, err)
+		}
+		completeBacklogStep(t, f.s, *job, runtimeapi.Result{Actions: []runtimeapi.Action{action}})
+		return id
+	}
+
+	const alphaText = "In alpha, keep provenance with future creative work."
+	alphaOrigin := post(alphaText, runtimeapi.Action{Type: runtimeapi.RecordStandingGuidanceAction, Project: "alpha",
+		StandingGuidance: &runtimeapi.StandingGuidanceSelection{Texts: []string{alphaText}, ProjectWide: true}})
+	waitProjectPlanCount(t, f.s, 1, "SELECT count(*) FROM backlog_standing_directions WHERE project_id='alpha' AND origin_id=?", alphaOrigin)
+	waitProjectPlanCount(t, f.s, 0, "SELECT count(*) FROM direct_root_assignments WHERE origin_id=?", alphaOrigin)
+
+	const betaText = "Keep the original design dimensions with future bravo work."
+	betaOrigin := post("Create bravo and delegate its first design. "+betaText, runtimeapi.Action{Type: "create_project", Project: "bravo", Title: "First design", Body: "Prepare the first design.",
+		StandingGuidance: &runtimeapi.StandingGuidanceSelection{Texts: []string{betaText}, ProjectWide: true}})
+	waitProjectPlanCount(t, f.s, 1, "SELECT count(*) FROM backlog_standing_directions WHERE project_id='bravo' AND origin_id=?", betaOrigin)
+	waitProjectPlanCount(t, f.s, 1, "SELECT count(*) FROM direct_root_assignments WHERE project_id='bravo' AND origin_id=?", betaOrigin)
+	waitProjectPlanCount(t, f.s, 0, "SELECT count(*) FROM backlog_snapshots WHERE project_id='bravo'")
+	first, err := f.s.claim(active)
+	if err != nil || first == nil || first.Kind != "assignment" || first.Project != "bravo" ||
+		!strings.Contains(first.Request.Instructions, betaText) || strings.Contains(first.Request.Instructions, alphaText) {
+		t.Fatalf("first PO assignment missing its own scope or leaking a sibling: %+v, %v", first, err)
+	}
+	completeBacklogStep(t, f.s, *first, runtimeapi.Result{})
+	active[first.Agent] = true
+
+	const goalOnly = "Keep a review note during the current design goal."
+	optionalOrigin := post("Delegate more bravo design work. "+goalOnly, runtimeapi.Action{Type: "delegate", Project: "bravo", Title: "Next design", Body: "Prepare the next design.",
+		StandingGuidance: &runtimeapi.StandingGuidanceSelection{Texts: []string{goalOnly}}})
+	waitProjectPlanCount(t, f.s, 1, "SELECT count(*) FROM direct_root_assignments WHERE project_id='bravo' AND origin_id=?", optionalOrigin)
+	waitProjectPlanCount(t, f.s, 0, "SELECT count(*) FROM backlog_standing_directions WHERE origin_id=?", optionalOrigin)
+
+	const alphaNarrow = "Keep the old alpha goal's temporary placement guide."
+	narrowOrigin := post(alphaNarrow, runtimeapi.Action{Type: runtimeapi.RecordStandingGuidanceAction, Project: "alpha",
+		StandingGuidance: &runtimeapi.StandingGuidanceSelection{Texts: []string{alphaNarrow}}})
+	waitProjectPlanCount(t, f.s, 1, "SELECT count(*) FROM backlog_standing_directions WHERE snapshot_id=? AND origin_id=?", f.snapshot, narrowOrigin)
+	// A replacement PO and saved goal never inherit an old goal-only clause,
+	// but both still receive the same stable project guidance.
+	newPO, newGoal := newID(), newID()
+	if err := f.s.write(func(tx *sql.Tx) error {
+		settings := []struct {
+			query string
+			args  []any
+		}{
+			{"INSERT INTO agents VALUES(?,'Replacement owner','po','alpha','fixture','medium')", []any{newPO}},
+			{"UPDATE projects SET po_id=? WHERE id='alpha'", []any{newPO}},
+			{"UPDATE project_goal_revisions SET revision=? WHERE project_id='alpha'", []any{newGoal}},
+			{"UPDATE backlog_snapshots SET status='completed' WHERE id=?", []any{f.snapshot}},
+		}
+		for _, setting := range settings {
+			if _, err := tx.Exec(setting.query, setting.args...); err != nil {
+				return err
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	post("Delegate the next alpha deliverable.", runtimeapi.Action{Type: "delegate", Project: "alpha", Title: "New goal task", Body: "Prepare the new deliverable."})
+	next, err := f.s.claim(active)
+	if err != nil || next == nil || next.Kind != "assignment" || next.Agent != newPO ||
+		!strings.Contains(next.Request.Instructions, alphaText) || strings.Contains(next.Request.Instructions, betaText) || strings.Contains(next.Request.Instructions, alphaNarrow) {
+		t.Fatalf("new PO did not inherit exact project-only guidance: %+v, %v", next, err)
+	}
+	completeBacklogStep(t, f.s, *next, runtimeapi.Result{})
+	newGrant, newSnapshot := newID(), newID()
+	if code := postBacklogIntake(f.s, newGrant, "/backlog alpha --snapshot\nPlan the new goal using the saved issue source."); code != http.StatusCreated {
+		t.Fatalf("replacement backlog grant: %d", code)
+	}
+	form := url.Values{
+		"id": {newSnapshot}, "source_project": {"fixture-data"}, "pagination_complete": {"true"},
+		"issue_id": {"FX-991"}, "revision": {"r1"}, "title": {"Replacement goal issue"},
+		"status": {"Open"}, "state_type": {"unstarted"}, "description": {"Prepare one independent delivery for the replacement goal."},
+	}
+	request := httptest.NewRequest(http.MethodPost, "/api/projects/alpha/backlog-snapshot", strings.NewReader(form.Encode()))
+	request.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	reply := httptest.NewRecorder()
+	f.s.Handler(nil).ServeHTTP(reply, request)
+	if reply.Code != http.StatusAccepted {
+		t.Fatalf("replacement snapshot: %d %s", reply.Code, reply.Body.String())
+	}
+	var newPlan *job
+	for range 8 {
+		candidate, err := f.s.claim(active)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if candidate == nil {
+			break
+		}
+		if candidate.Kind == runtimeapi.BacklogPlanKind {
+			newPlan = candidate
+			break
+		}
+		if candidate.Kind != "po_followup" && candidate.Kind != "assignment" {
+			t.Fatalf("unexpected replacement-goal turn: %s", candidate.Kind)
+		}
+		completeBacklogStep(t, f.s, *candidate, runtimeapi.Result{Text: "No added action on this separate task."})
+	}
+	if newPlan == nil {
+		t.Fatal("replacement backlog plan was not claimed")
+	}
+	guide := newPlan.Request.BacklogPlan.StandingGuidance
+	if newPlan.Agent != newPO || newPlan.Request.BacklogPlan.SnapshotID != newSnapshot ||
+		!strings.Contains(guide, alphaText) || strings.Contains(guide, betaText) || strings.Contains(guide, alphaNarrow) {
+		t.Fatalf("replacement saved plan got project=%q po=%q snapshot=%q want %q guidance=%q", newPlan.Project, newPlan.Agent, newPlan.Request.BacklogPlan.SnapshotID, newSnapshot, guide)
+	}
+
+}
+
+func TestStandingBacklogProjectOfferRejectsUnknownStandaloneTarget(t *testing.T) {
+	f := newFastHandoffE2E(t)
+	const preference = "Throughout the new project, record provenance with every delivery."
+	if err := f.s.write(func(tx *sql.Tx) error {
+		_, err := tx.Exec("UPDATE projects SET stopped=1 WHERE id='alpha'")
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	post := func() job {
+		t.Helper()
+		origin := newID()
+		if code := postBacklogIntake(f.s, origin, "Create the first project and delegate a sample. "+preference); code != http.StatusCreated {
+			t.Fatalf("ordinary Root ingress: %d", code)
+		}
+		job := claimBacklogStep(t, f.s, "operator_message")
+		if job.Source != origin || job.Request.StandingGuidanceSource != origin || job.Request.StandingGuidanceProjectIDs == nil ||
+			len(*job.Request.StandingGuidanceProjectIDs) != 0 {
+			t.Fatal("ordinary intake without eligible existing projects must carry an explicit empty offer")
+		}
+		return job
+	}
+	bad := post()
+	if err := f.s.write(func(tx *sql.Tx) error {
+		_, err := tx.Exec("UPDATE projects SET stopped=0 WHERE id='alpha'")
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	selection := &runtimeapi.StandingGuidanceSelection{Texts: []string{preference}, ProjectWide: true}
+	completeBacklogStep(t, f.s, bad, runtimeapi.Result{Actions: []runtimeapi.Action{{
+		Type: runtimeapi.RecordStandingGuidanceAction, Project: "alpha", StandingGuidance: selection,
+	}}})
+	waitProjectPlanCount(t, f.s, 0, "SELECT count(*) FROM backlog_standing_directions WHERE origin_id=?", bad.Source)
+	waitProjectPlanCount(t, f.s, 1, "SELECT count(*) FROM jobs WHERE id=? AND status='completed' AND diagnostic IS NOT NULL", bad.ID)
+	if err := f.s.write(func(tx *sql.Tx) error {
+		_, err := tx.Exec("UPDATE projects SET stopped=1 WHERE id='alpha'")
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	startup := post()
+	completeBacklogStep(t, f.s, startup, runtimeapi.Result{Actions: []runtimeapi.Action{{
+		Type: "create_project", Project: "first", Title: "One sample", Body: "Prepare one sample.", StandingGuidance: selection,
+	}}})
+	waitProjectPlanCount(t, f.s, 1, "SELECT count(*) FROM backlog_standing_directions WHERE project_id='first' AND origin_id=?", startup.Source)
+	waitProjectPlanCount(t, f.s, 1, "SELECT count(*) FROM direct_root_assignments WHERE project_id='first' AND origin_id=?", startup.Source)
 }

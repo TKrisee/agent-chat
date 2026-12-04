@@ -10,4 +10,5 @@ type StandingGuidanceSelection struct {
 	Texts            []string `json:"texts"`
 	Supersedes       []string `json:"supersedes_ids,omitempty"`
 	LegacySupersedes string   `json:"supersedes,omitempty"`
+	ProjectWide      bool     `json:"project_wide,omitempty"`
 }
