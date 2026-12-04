@@ -58,6 +58,33 @@ func TestStandingGuidanceRootDelegateProjectsExactExcerpt(t *testing.T) {
 	if err := validateGeneratedSchema(ctx, "jq", req, projected); err != nil {
 		t.Fatal(err)
 	}
+	previousPinned, err := previousPinnedStandingGuidanceSchema(ctx, "jq", req)
+	if err != nil || previousPinned == projected {
+		t.Fatalf("previous pinned schema: %v", err)
+	}
+	journal := t.TempDir()
+	if err := os.WriteFile(filepath.Join(journal, "schema.json"), []byte(previousPinned), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok, _, err := journalMixedDelegation(ctx, "jq", journal, req); err != nil || !ok {
+		t.Fatalf("previous pinned journal rejected: %v", err)
+	}
+	foreign := req
+	foreign.StandingGuidanceProjectIDs = &[]string{"foreign"}
+	if _, _, _, err := journalMixedDelegation(ctx, "jq", journal, foreign); err == nil {
+		t.Fatal("foreign roster accepted")
+	}
+	if err := os.WriteFile(filepath.Join(journal, "schema.json"), []byte(previousPinned+" "), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, _, err := journalMixedDelegation(ctx, "jq", journal, req); err == nil {
+		t.Fatal("changed schema accepted")
+	}
+	schemaCheck(t, projected, `.properties.actions.anyOf[1].items.properties.standing_guidance.anyOf as $choices |
+	  ($choices|length)==2 and
+	  $choices[0].properties.texts.minItems==1 and
+	  $choices[1].properties.supersedes.minItems==1 and
+	  all($choices[]; .properties.supersedes.items.minLength==1)`)
 	if plain := jobPrompt(req, false); !strings.Contains(plain, "Use standalone record_standing_guidance") ||
 		!strings.Contains(plain, "Skip intervening one-off work and private context") {
 		t.Fatalf("missing standing-guidance selection constraints")
@@ -113,8 +140,11 @@ func TestStandingGuidanceRootDelegateProjectsExactExcerpt(t *testing.T) {
 		fail                  bool
 	}{
 		"exact":                              {req, projected, "delegate", fmt.Sprintf(`,"standing_guidance":{"texts":[%q,%q],"supersedes":[],"project_wide":false}`, excerpt, extra), &runtimeapi.StandingGuidanceSelection{Texts: []string{excerpt, extra}}, false},
+		"previous pinned journal valid":      {req, previousPinned, runtimeapi.RecordStandingGuidanceAction, fmt.Sprintf(`,"standing_guidance":{"texts":[%q],"supersedes":[],"project_wide":true}`, excerpt), &runtimeapi.StandingGuidanceSelection{Texts: []string{excerpt}, ProjectWide: true}, false},
+		"previous pinned journal empty":      {req, previousPinned, runtimeapi.RecordStandingGuidanceAction, `,"standing_guidance":{"texts":[],"supersedes":[],"project_wide":false}`, nil, true},
 		"correction":                         {req, projected, runtimeapi.RecordStandingGuidanceAction, fmt.Sprintf(`,"standing_guidance":{"texts":[%q],"supersedes":[%q,%q],"project_wide":true}`, excerpt, supersedes, other), &runtimeapi.StandingGuidanceSelection{Texts: []string{excerpt}, Supersedes: []string{supersedes, other}, ProjectWide: true}, false},
 		"withdrawal":                         {req, projected, runtimeapi.RecordStandingGuidanceAction, fmt.Sprintf(`,"standing_guidance":{"texts":[],"supersedes":[%q,%q],"project_wide":false}`, supersedes, other), &runtimeapi.StandingGuidanceSelection{Supersedes: []string{supersedes, other}}, false},
+		"standalone empty no-op":             {req, projected, runtimeapi.RecordStandingGuidanceAction, `,"standing_guidance":{"texts":[],"supersedes":[],"project_wide":false}`, nil, true},
 		"plain project creation":             {startup, startupSchema, "create_project", `,"standing_guidance":null`, nil, false},
 		"project startup guidance":           {startup, startupSchema, "create_project", fmt.Sprintf(`,"standing_guidance":{"texts":[%q],"supersedes":[],"project_wide":true}`, excerpt), &runtimeapi.StandingGuidanceSelection{Texts: []string{excerpt}, ProjectWide: true}, false},
 		"startup with no saved goal":         {startup, startupSchema, "create_project", fmt.Sprintf(`,"standing_guidance":{"texts":[%q],"supersedes":[],"project_wide":false}`, excerpt), nil, false},

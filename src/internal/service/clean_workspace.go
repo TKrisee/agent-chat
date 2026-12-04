@@ -1,6 +1,7 @@
 package service
 
 import (
+	"agentchat/src/internal/runtimeapi"
 	"database/sql"
 	"errors"
 	"os"
@@ -51,6 +52,13 @@ func (s *Service) prepareCleanWorkspace(j job) (string, bool, error) {
 		return "", true, err
 	}
 	allowedKind := j.Kind == "work"
+	if j.Request.FencedPODirectReceipt && j.Kind == runtimeapi.FencedPODirectReceiptKind {
+		if err = s.db.QueryRow(`SELECT EXISTS(SELECT 1 FROM fenced_po_direct_receipts WHERE job_id=? AND source_id=?)`,
+			j.ID, j.Source).Scan(&allowedKind); err != nil {
+			return "", true, err
+		}
+	}
+
 	if j.Request.FencedPOEvidence && j.Kind == "po_evidence" {
 		if err = s.db.QueryRow(`SELECT EXISTS(SELECT 1 FROM fenced_po_evidence WHERE job_id=? AND source_id=?)`,
 			j.ID, j.Source).Scan(&allowedKind); err != nil {
@@ -132,6 +140,13 @@ func (s *Service) verifyCleanWorkspace(tx *sql.Tx, j job) (bool, error) {
 		return true, err
 	}
 	allowedKind := j.Kind == "work"
+	if j.Request.FencedPODirectReceipt && j.Kind == runtimeapi.FencedPODirectReceiptKind {
+		if err = tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM fenced_po_direct_receipts WHERE job_id=? AND source_id=?)`,
+			j.ID, j.Source).Scan(&allowedKind); err != nil {
+			return true, err
+		}
+	}
+
 	if j.Request.FencedPOEvidence && j.Kind == "po_evidence" {
 		if err = tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM fenced_po_evidence WHERE job_id=? AND source_id=?)`,
 			j.ID, j.Source).Scan(&allowedKind); err != nil {

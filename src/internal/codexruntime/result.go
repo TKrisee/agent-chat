@@ -861,6 +861,9 @@ func (r *Runner) readResult(ctx context.Context, dir string, req runtimeapi.Requ
 		case earlierStandingGuidance:
 			shape = earlierStandingGuidanceExtraction
 		}
+		if rootExistingTaskGuidanceAllowed(req) && guidanceDialect == currentStandingGuidance {
+			shape = strings.ReplaceAll(shape, `.type == "delegate" or .type == "create_project"`, `.type == "delegate" or .type == "create_project" or .type == "fast_delegate"`)
+		}
 		filter = shape + extractFilter + `) else error("invalid standing guidance shape") end`
 	}
 	if receiptRevisionOffered(req) {
@@ -1143,7 +1146,8 @@ func (r *Runner) readResult(ctx context.Context, dir string, req runtimeapi.Requ
 					(len(*req.StandingGuidanceProjectIDs) == 0 && values[0] == "delegate") {
 					return result, errActionContractBinding
 				}
-				if len(*req.StandingGuidanceProjectIDs) == 0 && (values[0] == "delegate_decision" || values[0] == "fast_delegate") {
+				if len(*req.StandingGuidanceProjectIDs) == 0 && (values[0] == "delegate_decision" ||
+					values[0] == "fast_delegate" && !rootExistingTaskOffered(req)) {
 					return result, errActionContractBinding
 				}
 			}
@@ -1207,6 +1211,10 @@ func (r *Runner) readResult(ctx context.Context, dir string, req runtimeapi.Requ
 			}
 			if values[0] == "handoff_evidence" && (req.Role != "root" || req.Kind != "operator_message" || strings.TrimSpace(values[1]) == "" || values[2] != "" || strings.TrimSpace(values[3]) == "" || values[4] != "" || values[5] != "" || values[6] != "") {
 				return result, errRoleAction
+			}
+			if req.RootExistingTask != nil && values[0] == "fast_delegate" &&
+				(values[1] != req.RootExistingTask.ProjectID || values[5] != req.RootExistingTask.TaskID) {
+				return result, errActionContractBinding
 			}
 			if values[0] == "fast_delegate" && (!req.FastRouting || req.Role != "root" || req.Kind != "operator_message" || strings.TrimSpace(values[1]) == "" || values[2] != "" || strings.TrimSpace(values[3]) == "" || values[4] != "" || strings.TrimSpace(values[5]) == "" || values[6] != "") {
 				return result, errRoleAction
@@ -1406,7 +1414,7 @@ func (r *Runner) readResult(ctx context.Context, dir string, req runtimeapi.Requ
 			if len(result.Actions) != 1 || len(result.Attachments) != 0 {
 				return result, errActionContractBinding
 			}
-		} else if action.Type != "delegate" && action.Type != "create_project" {
+		} else if action.Type != "delegate" && action.Type != "create_project" && !(action.Type == "fast_delegate" && rootExistingTaskGuidanceAllowed(req)) {
 			return result, errActionContractBinding
 		} else if (action.Type == "delegate" && req.StandingGuidanceProjectIDs != nil &&
 			!slices.Contains(*req.StandingGuidanceProjectIDs, action.Project)) || action.ReplanFromTask != "" || len(result.Attachments) != 0 ||
@@ -1421,8 +1429,21 @@ func (r *Runner) readResult(ctx context.Context, dir string, req runtimeapi.Requ
 	}
 	for index := range omittedStandingSelections {
 		if index >= len(result.Actions) || strings.TrimSpace(result.Actions[index].Project) == "" ||
-			(result.Actions[index].Type != "delegate" && result.Actions[index].Type != "create_project") {
+			(result.Actions[index].Type != "delegate" && result.Actions[index].Type != "create_project" &&
+				!(result.Actions[index].Type == "fast_delegate" && rootExistingTaskGuidanceAllowed(req))) {
 			return result, errActionContractBinding
+		}
+	}
+	if rootExistingTaskOffered(req) {
+		offer := req.RootExistingTask
+		for _, action := range result.Actions {
+			if action.Type == "fast_delegate" && (len(result.Actions) != 1 || len(result.Attachments) != 0) ||
+				offer.Confirmed && action.Type != "fast_delegate" {
+				return runtimeapi.Result{}, errRoleAction
+			}
+		}
+		if offer.Confirmed && (len(result.Attachments) != 0 || len(result.Actions) == 0 && strings.TrimSpace(result.Text) == "") {
+			return runtimeapi.Result{}, errRoleAction
 		}
 	}
 	if len(omittedStandingSelections) != 0 {

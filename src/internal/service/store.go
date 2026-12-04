@@ -598,6 +598,11 @@ func (s *Service) storeOperatorMessage(ctx context.Context, id, to, project, tex
 				return err
 			}
 		}
+		if kind == "operator_message" && len(targets) == 1 && targets[0].Role == "po" && len(files) == 0 {
+			if err := s.reconcileFencedPODirectReceipts(tx, messageProject); err != nil {
+				return err
+			}
+		}
 		created = true
 		hasJobs = len(targets) != 0
 		return nil

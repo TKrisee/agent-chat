@@ -1140,3 +1140,20 @@ CREATE TABLE IF NOT EXISTS local_candidate_issue_rows (
  reason TEXT NOT NULL DEFAULT '', worker_job_id TEXT UNIQUE REFERENCES jobs(id), published_id TEXT UNIQUE REFERENCES messages(id),
  PRIMARY KEY(origin_id,ordinal), UNIQUE(origin_id,issue_id)
 );
+
+CREATE TABLE IF NOT EXISTS fenced_po_direct_receipts (
+    job_id TEXT PRIMARY KEY NOT NULL,
+    original_job_id TEXT NOT NULL UNIQUE,
+    source_id TEXT NOT NULL UNIQUE,
+    fence_job_id TEXT NOT NULL,
+    offered_snapshot_id TEXT,
+    reply_id TEXT,
+    linked_task_id TEXT
+);
+
+CREATE TABLE IF NOT EXISTS fenced_po_direct_receipt_issues (
+    job_id TEXT PRIMARY KEY NOT NULL,
+    snapshot_id TEXT NOT NULL,
+    issue_id TEXT NOT NULL,
+    revision TEXT NOT NULL
+);

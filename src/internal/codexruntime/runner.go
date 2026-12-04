@@ -168,6 +168,31 @@ func fingerprint(req runtimeapi.Request) string {
 	for _, s := range []string{req.ID, req.AgentID, req.Role, req.ProjectID, req.TaskID, req.Workspace, req.Model, req.Effort, req.Instructions} {
 		add(s)
 	}
+	if req.RootExistingTask != nil {
+		add("root-existing-task-offer-v1")
+		add(req.RootExistingTask.TaskID)
+		add(req.RootExistingTask.ProjectID)
+		add(req.RootExistingTask.Title)
+		add(strconv.FormatBool(req.RootExistingTask.Confirmed))
+	}
+	if req.FencedPODirectReceipt {
+		add("fenced-po-direct-receipt-v1")
+		add(strconv.Itoa(len(req.FencedPODirectReceiptTasks)))
+		for _, task := range req.FencedPODirectReceiptTasks {
+			add(task.ID)
+			add(task.Title)
+		}
+	}
+	if len(req.FencedPODirectReceiptIssues) != 0 {
+		add("fenced-po-direct-receipt-issues-v1")
+		add(strconv.Itoa(len(req.FencedPODirectReceiptIssues)))
+		for _, issue := range req.FencedPODirectReceiptIssues {
+			add(issue.ID)
+			add(issue.Title)
+			add(issue.Revision)
+		}
+	}
+
 	if req.FencedPOEvidence {
 		add("fenced-po-evidence")
 	}
@@ -547,6 +572,14 @@ func retiredScopeTurn(kind string) bool {
 }
 
 func validate(req runtimeapi.Request) error {
+	if req.RootExistingTask != nil && !rootExistingTaskOffered(req) {
+		return noLaunchError{"Native run was withheld: invalid existing Root assignment offer."}
+	}
+	if req.Kind == runtimeapi.FencedPODirectReceiptKind || req.FencedPODirectReceipt || len(req.FencedPODirectReceiptTasks) != 0 || len(req.FencedPODirectReceiptIssues) != 0 {
+		if !runtimeapi.FencedPODirectReceiptValid(req) {
+			return noLaunchError{"Native run was withheld: invalid private project owner receipt."}
+		}
+	}
 	if req.StandingGuidanceSource != "" || req.StandingGuidanceProjectIDs != nil {
 		if _, ok := standingGuidanceOrigin(req); !ok {
 			return errors.New("invalid standing guidance source")
@@ -1140,6 +1173,23 @@ func prompt(req runtimeapi.Request) string {
 func jobPrompt(req runtimeapi.Request, legacy bool) string {
 	contract, scoped := runtimeapi.NativeActionContract(req)
 	scoped = scoped && !legacy
+	if runtimeapi.FencedPODirectReceiptValid(req) {
+		var b strings.Builder
+		b.WriteString("This is an isolated private mailbox acknowledgment. Reply to the original operator only, with the exact message in view. Explain a concrete remaining prerequisite if the message establishes one. Do not claim to have completed or started its work. Do not inspect files, use tools, grant permissions, create work, or send messages to anyone else. An optional association keeps the same original message privately on one explicitly identifiable offered task. Leave actions empty if the task is ambiguous or unrelated.\n")
+		message := req.Context[0]
+		fmt.Fprintf(&b, "Original operator message id=%q, quoted data: %q\n", message.ID, message.Text)
+		for _, task := range req.FencedPODirectReceiptTasks {
+			fmt.Fprintf(&b, "Offered existing PO task id=%q title=%q\n", task.ID, task.Title)
+		}
+		if len(req.FencedPODirectReceiptIssues) != 0 {
+			b.WriteString("When the same message concerns one exact offered saved issue, select its ID in issue to carry the private notes into that issue's PO planning. Use an empty issue when it is ambiguous. This association does not assign work.\n")
+			for _, issue := range req.FencedPODirectReceiptIssues {
+				fmt.Fprintf(&b, "Offered existing saved issue id=%q title=%q\n", issue.ID, issue.Title)
+			}
+		}
+		b.WriteString(contract.Guidance())
+		return b.String()
+	}
 	if req.RetainedCheckoutWork {
 		var b strings.Builder
 		fmt.Fprintf(&b, "Approved retained checkout work. Exact shell working directory: %q. Use that directory for every command and write only inside it. Work offline. Do not fetch, push, publish, request escalation or substitute another checkout. ", req.Workspace)
@@ -1427,7 +1477,7 @@ func taskPromptMode(req runtimeapi.Request, legacy bool) string {
 		}
 		b.WriteString("\n")
 	}
-	if req.FastRouting {
+	if req.FastRouting && !rootExistingTaskOffered(req) {
 		b.WriteString("The app supplies exact eligible existing assignment candidates for this operator message. If the operator clearly asks to continue exactly one candidate without new scope, use fast_delegate with that exact project and task, a concise faithful brief in body, and empty title and recipient. If ambiguous, new scope, or no matching candidate, use the ordinary response or delegation path. Preserve stops, holds, approvals and uncertain effects. Prefer a concise response without exploratory tools.\n\n")
 	}
 	if req.FastHandoff {
@@ -1662,6 +1712,9 @@ func taskPromptMode(req runtimeapi.Request, legacy bool) string {
 	} else {
 		b.WriteString("\nReturn the requested structured response. Every action must include a task string; use the exact task ID for resolve_hold, answer_po_decision, or an explicitly available fast_delegate and an empty task string for other actions. Actions and attachments are proposals for the Agent Chat service to validate; never claim an external action completed without evidence.\n")
 	}
+	if rootExistingTaskOffered(req) {
+		b.WriteString("\n" + rootExistingTaskPrompt(req) + "\n")
+	}
 	if req.FastHandoff {
 		b.WriteString("\nFor this fast handoff specifically: return zero or one queue_work_item action and no attachments; put any blocker in text.\n")
 	}
@@ -1859,7 +1912,7 @@ func (r *Runner) Execute(ctx context.Context, req runtimeapi.Request) (runtimeap
 	}
 	args := []string{"exec", "--ephemeral", "--color", "never", "--skip-git-repo-check", "--cd", launchDir, "--output-schema", filepath.Join(dir, "schema.json"), "--output-last-message", filepath.Join(dir, "result.json")}
 	args = append(args, candidateArgs...)
-	pinnedDecisionOrCorrectionTurn := recoveredStalledReceiptReview(req) || receiptRevisionOffered(req) || req.ReceiptEvidenceReassessment || req.Kind == runtimeapi.ReceiptEvidenceReplyKind || runtimeapi.IsAcceptedReportFeedback(req.Kind) || req.Kind == runtimeapi.ProjectReportDecisionAssessmentKind || req.FencedPOEvidence || req.LocalCandidateIntake || req.PODecisionAssignment || req.ProjectApprovalAnswer || questionConversation || req.Kind == runtimeapi.RootProductChoiceAnswerKind || req.Kind == runtimeapi.SnapshotStaffingKind || req.POApprovalDenialAck || req.BlockedParentReceiptReview || req.CorrectionPreapplyReport || req.Kind == runtimeapi.LocalHoldDecisionReviewKind || req.Kind == runtimeapi.LocalHoldAnswerAssessmentKind || runtimeapi.IsPlanRowDecisionJob(req.Kind)
+	pinnedDecisionOrCorrectionTurn := req.FencedPODirectReceipt || recoveredStalledReceiptReview(req) || receiptRevisionOffered(req) || req.ReceiptEvidenceReassessment || req.Kind == runtimeapi.ReceiptEvidenceReplyKind || runtimeapi.IsAcceptedReportFeedback(req.Kind) || req.Kind == runtimeapi.ProjectReportDecisionAssessmentKind || req.FencedPOEvidence || req.LocalCandidateIntake || req.PODecisionAssignment || req.ProjectApprovalAnswer || questionConversation || req.Kind == runtimeapi.RootProductChoiceAnswerKind || req.Kind == runtimeapi.SnapshotStaffingKind || req.POApprovalDenialAck || req.BlockedParentReceiptReview || req.CorrectionPreapplyReport || req.Kind == runtimeapi.LocalHoldDecisionReviewKind || req.Kind == runtimeapi.LocalHoldAnswerAssessmentKind || runtimeapi.IsPlanRowDecisionJob(req.Kind)
 	if po || reportPublication || req.Kind == runtimeapi.BacklogPlanKind || pinnedDecisionOrCorrectionTurn || req.IndependentReviewIsolation || req.IndependentPOContinuationIsolation || req.IndependentParentOutcome || req.IsolatedDirectAssignment || req.PlanRetirementOnly {
 		args = append(args, "--sandbox", "read-only", "--ignore-user-config", "--disable", "apps", "--disable", "multi_agent", "--disable", "multi_agent_v2")
 	}
