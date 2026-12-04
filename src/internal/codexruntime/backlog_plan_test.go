@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -378,5 +379,30 @@ func TestBacklogPreparationOnlyNativeLaunchDisablesTools(t *testing.T) {
 	}
 	if !strings.Contains(string(data), `web_search="cached"`) {
 		t.Fatal("ordinary planning lost its existing tool policy")
+	}
+}
+
+func TestBacklogPlanFingerprintIncludesPresentStalledSourceOffer(t *testing.T) {
+	plan := &runtimeapi.BacklogPlanInput{PreparationOnly: true, SnapshotID: "saved-snapshot", ParentTaskID: "saved-parent"}
+	var fields []string
+	capture := func() []string {
+		fields = nil
+		fingerprintBacklogPlan(func(field string) { fields = append(fields, field) }, plan)
+		return fields
+	}
+	before := capture()
+	want := []string{"backlog-plan-v1", "preparation-only-v1", "saved-snapshot", "saved-parent", "0", "0", "0", "0", "0"}
+	if !slices.Equal(before, want) {
+		t.Fatalf("legacy fingerprint fields changed: %q", before)
+	}
+	supplied := ""
+	plan.StalledSourceID = &supplied
+	want = append(append([]string{}, before[:2]...), append([]string{"stalled-source-offer-v1", ""}, before[2:]...)...)
+	if got := capture(); !slices.Equal(got, want) {
+		t.Fatalf("explicit no-source fingerprint fields: %q", got)
+	}
+	supplied = "source-a"
+	if got := capture(); got[3] != supplied {
+		t.Fatalf("verified source identity was omitted: %q", got)
 	}
 }
