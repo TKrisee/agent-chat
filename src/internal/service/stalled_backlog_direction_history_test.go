@@ -472,6 +472,7 @@ func TestStandingBacklogProjectScopeSurvivesNewGoalAndOwner(t *testing.T) {
 
 func TestStandingBacklogProjectOfferRejectsUnknownStandaloneTarget(t *testing.T) {
 	f := newFastHandoffE2E(t)
+	defer f.s.Close()
 	const preference = "Throughout the new project, record provenance with every delivery."
 	if err := f.s.write(func(tx *sql.Tx) error {
 		_, err := tx.Exec("UPDATE projects SET stopped=1 WHERE id='alpha'")
