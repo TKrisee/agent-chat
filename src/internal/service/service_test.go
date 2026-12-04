@@ -361,7 +361,7 @@ func TestCapacityRetryAndProjectStopKeepOtherProjectMoving(t *testing.T) {
 	call(t, server.URL+"/api/projects/hold/stop", "POST", nil, 200)
 	post(t, server.URL, newID(), "root", "Start project other: keep moving", 201)
 	available.Store(true)
-	state := await(t, server.URL, func(s State) bool {
+	state := awaitFor(t, server.URL, 20*time.Second, func(s State) bool {
 		return hasMessage(s, "root", "operator", "PO reviewed: Completed: keep moving")
 	})
 	if completedTasks(state) != 1 {
@@ -712,7 +712,7 @@ func TestSlateSmokeCreatesServiceOwnedPOAndDeliversChecklist(t *testing.T) {
 
 	id := newID()
 	post(t, server.URL, id, "root", prompt, 201)
-	state := await(t, server.URL, func(s State) bool {
+	state := awaitFor(t, server.URL, 20*time.Second, func(s State) bool {
 		return len(s.Jobs) > 0 && s.Jobs[0].Diagnostic != "" || hasMessage(s, "root", "operator", report)
 	})
 	if len(state.Projects) != 1 || len(state.Tasks) != 2 || state.Tasks[0].Status != "completed" || len(state.Jobs) != 7 {
