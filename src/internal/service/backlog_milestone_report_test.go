@@ -67,6 +67,7 @@ func exerciseBacklogMilestonePublication(t *testing.T, withPOFence bool, recover
 	}
 	evidenceFlow := strings.HasPrefix(recoveryOutcome, "evidence")
 	nativeRecovery := strings.HasPrefix(recoveryOutcome, "native_")
+	followOn := recoveryOutcome == "accept" || recoveryOutcome == "native_reference"
 	recoverOld := recoveryOutcome != "" && !evidenceFlow
 	var planStarts, seeded, evidenceStarts atomic.Int32
 
@@ -113,7 +114,7 @@ func exerciseBacklogMilestonePublication(t *testing.T, withPOFence bool, recover
 		switch {
 		case req.Kind == runtimeapi.BacklogPlanKind && req.BacklogPlan != nil && req.BacklogPlan.PreparationOnly:
 			plans := planStarts.Add(1)
-			if plans == 2 && recoveryOutcome == "accept" {
+			if plans == 2 && followOn {
 				return runtimeapi.Result{Actions: []runtimeapi.Action{
 					{Type: runtimeapi.BacklogPlanPreparationAction, Project: "alpha", BacklogIssueID: stalledSecondIssue, BacklogIssueRevision: "r1", BacklogDisposition: "ready", Recipient: f.second, Title: "Independent rule implementation", Body: "Implement the next independent rule covered by the saved issue."},
 				}}, nil
@@ -127,7 +128,7 @@ func exerciseBacklogMilestonePublication(t *testing.T, withPOFence bool, recover
 			}}, nil
 		case req.Kind == "work":
 			name := private
-			if recoveryOutcome == "accept" && planStarts.Load() > 1 {
+			if followOn && planStarts.Load() > 1 {
 				name = "independent-rule.txt"
 			}
 			if req.AgentID == f.first {
@@ -166,7 +167,7 @@ func exerciseBacklogMilestonePublication(t *testing.T, withPOFence bool, recover
 			if err := f.s.db.QueryRow("SELECT source_id FROM jobs WHERE id=?", req.ID).Scan(&source); err != nil {
 				return runtimeapi.Result{}, err
 			}
-			if recoveryOutcome == "accept" && planStarts.Load() > 1 {
+			if followOn && planStarts.Load() > 1 {
 				return runtimeapi.Result{Actions: []runtimeapi.Action{{Type: "accept_result", Project: "alpha", Recipient: worker}}}, nil
 			}
 			recipient := ""
@@ -426,12 +427,43 @@ func exerciseBacklogMilestonePublication(t *testing.T, withPOFence bool, recover
 			  AND NOT EXISTS(SELECT 1 FROM message_attachments same WHERE same.message_id=accepted.message_id
 			   AND same.attachment_id=original.id))`, private)
 		}
-		if recoveryOutcome == "accept" {
+		if followOn {
 			waitProjectPlanCount(t, f.s, 1, `SELECT count(*) FROM backlog_stall_preparation_rows slice
 				JOIN tasks child ON child.id=slice.child_id AND child.title LIKE '%Independent rule implementation'
 				JOIN jobs work ON work.task_id=child.id AND work.kind='work'
 				JOIN job_attempt_timing started ON started.job_id=work.id AND started.invoked_at IS NOT NULL
 				WHERE slice.snapshot_id=?`, f.snapshot)
+		}
+		if nativeRecovery {
+			if err := f.s.write(func(tx *sql.Tx) error {
+				var task, oldReview string
+				if err := tx.QueryRow(`SELECT old.task_id,old.id FROM backlog_stalled_review_recoveries recovery
+					JOIN jobs old ON old.id=recovery.failed_job_id AND old.status='uncertain'
+					WHERE old.project_id='alpha'`).Scan(&task, &oldReview); err != nil {
+					return err
+				}
+				if _, ok, err := distinctAcceptedTask(tx, "alpha", f.po, task); err != nil || !ok {
+					return fmt.Errorf("exact accepted native recovery did not prove distinct work: %t, %v", ok, err)
+				}
+				if _, err := tx.Exec("SAVEPOINT unknown_sibling_review"); err != nil {
+					return err
+				}
+				if _, err := tx.Exec(`INSERT INTO jobs(id,agent_id,project_id,task_id,source_id,kind,status,request,diagnostic,next_at)
+					SELECT ?,agent_id,project_id,task_id,source_id,'po_followup','uncertain',request,'Unrelated unknown effect',0
+					FROM jobs WHERE id=?`, newID(), oldReview); err != nil {
+					return err
+				}
+				if _, ok, err := distinctAcceptedTask(tx, "alpha", f.po, task); err != nil || ok {
+					return fmt.Errorf("unrelated uncertain effect must still block distinct work: %t, %v", ok, err)
+				}
+				if _, err := tx.Exec("ROLLBACK TO unknown_sibling_review"); err != nil {
+					return err
+				}
+				_, err := tx.Exec("RELEASE unknown_sibling_review")
+				return err
+			}); err != nil {
+				t.Fatal(err)
+			}
 		}
 		if seeded.Load() != 2 {
 			t.Fatalf("expected one historic and one fresh private review invocation, got %d", seeded.Load())
@@ -467,7 +499,7 @@ func exerciseBacklogMilestonePublication(t *testing.T, withPOFence bool, recover
 			WHERE r.snapshot_id=? AND m.text LIKE 'Accepted the private preparation checklist.%'`, f.snapshot)
 		}
 		expectedReviews := 2
-		if recoveryOutcome == "evidence" || recoveryOutcome == "accept" {
+		if recoveryOutcome == "evidence" || followOn {
 			expectedReviews++
 		}
 		waitProjectPlanCount(t, f.s, expectedReviews, `SELECT count(*) FROM independent_review_workspaces custody
@@ -479,7 +511,7 @@ func exerciseBacklogMilestonePublication(t *testing.T, withPOFence bool, recover
 		waitProjectPlanCount(t, f.s, 1, `SELECT count(*) FROM backlog_stall_preparation_turns t
 			JOIN jobs j ON j.id=t.job_id AND j.status='completed' AND COALESCE(j.diagnostic,'')=''
 			WHERE t.snapshot_id=? AND instr(CAST(j.result AS TEXT),'accepted preparations cover')>0`, f.snapshot)
-		if recoveryOutcome == "accept" {
+		if followOn {
 			assertStalledReviewAndNewWorkOnce(t, f, 1)
 		}
 		waitProjectPlanCount(t, f.s, 2, `SELECT count(*) FROM jobs
