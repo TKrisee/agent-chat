@@ -70,6 +70,17 @@ func (s *Service) startGateForAttempt(ctx context.Context, j job, start func() e
 			return runtimeapi.ErrStartWithheld
 		}
 	}
+	if j.Kind == "work" {
+		if err := s.write(func(tx *sql.Tx) error {
+			bound, ok, err := stalledBacklogSliceCurrent(tx, j)
+			if err == nil && bound && !ok {
+				return runtimeapi.ErrStartWithheld
+			}
+			return err
+		}); err != nil {
+			return errors.Join(runtimeapi.ErrStartWithheld, err)
+		}
+	}
 	if j.Kind == "po_backlog_plan" {
 		if j.Request.BacklogPlan == nil {
 			return runtimeapi.ErrStartWithheld

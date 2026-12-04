@@ -1655,8 +1655,11 @@ func (r *Runner) Execute(ctx context.Context, req runtimeapi.Request) (runtimeap
 		if err = syncFile(filepath.Join(dir, "intent"), []byte(fingerprint(req))); err != nil {
 			return zero, fmt.Errorf("%w: %v", ErrUnknown, err)
 		}
-		schema := newJobSchema(req)
-		if err = validateGeneratedSchema(runCtx, r.cfg.JQPath, req, schema); err != nil {
+		schema, err := providerJobSchema(runCtx, r.cfg.JQPath, req)
+		if err == nil {
+			err = validateGeneratedSchema(runCtx, r.cfg.JQPath, req, schema)
+		}
+		if err != nil {
 			if runCtx.Err() != nil {
 				return zero, runtimeapi.StartCancellation(runCtx)
 			}
@@ -1688,7 +1691,7 @@ func (r *Runner) Execute(ctx context.Context, req runtimeapi.Request) (runtimeap
 				body = jobPrompt(req, true)
 			}
 		} else if _, ok := mixedDelegationFor(req); ok {
-			_, current, err := journalMixedDelegation(dir, req)
+			_, current, err := journalMixedDelegation(runCtx, r.cfg.JQPath, dir, req)
 			if err != nil {
 				return zero, ErrUnknown
 			}
@@ -1735,7 +1738,8 @@ func (r *Runner) Execute(ctx context.Context, req runtimeapi.Request) (runtimeap
 	if po || reportPublication || req.IsolatedDirectAssignment || pinnedDecisionOrCorrectionTurn {
 		args = append(args, "-c", "project_doc_max_bytes=0")
 	}
-	if reportPublication || pinnedDecisionOrCorrectionTurn || req.IsolatedOperatorIntake || req.RetainedCheckoutApproval {
+	preparationOnly := req.BacklogPlan != nil && req.BacklogPlan.PreparationOnly
+	if reportPublication || pinnedDecisionOrCorrectionTurn || req.IsolatedOperatorIntake || req.RetainedCheckoutApproval || preparationOnly {
 		args = append(args, "--disable", "shell_tool", "-c", `web_search="disabled"`)
 	} else if po {
 		args = append(args, "-c", `web_search="cached"`)

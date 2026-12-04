@@ -177,7 +177,7 @@ func newStalledBackboneFixture(t *testing.T) stalledBackboneFixture {
 }
 
 func TestStalledBackboneRunsScopedPreparations(t *testing.T) {
-	for _, outcome := range []string{"admit", "none", "reject"} {
+	for _, outcome := range []string{"admit", "none", "reject", "follow-on", "repeat accepted title"} {
 		t.Run(outcome, func(t *testing.T) { exerciseStalledBackbone(t, outcome) })
 	}
 }
@@ -217,6 +217,7 @@ func exerciseStalledBackbone(t *testing.T, outcome string) {
 			t.Errorf("scheduler: %v", err)
 		}
 	}()
+	var planningInvocations int
 	runner := fastHandoffTestRunner(func(ctx context.Context, req runtimeapi.Request) (runtimeapi.Result, error) {
 		fail := func(format string, args ...any) (runtimeapi.Result, error) {
 			err := fmt.Errorf(format, args...)
@@ -233,7 +234,18 @@ func exerciseStalledBackbone(t *testing.T, outcome string) {
 		switch {
 		case req.Kind == runtimeapi.BacklogPlanKind && req.BacklogPlan != nil && req.BacklogPlan.PreparationOnly:
 			proposals <- req
-			if outcome == "none" {
+			planningInvocations++
+			if planningInvocations == 2 && (outcome == "follow-on" || outcome == "repeat accepted title") {
+				title := "Contract fixture inputs"
+				if outcome == "repeat accepted title" {
+					title = "  Inventory   static movement seams "
+				}
+				return runtimeapi.Result{Actions: []runtimeapi.Action{{
+					Type: runtimeapi.BacklogPlanPreparationAction, Project: "alpha", BacklogIssueID: stalledFirstIssue, BacklogIssueRevision: "r1",
+					BacklogDisposition: "ready", Recipient: f.first, Title: title, Body: "Produce a standalone decision table of declared transition preconditions; do not repeat the delivered movement predicate.",
+				}}}, nil
+			}
+			if outcome == "none" || planningInvocations > 1 {
 				return runtimeapi.Result{Text: "The durable static sources are insufficient for another independent slice."}, nil
 			}
 			preparations := []runtimeapi.Action{
@@ -260,6 +272,11 @@ func exerciseStalledBackbone(t *testing.T, outcome string) {
 				name, media, content = "movement_contract.go", "text/plain", stalledMovementOutput
 				if _, err := parser.ParseFile(token.NewFileSet(), name, content, 0); err != nil {
 					return fail("generated static movement code is invalid: %v", err)
+				}
+			}
+			for _, m := range req.Context {
+				if strings.Contains(m.Text, "standalone decision table") {
+					name, media, content = "decision-table.txt", "text/plain", "state,idle,ready\ninput,accepted\n"
 				}
 			}
 			local := filepath.Join(req.Workspace, name)
@@ -305,7 +322,7 @@ func exerciseStalledBackbone(t *testing.T, outcome string) {
 		}
 	}
 	wantRows := 0
-	if outcome == "admit" {
+	if outcome == "admit" || outcome == "follow-on" || outcome == "repeat accepted title" {
 		wantRows = 2
 		first, second := receive(workers), receive(workers)
 		if first.AgentID == second.AgentID || first.TaskID == second.TaskID || first.Workspace == second.Workspace {
@@ -315,21 +332,48 @@ func exerciseStalledBackbone(t *testing.T, outcome string) {
 	waitProjectPlanCount(t, f.s, 1, "SELECT count(*) FROM jobs WHERE id=? AND status='completed'", plan.ID)
 	waitProjectPlanCount(t, f.s, wantRows, "SELECT count(*) FROM backlog_stall_preparation_rows WHERE snapshot_id=?", f.snapshot)
 	waitProjectPlanCount(t, f.s, wantRows, `SELECT count(*) FROM clean_workspace_jobs c
-		JOIN jobs j ON j.id=c.job_id JOIN backlog_issue_preparations p ON p.child_id=j.task_id
+		JOIN jobs j ON j.id=c.job_id JOIN backlog_stall_preparation_rows p ON p.child_id=j.task_id
 		WHERE p.snapshot_id=? AND c.path<>?`, f.snapshot, f.fencedWorkspace)
 	for _, artifact := range []struct{ issue, name, content string }{
 		{stalledFirstIssue, "movement_contract.go", stalledMovementOutput},
 		{stalledSecondIssue, "network-contract.md", stalledNetworkOutput},
 	} {
 		want := 0
-		if outcome == "admit" {
+		if outcome == "admit" || outcome == "follow-on" || outcome == "repeat accepted title" {
 			want = 1
 		}
-		waitProjectPlanCount(t, f.s, want, `SELECT count(*) FROM backlog_issue_preparations p
+		waitProjectPlanCount(t, f.s, want, `SELECT count(*) FROM backlog_stall_preparation_rows p
 			JOIN accepted_task_reports a ON a.task_id=p.child_id
 			JOIN message_attachments linked ON linked.message_id=a.message_id
 			JOIN attachments file ON file.id=linked.attachment_id AND file.name=?
 			WHERE p.snapshot_id=? AND p.issue_id=? AND CAST(file.content AS TEXT)=?`, artifact.name, f.snapshot, artifact.issue, artifact.content)
+	}
+
+	wantPlans := 1
+	if outcome == "admit" || outcome == "follow-on" || outcome == "repeat accepted title" {
+		secondPlan := receive(proposals)
+		if !strings.Contains(secondPlan.BacklogPlan.Issues[0].Description, "Inventory static movement seams") {
+			t.Fatalf("later turn did not receive earlier accepted same-issue work: %+v", secondPlan.BacklogPlan.Issues)
+		}
+		wantPlans++
+		if outcome == "follow-on" {
+			followOn := receive(workers)
+			if followOn.AgentID != f.first {
+				t.Fatalf("follow-on used unexpected worker")
+			}
+			waitProjectPlanCount(t, f.s, 1, `SELECT count(*) FROM backlog_stall_preparation_rows p
+			 JOIN accepted_task_reports a ON a.task_id=p.child_id
+			 JOIN message_attachments linked ON linked.message_id=a.message_id JOIN attachments file ON file.id=linked.attachment_id
+			 WHERE p.snapshot_id=? AND p.issue_id=? AND file.name='decision-table.txt'`, f.snapshot, stalledFirstIssue)
+			last := receive(proposals)
+			waitProjectPlanCount(t, f.s, 1, "SELECT count(*) FROM jobs WHERE id=? AND status='completed'", last.ID)
+			wantPlans++
+		} else {
+			waitProjectPlanCount(t, f.s, 1, "SELECT count(*) FROM jobs WHERE id=? AND status='completed'", secondPlan.ID)
+			if outcome == "repeat accepted title" {
+				waitProjectPlanCount(t, f.s, 1, "SELECT count(*) FROM jobs WHERE id=? AND diagnostic LIKE '%independent deliverable already has a saved work item%'", secondPlan.ID)
+			}
+		}
 	}
 
 	if after := snapshotState(); after != before {
@@ -349,7 +393,7 @@ func exerciseStalledBackbone(t *testing.T, outcome string) {
 			t.Fatal(err)
 		}
 	}
-	waitProjectPlanCount(t, f.s, 1, "SELECT count(DISTINCT turned.job_id) FROM backlog_stall_preparation_turns turned JOIN job_attempt_timing attempt ON attempt.job_id=turned.job_id AND attempt.invoked_at IS NOT NULL WHERE turned.snapshot_id=?", f.snapshot)
+	waitProjectPlanCount(t, f.s, wantPlans, "SELECT count(DISTINCT turned.job_id) FROM backlog_stall_preparation_turns turned JOIN job_attempt_timing attempt ON attempt.job_id=turned.job_id AND attempt.invoked_at IS NOT NULL WHERE turned.snapshot_id=?", f.snapshot)
 	select {
 	case extra := <-workers:
 		t.Fatalf("unexpected extra worker invocation %s", extra.ID)

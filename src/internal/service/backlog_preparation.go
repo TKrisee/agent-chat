@@ -104,11 +104,8 @@ func saveSnapshotPreparations(tx *sql.Tx, snapshot, project string, preparations
 }
 
 func (s *Service) admitSnapshotPreparations(tx *sql.Tx, snapshot, project, parent string, po agent) error {
-	type item struct {
-		id, revision, worker, title, brief, delivery string
-		clean                                        bool
-	}
-	items, err := querySlice(tx, `SELECT p.issue_id,p.revision,p.worker_id,p.work_title,p.brief,COALESCE(i.child_id,''),EXISTS(SELECT 1 FROM backlog_stall_preparation_rows turn WHERE turn.snapshot_id=p.snapshot_id AND turn.issue_id=p.issue_id)
+	type item struct{ id, worker, title, brief, delivery string }
+	items, err := querySlice(tx, `SELECT p.issue_id,p.worker_id,p.work_title,p.brief,COALESCE(i.child_id,'')
   FROM backlog_issue_preparations p
   JOIN backlog_snapshot_issues i ON i.snapshot_id=p.snapshot_id AND i.issue_id=p.issue_id AND i.revision=p.revision
   WHERE p.snapshot_id=? AND p.child_id IS NULL AND NOT EXISTS(
@@ -120,7 +117,7 @@ func (s *Service) admitSnapshotPreparations(tx *sql.Tx, snapshot, project, paren
    AND (prereq.disposition<>'ready' OR child.id IS NULL OR child.status<>'completed'))
   ORDER BY i.ordinal LIMIT 512`, func(rows *sql.Rows) (item, error) {
 		var i item
-		err := rows.Scan(&i.id, &i.revision, &i.worker, &i.title, &i.brief, &i.delivery, &i.clean)
+		err := rows.Scan(&i.id, &i.worker, &i.title, &i.brief, &i.delivery)
 		return i, err
 	}, snapshot)
 	if err != nil {
@@ -130,15 +127,6 @@ func (s *Service) admitSnapshotPreparations(tx *sql.Tx, snapshot, project, paren
 		overlaps, err := backlogIssueOverlaps(tx, snapshot, project, parent, i.id, i.delivery)
 		if err != nil {
 			return err
-		}
-		if i.clean {
-			allowed, _, err := stalledBacklogPriorWork(tx, project, po.ID, overlaps, i.brief)
-			if err != nil {
-				return err
-			}
-			if allowed {
-				overlaps = nil
-			}
 		}
 		if len(overlaps) != 0 {
 			if _, err = tx.Exec(`UPDATE backlog_issue_preparations SET reason='Existing task references this issue; reconcile it before preparation.' WHERE snapshot_id=? AND issue_id=?`, snapshot, i.id); err != nil {
@@ -150,12 +138,8 @@ func (s *Service) admitSnapshotPreparations(tx *sql.Tx, snapshot, project, paren
 			return err
 		}
 		child := newID()
-		brief := i.brief
-		if i.clean {
-			brief += fmt.Sprintf("\n\nSaved issue %s at revision %s. Produce and return the scoped files through normal review. Work only in this clean workspace with inputs already approved for this assignment. Earlier report references do not provide their attachments or access to any held checkout. Report the exact missing input if you cannot complete the slice.", i.id, i.revision)
-		}
-		err = s.queuePOWorkItem(tx, job{Project: project, Task: parent, Agent: po.ID, Kind: "po_backlog_plan", Request: runtimeapi.Request{CleanWorkspaceSelection: i.clean}}, po,
-			runtimeapi.Action{Type: "queue_work_item", Project: project, Recipient: i.worker, Title: i.title, Body: brief, CleanWorkspace: i.clean},
+		err = s.queuePOWorkItem(tx, job{Project: project, Task: parent, Agent: po.ID, Kind: "po_backlog_plan"}, po,
+			runtimeapi.Action{Type: "queue_work_item", Project: project, Recipient: i.worker, Title: i.title, Body: i.brief},
 			plannedWorkItem{child: child})
 		if err != nil {
 			if _, err = tx.Exec("ROLLBACK TO admit_snapshot_preparation"); err != nil {

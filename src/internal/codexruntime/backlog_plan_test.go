@@ -342,3 +342,41 @@ func TestBacklogPreparationOnlyNativeContract(t *testing.T) {
 		t.Fatalf("valid bounded blocker: %+v %v", got, err)
 	}
 }
+
+func TestBacklogPreparationOnlyNativeLaunchDisablesTools(t *testing.T) {
+	runner, _, dir := setup(t)
+	req := backlogPlanRequest(t, 1)
+	req.BacklogPlan.PreparationOnly = true
+	argsFile := filepath.Join(dir, "args")
+	t.Setenv("FAKE_ARGS", argsFile)
+	t.Setenv("FAKE_RESULT", `{"text":"The required sample input is missing.","actions":[],"attachments":[]}`)
+	if _, err := runner.Execute(t.Context(), req); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(argsFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	args := "\n" + string(data) + "\n"
+	for _, want := range []string{"\n--sandbox\nread-only\n", "\n--disable\nshell_tool\n", `web_search="disabled"`} {
+		if !strings.Contains(args, want) {
+			t.Fatalf("preparation-only runner is missing %q", want)
+		}
+	}
+	ordinary := req
+	ordinary.ID = "ordinary-backlog"
+	ordinaryInput := *req.BacklogPlan
+	ordinaryInput.PreparationOnly = false
+	ordinary.BacklogPlan = &ordinaryInput
+	t.Setenv("FAKE_RESULT", `{"text":"","actions":[{"type":"plan_backlog_issue","project":"project","title":"Ready fixture","body":"Complete the fixture.","recipient":"W01","depends_on":[],"backlog_issue_id":"issue-1","backlog_issue_revision":"revision","backlog_disposition":"ready"}],"attachments":[]}`)
+	if _, err = runner.Execute(t.Context(), ordinary); err != nil {
+		t.Fatal(err)
+	}
+	data, err = os.ReadFile(argsFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(data), `web_search="cached"`) {
+		t.Fatal("ordinary planning lost its existing tool policy")
+	}
+}
