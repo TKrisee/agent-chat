@@ -1032,6 +1032,12 @@ CREATE TABLE IF NOT EXISTS supplemental_intake_proposals (
  status TEXT NOT NULL CHECK(status IN ('pending','ready','launched','denied','blocked')),
  reason TEXT NOT NULL DEFAULT ''
 );
+CREATE TABLE IF NOT EXISTS supplemental_intake_assignment_recoveries (
+ approval_id TEXT PRIMARY KEY REFERENCES supplemental_intake_proposals(approval_id),
+ old_job_id TEXT NOT NULL UNIQUE REFERENCES jobs(id),
+ new_job_id TEXT NOT NULL UNIQUE REFERENCES jobs(id),
+ new_task_id TEXT NOT NULL UNIQUE REFERENCES tasks(id)
+);
 CREATE INDEX IF NOT EXISTS supplemental_intake_ready ON supplemental_intake_proposals(status) WHERE status='ready';
 CREATE TABLE IF NOT EXISTS local_candidate_intents (
  origin_id TEXT PRIMARY KEY REFERENCES messages(id),
