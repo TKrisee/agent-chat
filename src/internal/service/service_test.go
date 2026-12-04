@@ -554,7 +554,8 @@ func TestPOReviewAcceptsOnlyTheCurrentWorkerReference(t *testing.T) {
 	defer runTest(t, s, r)()
 	post(t, server.URL, newID(), "root", "Start project pebble: seed one", 201)
 	post(t, server.URL, newID(), "root", "Start project bracken: seed two", 201)
-	state := await(t, server.URL, func(s State) bool { return completedTasks(s) == 2 })
+	// Both projects must finish setup and relay their reports before checking review scope.
+	state := awaitFor(t, server.URL, 30*time.Second, func(s State) bool { return completedTasks(s) == 2 })
 	for _, a := range state.Agents {
 		if a.Project == "bracken" && a.Role == "worker" {
 			otherWorker.Store(a.ID)

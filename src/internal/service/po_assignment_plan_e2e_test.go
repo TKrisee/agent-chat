@@ -45,9 +45,14 @@ func sendProjectPlanRequest(t *testing.T, s *Service, body string) string {
 
 func waitProjectPlanCount(t *testing.T, s *Service, want int, query string, args ...any) {
 	t.Helper()
+	waitProjectPlanCountWithin(t, s, 12*time.Second, want, query, args...)
+}
+
+func waitProjectPlanCountWithin(t *testing.T, s *Service, timeout time.Duration, want int, query string, args ...any) {
+	t.Helper()
 	var got int
 	var err error
-	until := time.Now().Add(12 * time.Second)
+	until := time.Now().Add(timeout)
 	for time.Now().Before(until) {
 		if err = s.db.QueryRow(query, args...).Scan(&got); err == nil && got == want {
 			return
