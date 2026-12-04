@@ -72,6 +72,12 @@ func providerJobSchema(ctx context.Context, jq string, req runtimeapi.Request) (
 		if req.StandingGuidanceProjectIDs != nil {
 			args = append([]string{"-c", "-e", "--args", standingGuidanceProjection}, (*req.StandingGuidanceProjectIDs)...)
 		}
+	case receiptRevisionOffered(req):
+		if schemaActionOffered(req, runtimeapi.RequestReceiptEvidenceAction) {
+			args = append([]string{"-c", "-e", "--args", poReceiptReferenceProjection + " | " + poReceiptRevisionProjection}, req.ReceiptEvidenceFiles...)
+		} else {
+			args = []string{"-c", "-e", poReceiptRevisionProjection}
+		}
 	case schemaActionOffered(req, runtimeapi.RequestReceiptEvidenceAction):
 		args = append([]string{"-c", "-e", "--args", poReceiptReferenceProjection}, req.ReceiptEvidenceFiles...)
 	case poReportTaskProjection(req) && schemaActionOffered(req, runtimeapi.TransferSnapshotWorkAction):
@@ -94,10 +100,23 @@ func currentPOReportTaskProjection(ctx context.Context, jq, dir string, req runt
 	}
 	saved, err := os.ReadFile(filepath.Join(dir, "schema.json"))
 	if errors.Is(err, os.ErrNotExist) {
+		if req.ReceiptRevision != nil {
+			return false, errActionContractShape
+		}
 		return false, nil
 	}
 	if err != nil {
 		return false, err
+	}
+	if receiptRevisionOffered(req) {
+		current, err := providerJobSchema(ctx, jq, req)
+		if err != nil {
+			return false, err
+		}
+		if string(saved) != current {
+			return false, errActionContractShape
+		}
+		return true, nil
 	}
 	if string(saved) == legacyJobSchema(req) {
 		return false, nil

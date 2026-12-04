@@ -210,6 +210,12 @@ func fingerprint(req runtimeapi.Request) string {
 	if req.ReceiptEvidenceReassessment {
 		add("receipt-evidence-reassessment-v1")
 	}
+	if req.ReceiptRevision != nil {
+		add("receipt-revision-offer-v1")
+		add(req.ReceiptRevision.ReceiptID)
+		add(req.ReceiptRevision.WorkerID)
+		add(req.ReceiptRevision.IssueID)
+	}
 	if len(req.ReceiptEvidenceFiles) > 0 {
 		add("receipt-evidence-offer-v1")
 		for _, id := range req.ReceiptEvidenceFiles {
@@ -541,6 +547,9 @@ func validate(req runtimeapi.Request) error {
 		if _, ok := standingGuidanceOrigin(req); !ok {
 			return errors.New("invalid standing guidance source")
 		}
+	}
+	if req.ReceiptRevision != nil && !receiptRevisionOffered(req) {
+		return errors.New("invalid receipt revision offer")
 	}
 	if req.ReceiptEvidenceReassessment && (req.Kind != "review" || req.Role != "po" || !req.IndependentReviewIsolation ||
 		req.ProjectID == "" || req.TaskID == "" || len(req.ReceiptEvidenceFiles) != 0 || req.Provider != "" || req.Scratch != "") {
@@ -1462,6 +1471,10 @@ func taskPromptMode(req runtimeapi.Request, legacy bool) string {
 		b.WriteString("\nReturn the operator-facing summary in text, an empty actions array, and any authorized stored report nominations in attachments. Preserve each nominated attachment's exact path, name, and media type.")
 		return b.String()
 	}
+	if receiptRevisionOffered(req) {
+		offer := req.ReceiptRevision
+		fmt.Fprintf(&b, "\nFor a concrete correction to receipt %q on saved issue %q, return standalone request_receipt_revision with only the bounded correction body. The app binds it to original worker %q. This is a new revision of the same deliverable: do not expand work, select a worker or workspace, publish, or accept in the same decision. If no revision is justified, accept or explicitly defer using the ordinary authorized review response.", offer.ReceiptID, offer.IssueID, offer.WorkerID)
+	}
 	if schemaActionOffered(req, runtimeapi.RequestReceiptEvidenceAction) {
 		b.WriteString("\nWhen asking a technical receipt question, return one standalone request_receipt_evidence with the single offered original file ID. When accepting the receipt, use accept_result for the current review; the app already binds its original files. Use report_progress for any separate progress summary. The clarification action alone carries reference_ids.\n")
 	}
@@ -1829,7 +1842,7 @@ func (r *Runner) Execute(ctx context.Context, req runtimeapi.Request) (runtimeap
 	}
 	args := []string{"exec", "--ephemeral", "--color", "never", "--skip-git-repo-check", "--cd", launchDir, "--output-schema", filepath.Join(dir, "schema.json"), "--output-last-message", filepath.Join(dir, "result.json")}
 	args = append(args, candidateArgs...)
-	pinnedDecisionOrCorrectionTurn := req.ReceiptEvidenceReassessment || req.Kind == runtimeapi.ReceiptEvidenceReplyKind || runtimeapi.IsAcceptedReportFeedback(req.Kind) || req.Kind == runtimeapi.ProjectReportDecisionAssessmentKind || req.FencedPOEvidence || req.LocalCandidateIntake || req.PODecisionAssignment || req.ProjectApprovalAnswer || questionConversation || req.Kind == runtimeapi.RootProductChoiceAnswerKind || req.Kind == runtimeapi.SnapshotStaffingKind || req.POApprovalDenialAck || req.BlockedParentReceiptReview || req.CorrectionPreapplyReport || req.Kind == runtimeapi.LocalHoldDecisionReviewKind || req.Kind == runtimeapi.LocalHoldAnswerAssessmentKind || runtimeapi.IsPlanRowDecisionJob(req.Kind)
+	pinnedDecisionOrCorrectionTurn := receiptRevisionOffered(req) || req.ReceiptEvidenceReassessment || req.Kind == runtimeapi.ReceiptEvidenceReplyKind || runtimeapi.IsAcceptedReportFeedback(req.Kind) || req.Kind == runtimeapi.ProjectReportDecisionAssessmentKind || req.FencedPOEvidence || req.LocalCandidateIntake || req.PODecisionAssignment || req.ProjectApprovalAnswer || questionConversation || req.Kind == runtimeapi.RootProductChoiceAnswerKind || req.Kind == runtimeapi.SnapshotStaffingKind || req.POApprovalDenialAck || req.BlockedParentReceiptReview || req.CorrectionPreapplyReport || req.Kind == runtimeapi.LocalHoldDecisionReviewKind || req.Kind == runtimeapi.LocalHoldAnswerAssessmentKind || runtimeapi.IsPlanRowDecisionJob(req.Kind)
 	if po || reportPublication || req.Kind == runtimeapi.BacklogPlanKind || pinnedDecisionOrCorrectionTurn || req.IndependentReviewIsolation || req.IndependentPOContinuationIsolation || req.IndependentParentOutcome || req.IsolatedDirectAssignment || req.PlanRetirementOnly {
 		args = append(args, "--sandbox", "read-only", "--ignore-user-config", "--disable", "apps", "--disable", "multi_agent", "--disable", "multi_agent_v2")
 	}

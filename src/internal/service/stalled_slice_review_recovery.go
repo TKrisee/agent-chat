@@ -241,12 +241,21 @@ func (s *Service) enqueueStalledSliceReviewRecovery(tx *sql.Tx, old job, po agen
 	for _, id := range references {
 		exact = exact && slices.ContainsFunc(scope.files, func(file backlogMilestoneFile) bool { return file.id == id })
 	}
+	needsRevision := false
 	if exact && needsContent {
-		newContent, err := projectStalledReceiptContent(tx, &old.Request, scope, false)
+		content, err := projectStalledReceiptContent(tx, &old.Request, scope, false)
 		if err != nil {
 			return err
 		}
-		exact = newContent
+		if !content {
+			needsContent = false
+			for _, message := range old.Request.Context {
+				if message.ID == scope.receipt && slices.ContainsFunc(message.Attachments, func(ref runtimeapi.AttachmentRef) bool { return ref.InlineText != nil }) {
+					needsRevision = true
+				}
+			}
+			exact = needsRevision
+		}
 	}
 	if !exact {
 		if _, err = tx.Exec("ROLLBACK TO stalled_receipt_retry"); err != nil {
@@ -263,6 +272,8 @@ func (s *Service) enqueueStalledSliceReviewRecovery(tx *sql.Tx, old job, po agen
 	req.Instructions = "Review the exact original worker assignment and receipt again. This is a new assessment. If supported, accept_result, with an optional report_progress for Root or an explicit final report. Report actions and attachments must stay within the exact supplied receipt. Never dispatch or replay work."
 	if needsContent {
 		req.Instructions = stalledReceiptContentRecovery
+	} else if needsRevision {
+		req.Instructions = stalledReceiptRevisionRecovery
 	}
 	source := newID()
 	if err := addMessage(tx, source, "service", po.ID, "system", "Reassess the original worker receipt after the earlier review was rejected before application.", old.Project, old.Task); err != nil {
@@ -290,6 +301,12 @@ func (s *Service) enqueueStalledSliceReviewRecovery(tx *sql.Tx, old job, po agen
 	valid, err = s.validIndependentReview(tx, fresh)
 	if err != nil {
 		return err
+	}
+	if valid && needsRevision {
+		_, valid, err = s.currentStalledRevisionScope(tx, fresh)
+		if err != nil {
+			return err
+		}
 	}
 	if !valid {
 		if _, err = tx.Exec("ROLLBACK TO stalled_receipt_retry"); err != nil {

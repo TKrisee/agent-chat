@@ -1278,6 +1278,14 @@ func (s *Service) complete(j job, result runtimeapi.Result, uploads []runtimeapi
 				}
 			}
 		}
+		if errors.Is(invalid, errStalledRevisionUnavailable) {
+			if err := addMessage(tx, newID(), "service", j.Agent, "system",
+				"The requested correction could not be assigned to the original worker with the original authorized inputs. The submission remains unaccepted. Resolve the worker route or input before asking for this correction again.",
+				j.Project, j.Task); err != nil {
+				return err
+			}
+			return s.parkRecoveredSliceReview(tx, j, payload, diagnostic)
+		}
 		if errors.Is(invalid, errStalledReceiptScopeChanged) {
 			if _, err := tx.Exec(`UPDATE jobs SET status='completed',result=?,diagnostic=? WHERE id=?`, payload, diagnostic, j.ID); err != nil {
 				return err
@@ -1620,6 +1628,9 @@ func (s *Service) reconcileAfterCompletion(tx *sql.Tx, project string) error {
 func (s *Service) applyResult(tx *sql.Tx, j job, result runtimeapi.Result, files []attachmentData) error {
 	if j.Kind == runtimeapi.ReceiptEvidenceReplyKind {
 		return s.applyReceiptEvidenceReply(tx, j, result, files)
+	}
+	if slices.ContainsFunc(result.Actions, func(a runtimeapi.Action) bool { return a.Type == runtimeapi.RequestReceiptRevisionAction }) {
+		return s.requestStalledReceiptRevision(tx, j, result, files)
 	}
 	if len(result.Actions) > 0 && result.Actions[0].Type == runtimeapi.RequestReceiptEvidenceAction {
 		valid, err := s.validIndependentReview(tx, j)
@@ -2100,7 +2111,7 @@ func (s *Service) applyResult(tx *sql.Tx, j job, result runtimeapi.Result, files
 			return workItemPlanning("a recovered backlog review permits only the original receipt files")
 		}
 		for _, action := range result.Actions {
-			if strings.HasPrefix(j.Request.Instructions, stalledReceiptContentRecovery) && (action.Recipient == root || action.Type == "report_progress") {
+			if privateStalledReceiptReassessment(j.Request.Instructions) && (action.Recipient == root || action.Type == "report_progress") {
 				return workItemPlanning("a receipt content reassessment is private")
 			}
 			switch action.Type {
@@ -2723,6 +2734,19 @@ func (s *Service) workerResult(tx *sql.Tx, j job, a agent, result runtimeapi.Res
 	if j.Kind != "work" {
 		return fmt.Errorf("%w: unsupported worker event", errWorkflow)
 	}
+	var revised bool
+	if err := tx.QueryRow("SELECT EXISTS(SELECT 1 FROM stalled_receipt_revisions WHERE work_job_id=?)", j.ID).Scan(&revised); err != nil {
+		return err
+	}
+	if revised {
+		_, current, err := stalledBacklogSliceCurrent(tx, j)
+		if err != nil {
+			return err
+		}
+		if !current || len(result.Actions) != 0 {
+			return workItemPlanning("a receipt revision may return only its private result within the current saved scope")
+		}
+	}
 	preview := false
 	for _, action := range result.Actions {
 		if action.Type == "send_operator_previews" {
@@ -2753,6 +2777,11 @@ func (s *Service) workerResult(tx *sql.Tx, j job, a agent, result runtimeapi.Res
 	id, err := outputMessage(tx, a, po.ID, j, result.Text, files)
 	if err != nil {
 		return err
+	}
+	if revised {
+		if _, err = tx.Exec("UPDATE stalled_receipt_revisions SET result_receipt_id=? WHERE work_job_id=? AND result_receipt_id IS NULL", id, j.ID); err != nil {
+			return err
+		}
 	}
 	if _, err = s.recordWorkerArtifactReplacement(tx, j, id); err != nil {
 		return err
@@ -3327,6 +3356,10 @@ func (s *Service) rootAssignmentWithGoal(tx *sql.Tx, a agent, j job, action runt
 }
 
 func (s *Service) queueWorker(tx *sql.Tx, j job, po agent, action runtimeapi.Action) error {
+	return s.queueWorkerWithSource(tx, j, po, action, newID(), nil)
+}
+
+func (s *Service) queueWorkerWithSource(tx *sql.Tx, j job, po agent, action runtimeapi.Action, id string, linkInputs func() error) error {
 	if err := guardBacklogFallbackWork(tx, j, action); err != nil {
 		return err
 	}
@@ -3362,9 +3395,13 @@ func (s *Service) queueWorker(tx *sql.Tx, j job, po agent, action runtimeapi.Act
 	if err != nil {
 		return err
 	}
-	id := newID()
 	if err := addMessage(tx, id, po.ID, worker.ID, po.Role, action.Body, j.Project, j.Task); err != nil {
 		return err
+	}
+	if linkInputs != nil {
+		if err := linkInputs(); err != nil {
+			return err
+		}
 	}
 	if err := workflowNotice(tx, j.Project, "queue:"+j.ID, "The project owner queued work for a worker."); err != nil {
 		return err
