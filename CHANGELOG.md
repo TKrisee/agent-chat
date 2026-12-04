@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.32.5](https://github.com/TKrisee/agent-chat/compare/v0.32.4...v0.32.5) (2026-12-04)
+
+
+### Bug Fixes
+
+* resume independent dispatch after verified receipt recovery ([#285](https://github.com/TKrisee/agent-chat/issues/285)) ([12572a8](https://github.com/TKrisee/agent-chat/commit/12572a810ce294aa62e1343fef9c1236c54a2f7c))
+
 ## [0.32.4](https://github.com/TKrisee/agent-chat/compare/v0.32.3...v0.32.4) (2026-12-04)
 
 
