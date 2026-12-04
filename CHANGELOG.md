@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.31.46](https://github.com/TKrisee/agent-chat/compare/v0.31.45...v0.31.46) (2026-12-04)
+
+
+### Bug Fixes
+
+* keep independent work moving and deliver pending decisions ([#260](https://github.com/TKrisee/agent-chat/issues/260)) ([c77e21e](https://github.com/TKrisee/agent-chat/commit/c77e21e05a0acd69d3ca45b76fcea147e4a1a287))
+
 ## [0.31.45](https://github.com/TKrisee/agent-chat/compare/v0.31.44...v0.31.45) (2026-12-03)
 
 
