@@ -146,6 +146,18 @@ func (s *Service) queuePOWorkItem(tx *sql.Tx, j job, po agent, action runtimeapi
 	if strings.TrimSpace(action.Title) == "" || strings.TrimSpace(action.Body) == "" || action.Recipient == "" {
 		return workItemPlanning("work item requires title, instructions, and worker")
 	}
+	var standingSource standingBacklogSource
+	if j.Kind == "po_backlog_plan" {
+		var err error
+		standingSource, err = standingSourceForNewWork(tx, j.Task, j.Project)
+		if err != nil {
+			return err
+		}
+		if standingSource.id != "" {
+			action.CleanWorkspace = true
+			j.Request.CleanWorkspaceSelection = true
+		}
+	}
 	if action.CleanWorkspace && (!j.Request.CleanWorkspaceSelection || j.Request.FastHandoff || j.Request.ReportOnly || j.Request.ParentHoldProgressReview || j.Request.ChildHoldReview || j.Request.ChildReceiptOnly || action.ReuseWorkspaceJob != "") {
 		return workItemPlanning("clean workspace is unavailable or conflicts with workspace reuse")
 	}
@@ -201,6 +213,9 @@ func (s *Service) queuePOWorkItem(tx *sql.Tx, j job, po agent, action runtimeapi
 	worker, err := getAgent(tx, id)
 	if err != nil {
 		return err
+	}
+	if standingSource.id != "" && worker.Provider != "" {
+		return workItemPlanning("this worker route cannot enforce the standing source sandbox")
 	}
 	source := newID()
 	if _, err = tx.Exec(`INSERT INTO tasks(id,project_id,title,status,owner_id) VALUES(?,?,?,'queued',?)`, child, j.Project, action.Title, id); err != nil {
@@ -266,6 +281,11 @@ func (s *Service) queuePOWorkItem(tx *sql.Tx, j job, po agent, action runtimeapi
 	}
 	if action.CleanWorkspace {
 		if err = s.bindCleanWorkspace(tx, j.Project, worker.ID, source); err != nil {
+			return err
+		}
+	}
+	if standingSource.id != "" {
+		if err = bindStandingSourceToWork(tx, standingSource, source); err != nil {
 			return err
 		}
 	}

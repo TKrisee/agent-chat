@@ -85,6 +85,11 @@ func TestManagedLocalCandidatePermissionProfile(t *testing.T) {
 	if runtime.GOOS != "darwin" {
 		t.Skip("local candidate execution is verified only on macOS")
 	}
+	t.Run("local_candidate", func(t *testing.T) { testManagedSourcePermissions(t, executable, false) })
+	t.Run("standing_source", func(t *testing.T) { testManagedSourcePermissions(t, executable, true) })
+}
+
+func testManagedSourcePermissions(t *testing.T, executable string, standing bool) {
 	workspace, export, state, old := t.TempDir(), t.TempDir(), t.TempDir(), t.TempDir()
 	scratch := t.TempDir()
 	shared, err := os.CreateTemp("/private/tmp", "agentchat-synthetic-negative-")
@@ -109,6 +114,15 @@ func TestManagedLocalCandidatePermissionProfile(t *testing.T) {
 		LocalCandidateWork: true, Role: "worker", Kind: "work", ProjectID: "fixture", TaskID: "case",
 		Workspace: workspace, Scratch: scratch, LocalCandidateSourceRoot: export, LocalCandidateSourceRevision: strings.Repeat("a", 40),
 		Context: []runtimeapi.Message{{Attachments: []runtimeapi.AttachmentRef{{Path: ref}}}},
+	}
+	if standing {
+		canonicalExport, err := filepath.EvalSymlinks(export)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.LocalCandidateWork, req.Scratch = false, ""
+		req.LocalCandidateSourceRoot, req.LocalCandidateSourceRevision = "", ""
+		req.StandingSource = &runtimeapi.StandingSourceInput{Repository: "https://example.test/fixture/source", Root: canonicalExport, Revision: strings.Repeat("a", 40), ManifestSHA256: strings.Repeat("b", 64)}
 	}
 	args, err := prepareLocalCandidateSandbox(context.Background(), executable, state, req)
 	if err != nil {

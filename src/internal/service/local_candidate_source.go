@@ -17,6 +17,7 @@ import (
 	"path"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 )
@@ -170,9 +171,10 @@ func (s *Service) exportLocalCandidateSource(ctx context.Context, source localCa
 }
 
 type candidateSourceBudget struct {
-	remaining int64
-	entries   int
-	audit     *candidateSourceAudit
+	excludedModules map[string]string
+	remaining       int64
+	entries         int
+	audit           *candidateSourceAudit
 }
 
 func (source localCandidateSource) exportBudget() candidateSourceBudget {
@@ -227,36 +229,55 @@ func exportPinnedCandidateTree(ctx context.Context, holder, localMetadata, revis
 	var lfs *candidateLFS
 	var expectedFiles map[string]string
 	if hydrate {
-		args := []string{"--git-dir", meta, "--literal-pathspecs", "ls-tree", "-r", "-z", revision, "--"}
-		treeCtx, cancelTree := context.WithCancel(ctx)
-		defer cancelTree()
-		tree := exec.CommandContext(treeCtx, "git", append(args, paths...)...)
-		tree.Dir, tree.Env = holder, gitEnv
-		selected, err := tree.StdoutPipe()
-		if err != nil {
-			return err
+		if budget.excludedModules != nil {
+			expectedFiles, err = verifiedStandingGitTree(ctx, holder, meta, gitEnv, revision, budget.excludedModules)
+			if err != nil {
+				return fmt.Errorf("%w: %v", errConflict, err)
+			}
+		} else {
+			args := []string{"--git-dir", meta, "--literal-pathspecs", "ls-tree", "-r", "-z", revision, "--"}
+			treeCtx, cancelTree := context.WithCancel(ctx)
+			defer cancelTree()
+			tree := exec.CommandContext(treeCtx, "git", append(args, paths...)...)
+			tree.Dir, tree.Env = holder, gitEnv
+			selected, err := tree.StdoutPipe()
+			if err != nil {
+				return err
+			}
+			if err = tree.Start(); err != nil {
+				return err
+			}
+			var invalid error
+			expectedFiles, invalid = validateHydratedCandidateTree(selected, modules)
+			if invalid != nil {
+				cancelTree()
+			}
+			wait := tree.Wait()
+			if invalid != nil {
+				return fmt.Errorf("%w: %v", errConflict, invalid)
+			}
+			if wait != nil {
+				return fmt.Errorf("%w: selected Git tree is unavailable locally", errConflict)
+			}
 		}
-		if err = tree.Start(); err != nil {
-			return err
-		}
-		var invalid error
-		expectedFiles, invalid = validateHydratedCandidateTree(selected, modules)
-		if invalid != nil {
-			cancelTree()
-		}
-		wait := tree.Wait()
-		if invalid != nil {
-			return fmt.Errorf("%w: %v", errConflict, invalid)
-		}
-		if wait != nil {
-			return fmt.Errorf("%w: selected Git tree is unavailable locally", errConflict)
+		if budget.excludedModules != nil {
+			names := make([]string, 0, len(budget.excludedModules))
+			for name := range budget.excludedModules {
+				names = append(names, name)
+			}
+			slices.Sort(names)
+			for _, name := range names {
+				if _, err := fmt.Fprintf(budget.audit.out, "module\t%q\t%s\n", name, budget.excludedModules[name]); err != nil {
+					return err
+				}
+			}
 		}
 		if len(modules) != 0 {
 			if err = readCandidateModuleNames(ctx, holder, meta, gitEnv, revision, modules, moduleNames); err != nil {
 				return err
 			}
 		}
-		lfs = &candidateLFS{path: filepath.Join(localMetadata, "lfs", "objects"), hydrated: map[string]string{}}
+		lfs = &candidateLFS{path: filepath.Join(localMetadata, "lfs", "objects"), hydrated: map[string]string{}, independentFiles: budget.excludedModules != nil}
 		defer lfs.close()
 	}
 	args := []string{"--git-dir", meta, "--literal-pathspecs", "archive", "--format=tar", revision, "--"}
@@ -373,6 +394,15 @@ func unpackLocalCandidateTree(output string, archive *tar.Reader, lfs *candidate
 		}
 		if size > budget.remaining {
 			return errors.New("candidate source exceeds the aggregate expanded byte limit")
+		}
+		if budget.excludedModules != nil {
+			available, err := candidateSourceFreeSpace(output, size)
+			if err != nil {
+				return err
+			}
+			if available < size {
+				return errors.New("standing source would exceed local storage available after the work reserve")
+			}
 		}
 		files++
 		budget.remaining -= size

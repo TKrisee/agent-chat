@@ -687,6 +687,18 @@ CREATE TABLE IF NOT EXISTS backlog_preparation_delivery_inputs (
  report_id TEXT NOT NULL REFERENCES messages(id), review_job_id TEXT NOT NULL REFERENCES jobs(id),
  report_digest TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS standing_backlog_sources (
+ id TEXT PRIMARY KEY, project_id TEXT NOT NULL REFERENCES projects(id), snapshot_id TEXT NOT NULL REFERENCES backlog_snapshots(id),
+ po_id TEXT NOT NULL REFERENCES agents(id), grant_origin TEXT NOT NULL REFERENCES root_backlog_grants(origin_id), goal_revision TEXT NOT NULL,
+ authority_id TEXT NOT NULL REFERENCES messages(id), repository TEXT NOT NULL, revision TEXT NOT NULL,
+ checkout TEXT NOT NULL, source_root TEXT NOT NULL UNIQUE, manifest_sha256 TEXT NOT NULL, excluded_modules TEXT NOT NULL,
+ total_bytes INTEGER NOT NULL, file_count INTEGER NOT NULL, active INTEGER NOT NULL CHECK(active IN (0,1)),
+ UNIQUE(snapshot_id,authority_id)
+);
+CREATE UNIQUE INDEX IF NOT EXISTS standing_backlog_sources_current ON standing_backlog_sources(snapshot_id) WHERE active=1;
+CREATE TABLE IF NOT EXISTS standing_backlog_source_jobs (
+ job_id TEXT PRIMARY KEY REFERENCES jobs(id), standing_source_id TEXT NOT NULL REFERENCES standing_backlog_sources(id)
+);
 CREATE TABLE IF NOT EXISTS backlog_stall_preparation_turns (
  job_id TEXT PRIMARY KEY REFERENCES jobs(id), snapshot_id TEXT NOT NULL REFERENCES backlog_snapshots(id),
  state_key TEXT NOT NULL, UNIQUE(snapshot_id,state_key)

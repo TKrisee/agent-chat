@@ -96,22 +96,36 @@ func candidatePathRules(req runtimeapi.Request, workspace string) (string, []str
 	for _, temp := range candidateSharedTempRoots {
 		rules[temp] = "deny"
 	}
-	for _, path := range []string{
-		"/Library/Developer/CommandLineTools", "/Applications/Xcode.app", "/Applications/Unity/Hub/Editor",
-		"/usr/local/share/dotnet", "/usr/local/bin", "/opt/homebrew", "/opt/dotnet",
-	} {
+	toolRoots := []string{"/usr/local/share/dotnet", "/usr/local/bin", "/opt/homebrew", "/opt/dotnet"}
+	if req.StandingSource == nil {
+		toolRoots = append(toolRoots, "/Library/Developer/CommandLineTools", "/Applications/Xcode.app", "/Applications/Unity/Hub/Editor")
+	} else {
+		for _, path := range []string{"/Applications", "/Library/Developer"} {
+			if canonical, err := filepath.EvalSymlinks(path); err == nil {
+				rules[canonical] = "deny"
+			}
+		}
+	}
+	for _, path := range toolRoots {
 		if canonical, err := filepath.EvalSymlinks(path); err == nil {
 			rules[canonical] = "read"
 		}
 	}
 	var inputs []string
-	if req.LocalCandidateSourceRoot != "" {
-		root, err := candidatePath(req.LocalCandidateSourceRoot, true)
+	sourceRoot := req.LocalCandidateSourceRoot
+	if req.StandingSource != nil {
+		sourceRoot = req.StandingSource.Root
+	}
+	if sourceRoot != "" {
+		root, err := candidatePath(sourceRoot, true)
 		if err != nil || candidateWithin(root, workspace) || candidateWithin(workspace, root) {
 			return "", nil, errors.New("pinned export must be separate from the writable workspace")
 		}
 		if _, err := os.Lstat(filepath.Join(root, ".git")); !os.IsNotExist(err) {
 			return "", nil, errors.New("pinned export contains checkout metadata")
+		}
+		if req.StandingSource != nil && root != sourceRoot {
+			return "", nil, errors.New("standing source path must be canonical")
 		}
 		rules[root] = "read"
 		inputs = append(inputs, root)

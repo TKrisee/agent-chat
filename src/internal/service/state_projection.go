@@ -51,11 +51,19 @@ func (s *Service) projectState(tx *sql.Tx, selected stateSelection, view *State)
             EXISTS(SELECT 1 FROM approval_origins x WHERE x.decision_id=m.id)
             OR EXISTS(SELECT 1 FROM detached_root_decision_receipts x WHERE x.decision_message_id=m.id)
             OR EXISTS(SELECT 1 FROM project_report_decisions x WHERE x.decision_message_id=m.id OR x.owner_message_id=m.id)
+            OR EXISTS(SELECT 1 FROM project_report_choices x WHERE x.owner_message_id=m.id)
             OR EXISTS(SELECT 1 FROM project_approval_answers x WHERE x.source_id=m.id)
             OR EXISTS(SELECT 1 FROM jobs x WHERE x.agent_id=m.recipient AND x.source_id=m.id AND x.kind IN ('approval_approved','approval_denied'))
-        ))
+        )),
+        COALESCE(history.option_a,''),COALESCE(history.option_b,''),COALESCE(historical_approval.status,''),
+        historical_answer.at,COALESCE(historical_note.note,'')
         FROM messages m
 		LEFT JOIN approval_deliveries delivery ON delivery.message_id=m.id
+        LEFT JOIN historical_report_choice_labels history ON history.card_message_id=m.id AND delivery.approval_id=history.approval_id
+          AND m.sender='root' AND m.recipient='operator' AND m.role='root' AND m.room_id='dm:operator:root'
+        LEFT JOIN approvals historical_approval ON historical_approval.id=history.approval_id AND historical_approval.status IN ('approved','denied')
+        LEFT JOIN approval_decision_notes historical_note ON historical_note.approval_id=historical_approval.id
+        LEFT JOIN messages historical_answer ON historical_answer.id=history.decision_message_id
 		LEFT JOIN message_replies reply ON reply.message_id=m.id
 		LEFT JOIN operator_message_reads receipt ON receipt.message_id=m.id
 		LEFT JOIN root_backlog_grants backlog ON backlog.origin_id=m.id
@@ -71,9 +79,15 @@ func (s *Service) projectState(tx *sql.Tx, selected stateSelection, view *State)
 		var m Message
 		var command MessageCommand
 		var millis int64
-		var readMillis sql.NullInt64
+		var readMillis, historicalMillis sql.NullInt64
+		var history HistoricalReportChoice
 		err := rows.Scan(&m.Position, &m.ID, &m.Sender, &m.Recipient, &m.Role, &m.Text, &millis,
-			&m.Task, &m.Project, &m.ReplyTo, &readMillis, &m.RoomID, &m.ApprovalID, &command.Kind, &command.Project, &command.Task, &m.ForwardedWorker, &m.ForwardReplyStatus, &m.ForwardReplyReason, &m.hasChoice, &m.ProductQuestionStatus, &m.ApprovalDecisionEcho)
+			&m.Task, &m.Project, &m.ReplyTo, &readMillis, &m.RoomID, &m.ApprovalID, &command.Kind, &command.Project, &command.Task, &m.ForwardedWorker, &m.ForwardReplyStatus, &m.ForwardReplyReason, &m.hasChoice, &m.ProductQuestionStatus, &m.ApprovalDecisionEcho,
+			&history.OptionA, &history.OptionB, &history.Status, &historicalMillis, &history.Note)
+		if historicalMillis.Valid && history.Status != "" && history.OptionA != "" && history.OptionB != "" {
+			history.At = time.UnixMilli(historicalMillis.Int64).UTC()
+			m.HistoricalChoice = &history
+		}
 		if command.Kind != "" {
 			m.Command = &command
 		}

@@ -145,6 +145,9 @@ func reportDecisionAssessmentCurrent(tx *sql.Tx, j job) error {
 	      OR (legacy.approval_id IS NOT NULL AND a.project_id IS NULL AND a.task_id IS NULL
 	       AND EXISTS(SELECT 1 FROM detached_root_decision_receipts r WHERE r.approval_id=a.id AND r.decision_message_id=decision.id)))`, j.Agent, j.Project, j.Task, directRoom(operator, j.Agent), j.Source).Scan(&report)
 	if errors.Is(err, sql.ErrNoRows) {
+		report, err = verifyProjectReportChoiceAssessment(tx, j)
+	}
+	if errors.Is(err, sql.ErrNoRows) {
 		return fmt.Errorf("%w: report decision assessment source unavailable", errWorkflow)
 	}
 	if err != nil {

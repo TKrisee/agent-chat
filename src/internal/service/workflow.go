@@ -259,7 +259,7 @@ func (s *Service) enqueue(tx *sql.Tx, a agent, project, task, source, kind, inst
 		}
 	}
 	if a.ID == root && kind == "project_report" {
-		if err := tx.QueryRow("SELECT EXISTS(SELECT 1 FROM project_report_decisions WHERE report_message_id=?)", source).
+		if err := tx.QueryRow("SELECT EXISTS(SELECT 1 FROM project_report_decisions WHERE report_message_id=? UNION ALL SELECT 1 FROM project_report_choices WHERE report_message_id=?)", source, source).
 			Scan(&req.ProjectReportDecisionRecorded); err != nil {
 			return err
 		}
@@ -1637,7 +1637,7 @@ func (s *Service) applyResult(tx *sql.Tx, j job, result runtimeapi.Result, files
 		}
 		if len(result.Actions) != 0 {
 			var exists bool
-			if err := tx.QueryRow("SELECT EXISTS(SELECT 1 FROM project_report_decisions WHERE report_message_id=?)", j.Source).Scan(&exists); err != nil {
+			if err := tx.QueryRow("SELECT EXISTS(SELECT 1 FROM project_report_decisions WHERE report_message_id=? UNION ALL SELECT 1 FROM project_report_choices WHERE report_message_id=?)", j.Source, j.Source).Scan(&exists); err != nil {
 				return err
 			}
 			if exists {
@@ -1665,6 +1665,9 @@ func (s *Service) applyResult(tx *sql.Tx, j job, result runtimeapi.Result, files
 		if action.Type == runtimeapi.RequestProductChoiceAction {
 			if len(result.Actions) != 1 || len(result.Attachments) != 0 || len(files) != 0 {
 				return workItemPlanning("a Root product choice must be a standalone informational action")
+			}
+			if j.Agent == root && j.Kind == "project_report" {
+				return s.requestProjectReportChoice(tx, j, result.Text, action)
 			}
 			return s.requestRootProductChoice(tx, j, action)
 		}

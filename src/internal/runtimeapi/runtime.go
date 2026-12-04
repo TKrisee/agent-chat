@@ -64,7 +64,17 @@ type SupplementalEvidenceOffer struct {
 	Issue string `json:"issue"`
 }
 
+type StandingSourceInput struct {
+	Repository         string   `json:"repository"`
+	Revision           string   `json:"revision"`
+	Root               string   `json:"root"`
+	ManifestSHA256     string   `json:"manifest_sha256"`
+	UnavailableModules []string `json:"unavailable_modules,omitempty"`
+}
+
 type Request struct {
+	StandingSource *StandingSourceInput `json:"standing_source,omitempty"`
+
 	BacklogMilestonePublication        bool              `json:"backlog_milestone_publication,omitempty"`
 	DirectRootParentAssignment         bool              `json:"direct_root_parent_assignment,omitempty"`
 	RetainedCheckoutWork               bool              `json:"retained_checkout_work,omitempty"`

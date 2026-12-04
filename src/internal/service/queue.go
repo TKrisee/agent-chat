@@ -598,7 +598,10 @@ func (s *Service) claimLockedMode(active map[string]bool, controlOnly bool) (*jo
 					return err
 				}
 				if !valid {
-					_, err = tx.Exec(`UPDATE jobs SET status='completed',diagnostic='Saved backlog conditions changed before the independent planning turn started.' WHERE id=? AND status='pending'`, candidate.ID)
+					if _, err = tx.Exec(`UPDATE jobs SET status='completed',diagnostic='Saved backlog conditions changed before the independent planning turn started.' WHERE id=? AND status='pending'`, candidate.ID); err != nil {
+						return err
+					}
+					_, err = s.scheduleStalledBacklogPreparation(tx, p.SnapshotID, "", "")
 					return err
 				}
 			} else {
@@ -1202,7 +1205,7 @@ func (s *Service) runJob(ctx context.Context, runner runtimeapi.Runner, j job) e
 				return s.disposition(j.ID, "pending", workspacePrepareDiagnostic, s.opts.Poll)
 			}
 			j.Request.Scratch = ""
-			if !j.Request.RetainedCheckoutWork {
+			if !j.Request.RetainedCheckoutWork && j.Request.StandingSource == nil {
 				if err := s.prepareScratch(j.ID); err != nil {
 					log.Printf("optional scratch unavailable for work job: %v", err)
 				} else {
@@ -1348,6 +1351,16 @@ func (s *Service) runJob(ctx context.Context, runner runtimeapi.Runner, j job) e
 			return s.finish(j, result)
 		}
 		if errors.Is(err, runtimeapi.ErrStartWithheld) {
+			var sourceBlocked *standingSourceStartBlocked
+			if errors.As(err, &sourceBlocked) {
+				if e := s.write(func(tx *sql.Tx) error {
+					_, e := tx.Exec("UPDATE clean_workspace_jobs SET blocked=1 WHERE job_id=?", j.ID)
+					return e
+				}); e != nil {
+					return e
+				}
+				return s.disposition(j.ID, "pending", sourceBlocked.Error(), 0)
+			}
 			var checkoutBlocked *retainedCheckoutStartBlocked
 			if errors.As(err, &checkoutBlocked) {
 				return s.complete(j, runtimeapi.Result{}, nil, nil, checkoutBlocked)

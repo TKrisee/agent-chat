@@ -36,6 +36,12 @@ func RootProductChoiceShape(a Action) bool {
 	return reflect.DeepEqual(a, Action{})
 }
 
+func ProjectReportChoiceShape(a Action, project string) bool {
+	return project != "" && (a.Project == "" || a.Project == project) &&
+		RootProductChoiceShape(a) && a.ProductChoice.Mode == "single" &&
+		ValidActionProductChoice(a.ProductChoice)
+}
+
 const AcceptedReportFeedbackKind = "po_accepted_report_feedback"
 const AcceptedReportFeedbackAnswerKind = "po_accepted_report_feedback_answer"
 

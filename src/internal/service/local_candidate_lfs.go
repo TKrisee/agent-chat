@@ -40,9 +40,10 @@ func parseCandidateLFSPointer(data []byte) (candidateLFSPointer, bool, error) {
 }
 
 type candidateLFS struct {
-	path     string
-	root     *os.Root
-	hydrated map[string]string
+	path             string
+	root             *os.Root
+	hydrated         map[string]string
+	independentFiles bool
 }
 
 func (lfs *candidateLFS) close() {
@@ -90,7 +91,7 @@ func (lfs *candidateLFS) openObject(pointer candidateLFSPointer) (*os.File, erro
 }
 
 func (lfs *candidateLFS) stage(pointer candidateLFSPointer, target string) error {
-	if previous := lfs.hydrated[pointer.oid]; previous != "" {
+	if previous := lfs.hydrated[pointer.oid]; previous != "" && !lfs.independentFiles {
 		info, err := os.Lstat(previous)
 		if err != nil || !info.Mode().IsRegular() || info.Size() != pointer.size {
 			return errors.New("conflicting sizes for the same Git LFS object")
