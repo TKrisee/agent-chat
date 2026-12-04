@@ -8,13 +8,29 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"agentchat/src/internal/runtimeapi"
 )
 
 func TestBacklogMilestonePublicationIsExactAndOptional(t *testing.T) {
+	exerciseBacklogMilestonePublication(t, false)
+}
+
+func TestBacklogMilestonesReviewAndReplanWithPOAndWorkerFences(t *testing.T) {
+	exerciseBacklogMilestonePublication(t, true)
+}
+
+func exerciseBacklogMilestonePublication(t *testing.T, withPOFence bool) {
+	t.Helper()
 	f := newStalledBackboneFixture(t)
+	var oldPOJob, oldPOWorkspace string
+	if withPOFence {
+		oldPOJob, oldPOWorkspace = startBacklogReviewFixturePOFence(t, f)
+	}
+	var planStarts atomic.Int32
+
 	ctx, cancel := context.WithCancel(t.Context())
 	stop := make(chan error, 1)
 	defer func() {
@@ -33,6 +49,9 @@ func TestBacklogMilestonePublicationIsExactAndOptional(t *testing.T) {
 		runtimeapi.NotifyStart(ctx)
 		switch {
 		case req.Kind == runtimeapi.BacklogPlanKind && req.BacklogPlan != nil && req.BacklogPlan.PreparationOnly:
+			if planStarts.Add(1) > 1 {
+				return runtimeapi.Result{Text: "The two accepted preparations cover the independently verifiable static inputs in the remaining saved plan."}, nil
+			}
 			return runtimeapi.Result{Actions: []runtimeapi.Action{
 				{Type: runtimeapi.BacklogPlanPreparationAction, Project: "alpha", BacklogIssueID: stalledFirstIssue, BacklogIssueRevision: "r1", BacklogDisposition: "ready", Recipient: f.first, Title: "Static fixture milestone", Body: "Return only the static reviewed fixture milestone."},
 				{Type: runtimeapi.BacklogPlanPreparationAction, Project: "alpha", BacklogIssueID: stalledSecondIssue, BacklogIssueRevision: "r1", BacklogDisposition: "ready", Recipient: f.second, Title: "Private review checklist", Body: "Create a private static checklist for the independent review."},
@@ -48,6 +67,9 @@ func TestBacklogMilestonePublicationIsExactAndOptional(t *testing.T) {
 			}
 			return runtimeapi.Result{Text: "A new bounded artifact is ready for PO review.", Attachments: []runtimeapi.Attachment{{Path: path, Name: name, MediaType: "text/plain"}}}, nil
 		case req.Kind == "review":
+			if withPOFence && (!req.IndependentReviewIsolation || req.Workspace == oldPOWorkspace || len(req.Context) != 2) {
+				return runtimeapi.Result{}, fmt.Errorf("PO review opened old workspace or received unrelated context")
+			}
 			var worker, source string
 			if err := f.s.db.QueryRow("SELECT agent_id FROM jobs WHERE task_id=? AND kind='work' AND status='completed'", req.TaskID).Scan(&worker); err != nil {
 				return runtimeapi.Result{}, err
@@ -64,9 +86,11 @@ func TestBacklogMilestonePublicationIsExactAndOptional(t *testing.T) {
 				// Add a historical reference to the receipt after claim. The
 				// regular acceptance can retain it privately, but the explicit
 				// receipt-level publication still forwards only new outputs.
-				if _, err := f.s.db.Exec(`INSERT INTO attachment_shares(message_id,attachment_id)
+				if !withPOFence {
+					if _, err := f.s.db.Exec(`INSERT INTO attachment_shares(message_id,attachment_id)
 					SELECT ?,id FROM attachments WHERE name='verified-static-source.txt' LIMIT 1`, source); err != nil {
-					return runtimeapi.Result{}, err
+						return runtimeapi.Result{}, err
+					}
 				}
 				recipient = root
 			}
@@ -98,6 +122,29 @@ func TestBacklogMilestonePublicationIsExactAndOptional(t *testing.T) {
 	waitProjectPlanCount(t, f.s, 1, "SELECT count(*) FROM backlog_milestone_publications WHERE parent_id=?", f.parent)
 	waitProjectPlanCount(t, f.s, 1, "SELECT count(*) FROM tasks WHERE id=? AND status='assigned'", f.parent)
 	waitProjectPlanCount(t, f.s, 0, "SELECT count(*) FROM approvals WHERE project_id='alpha'")
+	if withPOFence {
+		waitProjectPlanCount(t, f.s, 2, `SELECT count(*) FROM independent_review_workspaces custody
+			JOIN backlog_stall_preparation_rows r ON r.child_id=custody.child_task_id
+			JOIN jobs review ON review.id=custody.job_id AND review.status='completed' AND COALESCE(review.diagnostic,'')=''
+			JOIN job_attempt_timing attempt ON attempt.job_id=review.id AND attempt.invoked_at IS NOT NULL
+			JOIN clean_workspace_jobs clean ON clean.job_id=review.id AND clean.path<>?
+			WHERE r.snapshot_id=? AND custody.uncertain_job_id=? AND custody.blocked=0`, oldPOWorkspace, f.snapshot, oldPOJob)
+		waitProjectPlanCount(t, f.s, 1, `SELECT count(*) FROM backlog_stall_preparation_turns t
+			JOIN jobs j ON j.id=t.job_id AND j.status='completed' AND COALESCE(j.diagnostic,'')=''
+			WHERE t.snapshot_id=? AND instr(CAST(j.result AS TEXT),'accepted preparations cover')>0`, f.snapshot)
+		waitProjectPlanCount(t, f.s, 2, `SELECT count(*) FROM jobs
+			WHERE id IN (?,?) AND status='uncertain' AND result IS NULL`, oldPOJob, f.fencedWorkerJob)
+		for _, path := range []struct{ workspace, name, value string }{
+			{oldPOWorkspace, "old-po.txt", "unsettled previous project-owner workspace"},
+			{f.fencedWorkspace, "unresolved-state.txt", "uncertain original workspace"},
+		} {
+			bytes, err := os.ReadFile(filepath.Join(path.workspace, path.name))
+			if err != nil || string(bytes) != path.value {
+				t.Fatalf("historical work was touched: %q, %v", bytes, err)
+			}
+		}
+	}
+
 	if err := f.s.write(func(tx *sql.Tx) error {
 		persisted, err := scanJob(tx.QueryRow("SELECT "+jobColumns+" FROM jobs WHERE source_id=(SELECT message_id FROM backlog_milestone_publications WHERE parent_id=?)", f.parent))
 		if err != nil {
@@ -124,4 +171,90 @@ func TestBacklogMilestonePublicationIsExactAndOptional(t *testing.T) {
 		t.Fatal(err)
 	}
 
+}
+
+// Restore the already-recorded historical fence. Current work, reviews,
+// publication, and next-plan admission all run through normal service gates.
+func startBacklogReviewFixturePOFence(t *testing.T, f stalledBackboneFixture) (string, string) {
+	t.Helper()
+	id, source := newID(), newID()
+	var workspace string
+	var stalePlanning bool
+	if err := f.s.write(func(tx *sql.Tx) error {
+		pending, err := f.s.stalledBacklogOffer(tx, f.snapshot)
+		if err != nil {
+			return err
+		}
+		t.Logf("before historical PO fence: %d eligible snapshot rows", len(pending.issues))
+		po, err := getAgent(tx, f.po)
+		if err != nil {
+			return err
+		}
+		workspace, err = f.s.provisionPersistentAgent(tx, "alpha", po.ID)
+		if err != nil {
+			return err
+		}
+		if err = addMessage(tx, source, "service", f.po, "system", "Earlier unrelated PO follow-up.", "alpha", f.task); err != nil {
+			return err
+		}
+		req := runtimeapi.Request{ID: id, AgentID: f.po, Role: "po", Kind: "po_followup", ProjectID: "alpha", TaskID: f.task, Workspace: workspace, Model: po.Model, Effort: po.Effort}
+		if err = insertQueuedJob(tx, req, source); err != nil {
+			return err
+		}
+		if _, _, err = f.s.bindPersistentWorkspace(tx, po, "alpha", id); err != nil {
+			return err
+		}
+		if _, err = tx.Exec("UPDATE jobs SET status='uncertain',diagnostic='Recorded rejection before app apply' WHERE id=?", id); err != nil {
+			return err
+		}
+		if _, err = tx.Exec("UPDATE tasks SET status='blocked' WHERE id=?", f.task); err != nil {
+			return err
+		}
+		if _, err = tx.Exec(`INSERT INTO job_attempt_timing(job_id,ordinal,claimed_at,invoked_at,returned_at,settled_at,outcome)
+			VALUES(?,1,1,2,3,4,'uncertain')`, id); err != nil {
+			return err
+		}
+		// Record a legitimate roster change after the earlier fixture's
+		// pre-start obsolete offer. The two chosen workers are unchanged.
+		if _, err = tx.Exec("INSERT INTO agents VALUES(?,'Reserve reviewer','worker','alpha','model','medium')", newID()); err != nil {
+			return err
+		}
+		pending, err = f.s.stalledBacklogOffer(tx, f.snapshot)
+		if err != nil {
+			return err
+		}
+		t.Logf("with historical PO fence: %d eligible snapshot rows", len(pending.issues))
+		if err = f.s.reconcileProjectWakes(tx, "alpha"); err != nil {
+			return err
+		}
+		if err = tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM backlog_stall_preparation_turns t JOIN jobs j ON j.id=t.job_id
+		 WHERE t.snapshot_id=? AND j.status='pending' AND t.state_key<>?)`, f.snapshot, pending.key).Scan(&stalePlanning); err != nil {
+			return err
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if stalePlanning {
+		// The fixture first saved an offer while the original report was
+		// settling. Let the existing first-claim gate settle that obsolete
+		// request before emitting the normal next durable-state wake.
+		if j, err := f.s.claim(map[string]bool{root: true, f.worker: true, f.first: true, f.second: true}); err != nil || j != nil {
+			t.Fatalf("obsolete preparation request unexpectedly claimed: %v", err)
+		}
+	}
+	if err := f.s.write(func(tx *sql.Tx) error { return f.s.reconcileProjectWakes(tx, "alpha") }); err != nil {
+		t.Fatal(err)
+	}
+
+	if workspace == "" || workspace == f.fencedWorkspace {
+		t.Fatal("old PO request lacks its own persistent workspace")
+	}
+	if err := os.MkdirAll(workspace, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(workspace, "old-po.txt"), []byte("unsettled previous project-owner workspace"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	return id, workspace
 }
