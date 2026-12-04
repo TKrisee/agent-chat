@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.32.9](https://github.com/TKrisee/agent-chat/compare/v0.32.8...v0.32.9) (2026-12-04)
+
+
+### Bug Fixes
+
+* return reviewed work to its original author for correction ([#293](https://github.com/TKrisee/agent-chat/issues/293)) ([1d21961](https://github.com/TKrisee/agent-chat/commit/1d21961f16d5e0899cff1145e3c076dfcf221993))
+
 ## [0.32.8](https://github.com/TKrisee/agent-chat/compare/v0.32.7...v0.32.8) (2026-12-04)
 
 
