@@ -89,6 +89,7 @@ func (s *Service) reconcileStalledSliceReviewRecoveries(tx *sql.Tx, project stri
 			continue
 		}
 		var references []string
+		var needsContent bool
 		if old.Status == "uncertain" {
 			references = s.legacyStalledReviewReferenceRejection(old.job)
 			if len(references) == 0 {
@@ -113,7 +114,11 @@ func (s *Service) reconcileStalledSliceReviewRecoveries(tx *sql.Tx, project stri
 				return err
 			}
 			result, err := decodePersistedResult(raw)
-			if err != nil || len(result.Attachments) != 0 || len(result.Actions) != 2 || result.Actions[0].Type != "accept_result" || result.Actions[1].Type != "report_progress" {
+			if err != nil {
+				continue
+			}
+			needsContent = stalledReceiptProgressOnly(old.job, result)
+			if !needsContent && (len(result.Attachments) != 0 || len(result.Actions) != 2 || result.Actions[0].Type != "accept_result" || result.Actions[1].Type != "report_progress") {
 				continue
 			}
 		}
@@ -124,7 +129,7 @@ func (s *Service) reconcileStalledSliceReviewRecoveries(tx *sql.Tx, project stri
 		if po.Role != "po" || po.Project != old.Project || po.Provider != "" || po.Model != old.Request.Model {
 			continue
 		}
-		if err := s.enqueueStalledSliceReviewRecovery(tx, old.job, po, references); err != nil {
+		if err := s.enqueueStalledSliceReviewRecovery(tx, old.job, po, references, needsContent); err != nil {
 			return err
 		}
 	}
@@ -206,7 +211,7 @@ func (s *Service) legacyStalledReviewReferenceRejection(old job) []string {
 	return references
 }
 
-func (s *Service) enqueueStalledSliceReviewRecovery(tx *sql.Tx, old job, po agent, references []string) error {
+func (s *Service) enqueueStalledSliceReviewRecovery(tx *sql.Tx, old job, po agent, references []string, needsContent bool) error {
 	bound, current, err := stalledBacklogSliceCurrent(tx, job{Kind: "work", Task: old.Task})
 	if err != nil || !bound || !current {
 		return err
@@ -236,6 +241,13 @@ func (s *Service) enqueueStalledSliceReviewRecovery(tx *sql.Tx, old job, po agen
 	for _, id := range references {
 		exact = exact && slices.ContainsFunc(scope.files, func(file backlogMilestoneFile) bool { return file.id == id })
 	}
+	if exact && needsContent {
+		newContent, err := projectStalledReceiptContent(tx, &old.Request, scope, false)
+		if err != nil {
+			return err
+		}
+		exact = newContent
+	}
 	if !exact {
 		if _, err = tx.Exec("ROLLBACK TO stalled_receipt_retry"); err != nil {
 			return err
@@ -249,6 +261,9 @@ func (s *Service) enqueueStalledSliceReviewRecovery(tx *sql.Tx, old job, po agen
 	req.Workspace = filepath.Join(filepath.Dir(old.Request.Workspace), req.ID)
 	req.ReceiptEvidenceFiles = nil
 	req.Instructions = "Review the exact original worker assignment and receipt again. This is a new assessment. If supported, accept_result, with an optional report_progress for Root or an explicit final report. Report actions and attachments must stay within the exact supplied receipt. Never dispatch or replay work."
+	if needsContent {
+		req.Instructions = stalledReceiptContentRecovery
+	}
 	source := newID()
 	if err := addMessage(tx, source, "service", po.ID, "system", "Reassess the original worker receipt after the earlier review was rejected before application.", old.Project, old.Task); err != nil {
 		return err
@@ -297,7 +312,7 @@ func (s *Service) parkRecoveredSliceReview(tx *sql.Tx, j job, payload []byte, di
 		return err
 	}
 	if err := workflowNotice(tx, j.Project, "blocked:"+j.ID,
-		"The fresh backlog receipt assessment did not accept the submitted deliverable. The original files and both review results remain available. Other eligible backlog work can continue."); err != nil {
+		"The project owner did not accept this backlog receipt. The original files and recorded review remain available. Other eligible backlog work can continue."); err != nil {
 		return err
 	}
 	return s.reconcileAfterCompletion(tx, j.Project)

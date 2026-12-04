@@ -190,7 +190,13 @@ func setup(t *testing.T) (*Runner, runtimeapi.Request, string) {
 	t.Setenv("FAKE_COUNT", filepath.Join(tmp, "count"))
 	t.Setenv("FAKE_MODE", "")
 	t.Setenv("FAKE_RESULT", `{"text":"done","actions":[{"type":"delegate","project":"p","title":"","body":"hello","recipient":"a"}],"attachments":[]}`)
-	r, err := New(Config{StateDir: filepath.Join(tmp, "journal"), CodexPath: fake, MaxDuration: 5 * time.Second})
+	maxDuration := 5 * time.Second
+	if runtime.GOOS == "windows" {
+		// These tests launch the fixture executable and jq as real processes.
+		// Deadline and cancellation scenarios supply their own context.
+		maxDuration = 30 * time.Second
+	}
+	r, err := New(Config{StateDir: filepath.Join(tmp, "journal"), CodexPath: fake, MaxDuration: maxDuration})
 	if err != nil {
 		t.Fatal(err)
 	}

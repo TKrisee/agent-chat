@@ -1098,7 +1098,24 @@ func (s *Service) claimLockedMode(active map[string]bool, controlOnly bool) (*jo
 				if err := offerReceiptEvidence(tx, &candidate.job, scope); err != nil {
 					return err
 				}
-				if guide := scope.optIn(); guide != "" {
+				var projected bool
+				if candidate.Request.IndependentReviewIsolation && scope.receipt != "" {
+					_, current, err := stalledBacklogSliceCurrent(tx, job{Kind: "work", Task: candidate.Task})
+					if err != nil {
+						return err
+					}
+					if current {
+						projected, err = projectStalledReceiptContent(tx, &candidate.Request, scope, true)
+						if err != nil {
+							return err
+						}
+					}
+				}
+				guide := ""
+				if !strings.HasPrefix(candidate.Request.Instructions, stalledReceiptContentRecovery) {
+					guide = scope.optIn()
+				}
+				if guide != "" || projected {
 					candidate.Request.Instructions += guide
 					candidate.request, err = json.Marshal(candidate.Request)
 					if err != nil {
