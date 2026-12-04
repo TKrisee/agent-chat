@@ -2563,10 +2563,6 @@ func (s *Service) workerResult(tx *sql.Tx, j job, a agent, result runtimeapi.Res
 			if err := s.attachSupplementalShare(tx, j, action.PlanKey, id); err != nil {
 				return err
 			}
-
-			if err := s.queuePOEvidence(tx, j.Project); err != nil {
-				return err
-			}
 		}
 		_, err = outputMessage(tx, a, operator, j, result.Text, files)
 		return err
