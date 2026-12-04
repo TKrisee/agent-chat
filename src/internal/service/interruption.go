@@ -70,6 +70,17 @@ func (s *Service) startGateForAttempt(ctx context.Context, j job, start func() e
 			return runtimeapi.ErrStartWithheld
 		}
 	}
+	if j.Kind == "work" {
+		if err := s.write(func(tx *sql.Tx) error {
+			bound, ok, err := stalledBacklogSliceCurrent(tx, j)
+			if err == nil && bound && !ok {
+				return runtimeapi.ErrStartWithheld
+			}
+			return err
+		}); err != nil {
+			return errors.Join(runtimeapi.ErrStartWithheld, err)
+		}
+	}
 	if j.Kind == "po_backlog_plan" {
 		if j.Request.BacklogPlan == nil {
 			return runtimeapi.ErrStartWithheld
@@ -77,7 +88,11 @@ func (s *Service) startGateForAttempt(ctx context.Context, j job, start func() e
 		var ok bool
 		err := s.write(func(tx *sql.Tx) error {
 			var e error
-			ok, e = backlogSnapshotCurrent(tx, j.Request.BacklogPlan.SnapshotID)
+			if j.Request.BacklogPlan.PreparationOnly {
+				_, ok, e = s.stalledBacklogPreparationCurrent(tx, j)
+			} else {
+				ok, e = backlogSnapshotCurrent(tx, j.Request.BacklogPlan.SnapshotID)
+			}
 			return e
 		})
 		if err != nil {
@@ -178,6 +193,11 @@ func (s *Service) startGateForAttempt(ctx context.Context, j job, start func() e
 			return err
 		})
 		if err != nil {
+			return errors.Join(runtimeapi.ErrStartWithheld, err)
+		}
+	}
+	if j.Request.BacklogMilestonePublication {
+		if err := s.write(func(tx *sql.Tx) error { return s.backlogMilestoneRequestCurrent(tx, j) }); err != nil {
 			return errors.Join(runtimeapi.ErrStartWithheld, err)
 		}
 	}

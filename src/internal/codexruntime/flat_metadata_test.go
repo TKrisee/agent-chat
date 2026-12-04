@@ -196,7 +196,7 @@ func TestFlatMetadataSchemaAndDecoderShareOnePredicate(t *testing.T) {
 		"review":             {Role: "po", Kind: "review", ProjectID: "alpha", TaskID: "child", ModelSelection: true},
 		"child hold review":  {Role: "po", Kind: "review", ProjectID: "alpha", TaskID: "child", ModelSelection: true, ChildHoldReview: true},
 		"fast handoff":       {Role: "po", Kind: "po_continue", ProjectID: "alpha", TaskID: "parent", ModelSelection: true, FastHandoff: true},
-		"isolated direct":    {Role: "po", Kind: "assignment", ProjectID: "alpha", TaskID: "parent", IsolatedDirectAssignment: true, InitialProjectPlan: true},
+		"isolated direct":    {Role: "po", Kind: "assignment", ProjectID: "alpha", TaskID: "parent", IsolatedDirectAssignment: true, InitialProjectPlan: true, IsolatedReadyActions: []runtimeapi.Action{{Type: "queue_work_item", PlanKey: "ready"}}},
 		"independent review": {Role: "po", Kind: "review", ProjectID: "alpha", TaskID: "child", IndependentReviewIsolation: true},
 		"root":               {Role: "root", Kind: "operator_message"},
 		"worker":             {Role: "worker", Kind: "work", ProjectID: "alpha", TaskID: "c"},

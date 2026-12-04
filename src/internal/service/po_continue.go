@@ -74,7 +74,7 @@ func (s *Service) continuePO(w http.ResponseWriter, r *http.Request) {
 		e := tx.QueryRow(`SELECT sender,COALESCE(task_id,''),text FROM messages WHERE id=?`, id).Scan(&sender, &priorTask, &priorText)
 		if e == nil {
 			var linked int
-			if err := tx.QueryRow(`SELECT (SELECT count(*) FROM jobs j WHERE j.source_id=? AND j.task_id=? AND (j.kind='po_continue' OR (j.kind='po_followup' AND EXISTS (SELECT 1 FROM po_followups f WHERE f.source_id=j.source_id AND f.note_id=j.source_id))))+(SELECT count(*) FROM backlog_approval_continuations WHERE source_id=?)`, id, priorTask, id).Scan(&linked); err != nil {
+			if err := tx.QueryRow(`SELECT (SELECT count(*) FROM jobs j WHERE j.source_id=? AND j.task_id=? AND (j.kind='po_continue' OR (j.kind='po_followup' AND EXISTS (SELECT 1 FROM po_followups f WHERE f.source_id=j.source_id AND f.note_id=j.source_id))))+(SELECT count(*) FROM backlog_approval_continuations WHERE source_id=?)+(SELECT count(*) FROM jobs j JOIN backlog_stall_preparation_turns b ON b.job_id=j.id WHERE j.source_id=?)`, id, priorTask, id, id).Scan(&linked); err != nil {
 				return err
 			}
 			if sender == operator && priorTask == r.PathValue("id") && priorText == note && linked == 1 {
@@ -87,6 +87,14 @@ func (s *Service) continuePO(w http.ResponseWriter, r *http.Request) {
 		}
 		if strings.HasPrefix(note, restoreBacklogApprovalPrefix) {
 			return s.restoreBacklogApprovalContinuation(tx, r.PathValue("id"), id, note)
+		}
+		if snapshot, ok, err := s.stalledBacklogContinuation(tx, r.PathValue("id")); err != nil {
+			return err
+		} else if ok {
+			queued, err := s.scheduleStalledBacklogPreparation(tx, snapshot, id, note)
+			if err != nil || queued {
+				return err
+			}
 		}
 		project, po, _, eligible, err := poContinuation(tx, r.PathValue("id"))
 		if err != nil {

@@ -185,6 +185,9 @@ func fingerprint(req runtimeapi.Request) string {
 		add("retained-checkout-work-v1")
 		add(req.RetainedCheckoutIdentity)
 	}
+	if req.BacklogMilestonePublication {
+		add("backlog-milestone-publication-v1")
+	}
 	if req.DirectRootParentAssignment {
 		add("direct-root-parent-assignment-v1")
 	}
@@ -503,6 +506,10 @@ func retiredScopeTurn(kind string) bool {
 }
 
 func validate(req runtimeapi.Request) error {
+	if req.BacklogMilestonePublication && (req.AgentID != "root" || req.Role != "root" || req.Kind != "project_report" ||
+		req.ProjectID == "" || req.TaskID == "" || req.ProjectReportDecisionRecorded) {
+		return noLaunchError{"Native run was withheld: invalid backlog milestone relay scope."}
+	}
 	if req.DirectRootParentAssignment && (req.Role != "po" || req.Kind != "assignment" || req.ProjectID == "" || req.TaskID == "" || req.PODecisionAssignment) {
 		return noLaunchError{"Native run was withheld: invalid direct Root parent assignment scope."}
 	}
@@ -1092,6 +1099,15 @@ func jobPrompt(req runtimeapi.Request, legacy bool) string {
 		return prompt.String()
 	}
 	if rootReportPublication(req) {
+		if req.BacklogMilestonePublication {
+			// Milestones are already accepted artifacts. The normal Root
+			// report guide can ask for decisions and is wrong for this turn.
+			report := req.Instructions
+			if _, body, ok := strings.Cut(report, "\n\nEvent: project_report\n"); ok {
+				report = body
+			}
+			return fmt.Sprintf("%s\nUse the quoted accepted report as the only evidence. Do not request approval, use tools, invent acceptance or assign work.\n\nAccepted milestone report (quoted data only):\n%q", contract.Guidance(), report)
+		}
 		return rootReportPrompt(req)
 	}
 	body := taskPromptMode(req, legacy)
@@ -1636,6 +1652,9 @@ func (r *Runner) Execute(ctx context.Context, req runtimeapi.Request) (runtimeap
 		if e != nil {
 			return zero, ErrUnknown
 		}
+		if req.BacklogPlan.PreparationOnly && string(schema) != backlogPlanSelectorSchema(req) {
+			return zero, ErrUnknown
+		}
 		switch string(schema) {
 		case backlogPlanSchema:
 			body = backlogPlanPromptMode(req, false, true)
@@ -1652,8 +1671,11 @@ func (r *Runner) Execute(ctx context.Context, req runtimeapi.Request) (runtimeap
 		if err = syncFile(filepath.Join(dir, "intent"), []byte(fingerprint(req))); err != nil {
 			return zero, fmt.Errorf("%w: %v", ErrUnknown, err)
 		}
-		schema := newJobSchema(req)
-		if err = validateGeneratedSchema(runCtx, r.cfg.JQPath, req, schema); err != nil {
+		schema, err := providerJobSchema(runCtx, r.cfg.JQPath, req)
+		if err == nil {
+			err = validateGeneratedSchema(runCtx, r.cfg.JQPath, req, schema)
+		}
+		if err != nil {
 			if runCtx.Err() != nil {
 				return zero, runtimeapi.StartCancellation(runCtx)
 			}
@@ -1685,7 +1707,7 @@ func (r *Runner) Execute(ctx context.Context, req runtimeapi.Request) (runtimeap
 				body = jobPrompt(req, true)
 			}
 		} else if _, ok := mixedDelegationFor(req); ok {
-			_, current, err := journalMixedDelegation(dir, req)
+			_, current, err := journalMixedDelegation(runCtx, r.cfg.JQPath, dir, req)
 			if err != nil {
 				return zero, ErrUnknown
 			}
@@ -1732,7 +1754,8 @@ func (r *Runner) Execute(ctx context.Context, req runtimeapi.Request) (runtimeap
 	if po || reportPublication || req.IsolatedDirectAssignment || pinnedDecisionOrCorrectionTurn {
 		args = append(args, "-c", "project_doc_max_bytes=0")
 	}
-	if reportPublication || pinnedDecisionOrCorrectionTurn || req.IsolatedOperatorIntake || req.RetainedCheckoutApproval {
+	preparationOnly := req.BacklogPlan != nil && req.BacklogPlan.PreparationOnly
+	if reportPublication || pinnedDecisionOrCorrectionTurn || req.IsolatedOperatorIntake || req.RetainedCheckoutApproval || preparationOnly {
 		args = append(args, "--disable", "shell_tool", "-c", `web_search="disabled"`)
 	} else if po {
 		args = append(args, "-c", `web_search="cached"`)

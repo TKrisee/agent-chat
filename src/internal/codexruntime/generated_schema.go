@@ -19,7 +19,8 @@ if (.type == "object") and all(.. | objects | select(.type == "object");
   ((.properties | keys) == ((.required // []) | sort)))
 then
   if .properties.actions.maxItems == 0 then "" else
-    (.properties.actions.items.properties.type.enum // error("missing offered action types"))[]
+    (.properties.actions.items | (.anyOf // [.])[]) |
+      (.properties.type.enum // error("missing offered action types"))[]
   end
 else error("non-strict response schema") end
 `
@@ -39,6 +40,9 @@ func validateGeneratedSchema(ctx context.Context, jq string, req runtimeapi.Requ
 			allowed = slices.Contains(contract.ActionTypes(), action)
 		case req.Kind == runtimeapi.BacklogPlanKind:
 			allowed = action == runtimeapi.BacklogPlanIssueAction || action == runtimeapi.BacklogPlanPreparationAction
+			if req.BacklogPlan != nil && req.BacklogPlan.PreparationOnly {
+				allowed = action == runtimeapi.BacklogPlanPreparationAction
+			}
 		case req.Kind == runtimeapi.SnapshotStaffingKind:
 			allowed = action == runtimeapi.ReassignSnapshotRowAction
 		case action == "resolve_hold" && technicalHoldResolutionAllowed(req):

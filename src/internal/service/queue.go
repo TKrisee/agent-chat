@@ -176,6 +176,10 @@ const pendingClaimPredicate = `j.status='pending' AND (j.kind<>'work' OR NOT (` 
 			        COALESCE(j.diagnostic,'') NOT IN ('Persistent workspace requires inspection before launch.','Clean workspace requires inspection before launch.','Independent review requires inspection before launch.','Isolated assignment requires inspection before launch.') AND
 			        NOT EXISTS (SELECT 1 FROM persistent_workspace_jobs pw WHERE pw.job_id=j.id AND (EXISTS(SELECT 1 FROM persistent_workspace_faults f WHERE f.project_id=pw.project_id AND f.agent_id=pw.agent_id) OR EXISTS(SELECT 1 FROM persistent_workspace_jobs other JOIN jobs x ON x.id=other.job_id WHERE other.project_id=pw.project_id AND other.agent_id=pw.agent_id AND x.id!=j.id AND x.status IN ('submitted','running','uncertain')))) AND
 			        NOT EXISTS (SELECT 1 FROM clean_workspace_jobs cw WHERE cw.job_id=j.id AND cw.blocked=1) AND
+			        NOT EXISTS(SELECT 1 FROM backlog_stall_preparation_rows r JOIN backlog_snapshots b ON b.id=r.snapshot_id
+			         WHERE r.child_id=j.task_id AND (b.status<>'planning' OR EXISTS(SELECT 1 FROM task_holds h WHERE h.task_id IN (b.parent_id,r.child_id) AND h.status='active')
+			         OR EXISTS(SELECT 1 FROM approvals a WHERE a.task_id IN (b.parent_id,r.child_id) AND a.status='pending')
+			         OR EXISTS(SELECT 1 FROM project_goals goal WHERE goal.project_id=b.project_id AND goal.status<>'active'))) AND
 			        (j.kind!='work' OR EXISTS(SELECT 1 FROM jobs replan_worker WHERE replan_worker.id=j.id AND ` + replanChildReady + `)) AND
 			        (j.kind!='po_followup' OR ` + currentReplanParentWake + `) AND
 				        (j.kind!='po_followup' OR NOT EXISTS(SELECT 1 FROM po_uncertain_job_rebuilt recovered WHERE recovered.job_id=j.id AND (EXISTS(SELECT 1 FROM task_holds h WHERE h.task_id=j.task_id AND h.status='active') OR EXISTS(SELECT 1 FROM approvals a WHERE a.task_id=j.task_id AND a.status='pending')))) AND
@@ -415,6 +419,12 @@ func (s *Service) claimLockedMode(active map[string]bool, controlOnly bool) (*jo
 			}
 		}
 		if candidate.Status == "pending" && candidate.Kind == "work" {
+			if bound, current, err := stalledBacklogSliceCurrent(tx, candidate.job); err != nil {
+				return err
+			} else if bound && !current {
+				_, err = tx.Exec(`UPDATE jobs SET status='completed',diagnostic='Saved backlog slice authority changed before start.' WHERE id=? AND status='pending'`, candidate.ID)
+				return err
+			}
 			if bound, ok, err := isolatedChildAllowed(tx, candidate.job); err != nil {
 				return err
 			} else if bound && !ok {
@@ -469,6 +479,15 @@ func (s *Service) claimLockedMode(active map[string]bool, controlOnly bool) (*jo
 					return err
 				}
 				return operatorRootNotice(tx, candidate.Project, "", "The accepted report feedback review was withheld because its goal, evidence, or appointed owner changed.")
+			}
+		}
+		if candidate.Status == "pending" && candidate.Request.BacklogMilestonePublication {
+			if err := s.backlogMilestoneRequestCurrent(tx, candidate.job); err != nil {
+				if !errors.Is(err, errWorkflow) {
+					return err
+				}
+				_, err = tx.Exec("UPDATE jobs SET status='completed',diagnostic=? WHERE id=? AND status='pending'", err.Error(), candidate.ID)
+				return err
 			}
 		}
 		if candidate.Status == "pending" && candidate.Kind == "po_evidence" {
@@ -573,17 +592,28 @@ func (s *Service) claimLockedMode(active map[string]bool, controlOnly bool) (*jo
 			if p == nil {
 				return fmt.Errorf("invalid backlog plan request")
 			}
-			ok, err := backlogSnapshotCurrent(tx, p.SnapshotID)
-			if err != nil {
-				return err
-			}
-			var n int
-			if err = tx.QueryRow(`SELECT count(*) FROM backlog_plan_turns t JOIN backlog_snapshots b ON b.id=t.snapshot_id WHERE t.source_id=? AND b.id=? AND b.parent_id=? AND b.project_id=? AND b.po_id=? AND t.first_ordinal=?`, candidate.Source, p.SnapshotID, p.ParentTaskID, candidate.Project, candidate.Agent, p.Cursor).Scan(&n); err != nil {
-				return err
-			}
-			if !ok || n != 1 {
-				_, err = tx.Exec(`UPDATE jobs SET status='completed',diagnostic='Backlog snapshot authority changed; no planning effect was applied.' WHERE id=? AND status='pending'`, candidate.ID)
-				return err
+			if p.PreparationOnly {
+				_, valid, err := s.stalledBacklogPreparationCurrent(tx, candidate.job)
+				if err != nil {
+					return err
+				}
+				if !valid {
+					_, err = tx.Exec(`UPDATE jobs SET status='completed',diagnostic='Saved backlog conditions changed before the independent planning turn started.' WHERE id=? AND status='pending'`, candidate.ID)
+					return err
+				}
+			} else {
+				ok, err := backlogSnapshotCurrent(tx, p.SnapshotID)
+				if err != nil {
+					return err
+				}
+				var n int
+				if err = tx.QueryRow(`SELECT count(*) FROM backlog_plan_turns t JOIN backlog_snapshots b ON b.id=t.snapshot_id WHERE t.source_id=? AND b.id=? AND b.parent_id=? AND b.project_id=? AND b.po_id=? AND t.first_ordinal=?`, candidate.Source, p.SnapshotID, p.ParentTaskID, candidate.Project, candidate.Agent, p.Cursor).Scan(&n); err != nil {
+					return err
+				}
+				if !ok || n != 1 {
+					_, err = tx.Exec(`UPDATE jobs SET status='completed',diagnostic='Backlog snapshot authority changed; no planning effect was applied.' WHERE id=? AND status='pending'`, candidate.ID)
+					return err
+				}
 			}
 		}
 		if candidate.Status == "pending" && (candidate.Kind == "po_followup" || candidate.Kind == "root_independent_backlog") {
@@ -1026,6 +1056,26 @@ func (s *Service) claimLockedMode(active map[string]bool, controlOnly bool) (*jo
 				}
 				if offer != "" {
 					candidate.Request.Instructions += offer
+					candidate.request, err = json.Marshal(candidate.Request)
+					if err != nil {
+						return err
+					}
+				}
+			}
+		}
+
+		if candidate.Status == "pending" && candidate.Kind == "review" {
+			var attempted bool
+			if err = tx.QueryRow("SELECT EXISTS(SELECT 1 FROM job_attempt_timing WHERE job_id=?)", candidate.ID).Scan(&attempted); err != nil {
+				return err
+			}
+			if !attempted {
+				scope, err := readBacklogMilestone(tx, candidate.job)
+				if err != nil {
+					return err
+				}
+				if guide := scope.optIn(); guide != "" {
+					candidate.Request.Instructions += guide
 					candidate.request, err = json.Marshal(candidate.Request)
 					if err != nil {
 						return err

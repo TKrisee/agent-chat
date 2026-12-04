@@ -43,6 +43,10 @@ type actionField struct {
 func NativeActionContract(req Request) (TurnActionContract, bool) {
 	contract := TurnActionContract{project: req.ProjectID}
 	switch {
+	case req.BacklogMilestonePublication:
+		contract.text = "Summarize the exact accepted milestone for the operator and distinguish any remaining work. Leave actions and attachments empty. The app forwards the original files already linked to this report."
+		contract.requiresText = true
+		return contract, true
 	case req.RetainedCheckoutWork:
 		contract.text = "Return one factual text receipt. Describe checks run, exits and blockers. For each actual deliverable in the approved checkout, give its relative path and SHA-256 if verified. Do not upload files or return any action."
 		contract.requiresText = true
@@ -82,6 +86,14 @@ func NativeActionContract(req Request) (TurnActionContract, bool) {
 		return contract, true
 	case req.IsolatedOperatorIntake:
 		return isolatedIntakeContract(req), true
+	case req.IsolatedDirectAssignment && req.Role == "po" && req.Kind == "assignment" &&
+		req.ProjectID != "" && req.TaskID != "" && len(req.IsolatedReadyActions) == 0:
+		contract.text = "Explain which concrete prerequisite prevented independent planning."
+		contract.maxActions = 1
+		contract.action = actionDefinition{name: "report_progress", description: "Report the missing prerequisite to Root without assigning work.", fields: []actionField{
+			actionTextField("body", "Identify the specific missing evidence, dependency or input.", 4096, false, func(a Action) string { return a.Body }, func(a *Action, v string) { a.Body = v }),
+		}}
+		return contract, true
 	case IsPlanRowDecisionJob(req.Kind):
 		if req.Role != "po" || req.ProjectID == "" || req.TaskID == "" {
 			return contract, true

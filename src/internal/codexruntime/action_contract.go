@@ -1,6 +1,7 @@
 package codexruntime
 
 import (
+	"context"
 	"errors"
 	"os"
 	"path/filepath"
@@ -19,7 +20,7 @@ func mixedDelegationSchema(req runtimeapi.Request, contract runtimeapi.Delegatio
 	return `{"description":` + strconv.Quote(contract.Guidance()) + "," + legacy[1:]
 }
 
-func journalMixedDelegation(dir string, req runtimeapi.Request) (runtimeapi.DelegationActionContract, bool, error) {
+func journalMixedDelegation(ctx context.Context, jq, dir string, req runtimeapi.Request) (runtimeapi.DelegationActionContract, bool, error) {
 	contract, found := mixedDelegationFor(req)
 	if !found {
 		return contract, false, nil
@@ -37,6 +38,13 @@ func journalMixedDelegation(dir string, req runtimeapi.Request) (runtimeapi.Dele
 	case legacyJobSchema(req):
 		return contract, false, nil
 	default:
+		current, err := providerJobSchema(ctx, jq, req)
+		if err != nil {
+			return contract, false, err
+		}
+		if string(schema) == current {
+			return contract, true, nil
+		}
 		return contract, false, errActionContractShape
 	}
 }
@@ -57,6 +65,9 @@ func journalActionContract(dir string, req runtimeapi.Request) (runtimeapi.TurnA
 	}
 	schema, err := os.ReadFile(filepath.Join(dir, "schema.json"))
 	if errors.Is(err, os.ErrNotExist) {
+		if req.BacklogMilestonePublication {
+			return contract, false, errActionContractShape
+		}
 		return contract, false, nil
 	}
 	if err != nil {
@@ -66,6 +77,9 @@ func journalActionContract(dir string, req runtimeapi.Request) (runtimeapi.TurnA
 	case contract.OutputSchema():
 		return contract, true, nil
 	case legacyJobSchema(req):
+		if req.BacklogMilestonePublication {
+			return contract, false, errActionContractShape
+		}
 		return contract, false, nil
 	default:
 		return contract, false, errActionContractShape

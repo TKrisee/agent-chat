@@ -263,7 +263,25 @@ func (s *Service) enqueue(tx *sql.Tx, a agent, project, task, source, kind, inst
 			Scan(&req.ProjectReportDecisionRecorded); err != nil {
 			return err
 		}
+		milestone, err := backlogMilestonePublication(tx, source)
+		if err != nil {
+			return err
+		}
+		if milestone {
+			req.BacklogMilestonePublication = true
+			req.Workspace = s.workspace("_root")
+			req.Instructions, err = backlogMilestoneInstructions(tx, source)
+			if err != nil {
+				return err
+			}
+			req.Context = nil
+			j := job{ID: id, Agent: root, Kind: kind, Project: project, Task: task, Source: source, Request: req}
+			if err := s.backlogMilestoneRequestCurrent(tx, j); err != nil {
+				return err
+			}
+		}
 	}
+
 	if a.Role == "po" && task != "" && runtimeapi.PODecisionTurn(kind) {
 		decision, err := poDecisionAssigned(tx, task)
 		if err != nil {
@@ -1518,6 +1536,9 @@ func (s *Service) complete(j job, result runtimeapi.Result, uploads []runtimeapi
 			if err = s.publishSupplementalCandidateReview(tx, j); err != nil {
 				return err
 			}
+			if err = s.publishBacklogMilestone(tx, j, result.Actions); err != nil {
+				return err
+			}
 
 		}
 		if err = s.recordIndependentParentSource(tx, j.ID); err != nil {
@@ -1600,7 +1621,17 @@ func (s *Service) applyResult(tx *sql.Tx, j job, result runtimeapi.Result, files
 	if j.Kind == runtimeapi.RootProductChoiceAnswerKind {
 		return s.applyRootProductChoiceAnswer(tx, j, result, files)
 	}
+	if j.Request.BacklogMilestonePublication {
+		if err := s.backlogMilestoneRequestCurrent(tx, j); err != nil {
+			return err
+		}
+	}
 	if j.Agent == root && j.Kind == "project_report" {
+		if milestone, err := backlogMilestonePublication(tx, j.Source); err != nil {
+			return err
+		} else if milestone && (len(result.Actions) != 0 || len(result.Attachments) != 0 || len(files) != 0) {
+			return workItemPlanning("a backlog milestone relay may only summarize the chosen original receipt")
+		}
 		if err := validateReportDecision(j, result, files); err != nil {
 			return err
 		}
@@ -1812,6 +1843,9 @@ func (s *Service) applyResult(tx *sql.Tx, j job, result runtimeapi.Result, files
 		}
 	}
 	if j.Kind == "po_backlog_plan" {
+		if j.Request.BacklogPlan != nil && j.Request.BacklogPlan.PreparationOnly {
+			return s.applyStalledBacklogPreparation(tx, j, result, files)
+		}
 		return s.applyBacklogPlan(tx, j, result, files)
 	}
 	if j.Kind == "po_followup" || j.Kind == "root_independent_backlog" {

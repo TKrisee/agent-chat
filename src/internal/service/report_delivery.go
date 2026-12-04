@@ -20,6 +20,13 @@ CREATE TABLE IF NOT EXISTS project_report_deliveries (
  relay_job_id TEXT PRIMARY KEY REFERENCES jobs(id),
  message_id TEXT NOT NULL UNIQUE REFERENCES messages(id)
 );
+CREATE TABLE IF NOT EXISTS backlog_milestone_publications (
+ message_id TEXT PRIMARY KEY REFERENCES messages(id),
+ child_report_id TEXT NOT NULL UNIQUE REFERENCES accepted_task_reports(message_id),
+ review_job_id TEXT NOT NULL UNIQUE REFERENCES jobs(id),
+ worker_receipt_id TEXT NOT NULL UNIQUE REFERENCES messages(id),
+ parent_id TEXT NOT NULL REFERENCES tasks(id)
+);
 CREATE TABLE IF NOT EXISTS project_report_decisions (
  approval_id TEXT PRIMARY KEY REFERENCES approvals(id),
  report_message_id TEXT NOT NULL UNIQUE REFERENCES messages(id),
@@ -109,17 +116,30 @@ func (s *Service) relayProjectReport(tx *sql.Tx, a agent, j job, text string, fi
 }
 
 func verifyProjectReportSource(tx *sql.Tx, j job) error {
+	milestone, err := backlogMilestonePublication(tx, j.Source)
+	if err != nil {
+		return err
+	}
+	if milestone {
+		current, err := backlogMilestoneSourceCurrent(tx, j)
+		if err != nil {
+			return err
+		}
+		if !current {
+			return workItemPlanning("the exact accepted backlog milestone is no longer available")
+		}
+	}
 	var id string
-	err := tx.QueryRow(`SELECT m.id FROM messages m JOIN projects p ON p.id=m.project_id
+	err = tx.QueryRow(`SELECT m.id FROM messages m JOIN projects p ON p.id=m.project_id
 		JOIN tasks t ON t.id=m.task_id AND t.project_id=p.id AND t.status='completed' AND t.owner_id=p.po_id
 		JOIN agents owner ON owner.id=p.po_id AND owner.project_id=p.id AND owner.role='po'
 		WHERE m.id=? AND m.task_id=? AND p.id=? AND m.sender=owner.id AND m.recipient=? AND m.role='po'
 		AND m.room_id='dm:'||CASE WHEN m.sender<m.recipient THEN m.sender||':'||m.recipient ELSE m.recipient||':'||m.sender END
 		AND length(trim(m.text))>0
-		AND (NOT EXISTS(SELECT 1 FROM accepted_task_reports r WHERE r.task_id=t.id AND r.message_id<>m.id)
+		AND (? OR NOT EXISTS(SELECT 1 FROM accepted_task_reports r WHERE r.task_id=t.id AND r.message_id<>m.id)
 		 OR EXISTS(SELECT 1 FROM local_candidate_issue_rows row JOIN jobs work ON work.id=row.worker_job_id
 			JOIN local_candidate_intents intent ON intent.origin_id=row.origin_id AND intent.project_id=p.id AND intent.po_id=owner.id
-			WHERE row.published_id=m.id AND row.disposition='reviewed' AND work.task_id=t.id))`, j.Source, j.Task, j.Project, root).Scan(&id)
+			WHERE row.published_id=m.id AND row.disposition='reviewed' AND work.task_id=t.id))`, j.Source, j.Task, j.Project, root, milestone).Scan(&id)
 	if errors.Is(err, sql.ErrNoRows) {
 		return fmt.Errorf("%w: exact accepted PO report unavailable", errWorkflow)
 	}

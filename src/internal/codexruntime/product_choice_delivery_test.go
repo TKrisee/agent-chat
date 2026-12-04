@@ -21,7 +21,7 @@ func TestNativeStructuredChoiceDeliveryGuidance(t *testing.T) {
 				req.Role, req.AgentID, req.TaskID = "po", "po", "task"
 				req.ReferenceSelection, req.InitialProjectPlan, req.ParentPlanning = true, true, true
 				cue = "Structured informational choices use product_choice"
-				filter = `.properties.actions.items | (.required|index("product_choice")!=null) and (.properties.type.enum|index("request_product_question")!=null)`
+				filter = `.properties.actions.items | any(.anyOf[]; (.required|index("product_choice")!=null) and (.properties.type.enum|index("request_product_question")!=null))`
 			}
 			if kind == runtimeapi.RootWorkerQuestionKind {
 				req.Context = []runtimeapi.Message{{ID: "exact-question", Sender: "po", Role: "po", Text: "Which preview should we use?"}}

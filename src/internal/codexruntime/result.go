@@ -218,9 +218,9 @@ func newJobSchema(req runtimeapi.Request) string {
 		return contract.OutputSchema()
 	}
 	if contract, ok := mixedDelegationFor(req); ok {
-		return mixedDelegationSchema(req, contract)
+		return flatPOReportTaskSchema(req, mixedDelegationSchema(req, contract))
 	}
-	return legacyJobSchema(req)
+	return flatPOReportTaskSchema(req, legacyJobSchema(req))
 }
 
 func legacyJobSchema(req runtimeapi.Request) string {
@@ -783,14 +783,17 @@ func (r *Runner) readResult(ctx context.Context, dir string, req runtimeapi.Requ
 		if e != nil {
 			return result, errResultShape
 		}
+		if req.BacklogPlan.PreparationOnly && string(schema) != backlogPlanSelectorSchema(req) {
+			return result, errResultShape
+		}
 		switch string(schema) {
+		case backlogPlanSelectorSchema(req):
+			selectorMode = true
 		case backlogPlanSchema:
 		case withoutBacklogPreparation(backlogPlanSchema):
 			legacyBacklogSchema = true
 		case withoutBacklogPreparation(backlogPlanSelectorSchema(req)):
 			legacyBacklogSchema, selectorMode = true, true
-		case backlogPlanSelectorSchema(req):
-			selectorMode = true
 		default:
 			return result, errResultShape
 		}
@@ -800,7 +803,11 @@ func (r *Runner) readResult(ctx context.Context, dir string, req runtimeapi.Requ
 	if err != nil {
 		return result, err
 	}
-	delegation, mixed, err := journalMixedDelegation(dir, req)
+	delegation, mixed, err := journalMixedDelegation(ctx, r.cfg.JQPath, dir, req)
+	if err != nil {
+		return result, err
+	}
+	reportTaskProjection, err := currentPOReportTaskProjection(ctx, r.cfg.JQPath, dir, req)
 	if err != nil {
 		return result, err
 	}
@@ -907,6 +914,12 @@ func (r *Runner) readResult(ctx context.Context, dir string, req runtimeapi.Requ
 			}
 			if len(values) != 40 {
 				return result, errors.New("malformed action")
+			}
+			if reportTaskProjection && (values[0] == "report_progress" || values[0] == "report") && values[5] != "" {
+				if values[5] != req.TaskID {
+					return runtimeapi.Result{}, errRoleAction
+				}
+				values[5] = ""
 			}
 			var retainedCheckout *runtimeapi.RetainedCheckoutScope
 			if values[35] != "" {

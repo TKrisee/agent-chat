@@ -171,7 +171,11 @@ func (s *Service) scheduleBacklogPlan(tx *sql.Tx, snapshot string) error {
 	if err := s.scheduleBacklogPlanTurn(tx, snapshot, ""); err != nil {
 		return err
 	}
-	return s.scheduleBacklogTransferAssessment(tx, snapshot)
+	if err := s.scheduleBacklogTransferAssessment(tx, snapshot); err != nil {
+		return err
+	}
+	_, err := s.scheduleStalledBacklogPreparation(tx, snapshot, "", "")
+	return err
 }
 
 // Only the operator reconciliation transaction supplies a replaced source.

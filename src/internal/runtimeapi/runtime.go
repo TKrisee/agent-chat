@@ -65,6 +65,7 @@ type SupplementalEvidenceOffer struct {
 }
 
 type Request struct {
+	BacklogMilestonePublication        bool              `json:"backlog_milestone_publication,omitempty"`
 	DirectRootParentAssignment         bool              `json:"direct_root_parent_assignment,omitempty"`
 	RetainedCheckoutWork               bool              `json:"retained_checkout_work,omitempty"`
 	RetainedCheckoutIdentity           string            `json:"retained_checkout_identity,omitempty"`
@@ -192,6 +193,7 @@ const MaxBacklogPlanChunk = 24
 // BacklogPlanInput contains one chunk of an authenticated app-owned snapshot.
 // DependencyIssueIDs can include issues outside this chunk in the same snapshot.
 type BacklogPlanInput struct {
+	PreparationOnly    bool                  `json:"preparation_only,omitempty"`
 	SnapshotID         string                `json:"snapshot_id"`
 	ParentTaskID       string                `json:"parent_task_id"`
 	Cursor             int                   `json:"cursor"`

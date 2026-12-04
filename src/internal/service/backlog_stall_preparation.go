@@ -1,0 +1,426 @@
+package service
+
+import (
+	"crypto/sha256"
+	"database/sql"
+	"encoding/json"
+	"fmt"
+	"slices"
+	"strings"
+
+	"agentchat/src/internal/runtimeapi"
+)
+
+type stalledBacklogOffer struct {
+	project, parent, po, key string
+	issues                   []runtimeapi.BacklogIssue
+	workers                  []runtimeapi.BacklogWorker
+}
+
+func (s *Service) stalledBacklogOffer(tx *sql.Tx, snapshot string) (out stalledBacklogOffer, err error) {
+	valid, err := backlogSnapshotCurrent(tx, snapshot)
+	if err != nil || !valid {
+		return out, err
+	}
+	if err = tx.QueryRow("SELECT project_id,parent_id,po_id FROM backlog_snapshots WHERE id=?", snapshot).Scan(&out.project, &out.parent, &out.po); err != nil {
+		return out, err
+	}
+	var busy bool
+	err = tx.QueryRow(`SELECT
+  EXISTS(SELECT 1 FROM backlog_snapshot_issues WHERE snapshot_id=? AND disposition='') OR
+  NOT EXISTS(SELECT 1 FROM backlog_issue_dependencies dependency
+   JOIN backlog_snapshot_issues held ON held.snapshot_id=dependency.snapshot_id AND held.issue_id=dependency.prerequisite_id
+   LEFT JOIN tasks c ON c.id=held.child_id
+   WHERE dependency.snapshot_id=? AND (held.disposition='blocked' OR c.status='blocked'
+    OR EXISTS(SELECT 1 FROM task_holds h WHERE h.task_id=c.id AND h.status='active')
+    OR EXISTS(SELECT 1 FROM approvals a WHERE a.task_id=c.id AND a.status='pending')
+    OR ((c.status='queued' OR c.id IS NULL) AND EXISTS(SELECT 1 FROM jobs old WHERE old.agent_id=COALESCE(c.owner_id,held.worker_id)
+       AND old.project_id=? AND old.kind='work' AND old.status='uncertain')))) OR
+  EXISTS(SELECT 1 FROM project_workspace_roots WHERE project_id=?) OR
+  EXISTS(SELECT 1 FROM backlog_stall_preparation_rows r JOIN tasks child ON child.id=r.child_id
+    WHERE r.snapshot_id=? AND child.status NOT IN ('completed','blocked')) OR
+  EXISTS(SELECT 1 FROM jobs j WHERE j.project_id=? AND j.kind='work' AND
+    (j.status IN ('submitted','running') OR (`+pendingClaimPredicate+`)))`, snapshot, snapshot, out.project, out.project, snapshot, out.project, false).Scan(&busy)
+	if err != nil || busy {
+		return out, err
+	}
+	type row struct {
+		issue                  runtimeapi.BacklogIssue
+		title, brief, evidence string
+		initialPreparation     string
+	}
+	rows, err := querySlice(tx, `SELECT i.issue_id,i.revision,i.title,i.source_status,i.state_type,i.description,i.work_title,i.brief,
+  COALESCE((SELECT COALESCE(p.child_id,'pending') FROM backlog_issue_preparations p WHERE p.snapshot_id=i.snapshot_id AND p.issue_id=i.issue_id),''),
+  COALESCE((SELECT group_concat(state,'; ') FROM (
+   SELECT p.issue_id || ' (' || COALESCE(t.status, 'not admitted') || ')' AS state
+   FROM backlog_issue_dependencies d JOIN backlog_snapshot_issues p
+    ON p.snapshot_id=d.snapshot_id AND p.issue_id=d.prerequisite_id
+   LEFT JOIN tasks t ON t.id=p.child_id
+   WHERE d.snapshot_id=i.snapshot_id AND d.issue_id=i.issue_id
+    AND NOT (p.disposition='no_action' AND p.state_type='completed')
+    AND (p.disposition<>'ready' OR t.status IS NULL OR t.status<>'completed')
+   ORDER BY p.issue_id
+  )), '')
+  FROM backlog_snapshot_issues i
+  WHERE i.snapshot_id=? AND i.disposition='ready' AND i.child_id IS NULL ORDER BY i.ordinal`, func(r *sql.Rows) (row, error) {
+		var v row
+		e := r.Scan(&v.issue.ID, &v.issue.Revision, &v.issue.Title, &v.issue.Status, &v.issue.StateType, &v.issue.Description, &v.title, &v.brief, &v.initialPreparation, &v.evidence)
+		return v, e
+	}, snapshot)
+	if err != nil {
+		return out, err
+	}
+	h := sha256.New()
+	// An accepted, genuinely delivered slice is new evidence of the current
+	// state; emitting empty plans or failed attempts cannot change this key.
+	completed, err := querySlice(tx, `SELECT r.message_id FROM backlog_stall_preparation_rows saved
+	 JOIN tasks child ON child.id=saved.child_id AND child.status='completed'
+	 JOIN accepted_task_reports r ON r.task_id=child.id
+	 WHERE saved.snapshot_id=? ORDER BY saved.issue_id,r.message_id`, func(r *sql.Rows) (string, error) {
+		var id string
+		err := r.Scan(&id)
+		return id, err
+	}, snapshot)
+	if err != nil {
+		return out, err
+	}
+	for _, id := range completed {
+		fmt.Fprintf(h, "%q\n", id)
+	}
+	for _, r := range rows {
+		if r.evidence == "" {
+			continue
+		}
+		fmt.Fprintf(h, "%q %q %q %q\n", r.issue.ID, r.issue.Revision, r.brief, r.evidence)
+		{
+
+			overlaps, err := backlogIssueOverlaps(tx, snapshot, out.project, out.parent, r.issue.ID, "")
+			if err != nil {
+				return out, err
+			}
+			if r.initialPreparation == "pending" {
+				continue
+			}
+			if r.initialPreparation != "" {
+				overlaps = append(overlaps, r.initialPreparation)
+			}
+			allowed, receipts, err := stalledBacklogPriorWork(tx, out.project, out.po, overlaps, "")
+			if err != nil {
+				return out, err
+			}
+			for _, receipt := range receipts {
+				fmt.Fprintln(h, receipt)
+			}
+			if !allowed || len(out.issues) >= 24 {
+				continue
+			}
+			if len(receipts) > 0 {
+				r.issue.Description += "\nPreviously accepted work for this issue (compare exact records; do not duplicate):\n" + strings.Join(receipts, "\n")
+			}
+			r.issue.Description += fmt.Sprintf("\nSaved delivery (preserve): %q — %q\nUnmet delivery prerequisites: %s.", r.title, r.brief, r.evidence)
+			if len(r.issue.Description) <= 32768 {
+				out.issues = append(out.issues, r.issue)
+			}
+		}
+	}
+	if len(out.issues) == 0 {
+		return out, nil
+	}
+	out.workers, err = querySlice(tx, `SELECT a.id,a.name FROM agents a
+  WHERE a.project_id=? AND a.role='worker'
+   AND NOT EXISTS(SELECT 1 FROM project_team_retired r WHERE r.kind='agent' AND r.id=a.id)
+   AND NOT EXISTS(SELECT 1 FROM one_shot_workers w WHERE w.agent_id=a.id)
+   AND NOT EXISTS(SELECT 1 FROM jobs j WHERE j.agent_id=a.id AND j.status IN ('pending','submitted','running','uncertain'))
+   AND NOT EXISTS(SELECT 1 FROM persistent_workspace_faults f WHERE f.project_id=a.project_id AND f.agent_id=a.id)
+   AND NOT EXISTS(SELECT 1 FROM agent_model_providers route WHERE route.agent_id=a.id
+    AND NOT EXISTS(SELECT 1 FROM local_model_providers provider WHERE provider.id=route.provider AND provider.port=route.port AND provider.enabled=1))
+  ORDER BY a.id LIMIT 64`, func(r *sql.Rows) (runtimeapi.BacklogWorker, error) {
+		var v runtimeapi.BacklogWorker
+		e := r.Scan(&v.ID, &v.Name)
+		return v, e
+	}, out.project)
+	if err != nil || len(out.workers) == 0 {
+		return out, err
+	}
+	for _, w := range out.workers {
+		fmt.Fprintf(h, "%q\n", w.ID)
+	}
+	out.key = fmt.Sprintf("%x", h.Sum(nil))
+	return out, nil
+}
+
+func (s *Service) scheduleStalledBacklogPreparation(tx *sql.Tx, snapshot, resume, note string) (bool, error) {
+	offer, err := s.stalledBacklogOffer(tx, snapshot)
+	if err != nil || offer.key == "" {
+		return false, err
+	}
+	stateKey := offer.key
+	if resume != "" {
+		stateKey += ":operator"
+	}
+	var busy bool
+	err = tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM backlog_stall_preparation_turns t JOIN jobs j ON j.id=t.job_id
+  WHERE t.snapshot_id=? AND (t.state_key=? OR (? AND t.state_key=?)
+    OR j.status IN ('pending','submitted','running')))`, snapshot, stateKey, resume == "", offer.key+":operator").Scan(&busy)
+	if err != nil || busy {
+		return false, err
+	}
+	po, err := getAgent(tx, offer.po)
+	if err != nil || po.Provider != "" {
+		return false, err
+	}
+	var scope string
+	if err = tx.QueryRow("SELECT g.scope FROM backlog_snapshots b JOIN root_backlog_grants g ON g.origin_id=b.grant_origin WHERE b.id=?", snapshot).Scan(&scope); err != nil {
+		return false, err
+	}
+	source, id := newID(), newID()
+	if resume != "" {
+		source = resume
+		if err = addMessage(tx, source, operator, offer.po, "operator", note, offer.project, offer.parent); err != nil {
+			return false, err
+		}
+	} else if err = addMessage(tx, source, "service", offer.po, "system", "Check the stalled saved backlog for independent delivery slices.", offer.project, ""); err != nil {
+		return false, err
+	}
+	req := runtimeapi.Request{ID: id, AgentID: offer.po, Role: "po", ProjectID: offer.project, Kind: runtimeapi.BacklogPlanKind,
+		Workspace: s.workspace("_root"), Model: po.Model, Effort: po.Effort,
+		Instructions: "Use only this existing operator grant: " + scope + "\nFind useful independently runnable implementation or production deliverables within the offered frozen issue rows. A slice can be code, an asset, tooling, or testing that can finish independently. Preserve original delivery, prerequisites, reviews and all held workspaces. Historical accepted reports below are context. This turn does not stage their attachments or grant access to a held checkout. Choose a slice that can finish with the issued brief and independently approved tools or inputs. If no such slice is ready, explain the concrete missing input or capability.",
+		BacklogPlan:  &runtimeapi.BacklogPlanInput{PreparationOnly: true, SnapshotID: snapshot, ParentTaskID: offer.parent, Issues: offer.issues, Workers: offer.workers}}
+	if resume != "" {
+		req.Context = []runtimeapi.Message{{ID: source, Sender: operator, Role: "operator", Text: note}}
+	} else {
+		// A prior Root-assigned request provides context only. The grant remains
+		// the original exact snapshot grant, even if the request asks for more.
+		var prior runtimeapi.Message
+		err = tx.QueryRow(`SELECT origin.id,origin.text FROM direct_root_assignments d
+		 JOIN backlog_snapshots b ON b.id=? AND b.project_id=d.project_id AND b.po_id=d.po_id AND b.goal_revision=d.goal_revision
+		 JOIN messages captured ON captured.id=b.id
+		 JOIN jobs root_turn ON root_turn.id=d.root_job_id AND root_turn.agent_id='root' AND root_turn.source_id=d.origin_id
+		  AND root_turn.status='completed' AND COALESCE(root_turn.diagnostic,'')=''
+		 JOIN messages origin ON origin.id=root_turn.source_id AND origin.sender='operator' AND origin.recipient='root'
+		  AND origin.role='operator' AND origin.room_id='dm:operator:root' AND origin.seq>captured.seq
+		 JOIN tasks assigned ON assigned.id=d.task_id AND assigned.status='blocked' AND assigned.owner_id=d.po_id
+		 JOIN jobs fault ON fault.source_id=d.assignment_id AND fault.task_id=assigned.id AND fault.agent_id=d.po_id
+		  AND fault.kind='assignment' AND fault.status='completed' AND COALESCE(fault.diagnostic,'')<>''
+		 WHERE NOT EXISTS(SELECT 1 FROM message_attachments a WHERE a.message_id=origin.id)
+		 ORDER BY origin.seq DESC LIMIT 1`, snapshot).Scan(&prior.ID, &prior.Text)
+		if err != nil && err != sql.ErrNoRows {
+			return false, err
+		}
+		if err == nil {
+			prior.Sender, prior.Role = operator, "operator"
+			req.Context = []runtimeapi.Message{prior}
+		}
+	}
+	body, err := json.Marshal(req)
+	if err != nil {
+		return false, err
+	}
+	if _, err = tx.Exec("INSERT INTO jobs(id,agent_id,project_id,source_id,kind,status,request,next_at) VALUES(?,?,?,?,?,'pending',?,?)", id, offer.po, offer.project, source, req.Kind, body, now()); err != nil {
+		return false, err
+	}
+	_, err = tx.Exec("INSERT INTO backlog_stall_preparation_turns(job_id,snapshot_id,state_key) VALUES(?,?,?)", id, snapshot, stateKey)
+	return err == nil, err
+}
+
+func (s *Service) stalledBacklogPreparationCurrent(tx *sql.Tx, j job) (stalledBacklogOffer, bool, error) {
+	p := j.Request.BacklogPlan
+	var snapshot, key string
+	err := tx.QueryRow("SELECT snapshot_id,state_key FROM backlog_stall_preparation_turns WHERE job_id=?", j.ID).Scan(&snapshot, &key)
+	if err == sql.ErrNoRows {
+		return stalledBacklogOffer{}, false, nil
+	}
+	if err != nil || p == nil || !p.PreparationOnly || p.SnapshotID != snapshot || j.Task != "" {
+		return stalledBacklogOffer{}, false, err
+	}
+	offer, err := s.stalledBacklogOffer(tx, snapshot)
+	if err != nil || offer.key != strings.TrimSuffix(key, ":operator") || offer.parent != p.ParentTaskID || offer.po != j.Agent || offer.project != j.Project ||
+		!slices.Equal(offer.issues, p.Issues) || !slices.Equal(offer.workers, p.Workers) {
+		return offer, false, err
+	}
+	po, err := getAgent(tx, offer.po)
+	return offer, err == nil && po.Provider == "" && j.Request.Model == po.Model, err
+}
+
+func (s *Service) applyStalledBacklogPreparation(tx *sql.Tx, j job, result runtimeapi.Result, files []attachmentData) error {
+	offer, ok, err := s.stalledBacklogPreparationCurrent(tx, j)
+	if err != nil {
+		return err
+	}
+	if !ok || len(files) != 0 || !runtimeapi.ValidBacklogPreparationOnlyResult(j.Request, result) {
+		return fmt.Errorf("%w: stalled backlog scope or authority changed", errWorkflow)
+	}
+	for _, a := range result.Actions {
+		var title, brief string
+		if err = tx.QueryRow("SELECT work_title,brief FROM backlog_snapshot_issues WHERE snapshot_id=? AND issue_id=?", j.Request.BacklogPlan.SnapshotID, a.BacklogIssueID).Scan(&title, &brief); err != nil {
+			return err
+		}
+		if strings.EqualFold(strings.TrimSpace(brief), strings.TrimSpace(a.Body)) || strings.EqualFold(title, a.BacklogIssueID+" "+strings.TrimSpace(a.Title)) {
+			return fmt.Errorf("%w: independent slice duplicates saved delivery", errWorkflow)
+		}
+	}
+	if len(result.Actions) == 0 {
+		if strings.TrimSpace(result.Text) == "" {
+			return fmt.Errorf("%w: explain the missing input for independent work", errWorkflow)
+		}
+		return workflowNotice(tx, j.Project, "backlog-stall-preparation:"+j.ID, "The project owner found no ready independent slice for the current saved backlog. "+result.Text)
+	}
+	po, err := getAgent(tx, j.Agent)
+	if err != nil {
+		return err
+	}
+	for _, action := range result.Actions {
+		if err = s.queueStalledBacklogSlice(tx, j, po, offer.parent, action); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (s *Service) queueStalledBacklogSlice(tx *sql.Tx, turn job, po agent, parent string, action runtimeapi.Action) error {
+	snapshot := turn.Request.BacklogPlan.SnapshotID
+	key := stalledDeliverableTitle(action.BacklogIssueID, action.Title)
+	var duplicate bool
+	err := tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM backlog_stall_preparation_rows WHERE snapshot_id=? AND issue_id=?
+	 AND (deliverable_key=? OR trim(brief)=trim(?)))`, snapshot, action.BacklogIssueID, key, action.Body).Scan(&duplicate)
+	if err != nil {
+		return err
+	}
+	if duplicate {
+		return fmt.Errorf("%w: this independent deliverable already has a saved work item", errWorkflow)
+	}
+	competing, err := querySlice(tx, `SELECT child.title,m.text FROM project_tracked_issue_work ordinary
+	 JOIN tasks child ON child.id=ordinary.child_task_id AND child.status<>'completed'
+	 JOIN jobs work ON work.task_id=child.id AND work.kind='work'
+	 JOIN messages m ON m.id=work.source_id
+	 WHERE ordinary.project_id=? AND upper(ordinary.issue_id)=upper(?)`, scanStalledDeliverable, turn.Project, action.BacklogIssueID)
+	if err != nil {
+		return err
+	}
+	if matchesStalledDeliverable(competing, action.BacklogIssueID, action.Title, action.Body) {
+		return workItemPlanning("an ordinary assignment already has this independent deliverable")
+	}
+	overlaps, err := backlogIssueOverlaps(tx, snapshot, turn.Project, parent, action.BacklogIssueID, "")
+	if err != nil {
+		return err
+	}
+	allowed, _, err := stalledBacklogPriorWork(tx, turn.Project, po.ID, overlaps, action.Body)
+	if err != nil {
+		return err
+	}
+	if !allowed {
+		return fmt.Errorf("%w: independent deliverable overlaps unfinished or already accepted work", errWorkflow)
+	}
+	child := newID()
+	brief := action.Body + fmt.Sprintf("\n\nSaved issue %s at revision %s. Produce and return the scoped files through normal review. Work only in this clean workspace with inputs already approved for this assignment. Earlier report references do not provide their attachments or access to any held checkout. Report the exact missing input if you cannot complete the slice.", action.BacklogIssueID, action.BacklogIssueRevision)
+	if err = s.queuePOWorkItem(tx, job{ID: turn.ID, Project: turn.Project, Task: parent, Agent: po.ID, Kind: "po_backlog_plan",
+		Request: runtimeapi.Request{CleanWorkspaceSelection: true}}, po, runtimeapi.Action{Type: "queue_work_item", Project: turn.Project, Recipient: action.Recipient,
+		Title: action.BacklogIssueID + " preparation: " + action.Title, Body: brief, CleanWorkspace: true}, plannedWorkItem{child: child}); err != nil {
+		return err
+	}
+	_, err = tx.Exec("INSERT INTO backlog_stall_preparation_rows(snapshot_id,issue_id,revision,job_id,child_id,deliverable_key,title,brief) VALUES(?,?,?,?,?,?,?,?)",
+		snapshot, action.BacklogIssueID, action.BacklogIssueRevision, turn.ID, child, key, action.Title, action.Body)
+	return err
+}
+
+func stalledBacklogSliceCurrent(tx *sql.Tx, j job) (bool, bool, error) {
+	if j.Kind != "work" {
+		return false, false, nil
+	}
+	var snapshot string
+	var bound bool
+	err := tx.QueryRow(`SELECT r.snapshot_id, EXISTS(SELECT 1 FROM backlog_snapshot_issues i
+	 WHERE i.snapshot_id=r.snapshot_id AND i.issue_id=r.issue_id AND i.revision=r.revision AND i.disposition='ready')
+	 FROM backlog_stall_preparation_rows r WHERE r.child_id=?`, j.Task).Scan(&snapshot, &bound)
+	if err == sql.ErrNoRows {
+		return false, false, nil
+	}
+	if err != nil || !bound {
+		return true, false, err
+	}
+	var held bool
+	err = tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM task_holds h WHERE h.task_id=? AND h.status='active')
+	 OR EXISTS(SELECT 1 FROM approvals a WHERE a.task_id=? AND a.status='pending')`, j.Task, j.Task).Scan(&held)
+	if err != nil || held {
+		return true, false, err
+	}
+	ok, err := backlogSnapshotCurrent(tx, snapshot)
+	return true, ok, err
+}
+
+func stalledBacklogPriorWork(tx *sql.Tx, project, po string, overlaps []string, proposed string) (bool, []string, error) {
+	var receipts []string
+	for _, task := range overlaps {
+		proof, accepted, err := distinctAcceptedTask(tx, project, po, task)
+		if err != nil || !accepted {
+			return false, nil, err
+		}
+		if proposed != "" && strings.EqualFold(strings.TrimSpace(proposed), strings.TrimSpace(proof.originalBrief)) {
+			return false, nil, nil
+		}
+		var title, text string
+		if err = tx.QueryRow("SELECT t.title,substr(m.text,1,700) FROM tasks t JOIN messages m ON m.task_id=t.id AND m.id=? WHERE t.id=?", proof.report, task).Scan(&title, &text); err != nil {
+			return false, nil, err
+		}
+		receipts = append(receipts, fmt.Sprintf("task %q (%q), accepted report %q: %q", task, title, proof.report, text)+" Saved scope: "+strings.TrimSpace(proof.originalBrief))
+	}
+	return true, receipts, nil
+}
+
+func (s *Service) stalledBacklogContinuation(tx *sql.Tx, task string) (string, bool, error) {
+	var snapshot string
+	err := tx.QueryRow("SELECT id FROM backlog_snapshots WHERE parent_id=? AND status='planning'", task).Scan(&snapshot)
+	if err == sql.ErrNoRows {
+		return "", false, nil
+	}
+	if err != nil {
+		return "", false, err
+	}
+	offer, err := s.stalledBacklogOffer(tx, snapshot)
+	if err != nil || offer.key == "" {
+		return "", false, err
+	}
+	var available bool
+	err = tx.QueryRow(`SELECT NOT EXISTS(SELECT 1 FROM backlog_stall_preparation_turns t JOIN jobs j ON j.id=t.job_id
+	 WHERE t.snapshot_id=? AND (t.state_key=? OR j.status IN ('pending','submitted','running')))`, snapshot, offer.key+":operator").Scan(&available)
+	return snapshot, available, err
+}
+
+type stalledDeliverable struct{ title, body string }
+
+func scanStalledDeliverable(r *sql.Rows) (stalledDeliverable, error) {
+	var out stalledDeliverable
+	err := r.Scan(&out.title, &out.body)
+	return out, err
+}
+
+func stalledDeliverableTitle(issue, title string) string {
+	name := strings.ToLower(strings.Join(strings.Fields(title), " "))
+	name = strings.TrimPrefix(name, strings.ToLower(issue)+" ")
+	return strings.TrimPrefix(name, "preparation: ")
+}
+
+func matchesStalledDeliverable(items []stalledDeliverable, issue, title, body string) bool {
+	key := stalledDeliverableTitle(issue, title)
+	return slices.ContainsFunc(items, func(item stalledDeliverable) bool {
+		return stalledDeliverableTitle(issue, item.title) == key ||
+			strings.EqualFold(strings.TrimSpace(item.body), strings.TrimSpace(body))
+	})
+}
+
+func guardStalledBacklogSliceReservation(tx *sql.Tx, project string, action runtimeapi.Action) error {
+	if action.ExternalIssueID == "" {
+		return nil
+	}
+	items, err := querySlice(tx, `SELECT r.title,r.brief FROM backlog_stall_preparation_rows r
+	 JOIN backlog_snapshots b ON b.id=r.snapshot_id JOIN tasks child ON child.id=r.child_id
+	 WHERE b.project_id=? AND upper(r.issue_id)=upper(?) AND child.status<>'completed'`,
+		scanStalledDeliverable, project, action.ExternalIssueID)
+	if err != nil {
+		return err
+	}
+	if matchesStalledDeliverable(items, action.ExternalIssueID, action.Title, action.Body) {
+		return workItemPlanning("a saved independent slice already reserves this tracked deliverable")
+	}
+	return nil
+}

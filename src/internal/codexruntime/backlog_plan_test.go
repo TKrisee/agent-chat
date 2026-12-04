@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"syscall"
 	"testing"
@@ -297,5 +298,85 @@ func TestBacklogPreparationNativeRecoveryContract(t *testing.T) {
 	}
 	if _, err = read(legacy, backlogPlanRow("issue-1", "ready", "W01", "Deliver", `[]`)); err != nil {
 		t.Fatalf("legacy primary-only result could not recover: %v", err)
+	}
+}
+
+func TestBacklogPreparationOnlyNativeContract(t *testing.T) {
+	req := backlogPlanRequest(t, 2)
+	ordinary := fingerprint(req)
+	req.BacklogPlan.PreparationOnly = true
+	req.BacklogPlan.Issues[1].Revision = "different-revision"
+	req.BacklogPlan.Workers = append(req.BacklogPlan.Workers, runtimeapi.BacklogWorker{ID: "asset-worker", Name: "Asset Worker"})
+	if ordinary == fingerprint(req) {
+		t.Fatal("preparation authorization missing from intent")
+	}
+	schemaCheck(t, newJobSchema(req), `.properties.actions | .maxItems==2 and
+		.items.properties.type.enum==["plan_backlog_preparation"] and .items.properties.depends_on.maxItems==0 and
+		.items.properties.backlog_issue_id.enum==["issue-1","issue-2"]`)
+	if output := prompt(req); strings.Contains(output, "Return exactly one plan_backlog_issue") || !strings.Contains(output, "actual code, assets") {
+		t.Fatal("prompt does not preserve independent implementation scope")
+	}
+	const first = `{"type":"plan_backlog_preparation","project":"fixture","title":"Implement independent code slice","body":"Build the exact approved bounded code deliverable.","recipient":"W01","depends_on":[],"backlog_issue_id":"issue-1","backlog_issue_revision":"revision","backlog_disposition":"ready"}`
+	const second = `{"type":"plan_backlog_preparation","project":"fixture","title":"Make independent audio asset","body":"Create the scoped offline prototype in the approved area.","recipient":"W02","depends_on":[],"backlog_issue_id":"issue-2","backlog_issue_revision":"different-revision","backlog_disposition":"ready"}`
+	resultJSON := `{"text":"","actions":[` + first + `,` + second + `],"attachments":[]}`
+	resultJSON = strings.ReplaceAll(resultJSON, `"project":"fixture"`, `"project":`+strconv.Quote(req.ProjectID))
+	parsed, err := readContractRaw(t, req, resultJSON)
+	if err != nil || len(parsed.Actions) != 2 || parsed.Actions[1].Recipient != "asset-worker" {
+		t.Fatalf("independent implementation slice not accepted: %+v %v", parsed, err)
+	}
+	for name, broken := range map[string]string{
+		"normal delivery":     strings.Replace(resultJSON, "plan_backlog_preparation", "plan_backlog_issue", 1),
+		"wrong revision pair": strings.Replace(resultJSON, "different-revision", "revision", 1),
+		"foreign worker":      strings.Replace(resultJSON, "W02", "W99", 1),
+		"foreign project":     strings.Replace(resultJSON, strconv.Quote(req.ProjectID), `"foreign"`, 1),
+		"dependency rewiring": strings.Replace(resultJSON, `"depends_on":[]`, `"depends_on":["issue-2"]`, 1),
+	} {
+		t.Run(name, func(t *testing.T) {
+			if _, err := readContractRaw(t, req, broken); err == nil {
+				t.Fatal("out-of-scope proposal was accepted")
+			}
+		})
+	}
+	blocked := `{"text":"Existing work owns the relevant source seam.","actions":[],"attachments":[]}`
+	if got, err := readContractRaw(t, req, blocked); err != nil || len(got.Actions) != 0 {
+		t.Fatalf("valid bounded blocker: %+v %v", got, err)
+	}
+}
+
+func TestBacklogPreparationOnlyNativeLaunchDisablesTools(t *testing.T) {
+	runner, _, dir := setup(t)
+	req := backlogPlanRequest(t, 1)
+	req.BacklogPlan.PreparationOnly = true
+	argsFile := filepath.Join(dir, "args")
+	t.Setenv("FAKE_ARGS", argsFile)
+	t.Setenv("FAKE_RESULT", `{"text":"The required sample input is missing.","actions":[],"attachments":[]}`)
+	if _, err := runner.Execute(t.Context(), req); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(argsFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	args := "\n" + string(data) + "\n"
+	for _, want := range []string{"\n--sandbox\nread-only\n", "\n--disable\nshell_tool\n", `web_search="disabled"`} {
+		if !strings.Contains(args, want) {
+			t.Fatalf("preparation-only runner is missing %q", want)
+		}
+	}
+	ordinary := req
+	ordinary.ID = "ordinary-backlog"
+	ordinaryInput := *req.BacklogPlan
+	ordinaryInput.PreparationOnly = false
+	ordinary.BacklogPlan = &ordinaryInput
+	t.Setenv("FAKE_RESULT", `{"text":"","actions":[{"type":"plan_backlog_issue","project":"project","title":"Ready fixture","body":"Complete the fixture.","recipient":"W01","depends_on":[],"backlog_issue_id":"issue-1","backlog_issue_revision":"revision","backlog_disposition":"ready"}],"attachments":[]}`)
+	if _, err = runner.Execute(t.Context(), ordinary); err != nil {
+		t.Fatal(err)
+	}
+	data, err = os.ReadFile(argsFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(data), `web_search="cached"`) {
+		t.Fatal("ordinary planning lost its existing tool policy")
 	}
 }
