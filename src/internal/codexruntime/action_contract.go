@@ -20,32 +20,47 @@ func mixedDelegationSchema(req runtimeapi.Request, contract runtimeapi.Delegatio
 	return `{"description":` + strconv.Quote(contract.Guidance()) + "," + legacy[1:]
 }
 
-func journalMixedDelegation(ctx context.Context, jq, dir string, req runtimeapi.Request) (runtimeapi.DelegationActionContract, bool, error) {
+func journalMixedDelegation(ctx context.Context, jq, dir string, req runtimeapi.Request) (runtimeapi.DelegationActionContract, bool, bool, error) {
 	contract, found := mixedDelegationFor(req)
 	if !found {
-		return contract, false, nil
+		return contract, false, false, nil
 	}
 	schema, err := os.ReadFile(filepath.Join(dir, "schema.json"))
 	if errors.Is(err, os.ErrNotExist) {
-		return contract, false, nil
+		return contract, false, false, nil
 	}
 	if err != nil {
-		return contract, false, err
+		return contract, false, false, err
 	}
 	switch string(schema) {
 	case mixedDelegationSchema(req, contract):
-		return contract, true, nil
+		if req.StandingGuidanceSource != "" {
+			return contract, false, false, errActionContractShape
+		}
+		return contract, true, false, nil
 	case legacyJobSchema(req):
-		return contract, false, nil
+		if req.StandingGuidanceSource != "" {
+			return contract, false, false, errActionContractShape
+		}
+		return contract, false, false, nil
 	default:
 		current, err := providerJobSchema(ctx, jq, req)
 		if err != nil {
-			return contract, false, err
+			return contract, false, false, err
 		}
 		if string(schema) == current {
-			return contract, true, nil
+			return contract, true, false, nil
 		}
-		return contract, false, errActionContractShape
+		if req.StandingGuidanceSource != "" {
+			legacy, err := legacyStandingGuidanceSchema(ctx, jq, req)
+			if err != nil {
+				return contract, false, false, err
+			}
+			if string(schema) == legacy {
+				return contract, true, true, nil
+			}
+		}
+		return contract, false, false, errActionContractShape
 	}
 }
 

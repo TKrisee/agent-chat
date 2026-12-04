@@ -197,6 +197,7 @@ func (s *Service) Handler(static http.Handler) http.Handler {
 		respond(w, http.StatusOK, view)
 	})
 	mux.HandleFunc("POST /api/tasks/{id}/continue-po", s.continuePO)
+	mux.HandleFunc("POST /api/tasks/{id}/standing-guidance", s.recoverStandingDirection)
 	mux.HandleFunc("POST /api/tasks/{id}/share-operator-reference", s.shareOperatorTaskReference)
 	mux.HandleFunc("POST /api/tasks/{id}/review-uncertain-evidence", s.reviewUncertainEvidence)
 	mux.HandleFunc("POST /api/tasks/{id}/decide-uncertain-po-job", s.decideUncertainPOJob)

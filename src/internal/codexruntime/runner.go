@@ -192,6 +192,10 @@ func fingerprint(req runtimeapi.Request) string {
 			add(module)
 		}
 	}
+	if req.StandingGuidanceSource != "" {
+		add("standing-guidance-source-v1")
+		add(req.StandingGuidanceSource)
+	}
 	if req.RetainedCheckoutWork {
 		add("retained-checkout-work-v1")
 		add(req.RetainedCheckoutIdentity)
@@ -526,6 +530,11 @@ func retiredScopeTurn(kind string) bool {
 }
 
 func validate(req runtimeapi.Request) error {
+	if req.StandingGuidanceSource != "" {
+		if _, ok := standingGuidanceOrigin(req); !ok {
+			return errors.New("invalid standing guidance source")
+		}
+	}
 	if req.ReceiptEvidenceReassessment && (req.Kind != "review" || req.Role != "po" || !req.IndependentReviewIsolation ||
 		req.ProjectID == "" || req.TaskID == "" || len(req.ReceiptEvidenceFiles) != 0 || req.Provider != "" || req.Scratch != "") {
 		return noLaunchError{"Native run was withheld: invalid scoped receipt evidence reassessment."}
@@ -1165,6 +1174,9 @@ func jobPrompt(req runtimeapi.Request, legacy bool) string {
 	}
 	if delegation, ok := mixedDelegationFor(req); ok && !legacy {
 		body += "\n\n" + delegation.Guidance()
+		if req.StandingGuidanceSource != "" {
+			body += standingGuidancePrompt(req)
+		}
 	}
 	if scoped && !req.IsolatedOperatorIntake {
 		body += "\n\n" + contract.Guidance()
@@ -1768,12 +1780,15 @@ func (r *Runner) Execute(ctx context.Context, req runtimeapi.Request) (runtimeap
 				body = jobPrompt(req, true)
 			}
 		} else if _, ok := mixedDelegationFor(req); ok {
-			_, current, err := journalMixedDelegation(runCtx, r.cfg.JQPath, dir, req)
+			_, current, legacyStandingGuidance, err := journalMixedDelegation(runCtx, r.cfg.JQPath, dir, req)
 			if err != nil {
 				return zero, ErrUnknown
 			}
 			if !current {
 				body = jobPrompt(req, true)
+			}
+			if legacyStandingGuidance {
+				body = strings.Replace(body, standingGuidancePrompt(req), legacyStandingGuidancePrompt(req), 1)
 			}
 		}
 		canRetry, e := retryable(dir)

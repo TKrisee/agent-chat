@@ -256,6 +256,11 @@ func (s *Service) scheduleStalledBacklogPreparation(tx *sql.Tx, snapshot, resume
 			req.Context = []runtimeapi.Message{prior}
 		}
 	}
+	direction, err := standingBacklogDirectionContext(tx, snapshot)
+	if err != nil {
+		return false, err
+	}
+	req.BacklogPlan.StandingGuidance = direction
 	body, err := json.Marshal(req)
 	if err != nil {
 		return false, err

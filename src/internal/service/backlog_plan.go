@@ -278,7 +278,12 @@ func (s *Service) scheduleBacklogPlanTurn(tx *sql.Tx, snapshot, replacedSource s
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return err
 	}
+	direction, err := standingBacklogDirectionContext(tx, snapshot)
+	if err != nil {
+		return err
+	}
 	req := runtimeapi.Request{ID: jobID, AgentID: po, Role: "po", ProjectID: project, Kind: "po_backlog_plan", Workspace: s.workspace(project), Model: actor.Model, Effort: actor.Effort, Instructions: "Plan only the pinned issue snapshot within this existing operator grant: " + scope + standingSourcePlanningText(standingSource), BacklogPlan: &runtimeapi.BacklogPlanInput{SnapshotID: snapshot, ParentTaskID: parent, Cursor: cursor, Issues: issues, Workers: workers, ExistingTasks: existing, DependencyIssueIDs: ids}}
+	req.BacklogPlan.StandingGuidance = direction
 	body, err := json.Marshal(req)
 	if err != nil {
 		return err

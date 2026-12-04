@@ -709,6 +709,16 @@ CREATE TABLE IF NOT EXISTS receipt_evidence_requests (
 CREATE TABLE IF NOT EXISTS backlog_stalled_review_recoveries (
  failed_job_id TEXT PRIMARY KEY REFERENCES jobs(id), review_job_id TEXT NOT NULL UNIQUE REFERENCES jobs(id)
 );
+CREATE TABLE IF NOT EXISTS backlog_standing_directions (
+ id TEXT PRIMARY KEY, snapshot_id TEXT NOT NULL REFERENCES backlog_snapshots(id),
+ origin_id TEXT NOT NULL REFERENCES messages(id), text TEXT NOT NULL,
+ supersedes_id TEXT UNIQUE REFERENCES backlog_standing_directions(id)
+);
+CREATE UNIQUE INDEX IF NOT EXISTS unique_backlog_standing_direction_text
+ ON backlog_standing_directions(snapshot_id,origin_id,text) WHERE text<>'';
+CREATE TABLE IF NOT EXISTS backlog_standing_direction_plan_refreshes (
+ old_job_id TEXT PRIMARY KEY REFERENCES jobs(id), new_job_id TEXT UNIQUE NOT NULL REFERENCES jobs(id)
+);
 CREATE TABLE IF NOT EXISTS backlog_stall_preparation_turns (
  job_id TEXT PRIMARY KEY REFERENCES jobs(id), snapshot_id TEXT NOT NULL REFERENCES backlog_snapshots(id),
  state_key TEXT NOT NULL, UNIQUE(snapshot_id,state_key)
