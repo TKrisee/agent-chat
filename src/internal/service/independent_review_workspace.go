@@ -75,6 +75,21 @@ func (s *Service) independentReviewReceipt(tx *sql.Tx, j job) (independentReceip
 			return out, false, err
 		}
 	}
+	if !current && j.Kind == "review" && parentStatus == "assigned" {
+		bound, valid, err := stalledBacklogSliceCurrent(tx, job{Kind: "work", Task: j.Task})
+		if err != nil {
+			return out, false, err
+		}
+		if bound && valid {
+			// A stalled slice belongs to the saved snapshot rather than a
+			// direct Root assignment. Verify its exact clean worker receipt.
+			scope, err := readBacklogMilestone(tx, j)
+			if err != nil {
+				return out, false, err
+			}
+			current = scope.parent == out.parent && scope.receipt == out.receipt
+		}
+	}
 	return out, current, nil
 }
 
