@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.31.49](https://github.com/TKrisee/agent-chat/compare/v0.31.48...v0.31.49) (2026-12-04)
+
+
+### Bug Fixes
+
+* keep agent action inputs consistent from prompt through validation ([#267](https://github.com/TKrisee/agent-chat/issues/267)) ([3cf030b](https://github.com/TKrisee/agent-chat/commit/3cf030b92dd47a324fca2adb6ddd5d74dbe52488))
+
 ## [0.31.48](https://github.com/TKrisee/agent-chat/compare/v0.31.47...v0.31.48) (2026-12-04)
 
 
