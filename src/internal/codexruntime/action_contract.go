@@ -153,3 +153,7 @@ select((.actions | length) == ($wire.actions | length))) as $checked |
 (if $projection.worker_unoffered then "contract_worker_unoffered" else empty end),
 ($checked |
 `
+
+func directRootParentActionAllowed(req runtimeapi.Request, action string) bool {
+	return !req.DirectRootParentAssignment || (action != "queue_worker" && action != "accept_result")
+}

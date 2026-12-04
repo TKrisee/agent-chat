@@ -185,6 +185,9 @@ func fingerprint(req runtimeapi.Request) string {
 		add("retained-checkout-work-v1")
 		add(req.RetainedCheckoutIdentity)
 	}
+	if req.DirectRootParentAssignment {
+		add("direct-root-parent-assignment-v1")
+	}
 	if req.RetainedCheckoutApproval {
 		add("retained-checkout-approval-v1")
 	}
@@ -492,6 +495,9 @@ func retiredScopeTurn(kind string) bool {
 }
 
 func validate(req runtimeapi.Request) error {
+	if req.DirectRootParentAssignment && (req.Role != "po" || req.Kind != "assignment" || req.ProjectID == "" || req.TaskID == "" || req.PODecisionAssignment) {
+		return noLaunchError{"Native run was withheld: invalid direct Root parent assignment scope."}
+	}
 	if err := validateRetainedCheckoutRequest(req); err != nil {
 		return err
 	}
@@ -1040,7 +1046,13 @@ func jobPrompt(req runtimeapi.Request, legacy bool) string {
 	scoped = scoped && !legacy
 	if req.RetainedCheckoutWork {
 		var b strings.Builder
-		fmt.Fprintf(&b, "Approved retained checkout work. Exact shell working directory: %q. Use that directory for every command and write only inside it. Work offline. Do not fetch, push, publish, request escalation or substitute another checkout. Attach only evidence files from this checkout. Report actual tools, checks and outcomes. If a necessary tool or input is unavailable, state the concrete blocker.\n\nApproved brief: %s", req.Workspace, req.Instructions)
+		fmt.Fprintf(&b, "Approved retained checkout work. Exact shell working directory: %q. Use that directory for every command and write only inside it. Work offline. Do not fetch, push, publish, request escalation or substitute another checkout. ", req.Workspace)
+		if scoped {
+			b.WriteString(contract.Guidance())
+		} else {
+			b.WriteString("Attach only evidence files from this checkout. Report actual tools, checks and outcomes. If a necessary tool or input is unavailable, state the concrete blocker.")
+		}
+		fmt.Fprintf(&b, "\n\nApproved brief: %s", req.Instructions)
 		for _, message := range req.Context {
 			fmt.Fprintf(&b, "\n\nQuoted %s input: %q", message.Role, message.Text)
 		}
@@ -1075,6 +1087,9 @@ func jobPrompt(req runtimeapi.Request, legacy bool) string {
 		return rootReportPrompt(req)
 	}
 	body := taskPromptMode(req, legacy)
+	if req.DirectRootParentAssignment {
+		body += "\nUse queue_work_item for worker assignments. Accept worker results only in their receipt-pinned child review."
+	}
 	if delegation, ok := mixedDelegationFor(req); ok && !legacy {
 		body += "\n\n" + delegation.Guidance()
 	}

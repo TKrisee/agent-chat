@@ -83,3 +83,26 @@ func TestMixedRootDelegationLeavesProjectChoiceAndRecipientCompatibility(t *test
 		}
 	}
 }
+
+func TestDirectRootParentAssignmentOffersOnlySupportedDelegation(t *testing.T) {
+	po := runtimeapi.Request{Role: "po", AgentID: "owner", Kind: "assignment", ProjectID: "fixture", TaskID: "parent"}
+	scoped := po
+	scoped.DirectRootParentAssignment = true
+	schemaCheck(t, newJobSchema(scoped), `.properties.actions.items.properties.type.enum as $actions |
+		($actions | contains(["queue_work_item","create_worker","report_progress"])) and
+		($actions | index("queue_worker") == null and index("accept_result") == null)`)
+	schemaCheck(t, newJobSchema(po), `.properties.actions.items.properties.type.enum | contains(["queue_worker","queue_work_item"])`)
+	review := po
+	review.Kind = "review"
+	schemaCheck(t, newJobSchema(review), `.properties.actions.items.properties.type.enum | contains(["accept_result","report"])`)
+	for _, action := range []string{"queue_worker", "accept_result"} {
+		raw := `{"text":"","actions":[{"type":"` + action + `","project":"fixture","title":"","body":"","recipient":""}],"attachments":[]}`
+		if got, err := readContractRaw(t, scoped, raw); !errors.Is(err, errRoleAction) || len(got.Actions) != 0 {
+			t.Fatalf("direct Root parent admitted %s: %+v %v", action, got, err)
+		}
+	}
+	raw := `{"text":"","actions":[{"type":"queue_work_item","title":"Fixture","body":"Complete the fixture.","recipient":"worker"}],"attachments":[]}`
+	if got, err := readContractRaw(t, scoped, raw); err != nil || len(got.Actions) != 1 || got.Actions[0].Project != po.ProjectID {
+		t.Fatalf("direct Root parent rejected scoped work item: %+v %v", got, err)
+	}
+}

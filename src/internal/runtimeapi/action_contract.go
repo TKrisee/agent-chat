@@ -43,6 +43,10 @@ type actionField struct {
 func NativeActionContract(req Request) (TurnActionContract, bool) {
 	contract := TurnActionContract{project: req.ProjectID}
 	switch {
+	case req.RetainedCheckoutWork:
+		contract.text = "Return one factual text receipt. Describe checks run, exits and blockers. For each actual deliverable in the approved checkout, give its relative path and SHA-256 if verified. Do not upload files or return any action."
+		contract.requiresText = true
+		return contract, true
 	case IsAcceptedReportFeedback(req.Kind):
 		contract.text, contract.requiresText = "Privately explain what this exact accepted report or answer establishes.", true
 		if req.Kind != AcceptedReportFeedbackKind || req.Role != "po" || req.ProjectID == "" || req.TaskID != "" || len(req.Context) == 0 {

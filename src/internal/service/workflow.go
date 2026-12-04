@@ -244,6 +244,20 @@ func (s *Service) enqueue(tx *sql.Tx, a agent, project, task, source, kind, inst
 	req := runtimeapi.Request{ID: id, AgentID: a.ID, Role: a.Role, ProjectID: project, TaskID: task, Kind: kind,
 		Workspace: workspace, Model: a.Model, Effort: a.Effort, Context: history, ModelSelection: modelSelection,
 		Instructions: guide + "\n\nEvent: " + kind + "\n" + instructions}
+	if a.Role == "po" && kind == "assignment" {
+		if err := tx.QueryRow(`SELECT EXISTS(
+		 SELECT 1 FROM direct_root_assignments d
+		 JOIN tasks t ON t.id=d.task_id AND t.project_id=d.project_id AND t.owner_id=d.po_id AND t.status='assigned'
+		 JOIN projects p ON p.id=d.project_id AND p.po_id=d.po_id AND p.stopped=0
+		 JOIN messages m ON m.id=d.assignment_id AND m.task_id=t.id AND m.project_id=p.id
+		  AND m.sender='root' AND m.recipient=d.po_id AND m.role='root'
+		 WHERE d.task_id=? AND d.project_id=? AND d.po_id=? AND d.assignment_id=?
+		  AND NOT EXISTS(SELECT 1 FROM po_work_items child WHERE child.child_task_id=t.id)
+		  AND NOT EXISTS(SELECT 1 FROM po_decision_assignments decision WHERE decision.task_id=t.id))`,
+			task, project, a.ID, source).Scan(&req.DirectRootParentAssignment); err != nil {
+			return err
+		}
+	}
 	if a.ID == root && kind == "project_report" {
 		if err := tx.QueryRow("SELECT EXISTS(SELECT 1 FROM project_report_decisions WHERE report_message_id=?)", source).
 			Scan(&req.ProjectReportDecisionRecorded); err != nil {

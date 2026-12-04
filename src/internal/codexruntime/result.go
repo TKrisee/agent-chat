@@ -436,6 +436,9 @@ func legacyJobSchema(req runtimeapi.Request) string {
 // schemaActionOffered reports whether the action type enum of the job schema
 // includes action for this request.
 func schemaActionOffered(req runtimeapi.Request, action string) bool {
+	if !directRootParentActionAllowed(req, action) {
+		return false
+	}
 	if runtimeapi.IsAcceptedReportFeedback(req.Kind) {
 		return req.Kind == runtimeapi.AcceptedReportFeedbackKind && req.Role == "po" && req.ProjectID != "" && req.TaskID == "" && action == runtimeapi.RequestProductChoiceAction
 	}
@@ -1017,6 +1020,9 @@ func (r *Runner) readResult(ctx context.Context, dir string, req runtimeapi.Requ
 				return result, errRoleAction
 			}
 			if req.Kind == runtimeapi.LocalHoldDecisionReviewKind && (values[0] != "request_approval" || values[5] != "" || values[7] != "") {
+				return result, errRoleAction
+			}
+			if !directRootParentActionAllowed(req, values[0]) {
 				return result, errRoleAction
 			}
 			if !actionAllowed(req.Role, values[0]) && !(technicalHoldResolutionAllowed(req) && values[0] == "resolve_hold") {

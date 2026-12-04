@@ -60,6 +60,7 @@ const ProjectReportDecisionAssessmentKind = "project_report_decision_assessment"
 const MaxPOEvidenceImages = 16
 
 type Request struct {
+	DirectRootParentAssignment         bool              `json:"direct_root_parent_assignment,omitempty"`
 	RetainedCheckoutWork               bool              `json:"retained_checkout_work,omitempty"`
 	RetainedCheckoutIdentity           string            `json:"retained_checkout_identity,omitempty"`
 	RetainedCheckoutApproval           bool              `json:"retained_checkout_approval,omitempty"`
