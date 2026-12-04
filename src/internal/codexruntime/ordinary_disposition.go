@@ -25,9 +25,17 @@ const ordinaryDispositionProjection = `
 // action. An incompatible supplemental edit is omitted without changing the
 // primary actions, and the operator receives an explicit private note.
 const ordinaryDispositionExtraction = `
-if has("guidance_edit") and (.actions|type)=="array" then
+def valid_edit: type=="object" and keys==["project","standing_guidance","type"] and
+  .type=="record_standing_guidance" and (.project|type)=="string" and (.project|length)>0 and
+  (.standing_guidance|type)=="object" and (.standing_guidance|keys)==["project_wide","supersedes","texts"] and
+  (.standing_guidance.texts|type)=="array" and all(.standing_guidance.texts[];type=="string") and
+  (.standing_guidance.supersedes|type)=="array" and all(.standing_guidance.supersedes[];type=="string") and
+  (.standing_guidance.project_wide|type)=="boolean";
+if has("guidance_edit") and (.text|type)=="string" and (.actions|type)=="array" then
   .guidance_edit as $edit | del(.guidance_edit) |
   if $edit == null then .
+  elif ($edit|valid_edit|not) and (.actions|length)==0 then error("invalid standalone guidance edit")
+  elif ($edit|valid_edit|not) then .text += "\nThe optional standing guidance edit was not saved because its target could not be matched unambiguously to the requested actions."
   elif (.actions|length)==0 then .actions = [$edit]
   elif (.actions|length)==1 and (.actions[0].type=="delegate" or .actions[0].type=="create_project") and .actions[0].project==$edit.project and (.actions[0].standing_guidance==null) then
     .actions[0].standing_guidance=$edit.standing_guidance

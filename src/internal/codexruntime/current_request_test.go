@@ -91,13 +91,15 @@ func TestOrdinaryDispositionMapping(t *testing.T) {
 		ok            bool
 		typ           string
 	}{
-		"status":                      {`[]`, `null`, true, ""},
-		"instruction":                 {`[]`, edit, true, "record_standing_guidance"},
-		"withdrawal":                  {`[]`, `{"type":"record_standing_guidance","project":"project","standing_guidance":{"texts":[],"supersedes":["9a7b6c5d-3333-4333-8333-333333333333"],"project_wide":false}}`, true, "record_standing_guidance"},
-		"work":                        {`[` + action + `]`, `null`, true, "delegate"},
-		"mixed":                       {`[` + action + `]`, edit, true, "delegate"},
-		"stop with stray edit":        {`[` + stop + `]`, edit, true, "stop_project"},
-		"new project with other edit": {`[` + create + `]`, edit, true, "create_project"},
+		"status":                              {`[]`, `null`, true, ""},
+		"instruction":                         {`[]`, edit, true, "record_standing_guidance"},
+		"withdrawal":                          {`[]`, `{"type":"record_standing_guidance","project":"project","standing_guidance":{"texts":[],"supersedes":["9a7b6c5d-3333-4333-8333-333333333333"],"project_wide":false}}`, true, "record_standing_guidance"},
+		"work":                                {`[` + action + `]`, `null`, true, "delegate"},
+		"mixed":                               {`[` + action + `]`, edit, true, "delegate"},
+		"stop with stray edit":                {`[` + stop + `]`, edit, true, "stop_project"},
+		"new project with other edit":         {`[` + create + `]`, edit, true, "create_project"},
+		"optional stop cannot become primary": {`[]`, stop, false, ""},
+		"malformed optional preserves work":   {`[` + action + `]`, stop, true, "delegate"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			dir := t.TempDir()
@@ -115,10 +117,25 @@ func TestOrdinaryDispositionMapping(t *testing.T) {
 			if tc.typ != "" && (len(got.Actions) != 1 || got.Actions[0].Type != tc.typ) {
 				t.Fatalf("wrong disposition %+v", got.Actions)
 			}
-			if name == "stop with stray edit" || name == "new project with other edit" {
+			if name == "stop with stray edit" || name == "new project with other edit" || name == "malformed optional preserves work" {
 				if !strings.Contains(got.Text, "optional standing guidance edit was not saved") || got.Actions[0].StandingGuidance != nil {
 					t.Fatalf("omission not visible or edit retained: %+v", got)
 				}
+			}
+		})
+	}
+	for name, textField := range map[string]string{"absent": "", "null": `,"text":null`} {
+		t.Run(name+" primary text rejected", func(t *testing.T) {
+			dir := t.TempDir()
+			raw := `{"actions":[` + stop + `],"attachments":[],"guidance_edit":` + edit + textField + `}`
+			if err := os.WriteFile(filepath.Join(dir, "schema.json"), []byte(schema), 0600); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(dir, "result.json"), []byte(raw), 0600); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := r.readResult(t.Context(), dir, req); err == nil {
+				t.Fatal("malformed primary text accepted")
 			}
 		})
 	}
