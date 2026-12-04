@@ -50,6 +50,11 @@ func parseLegacyRetainedManifest(data []byte, revision string, fileCount int, to
 	var size int64
 	for scan.Scan() {
 		row := strings.Split(scan.Text(), "\t")
+		if len(row) == 3 && row[0] == "runtime-metadata" && row[1] == strconv.Quote(standingRuntimeMetadata) && retainedHex(row[2], 40) {
+			if len(files) == 0 {
+				continue
+			}
+		}
 		if len(row) == 2 && row[0] == "selection" || len(row) == 3 && row[0] == "module" {
 			if len(files) == 0 {
 				continue

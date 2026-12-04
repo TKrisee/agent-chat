@@ -18,7 +18,9 @@ import (
 // Git's object lookup can read corrupt bytes under a correctly named file.
 // Independently verify the root commit and every reachable tree hash, then
 // use only these verified file names and blob IDs to check the archive.
-func verifiedStandingGitTree(ctx context.Context, holder, metadata string, env []string, revision string, excluded map[string]string) (_ map[string]string, err error) {
+const standingRuntimeMetadata = ".codex"
+
+func verifiedStandingGitTree(ctx context.Context, holder, metadata string, env []string, revision string, excluded map[string]string, excludedMetadata *string) (_ map[string]string, err error) {
 	proc := exec.CommandContext(ctx, "git", "--git-dir", metadata, "cat-file", "--batch")
 	proc.Dir, proc.Env = holder, env
 	requests, err := proc.StdinPipe()
@@ -107,7 +109,8 @@ func verifiedStandingGitTree(ctx context.Context, holder, metadata string, env [
 				return nil, errors.New("invalid pinned Git tree record")
 			}
 			mode, element, ok := strings.Cut(string(record), " ")
-			if !ok || strings.Contains(element, "/") || !candidateSourcePath(element) {
+			omitMetadata := next.prefix == "" && element == standingRuntimeMetadata && (mode == "40000" || mode == "040000")
+			if !ok || strings.Contains(element, "/") || (!omitMetadata && !candidateSourcePath(element)) {
 				return nil, errors.New("invalid pinned Git tree name")
 			}
 			name := path.Join(next.prefix, element)
@@ -117,6 +120,12 @@ func verifiedStandingGitTree(ctx context.Context, holder, metadata string, env [
 			seen[name] = true
 			oid := hex.EncodeToString(rest[:20])
 			data = rest[20:]
+			if omitMetadata {
+				// The verified parent tree pins the omitted subtree ID. Do not
+				// traverse or expose project-controlled runtime configuration.
+				*excludedMetadata = oid
+				continue
+			}
 			switch mode {
 			case "100644", "100755":
 				files[name] = oid
