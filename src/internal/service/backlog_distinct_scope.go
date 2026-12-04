@@ -70,7 +70,27 @@ func distinctAcceptedTask(tx *sql.Tx, project, po, task string) (distinctTaskPro
 		return p, false, err
 	}
 	proven, err := workspaceSourceProven(tx, p.work)
-	return p, proven, err
+	if err != nil || proven {
+		return p, proven, err
+	}
+	// A recovered receipt is evidence for scheduling distinct saved work.
+	// It does not change the separate proof needed to reuse a workspace.
+	review := job{ID: p.review, Kind: "review", Agent: po, Project: project, Task: task}
+	err = tx.QueryRow(`SELECT fresh.source_id FROM jobs fresh
+		JOIN backlog_stall_preparation_rows slice ON slice.child_id=fresh.task_id
+		JOIN backlog_snapshots saved ON saved.id=slice.snapshot_id AND saved.project_id=fresh.project_id AND saved.po_id=fresh.agent_id
+		JOIN po_work_items child ON child.child_task_id=slice.child_id AND child.parent_task_id=saved.parent_id
+		WHERE fresh.id=? AND fresh.project_id=? AND fresh.agent_id=? AND fresh.task_id=?
+		  AND EXISTS(SELECT 1 FROM job_attempt_timing attempt WHERE attempt.job_id=fresh.id AND attempt.invoked_at IS NOT NULL)`,
+		review.ID, project, po, task).Scan(&review.Source)
+	if errors.Is(err, sql.ErrNoRows) {
+		return p, false, nil
+	}
+	if err != nil {
+		return p, false, err
+	}
+	receipt, err := stalledReviewReceiptSource(tx, review)
+	return p, err == nil && receipt != review.Source && receipt == p.receipt, err
 }
 
 type distinctPlanBinding struct{ project, parent, po, revision, worker, title, brief, child, plan string }

@@ -63,7 +63,13 @@ func exerciseBacklogMilestonePublication(t *testing.T, withPOFence bool, recover
 		runtimeapi.NotifyStart(ctx)
 		switch {
 		case req.Kind == runtimeapi.BacklogPlanKind && req.BacklogPlan != nil && req.BacklogPlan.PreparationOnly:
-			if planStarts.Add(1) > 1 {
+			plans := planStarts.Add(1)
+			if plans == 2 && recoveryOutcome == "accept" {
+				return runtimeapi.Result{Actions: []runtimeapi.Action{
+					{Type: runtimeapi.BacklogPlanPreparationAction, Project: "alpha", BacklogIssueID: stalledSecondIssue, BacklogIssueRevision: "r1", BacklogDisposition: "ready", Recipient: f.second, Title: "Independent rule implementation", Body: "Implement the next independent rule covered by the saved issue."},
+				}}, nil
+			}
+			if plans > 1 {
 				return runtimeapi.Result{Text: "The two accepted preparations cover the independently verifiable static inputs in the remaining saved plan."}, nil
 			}
 			return runtimeapi.Result{Actions: []runtimeapi.Action{
@@ -72,6 +78,9 @@ func exerciseBacklogMilestonePublication(t *testing.T, withPOFence bool, recover
 			}}, nil
 		case req.Kind == "work":
 			name := private
+			if recoveryOutcome == "accept" && planStarts.Load() > 1 {
+				name = "independent-rule.txt"
+			}
 			if req.AgentID == f.first {
 				name = shared
 			}
@@ -90,6 +99,9 @@ func exerciseBacklogMilestonePublication(t *testing.T, withPOFence bool, recover
 			}
 			if err := f.s.db.QueryRow("SELECT source_id FROM jobs WHERE id=?", req.ID).Scan(&source); err != nil {
 				return runtimeapi.Result{}, err
+			}
+			if recoveryOutcome == "accept" && planStarts.Load() > 1 {
+				return runtimeapi.Result{Actions: []runtimeapi.Action{{Type: "accept_result", Project: "alpha", Recipient: worker}}}, nil
 			}
 			recipient := ""
 			if worker == f.first {
@@ -207,6 +219,7 @@ func exerciseBacklogMilestonePublication(t *testing.T, withPOFence bool, recover
 				t.Fatal(err)
 			}
 		}
+		assertStalledReviewAndNewWorkOnce(t, f, 0)
 		if seeded.Load() != 2 {
 			t.Fatalf("the declined recovery was retried: %d review invocations", seeded.Load())
 		}
@@ -226,6 +239,13 @@ func exerciseBacklogMilestonePublication(t *testing.T, withPOFence bool, recover
 			JOIN job_attempt_timing attempt ON attempt.job_id=fresh.id AND attempt.invoked_at IS NOT NULL
 			JOIN accepted_task_reports accepted ON accepted.job_id=fresh.id
 			WHERE old.task_id=fresh.task_id`, rejectedBacklogFollowup)
+		if recoveryOutcome == "accept" {
+			waitProjectPlanCount(t, f.s, 1, `SELECT count(*) FROM backlog_stall_preparation_rows slice
+				JOIN tasks child ON child.id=slice.child_id AND child.title LIKE '%Independent rule implementation'
+				JOIN jobs work ON work.task_id=child.id AND work.kind='work'
+				JOIN job_attempt_timing started ON started.job_id=work.id AND started.invoked_at IS NOT NULL
+				WHERE slice.snapshot_id=?`, f.snapshot)
+		}
 		if seeded.Load() != 2 {
 			t.Fatalf("expected one historic and one fresh private review invocation, got %d", seeded.Load())
 		}
@@ -259,7 +279,11 @@ func exerciseBacklogMilestonePublication(t *testing.T, withPOFence bool, recover
 			JOIN backlog_stall_preparation_rows r ON r.child_id=m.task_id
 			WHERE r.snapshot_id=? AND m.text LIKE 'Accepted the private preparation checklist.%'`, f.snapshot)
 		}
-		waitProjectPlanCount(t, f.s, 2, `SELECT count(*) FROM independent_review_workspaces custody
+		expectedReviews := 2
+		if recoveryOutcome == "accept" {
+			expectedReviews++
+		}
+		waitProjectPlanCount(t, f.s, expectedReviews, `SELECT count(*) FROM independent_review_workspaces custody
 			JOIN backlog_stall_preparation_rows r ON r.child_id=custody.child_task_id
 			JOIN jobs review ON review.id=custody.job_id AND review.status='completed' AND COALESCE(review.diagnostic,'')=''
 			JOIN job_attempt_timing attempt ON attempt.job_id=review.id AND attempt.invoked_at IS NOT NULL
@@ -268,6 +292,9 @@ func exerciseBacklogMilestonePublication(t *testing.T, withPOFence bool, recover
 		waitProjectPlanCount(t, f.s, 1, `SELECT count(*) FROM backlog_stall_preparation_turns t
 			JOIN jobs j ON j.id=t.job_id AND j.status='completed' AND COALESCE(j.diagnostic,'')=''
 			WHERE t.snapshot_id=? AND instr(CAST(j.result AS TEXT),'accepted preparations cover')>0`, f.snapshot)
+		if recoveryOutcome == "accept" {
+			assertStalledReviewAndNewWorkOnce(t, f, 1)
+		}
 		waitProjectPlanCount(t, f.s, 2, `SELECT count(*) FROM jobs
 			WHERE id IN (?,?) AND status='uncertain' AND result IS NULL`, oldPOJob, f.fencedWorkerJob)
 		for _, path := range []struct{ workspace, name, value string }{
@@ -393,4 +420,26 @@ func startBacklogReviewFixturePOFence(t *testing.T, f stalledBackboneFixture) (s
 		t.Fatal(err)
 	}
 	return id, workspace
+}
+
+func assertStalledReviewAndNewWorkOnce(t *testing.T, f stalledBackboneFixture, expectedNewWork int) {
+	t.Helper()
+	for range 3 {
+		if err := f.s.write(func(tx *sql.Tx) error { return f.s.reconcileProjectWakes(tx, "alpha") }); err != nil {
+			t.Fatal(err)
+		}
+	}
+	waitProjectPlanCount(t, f.s, 1, `SELECT count(*) FROM backlog_stalled_review_recoveries recovery
+		JOIN jobs fresh ON fresh.id=recovery.review_job_id
+		JOIN backlog_stall_preparation_rows slice ON slice.child_id=fresh.task_id
+		WHERE slice.snapshot_id=?`, f.snapshot)
+	waitProjectPlanCount(t, f.s, 2, `SELECT count(*) FROM jobs review
+		JOIN backlog_stall_preparation_rows slice ON slice.child_id=review.task_id
+		JOIN tasks child ON child.id=slice.child_id
+		JOIN job_attempt_timing started ON started.job_id=review.id AND started.invoked_at IS NOT NULL
+		WHERE slice.snapshot_id=? AND review.kind='review' AND child.title LIKE '%Private review checklist'`, f.snapshot)
+	waitProjectPlanCount(t, f.s, expectedNewWork, `SELECT count(*) FROM jobs work
+		JOIN backlog_stall_preparation_rows slice ON slice.child_id=work.task_id
+		JOIN tasks child ON child.id=slice.child_id
+		WHERE slice.snapshot_id=? AND work.kind='work' AND child.title LIKE '%Independent rule implementation'`, f.snapshot)
 }
