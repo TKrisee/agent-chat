@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.32.10](https://github.com/TKrisee/agent-chat/compare/v0.32.9...v0.32.10) (2026-12-05)
+
+
+### Bug Fixes
+
+* update pinned Codex to 0.174.0 ([2713f66](https://github.com/TKrisee/agent-chat/commit/2713f66ecfa4ae4776bf6153a253d5168b5613ff))
+* update pinned Codex to 0.174.0 ([c451664](https://github.com/TKrisee/agent-chat/commit/c4516649724eba8b1b1cf8e2a8bfd6dda54613c5))
+
 ## [0.32.9](https://github.com/TKrisee/agent-chat/compare/v0.32.8...v0.32.9) (2026-12-04)
 
 
