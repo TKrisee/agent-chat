@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'preact/hooks';
-import { usageWindowTiming, windowName } from './when';
+import { usageWindowTip, windowName } from './when';
 import type { JSX } from 'preact';
 import type { Engine, ProjectFile } from '../contract';
 import type { ViewerItem } from './Overlays';
@@ -22,18 +22,20 @@ function Slots({ s }: { s: State }) {
 function Usage({ s }: { s: State }) {
   if (!s.usage.some(usage => usage.windows.length)) return null;
   return <>
-    <div class="lbl"><span>Usage</span><span>reserve Codex {s.settings.reservePct.codex} %, Claude {s.settings.reservePct.claude} %</span></div>
+    <div class="lbl"><span>Usage</span></div>
     {s.usage.flatMap(u => u.windows.map(w => {
       const current = 'fresh' in w && typeof w.fresh === 'boolean' ? w.fresh : u.fresh;
       const seen = 'observedAt' in w && typeof w.observedAt === 'string' ? w.observedAt : u.observedAt;
-      const left = Math.max(0, Math.min(100, 100 - w.usedPct));
-      return <>
-        <div class="lbl" style="margin:8px 0 4px;text-transform:none;letter-spacing:0;font-weight:500">
-          <span>{u.provider === 'codex' ? 'Codex' : 'Claude'} {windowName(w.name)}</span>
-          <span>{left} % left{usageWindowTiming(current, w.resetsAt, seen)}</span>
+      const left = Math.max(0, Math.min(100, Math.round(100 - w.usedPct)));
+      const state = !current ? ' stale' : left <= u.reservePct ? ' low' : '';
+      const tip = usageWindowTip(current, u.reservePct, w.resetsAt, seen);
+      return <div class={`urow${state}`} data-tip={tip || undefined} tabIndex={tip ? 0 : undefined} aria-label={tip ? tip.replace(/\n/g, '. ') : undefined}>
+        <div class="urow-top">
+          <span class="urow-name">{u.provider === 'codex' ? 'Codex' : 'Claude'} {windowName(w.name)}</span>
+          <span class="urow-pct">{left} % left</span>
         </div>
-        <div class="bar"><i style={`width:${left}%${!current ? ';background:var(--tx3)' : left <= u.reservePct ? ';background:var(--men)' : ''}`}></i></div>
-      </>;
+        <div class="bar"><i style={`width:${left}%`}></i></div>
+      </div>;
     }))}
   </>;
 }

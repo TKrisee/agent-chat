@@ -125,6 +125,17 @@ pre{font:12.5px/1.5 var(--mono);background:var(--bg0);border:1px solid var(--lin
 .ck.y{background:var(--ok);color:#06210f} .ck.c{border:2px solid var(--acc)} .ck.n{border:2px solid var(--line2)}
 .bar{height:6px;border-radius:3px;background:var(--bg4);overflow:hidden;margin-top:6px}
 .bar i{display:block;height:100%;background:var(--acc);border-radius:3px}
+.urow{position:relative;padding:7px 0 2px;outline:none}
+.urow-top{display:flex;justify-content:space-between;align-items:baseline;gap:12px;font-size:13px}
+.urow-name{color:var(--tx1)}
+.urow-pct{color:var(--tx2);font-variant-numeric:tabular-nums;white-space:nowrap}
+.urow .bar{height:4px;margin-top:6px}
+.urow.low .urow-pct{color:var(--men)}
+.urow.low .bar i{background:var(--men)}
+.urow.stale .urow-pct{color:var(--tx3)}
+.urow.stale .bar i{background:var(--tx3)}
+.urow[data-tip]:hover::after,.urow[data-tip]:focus-visible::after{content:attr(data-tip);white-space:pre-line;position:absolute;right:0;bottom:calc(100% + 2px);z-index:20;
+  background:var(--bg4);color:var(--tx0);border:1px solid var(--line2);border-radius:12px;padding:6px 12px;font-size:12px;line-height:1.45;box-shadow:0 6px 20px rgba(0,0,0,.35);pointer-events:none;width:max-content;max-width:260px}
 .part{border:1px solid var(--line);background:var(--bg2);border-radius:8px;padding:9px 10px;margin-bottom:8px}
 .part .pt{display:flex;align-items:center;gap:7px;font-size:13px;color:var(--tx0);font-weight:600}
 .part .pt .pill{margin-left:auto;height:20px;font-size:11px}

@@ -11,6 +11,15 @@ export function windowName(name: string): string {
   return name === 'week' ? 'weekly' : /window$/i.test(name) ? name : `${name} window`;
 }
 
+/** Hover text for a usage window: when it resets, when it was last seen if stale, and where new work pauses. */
+export function usageWindowTip(fresh: boolean, reservePct: number, resetsAt?: string, observedAt?: string, now = new Date()): string {
+  const lines: string[] = [];
+  if (resetsAt && Date.parse(resetsAt) > now.getTime()) lines.push(`Resets ${withDay(resetsAt, now)}`);
+  if (!fresh) lines.push(observedAt && Number.isFinite(Date.parse(observedAt)) ? `Last seen ${withDay(observedAt, now)}` : 'Not seen recently');
+  if (reservePct > 0) lines.push(`New work pauses at ${reservePct} % left`);
+  return lines.join('\n');
+}
+
 export function usageWindowTiming(fresh: boolean, resetsAt?: string, observedAt?: string, now = new Date()): string {
   const parts: string[] = [];
   if (!fresh) parts.push(observedAt && Number.isFinite(Date.parse(observedAt)) ? `Last seen ${withDay(observedAt, now)}` : 'Last seen');

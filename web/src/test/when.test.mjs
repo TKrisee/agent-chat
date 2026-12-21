@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { it } from 'node:test';
-import { usageWindowTiming, withDay } from '../ui/when.ts';
+import { usageWindowTiming, usageWindowTip, withDay } from '../ui/when.ts';
 
 it('shows the exact date of a reset', () => {
   const now = new Date(2026, 11, 20, 16, 45);
@@ -16,4 +16,13 @@ it('shows exact future resets on last-seen windows and omits expired resets', ()
   const future = new Date(2026, 11, 20, 23, 35).toISOString();
   assert.equal(usageWindowTiming(false, future, observed, now), '. Last seen Sun 20 Dec, 12:00. Resets Sun 20 Dec, 23:35');
   assert.equal(usageWindowTiming(false, observed, observed, now), '. Last seen Sun 20 Dec, 12:00');
+});
+
+it('puts the reset, staleness and reserve in the usage hover text', () => {
+  const now = new Date(2026, 11, 20, 16, 45);
+  const observed = new Date(2026, 11, 20, 12, 0).toISOString();
+  const future = new Date(2026, 11, 26, 23, 35).toISOString();
+  assert.equal(usageWindowTip(true, 5, future, observed, now), 'Resets Sat 26 Dec, 23:35\nNew work pauses at 5 % left');
+  assert.equal(usageWindowTip(false, 0, future, observed, now), 'Resets Sat 26 Dec, 23:35\nLast seen Sun 20 Dec, 12:00');
+  assert.equal(usageWindowTip(true, 0, observed, observed, now), '');
 });
