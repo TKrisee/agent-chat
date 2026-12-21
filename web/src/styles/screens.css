@@ -363,6 +363,11 @@
 .kept-note{margin-left:8px;font-size:11.5px;color:var(--tx3)}
 .mcp-row{align-items:flex-start}
 .mcp-row code{color:var(--tx1);overflow-wrap:anywhere}
+.mcp-device{margin-top:10px;padding:10px 12px;border:1px solid var(--line2);border-radius:8px;background:var(--bg3)}
+.mcp-device p{margin:4px 0}
+.mcp-device a{color:var(--tx0);text-decoration:underline}
+.mcp-code-row{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.mcp-code{font:600 20px var(--mono);letter-spacing:2px;color:var(--tx0)}
 .mcp-target{display:block;width:fit-content;max-width:100%;box-sizing:border-box;white-space:pre-wrap}
 .mcp-row>.btnrow{flex-shrink:0;white-space:nowrap}
 .mcp-paste{border-top:1px solid var(--line);padding-top:12px;margin-top:4px;display:flex;flex-direction:column;gap:8px}

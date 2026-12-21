@@ -122,7 +122,9 @@ export function mockEngine(): Engine {
   };
   const mcp: McpServer[] = [{ id: 'demo-mcp-boost', name: 'laravel-boost', transport: 'stdio', command: 'php', args: ['artisan', 'boost:mcp'] },
     { id: 'demo-mcp-docs', name: 'docs', transport: 'http', url: 'https://mcp.example.com/docs', headerKeys: ['Authorization'], auth: 'static' },
-    { id: 'demo-mcp-linear', name: 'linear', transport: 'http', url: 'https://mcp.linear.app/mcp', auth: 'oauth', signedIn: false }];
+    { id: 'demo-mcp-linear', name: 'linear', transport: 'http', url: 'https://mcp.linear.app/mcp', auth: 'oauth', signedIn: false },
+    { id: 'demo-mcp-github', name: 'github', transport: 'http', url: 'https://api.githubcopilot.com/mcp/', auth: 'oauth', signedIn: false }];
+  let device: { id: string; polls: number } | null = null;
   const engine: Engine = {
     async snapshot() { return structuredClone(s); },
     subscribe(_since, on) { subs.add(on); return () => subs.delete(on); },
@@ -234,7 +236,24 @@ export function mockEngine(): Engine {
         if (id) break;
       }
     },
-    async signInMcpServer(id) { const x = mcp.find(m => m.id === id); if (x) { x.auth = 'oauth'; x.signedIn = true; } return {}; },
+    async signInMcpServer(id) {
+      const x = mcp.find(m => m.id === id);
+      if (x?.name === 'github') {
+        device = { id, polls: 0 };
+        return { flowId: 'demo-flow', status: 'pending', userCode: 'WDJB-MJHT', verificationUri: 'https://github.com/login/device', expiresAt: new Date(Date.now() + 15 * 60_000).toISOString() };
+      }
+      if (x) { x.auth = 'oauth'; x.signedIn = true; }
+      return {};
+    },
+    async mcpSignInStatus() {
+      if (!device) return { status: 'canceled' };
+      if (++device.polls < 3) return { status: 'pending' };
+      const x = mcp.find(m => m.id === device!.id);
+      if (x) { x.auth = 'oauth'; x.signedIn = true; }
+      device = null;
+      return { status: 'signed_in' };
+    },
+    async cancelMcpSignIn() { device = null; },
     async removeMcpServer(id) { const i = mcp.findIndex(x => x.id === id); if (i >= 0) mcp.splice(i, 1); },
     async setProjectMcp(projectId, mcpServers) {
       const p = s.projects.find(x => x.id === projectId);

@@ -34,6 +34,8 @@ export interface DeliveryFolder { name: string; path: string; state: 'delivered'
 export interface ProjectWorkspacePatch { useHomeFolder?: boolean; checksOutsideSandbox?: boolean }
 export interface McpSwitch { lead: boolean; worker: boolean }
 /** GET /api/mcp/servers. Secret values never leave the engine: only their key names. */
+export interface McpSignIn { url?: string; flowId?: string; status?: 'pending'; userCode?: string; verificationUri?: string; expiresAt?: string }
+export type McpSignInStatus = 'pending' | 'signed_in' | 'denied' | 'expired' | 'failed' | 'canceled';
 export interface McpServer { id: string; name: string; transport: 'stdio' | 'http'; command?: string; args?: string[]; url?: string; envKeys?: string[]; headerKeys?: string[];
   /** How the app authenticates to it: nothing, fixed env/header secrets, or a browser sign-in started from Settings. */
   auth?: 'none' | 'static' | 'oauth'; signedIn?: boolean; locked?: boolean }
@@ -258,7 +260,10 @@ export interface Engine {
   saveMcpServers(config: { mcpServers: Record<string, unknown> }, id?: string): Promise<void>;
   removeMcpServer(id: string): Promise<void>;
   /** Starts the browser sign-in (or retries discovery) for a web server; open the returned URL. */
-  signInMcpServer(id: string): Promise<{ url?: string }>;
+  /** Browser sign-in returns url. Device sign-in (GitHub) returns a flow with a code the operator enters on the verification page. */
+  signInMcpServer(id: string): Promise<McpSignIn>;
+  mcpSignInStatus(flowId: string): Promise<{ status: McpSignInStatus; message?: string }>;
+  cancelMcpSignIn(flowId: string): Promise<void>;
   /** Replaces the project's MCP switches. */
   setProjectMcp(projectId: string, servers: Record<string, McpSwitch>): Promise<void>;
   setProjectWorkspace(projectId: string, patch: ProjectWorkspacePatch): Promise<void>;
