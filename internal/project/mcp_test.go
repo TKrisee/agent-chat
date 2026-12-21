@@ -6,6 +6,8 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/TKrisee/agent-chat/internal/credential"
+	"github.com/TKrisee/agent-chat/internal/credential/credentialtest"
 	"github.com/TKrisee/agent-chat/internal/mcpproxy"
 	"github.com/TKrisee/agent-chat/internal/runner"
 	"github.com/TKrisee/agent-chat/internal/store"
@@ -18,7 +20,7 @@ func TestMCPProjectSessionIsRoleScopedAndRevokedOnQuietRestart(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	db, err := store.Open(filepath.Join(t.TempDir(), "mcp.sqlite"))
+	db, err := store.OpenWithVault(filepath.Join(t.TempDir(), "mcp.sqlite"), credential.New(credentialtest.New(), t.TempDir()))
 	if err != nil {
 		t.Fatal(err)
 	}

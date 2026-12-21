@@ -1,6 +1,7 @@
 package server
 
 import (
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -10,12 +11,14 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/TKrisee/agent-chat/internal/credential"
+	"github.com/TKrisee/agent-chat/internal/credential/credentialtest"
 	"github.com/TKrisee/agent-chat/internal/mcpproxy"
 	"github.com/TKrisee/agent-chat/internal/store"
 )
 
 func TestMCPOAuthSettingsFlowBindsStateResourceAndRotates(t *testing.T) {
-	db, err := store.Open(filepath.Join(t.TempDir(), "oauth.sqlite"))
+	db, err := store.OpenWithVault(filepath.Join(t.TempDir(), "oauth.sqlite"), credential.New(credentialtest.New(), t.TempDir()))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -74,7 +77,7 @@ func TestMCPOAuthSettingsFlowBindsStateResourceAndRotates(t *testing.T) {
 	}
 	query := url.Values{"state": {authorization.Query().Get("state")}, "code": {"one-use-code"}}
 	callback := func(host string) bool {
-		return o.callback(httptest.NewRequest(http.MethodGet, host+oauthCallbackPath+"?"+query.Encode(), nil))
+		return o.callback(httptest.NewRequest(http.MethodGet, host+oauthCallbackPath+"?"+query.Encode(), nil)) == nil
 	}
 	if callback("http://127.0.0.1:8413") || !callback(origin) || callback(origin) {
 		t.Fatal("OAuth callback host or one-use state violated")
@@ -111,5 +114,60 @@ func TestMCPOAuthSettingsFlowBindsStateResourceAndRotates(t *testing.T) {
 	stored, err = db.MCPOAuthCredentials(ctx, rows[0].ID, resource)
 	if err != nil || stored != nil {
 		t.Fatal("changing target did not revoke old OAuth credentials")
+	}
+}
+
+func TestMCPKnownOAuthServerDoesNotFallbackToAnonymous(t *testing.T) {
+	ctx := t.Context()
+	db, err := store.OpenWithVault(filepath.Join(t.TempDir(), "oauth.sqlite"), credential.New(credentialtest.New(), t.TempDir()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	const resource = "https://fixture.example.test/mcp"
+	rows, err := db.SaveMCPServers(ctx, "", map[string]store.MCPEdit{"fixture": {URL: resource}})
+	if err != nil || len(rows) != 1 {
+		t.Fatalf("fixture registration: %v", err)
+	}
+	id := rows[0].ID
+	oauth := NewMCPOAuth(db, "http://127.0.0.1:8412")
+	client, err := oauth.HTTPClient(ctx, id, mcpproxy.Upstream{ID: id, URL: resource})
+	if err != nil {
+		t.Fatal(err)
+	}
+	requests := 0
+	previous := http.DefaultTransport
+	http.DefaultTransport = oauthTransportFunc(func(req *http.Request) (*http.Response, error) {
+		requests++
+		if req.URL.String() != resource || req.Header.Get("Authorization") != "" {
+			t.Fatal("unknown server discovery used the wrong target or credentials")
+		}
+		return &http.Response{StatusCode: http.StatusOK, Header: http.Header{}, Body: io.NopCloser(strings.NewReader("")), Request: req}, nil
+	})
+	t.Cleanup(func() { http.DefaultTransport = previous })
+	request, err := http.NewRequestWithContext(ctx, http.MethodPost, resource, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	response, err := client.Do(request)
+	if err != nil || requests != 1 {
+		t.Fatalf("unknown server failed anonymous discovery: %v", err)
+	}
+	response.Body.Close()
+	_, revision, err := db.MCPServerForOAuth(ctx, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.SaveMCPOAuth(ctx, id, revision, resource, nil); err != nil {
+		t.Fatal(err)
+	}
+	if response, err := client.Do(request); !errors.Is(err, store.ErrMCPSignInRequired) || requests != 1 {
+		if response != nil {
+			response.Body.Close()
+		}
+		t.Fatalf("open proxy sent a request after sign-in became required: %v, requests=%d", err, requests)
+	}
+	if _, _, err := db.MCPServerForOAuth(ctx, id); err != nil {
+		t.Fatalf("server could not be looked up for reauthentication: %v", err)
 	}
 }

@@ -16,6 +16,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/TKrisee/agent-chat/internal/credential"
 	"github.com/TKrisee/agent-chat/internal/launch"
 	"github.com/TKrisee/agent-chat/internal/mcpproxy"
 	"github.com/TKrisee/agent-chat/internal/platform"
@@ -40,17 +41,17 @@ func main() {
 
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
-	if err := runWithOptions(ctx, *dataDirectory, *noBrowser, *enableAgentRuns, *manageLogin, *loginLaunch); err != nil {
+	if err := runWithOptions(ctx, *dataDirectory, *noBrowser, *enableAgentRuns, *manageLogin, *loginLaunch, credential.NewSystem()); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
 }
 
 func run(ctx context.Context, dataDirectory string, noBrowser, enableAgentRuns bool) error {
-	return runWithOptions(ctx, dataDirectory, noBrowser, enableAgentRuns, false, false)
+	return runWithOptions(ctx, dataDirectory, noBrowser, enableAgentRuns, false, false, nil)
 }
 
-func runWithOptions(ctx context.Context, dataDirectory string, noBrowser, enableAgentRuns, manageLogin, loginLaunch bool) error {
+func runWithOptions(ctx context.Context, dataDirectory string, noBrowser, enableAgentRuns, manageLogin, loginLaunch bool, credentials credential.System) error {
 	if dataDirectory == "" {
 		configDirectory, err := os.UserConfigDir()
 		if err != nil {
@@ -79,7 +80,13 @@ func runWithOptions(ctx context.Context, dataDirectory string, noBrowser, enable
 	}
 	defer lock.Close()
 
-	database, err := store.Open(filepath.Join(dataDirectory, "agentchat.sqlite3"))
+	if credentials != nil && (noBrowser || loginLaunch) {
+		credentials.EndStartup()
+	}
+	database, err := store.OpenWithVault(filepath.Join(dataDirectory, "agentchat.sqlite3"), credential.New(credentials, dataDirectory))
+	if credentials != nil && !noBrowser && !loginLaunch {
+		credentials.EndStartup()
+	}
 	if err != nil {
 		return fmt.Errorf("open database: %w", err)
 	}

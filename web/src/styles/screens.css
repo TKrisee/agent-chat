@@ -363,6 +363,7 @@
 .kept-note{margin-left:8px;font-size:11.5px;color:var(--tx3)}
 .mcp-row{align-items:flex-start}
 .mcp-row code{color:var(--tx1);overflow-wrap:anywhere}
+.mcp-row>.btnrow{flex-shrink:0;white-space:nowrap}
 .mcp-paste{border-top:1px solid var(--line);padding-top:12px;margin-top:4px;display:flex;flex-direction:column;gap:8px}
 .mcp-paste h2{margin:0}
 .mcp-json{width:100%;min-width:0;font:12px var(--mono);resize:vertical;box-sizing:border-box}

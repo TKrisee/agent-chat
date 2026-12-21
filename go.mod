@@ -3,6 +3,7 @@ module github.com/TKrisee/agent-chat
 go 1.25.0
 
 require (
+	github.com/godbus/dbus/v5 v5.2.4
 	github.com/mattn/go-sqlite3 v1.14.32
 	github.com/modelcontextprotocol/go-sdk v1.9.1
 	golang.org/x/oauth2 v0.35.0

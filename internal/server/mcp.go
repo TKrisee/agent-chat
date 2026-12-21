@@ -7,6 +7,8 @@ import (
 	"github.com/TKrisee/agent-chat/internal/store"
 )
 
+const mcpCredentialsLocked = "MCP credentials are locked. Unlock your system credential store and reopen Agent Chat."
+
 const mcpProxyPath = "/api/mcp/proxy"
 
 func (s *Server) SetMCPProxy(handler http.Handler) string {
@@ -40,6 +42,10 @@ func (s *Server) mcpServers(w http.ResponseWriter, r *http.Request) {
 	}
 	if errors.Is(err, store.ErrMCPCredentialsLocation) {
 		writeError(w, http.StatusBadRequest, "Put MCP credentials in env or headers")
+		return
+	}
+	if errors.Is(err, store.ErrMCPCredentialsLocked) {
+		writeError(w, http.StatusServiceUnavailable, mcpCredentialsLocked)
 		return
 	}
 	if err != nil {

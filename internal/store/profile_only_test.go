@@ -34,8 +34,11 @@ func checkProfileAndWorkspaceMigration(t *testing.T, preProfile bool) {
 		t.Fatal(err)
 	}
 
-	// Remove the §43, §24, and §46 schema fields before opening as a v1.1.0 database.
+	// Remove the §43, §24, §46 and §50 fields before opening as a v1.1.0 database.
 	if _, err := original.db.ExecContext(ctx, `
+  DROP TABLE mcp_scrub_pending;
+  DROP TABLE mcp_credential_cleanup;
+  ALTER TABLE mcp_oauth DROP COLUMN credential_ref;
   DROP TABLE project_folders;
   DROP TABLE home_check_failures;
   ALTER TABLE projects DROP COLUMN checks_outside_sandbox;

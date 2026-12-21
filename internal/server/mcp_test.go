@@ -11,11 +11,14 @@ import (
 	"testing"
 	"testing/fstest"
 
+	"github.com/TKrisee/agent-chat/internal/credential"
+	"github.com/TKrisee/agent-chat/internal/credential/credentialtest"
 	"github.com/TKrisee/agent-chat/internal/store"
 )
 
 func TestMCPRegistryProjectSwitchesAndCredentialEdits(t *testing.T) {
-	db, err := store.Open(filepath.Join(t.TempDir(), "mcp.sqlite"))
+	vault := credentialtest.New()
+	db, err := store.OpenWithVault(filepath.Join(t.TempDir(), "mcp.sqlite"), credential.New(vault, t.TempDir()))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -52,6 +55,18 @@ func TestMCPRegistryProjectSwitchesAndCredentialEdits(t *testing.T) {
 	const registry = "/api/mcp/servers"
 	call("GET", registry, "", 401)
 	cookie = call("POST", "/api/session", "", 200).Result().Cookies()[0]
+	vault.Before = func(string, string, []byte) error { return credential.ErrUnavailable }
+	locked := call("POST", registry, `{"mcpServers":{"locked":{"url":"https://fixture.example.test","headers":{"Authorization":"secret-example"}}}}`, http.StatusServiceUnavailable)
+	if !strings.Contains(locked.Body.String(), "MCP credentials are locked") {
+		t.Fatal("secret-bearing save did not explain the locked credential store")
+	}
+	call("POST", registry, `{"mcpServers":{"public":{"url":"https://fixture.example.test"}}}`, http.StatusOK)
+	public, err := db.MCPServers(ctx)
+	if err != nil || len(public) != 1 || public[0].Name != "public" {
+		t.Fatal("locked secret save persisted or secret-free server was blocked")
+	}
+	call("POST", registry+"/remove", `{"id":"`+public[0].ID+`"}`, http.StatusOK)
+	vault.Before = nil
 	call("POST", registry, `{"mcpServers":{"bad":{"url":"https://user:secret-example@example.test"}}}`, 400)
 	for _, args := range []string{
 		`["--token","secret-example"]`,

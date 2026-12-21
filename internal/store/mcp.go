@@ -32,6 +32,7 @@ type MCPDescriptor struct {
 	Name       string   `json:"name"`
 	Transport  string   `json:"transport"`
 	Auth       string   `json:"auth"`
+	Locked     bool     `json:"locked,omitempty"`
 	SignedIn   *bool    `json:"signedIn,omitempty"`
 	Command    string   `json:"command,omitempty"`
 	Args       []string `json:"args,omitempty"`
@@ -180,44 +181,104 @@ func mcpKeys(values map[string]string) []string {
 	return keys
 }
 
-func listMCPServers(ctx context.Context, q querier) ([]MCPDescriptor, error) {
-	rows, err := q.QueryContext(ctx, "SELECT m.id,m.name,m.data,coalesce(o.required,0),o.data IS NOT NULL FROM mcp_servers m LEFT JOIN mcp_oauth o ON o.server_id=m.id AND o.target=json_extract(m.data,'$.URL') ORDER BY m.name,m.id")
+type mcpRow struct {
+	id, name, revision         string
+	meta                       mcpMetadata
+	oauthRequired, oauthLegacy bool
+	oauthRef                   string
+}
+
+const mcpSelect = `
+SELECT m.id,m.name,m.revision,m.data,coalesce(o.required,0),o.data IS NOT NULL,coalesce(o.credential_ref,'')
+FROM mcp_servers m
+LEFT JOIN mcp_oauth o ON o.server_id=m.id AND o.target=json_extract(m.data,'$.URL')`
+
+// Close the cursor before credential I/O so chat can use the database.
+func (s *Store) mcpRows(ctx context.Context, clause string, args ...any) ([]mcpRow, error) {
+	rows, err := s.db.QueryContext(ctx, mcpSelect+clause, args...)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	servers := []MCPDescriptor{}
+	var records []mcpRow
 	for rows.Next() {
-		var row MCPDescriptor
+		var row mcpRow
 		var data []byte
-		var oauth, signedIn bool
-		if err := rows.Scan(&row.ID, &row.Name, &data, &oauth, &signedIn); err != nil {
+		if err := rows.Scan(&row.id, &row.name, &row.revision, &data, &row.oauthRequired, &row.oauthLegacy, &row.oauthRef); err != nil {
 			return nil, err
 		}
-		var record mcpRecord
-		if json.Unmarshal(data, &record) != nil {
-			return nil, ErrInvalid
+		row.meta, _, err = decodeMCP(data)
+		if err != nil {
+			return nil, err
 		}
-		row.Command, row.Args, row.URL = record.Command, record.Args, record.URL
+		records = append(records, row)
+	}
+	return records, rows.Err()
+}
+
+func (s *Store) resolveMCP(ctx context.Context, row mcpRow) (mcpRecord, error) {
+	if row.oauthLegacy {
+		return mcpRecord{}, ErrMCPCredentialsLocked
+	}
+	if row.oauthRef != "" {
+		if err := s.loadCredential(ctx, row.oauthRef, &MCPOAuthCredentials{}); err != nil {
+			return mcpRecord{}, err
+		}
+	}
+	return s.hydrateMCP(ctx, row.meta)
+}
+
+// An explicit value or null replaces the old value. Read the old credentials
+// only for omitted keys, so an operator can replace a missing vault item.
+func (s *Store) mcpEditBase(ctx context.Context, meta mcpMetadata, edit MCPEdit) (mcpRecord, error) {
+	keys, changes := meta.EnvKeys, edit.Env
+	if edit.URL != "" {
+		keys, changes = meta.HeaderKeys, edit.Headers
+	}
+	for _, key := range keys {
+		if _, supplied := changes[key]; !supplied {
+			return s.hydrateMCP(ctx, meta)
+		}
+	}
+	return mcpRecord{Command: meta.Command, Args: meta.Args, URL: meta.URL}, nil
+}
+
+func (s *Store) MCPServers(ctx context.Context) ([]MCPDescriptor, error) {
+	s.mcpMu.Lock()
+	defer s.mcpMu.Unlock()
+	return s.listMCPServers(ctx)
+}
+
+func (s *Store) listMCPServers(ctx context.Context) ([]MCPDescriptor, error) {
+	rows, err := s.mcpRows(ctx, " ORDER BY m.name,m.id")
+	if err != nil {
+		return nil, err
+	}
+	servers := make([]MCPDescriptor, 0, len(rows))
+	for _, item := range rows {
+		meta := item.meta
+		row := MCPDescriptor{ID: item.id, Name: item.name, Command: meta.Command, Args: meta.Args, URL: meta.URL, EnvKeys: meta.EnvKeys, HeaderKeys: meta.HeaderKeys}
+		if _, err := s.resolveMCP(ctx, item); err != nil {
+			if !errors.Is(err, ErrMCPCredentialsLocked) {
+				return nil, err
+			}
+			row.Locked = true
+		}
 		row.Transport = "stdio"
-		if record.URL != "" {
+		if meta.URL != "" {
 			row.Transport = "http"
 		}
-		row.EnvKeys, row.HeaderKeys = mcpKeys(record.Env), mcpKeys(record.Headers)
 		row.Auth = "none"
 		if len(row.EnvKeys) != 0 || len(row.HeaderKeys) != 0 {
 			row.Auth = "static"
 		}
-		if oauth && row.Auth == "none" && record.URL != "" {
+		if item.oauthRequired && row.Auth == "none" && meta.URL != "" {
+			signedIn := item.oauthRef != "" && !row.Locked
 			row.Auth, row.SignedIn = "oauth", &signedIn
 		}
 		servers = append(servers, row)
 	}
-	return servers, rows.Err()
-}
-
-func (s *Store) MCPServers(ctx context.Context) ([]MCPDescriptor, error) {
-	return listMCPServers(ctx, s.db)
+	return servers, nil
 }
 
 // SaveMCPServers atomically imports new definitions, or edits exactly one
@@ -226,12 +287,16 @@ func (s *Store) SaveMCPServers(ctx context.Context, id string, edits map[string]
 	if len(edits) == 0 || len(edits) > 64 || (id != "" && len(edits) != 1) {
 		return nil, ErrInvalid
 	}
-	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil {
-		return nil, err
+	s.mcpMu.Lock()
+	defer s.mcpMu.Unlock()
+	defer s.cleanupCredentials()
+	type change struct {
+		name, ref string
+		data      []byte
 	}
-	defer tx.Rollback()
-	var targetChanged bool
+	var changes []change
+	var targetChanged, clearOAuth bool
+	var oldRevision string
 	for name, edit := range edits {
 		if !mcpName.MatchString(name) || !edit.valid() {
 			return nil, ErrInvalid
@@ -243,40 +308,79 @@ func (s *Store) SaveMCPServers(ctx context.Context, id string, edits map[string]
 		}
 		var old mcpRecord
 		if id != "" {
-			var data []byte
-			if err := tx.QueryRowContext(ctx, "SELECT data FROM mcp_servers WHERE id=?", id).Scan(&data); err != nil {
-				return nil, recordError(err)
+			rows, err := s.mcpRows(ctx, " WHERE m.id=?", id)
+			if err != nil {
+				return nil, err
 			}
-			if json.Unmarshal(data, &old) != nil {
-				return nil, ErrInvalid
+			if len(rows) == 0 {
+				return nil, ErrNotFound
 			}
-		}
-		var duplicate int
-		if err := tx.QueryRowContext(ctx, "SELECT count(*) FROM mcp_servers WHERE name=? COLLATE NOCASE AND id<>?", name, id).Scan(&duplicate); err != nil {
-			return nil, err
-		}
-		if duplicate != 0 {
-			return nil, ErrInvalid
+			oldRevision = rows[0].revision
+			old, err = s.mcpEditBase(ctx, rows[0].meta, edit)
+			if err != nil {
+				return nil, err
+			}
 		}
 		targetChanged = id != "" && edit.destinationChanged(old)
 		updated, err := edit.merge(old)
 		if err != nil {
 			return nil, err
 		}
-		data, err := json.Marshal(updated)
+		clearOAuth = targetChanged || len(updated.Headers) != 0
+		meta := mcpMetadata{Command: updated.Command, Args: updated.Args, URL: updated.URL, EnvKeys: mcpKeys(updated.Env), HeaderKeys: mcpKeys(updated.Headers)}
+		if len(meta.EnvKeys)+len(meta.HeaderKeys) != 0 {
+			raw, err := json.Marshal(mcpValues{Env: updated.Env, Headers: updated.Headers})
+			if err != nil {
+				return nil, err
+			}
+			meta.Ref, err = s.stageCredential(ctx, raw)
+			if err != nil {
+				return nil, err
+			}
+		}
+		data, err := json.Marshal(meta)
 		if err != nil {
 			return nil, err
+		}
+		changes = append(changes, change{name, meta.Ref, data})
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+	for _, update := range changes {
+		var duplicate int
+		if err := tx.QueryRowContext(ctx, "SELECT count(*) FROM mcp_servers WHERE name=? COLLATE NOCASE AND id<>?", update.name, id).Scan(&duplicate); err != nil {
+			return nil, err
+		}
+		if duplicate != 0 {
+			return nil, ErrInvalid
 		}
 		revision := "mcp-" + rand.Text()
 		if id == "" {
-			_, err = tx.ExecContext(ctx, "INSERT INTO mcp_servers(id,name,data,revision) VALUES(?,?,?,?)", revision, name, data, revision)
+			_, err = tx.ExecContext(ctx, "INSERT INTO mcp_servers(id,name,data,revision) VALUES(?,?,?,?)", revision, update.name, update.data, revision)
 		} else {
-			_, err = tx.ExecContext(ctx, "UPDATE mcp_servers SET name=?,data=?,revision=? WHERE id=?", name, data, revision, id)
+			if err := retireCredentials(ctx, tx, id, true, clearOAuth); err != nil {
+				return nil, err
+			}
+			var result sql.Result
+			result, err = tx.ExecContext(ctx, "UPDATE mcp_servers SET name=?,data=?,revision=? WHERE id=? AND revision=?", update.name, update.data, revision, id, oldRevision)
+			if err == nil {
+				var n int64
+				n, err = result.RowsAffected()
+				if err == nil && n != 1 {
+					return nil, ErrNotFound
+				}
+			}
 		}
 		if err != nil {
 			return nil, err
 		}
-		if id != "" && (targetChanged || len(updated.Headers) != 0) {
+		if err := adoptCredential(ctx, tx, update.ref); err != nil {
+			return nil, err
+		}
+		if id != "" && clearOAuth {
 			if _, err := tx.ExecContext(ctx, "DELETE FROM mcp_oauth WHERE server_id=?", id); err != nil {
 				return nil, err
 			}
@@ -288,22 +392,27 @@ func (s *Store) SaveMCPServers(ctx context.Context, id string, edits map[string]
 			return nil, err
 		}
 	}
-	servers, err := listMCPServers(ctx, tx)
-	if err != nil {
+	if err := s.commitEvents(tx); err != nil {
 		return nil, err
 	}
-	return servers, s.commitEvents(tx)
+	return s.listMCPServers(ctx)
 }
 
 func (s *Store) RemoveMCPServer(ctx context.Context, id string) error {
 	if id == "" {
 		return ErrInvalid
 	}
+	s.mcpMu.Lock()
+	defer s.mcpMu.Unlock()
+	defer s.cleanupCredentials()
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
+	if err := retireCredentials(ctx, tx, id, true, true); err != nil {
+		return err
+	}
 	if err := revokeMCPGrants(ctx, tx, id); err != nil {
 		return err
 	}
@@ -387,44 +496,53 @@ func (s *Store) MCPConfig(ctx context.Context, principal, projectID, role string
 	if role != "lead" && role != "worker" {
 		return nil, "", ErrInvalid
 	}
-	rows, err := s.db.QueryContext(ctx, `SELECT m.id,m.name,m.data,m.revision,
- CASE WHEN o.data IS NOT NULL THEN ':signed' ELSE '' END
- FROM mcp_servers m
- LEFT JOIN mcp_oauth o ON o.server_id=m.id AND o.target=json_extract(m.data,'$.URL')
+	s.mcpMu.Lock()
+	defer s.mcpMu.Unlock()
+	rows, err := s.mcpRows(ctx, `
  JOIN project_mcp pm ON pm.server_id=m.id JOIN projects p ON p.id=pm.project_id
  WHERE p.id=? AND p.owner_id=? AND CASE WHEN ?='lead' THEN pm.lead ELSE pm.worker END ORDER BY m.id`, projectID, principal, role)
 	if err != nil {
 		return nil, "", err
 	}
-	defer rows.Close()
 	servers := map[string]MCPRuntimeServer{}
 	var revisions []string
-	for rows.Next() {
-		var id, name, revision, authGeneration string
-		var data []byte
-		if err := rows.Scan(&id, &name, &data, &revision, &authGeneration); err != nil {
+	for _, row := range rows {
+		if row.oauthRequired && row.oauthRef == "" {
+			continue // Known OAuth server awaiting sign-in, not initial discovery.
+		}
+		record, err := s.resolveMCP(ctx, row)
+		if errors.Is(err, ErrMCPCredentialsLocked) {
+			continue // Never run a partially configured or unauthenticated substitute.
+		}
+		if err != nil {
 			return nil, "", err
 		}
-		var record mcpRecord
-		if json.Unmarshal(data, &record) != nil {
-			return nil, "", ErrInvalid
+		servers[row.name] = MCPRuntimeServer{ID: row.id, Command: record.Command, Args: record.Args, URL: record.URL, Env: record.Env, Headers: record.Headers}
+		revision := row.revision
+		if row.oauthRef != "" {
+			revision += ":signed"
 		}
-		servers[name] = MCPRuntimeServer{ID: id, Command: record.Command, Args: record.Args, URL: record.URL, Env: record.Env, Headers: record.Headers}
-		revisions = append(revisions, revision+authGeneration)
+		revisions = append(revisions, revision)
 	}
-	return servers, strings.Join(revisions, ","), rows.Err()
+	return servers, strings.Join(revisions, ","), nil
 }
 
 // MCPServerForOAuth provides an exact registry revision for the browser sign-in.
 func (s *Store) MCPServerForOAuth(ctx context.Context, id string) (MCPRuntimeServer, string, error) {
-	var data []byte
-	var revision string
-	if err := s.db.QueryRowContext(ctx, "SELECT data,revision FROM mcp_servers WHERE id=?", id).Scan(&data, &revision); err != nil {
-		return MCPRuntimeServer{}, "", recordError(err)
+	s.mcpMu.Lock()
+	defer s.mcpMu.Unlock()
+	rows, err := s.mcpRows(ctx, " WHERE m.id=?", id)
+	if err != nil {
+		return MCPRuntimeServer{}, "", err
 	}
-	var record mcpRecord
-	if json.Unmarshal(data, &record) != nil {
-		return MCPRuntimeServer{}, "", ErrInvalid
+	if len(rows) == 0 {
+		return MCPRuntimeServer{}, "", ErrNotFound
 	}
-	return MCPRuntimeServer{ID: id, URL: record.URL, Headers: record.Headers}, revision, nil
+	// A replacement sign-in must not depend on reading the lost OAuth
+	// credential. Runtime token access still goes through MCPOAuthCredentials.
+	record, err := s.hydrateMCP(ctx, rows[0].meta)
+	if err != nil {
+		return MCPRuntimeServer{}, "", err
+	}
+	return MCPRuntimeServer{ID: id, URL: record.URL, Headers: record.Headers}, rows[0].revision, nil
 }

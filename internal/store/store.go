@@ -12,10 +12,11 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/TKrisee/agent-chat/internal/credential"
 	_ "github.com/mattn/go-sqlite3"
 )
 
-const schemaVersion = 16
+const schemaVersion = 17
 
 const initialMigration = `
 CREATE TABLE projects (
@@ -140,6 +141,8 @@ PRAGMA user_version = 3;
 `
 
 type Store struct {
+	vault      *credential.Vault
+	mcpMu      sync.Mutex
 	activity   liveActivity
 	db         *sql.DB
 	changesMu  sync.Mutex
@@ -148,6 +151,10 @@ type Store struct {
 }
 
 func Open(path string) (*Store, error) {
+	return OpenWithVault(path, nil)
+}
+
+func OpenWithVault(path string, vault *credential.Vault) (*Store, error) {
 	if strings.TrimSpace(path) == "" {
 		return nil, ErrInvalid
 	}
@@ -162,7 +169,7 @@ func Open(path string) (*Store, error) {
 	if err := file.Close(); err != nil {
 		return nil, err
 	}
-	dsn := url.URL{Scheme: "file", Path: absolute, RawQuery: "_journal_mode=WAL&_foreign_keys=on&_busy_timeout=5000"}
+	dsn := url.URL{Scheme: "file", Path: absolute, RawQuery: "_journal_mode=WAL&_foreign_keys=on&_busy_timeout=5000&_secure_delete=on"}
 	db, err := sql.Open("sqlite3", dsn.String())
 	if err != nil {
 		return nil, err
@@ -170,10 +177,14 @@ func Open(path string) (*Store, error) {
 	// The local app has one database owner. Serialize its short transactions so
 	// concurrent callers cannot interleave a snapshot and a write.
 	db.SetMaxOpenConns(1)
-	st := &Store{db: db, changes: make(chan struct{}), inputFence: make(chan struct{}, 1)}
+	st := &Store{db: db, vault: vault, changes: make(chan struct{}), inputFence: make(chan struct{}, 1)}
 	if err := st.migrate(context.Background()); err != nil {
 		db.Close()
 		return nil, fmt.Errorf("open store: %w", err)
+	}
+	if err := st.prepareMCPCredentials(context.Background()); err != nil {
+		db.Close()
+		return nil, fmt.Errorf("prepare MCP storage: %w", err)
 	}
 	return st, nil
 }
@@ -399,6 +410,11 @@ func (s *Store) migrate(ctx context.Context) error {
 		fallthrough
 	case 15:
 		if _, err := tx.ExecContext(ctx, outsideChecksMigration); err != nil {
+			return err
+		}
+		fallthrough
+	case 16:
+		if _, err := tx.ExecContext(ctx, mcpCredentialMigration); err != nil {
 			return err
 		}
 	case schemaVersion:

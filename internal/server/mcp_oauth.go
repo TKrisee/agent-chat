@@ -61,6 +61,10 @@ func (s *Server) mcpOAuthSignIn(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Cache-Control", "no-store")
 	start, err := s.mcpOAuth.signIn(r.Context(), input.ID)
+	if errors.Is(err, store.ErrMCPCredentialsLocked) {
+		writeError(w, http.StatusServiceUnavailable, mcpCredentialsLocked)
+		return
+	}
 	if err != nil {
 		writeError(w, http.StatusUnprocessableEntity, err.Error())
 		return
@@ -74,7 +78,15 @@ func (s *Server) mcpOAuthCallback(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("Referrer-Policy", "no-referrer")
-	if s.mcpOAuth == nil || !s.mcpOAuth.callback(r) {
+	err := errMCPOAuth
+	if s.mcpOAuth != nil {
+		err = s.mcpOAuth.callback(r)
+	}
+	if errors.Is(err, store.ErrMCPCredentialsLocked) {
+		http.Error(w, mcpCredentialsLocked, http.StatusServiceUnavailable)
+		return
+	}
+	if err != nil {
 		http.Error(w, "Sign-in could not be completed. Return to Agent Chat Settings and try again.", http.StatusBadRequest)
 		return
 	}
@@ -83,6 +95,9 @@ func (s *Server) mcpOAuthCallback(w http.ResponseWriter, r *http.Request) {
 
 func (o *MCPOAuth) signIn(request context.Context, id string) (string, error) {
 	server, revision, err := o.database.MCPServerForOAuth(request, id)
+	if errors.Is(err, store.ErrMCPCredentialsLocked) {
+		return "", err
+	}
 	if err != nil || server.URL == "" || len(server.Headers) != 0 {
 		return "", errors.New("Sign-in requires an HTTP MCP server with no static headers.")
 	}
@@ -191,14 +206,14 @@ func (o *MCPOAuth) signIn(request context.Context, id string) (string, error) {
 	}
 }
 
-func (o *MCPOAuth) callback(r *http.Request) bool {
+func (o *MCPOAuth) callback(r *http.Request) error {
 	origin, err := url.Parse(o.origin)
 	if err != nil || r.Host != origin.Host {
-		return false
+		return errMCPOAuth
 	}
 	query := r.URL.Query()
 	if len(query["state"]) != 1 || len(query["code"]) > 1 || len(query["iss"]) > 1 || len(query["error"]) > 1 {
-		return false
+		return errMCPOAuth
 	}
 	state := query.Get("state")
 	o.flowsMu.Lock()
@@ -206,7 +221,7 @@ func (o *MCPOAuth) callback(r *http.Request) bool {
 	delete(o.flows, state)
 	o.flowsMu.Unlock()
 	if flow == nil || !time.Now().Before(flow.expires) {
-		return false
+		return errMCPOAuth
 	}
 	code := query.Get("code")
 	if len(code) > 8192 || query.Get("error") != "" {
@@ -214,15 +229,15 @@ func (o *MCPOAuth) callback(r *http.Request) bool {
 	}
 	flow.reply <- &auth.AuthorizationResult{Code: code, State: state, Iss: query.Get("iss")}
 	if code == "" {
-		return false
+		return errMCPOAuth
 	}
 	select {
 	case err := <-flow.done:
-		return err == nil
+		return err
 	case <-r.Context().Done():
-		return false
+		return errMCPOAuth
 	case <-time.After(22 * time.Second):
-		return false
+		return errMCPOAuth
 	}
 }
 
@@ -306,6 +321,9 @@ func (o *MCPOAuth) HTTPClient(ctx context.Context, id string, upstream mcpproxy.
 		return nil, nil
 	}
 	server, revision, err := o.database.MCPServerForOAuth(ctx, id)
+	if errors.Is(err, store.ErrMCPCredentialsLocked) {
+		return nil, err
+	}
 	if err != nil || server.URL != upstream.URL || len(server.Headers) != 0 {
 		return nil, errMCPOAuth
 	}
@@ -341,6 +359,9 @@ func (o *MCPOAuth) refresh(ctx context.Context, id, revision, target string) (*o
 	o.credentialsMu.Lock()
 	defer o.credentialsMu.Unlock()
 	server, currentRevision, err := o.database.MCPServerForOAuth(ctx, id)
+	if errors.Is(err, store.ErrMCPCredentialsLocked) {
+		return nil, err
+	}
 	if err != nil || server.URL != target || revision != currentRevision {
 		return nil, errMCPOAuth
 	}
@@ -361,6 +382,9 @@ func (o *MCPOAuth) refresh(ctx context.Context, id, revision, target string) (*o
 	}
 	credentials.Token = *token
 	if err := o.database.SaveMCPOAuth(ctx, id, revision, target, credentials); err != nil {
+		if errors.Is(err, store.ErrMCPCredentialsLocked) {
+			return nil, err
+		}
 		return nil, errMCPOAuth
 	}
 	return token, nil

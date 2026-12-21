@@ -49,6 +49,9 @@ func (e *Engine) mcpConfig(ctx context.Context, projectID, role string) (map[str
 		return nil, "", nil
 	}
 	records, generation, err := e.cfg.Store.MCPConfig(ctx, store.OperatorID, projectID, role)
+	if errors.Is(err, store.ErrMCPCredentialsLocked) {
+		return nil, "", err
+	}
 	if err != nil {
 		return nil, "", errors.New("could not load project MCP servers")
 	}

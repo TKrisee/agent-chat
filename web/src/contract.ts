@@ -36,7 +36,7 @@ export interface McpSwitch { lead: boolean; worker: boolean }
 /** GET /api/mcp/servers. Secret values never leave the engine: only their key names. */
 export interface McpServer { id: string; name: string; transport: 'stdio' | 'http'; command?: string; args?: string[]; url?: string; envKeys?: string[]; headerKeys?: string[];
   /** How the app authenticates to it: nothing, fixed env/header secrets, or a browser sign-in started from Settings. */
-  auth?: 'none' | 'static' | 'oauth'; signedIn?: boolean }
+  auth?: 'none' | 'static' | 'oauth'; signedIn?: boolean; locked?: boolean }
 export type ChannelKind = 'shop' | 'project' | 'thread' | 'dm';
 export interface Channel {
   id: string; kind: ChannelKind; projectId?: string; partId?: string; title: string;
