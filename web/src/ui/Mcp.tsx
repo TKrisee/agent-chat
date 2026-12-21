@@ -67,7 +67,7 @@ export function McpSection({ engine }: { engine: Engine }) {
         <p class="d">{editing
           ? 'Secrets you leave out keep their value. Give a value to replace one, or null to remove it. Changing the command, its arguments or the URL needs every secret again, and switches this server off in every project until you switch it on again.'
           : 'Paste the standard mcpServers JSON from the server\'s docs: a command, or a web address. Put secrets only in env or headers, never in args or the URL. Web servers that need a browser sign-in get a Sign in button here.'}</p>
-        <textarea class="field mcp-json" rows={editing ? 6 : 7} spellcheck={false} placeholder={EXAMPLE} value={text} onInput={e => setText((e.target as HTMLTextAreaElement).value)} />
+        <textarea class="field mcp-json" rows={editing ? Math.min(24, Math.max(12, text.split('\n').length + 2)) : 7} spellcheck={false} placeholder={EXAMPLE} value={text} onInput={e => setText((e.target as HTMLTextAreaElement).value)} />
         {text.trim() && !config && <p class="send-error">That isn't an {'{ "mcpServers": { … } }'} object with at least one server.</p>}
         <div class="btnrow">{editing && <button type="button" class="bt" onClick={() => { setEditing(null); setText(''); }}>Cancel</button>}
           <button type="button" class="bt pri" disabled={!config} onClick={() => void save()}>{editing ? 'Save' : 'Add'}</button></div>
