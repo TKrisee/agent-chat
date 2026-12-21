@@ -1,0 +1,92 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "status",
+    "summary",
+    "prepare",
+    "attachments",
+    "blocker"
+  ],
+  "properties": {
+    "status": {
+      "enum": [
+        "done",
+        "needs_prepare",
+        "blocked"
+      ]
+    },
+    "prepare": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "enum": [
+        "npm-ci",
+        "npm-install",
+        "pnpm-install-frozen",
+        "yarn-install-immutable",
+        "uv-sync",
+        "pip-install-require-hashes",
+        "go-mod-download",
+        "cargo-fetch",
+        "bundle-install-frozen",
+        null
+      ],
+      "description": "Recipe id the app must run: with needs_prepare (then the same session resumes), or with done (run before the check)"
+    },
+    "summary": {
+      "type": "string",
+      "description": "What changed and why, 1-5 sentences; shown in the part thread. Include non-obvious approaches that failed and the next action, so a fresh attempt can continue"
+    },
+    "attachments": {
+      "type": "array",
+      "description": "Output files to show the operator (empty by default). The app copies them into the project's files before cleanup",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "relative_path",
+          "display_name"
+        ],
+        "properties": {
+          "relative_path": {
+            "type": "string",
+            "description": "A regular file inside the worktree, relative to its root"
+          },
+          "display_name": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "blocker": {
+      "anyOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "detail"
+          ],
+          "properties": {
+            "kind": {
+              "enum": [
+                "plan_wrong",
+                "missing_dependency",
+                "needs_access",
+                "impossible"
+              ]
+            },
+            "detail": {
+              "type": "string"
+            }
+          }
+        },
+        {
+          "type": "null"
+        }
+      ]
+    }
+  }
+}

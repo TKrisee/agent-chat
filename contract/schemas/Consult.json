@@ -1,0 +1,9 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["answer", "finding"],
+  "properties": {
+    "answer": { "type": "string", "description": "A direct, specific answer grounded in the files you read: name files and lines. Say plainly when the snapshot does not settle it." },
+    "finding": { "type": "string", "enum": ["not_a_review", "none_found", "counterexample"], "description": "Review only: counterexample for a concrete failing case, none_found otherwise. not_a_review for a consultation." }
+  }
+}

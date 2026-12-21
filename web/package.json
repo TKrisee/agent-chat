@@ -1,0 +1,19 @@
+{
+  "name": "agent-chat-web",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc --noEmit && vite build",
+    "preview": "vite preview",
+    "test": "node --test src/test/*.test.mjs"
+  },
+  "dependencies": {
+    "marked": "18.4.2",
+    "preact": "^10.29.8"
+  },
+  "devDependencies": {
+    "typescript": "^5.9.3",
+    "vite": "^6.4.6"
+  }
+}

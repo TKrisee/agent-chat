@@ -1,0 +1,89 @@
+import { useEffect, useRef, useState } from 'preact/hooks';
+import { Select } from './Select';
+import type { State } from '../store';
+import type { Attachment, Engine, SearchHit } from '../contract';
+import { time } from './format';
+
+export function SearchOverlay({ s, engine, projectId, onClose, go }: {
+  s: State; engine: Engine; projectId?: string; onClose: () => void; go: (channelId: string, messageId?: string, threadOf?: string) => void;
+}) {
+  const [q, setQ] = useState('');
+  const [scope, setScope] = useState(projectId ?? '');
+  const [hits, setHits] = useState<SearchHit[]>([]);
+  const [next, setNext] = useState<string | undefined>();
+  const [state, setState] = useState('');
+  const input = useRef<HTMLInputElement>(null);
+  useEffect(() => { input.current?.focus(); }, []);
+  useEffect(() => {
+    if (q.trim().length < 2) { setHits([]); setState(''); return; }
+    const timer = setTimeout(() => {
+      setState('Searching…');
+      engine.search(q.trim(), scope || undefined)
+        .then(r => { setHits(r.hits); setNext(r.nextBefore); setState(r.hits.length ? '' : 'No matches'); })
+        .catch(e => setState(e instanceof Error ? e.message : 'Search failed'));
+    }, 200);
+    return () => clearTimeout(timer);
+  }, [q, scope]);
+  const more = () => engine.search(q.trim(), scope || undefined, next).then(r => { setHits(h => [...h, ...r.hits]); setNext(r.nextBefore); });
+  const where = (h: SearchHit) => s.projects.find(p => p.id === h.projectId)?.name ?? 'Shop';
+  const mark = (text: string) => {
+    const i = text.toLowerCase().indexOf(q.trim().toLowerCase());
+    return i < 0 ? text : <>{text.slice(0, i)}<span class="match">{text.slice(i, i + q.trim().length)}</span>{text.slice(i + q.trim().length)}</>;
+  };
+  return <div class="search-overlay" onClick={onClose} onKeyDown={e => e.key === 'Escape' && onClose()}>
+    <div class="search-box" onClick={e => e.stopPropagation()}>
+      <div class="searchinput"><span>⌕</span><input ref={input} value={q} placeholder="Search messages, cards, files and commits" onInput={e => setQ((e.target as HTMLInputElement).value)} />
+        <Select class="sel-scope" label="Search in" value={scope} options={[{ value: '', label: 'All projects' }, ...s.projects.map(p => ({ value: p.id, label: p.name }))]} onChange={setScope} /></div>
+      {state && <p class="muted">{state}</p>}
+      <div class="list">{hits.map(h => <button type="button" class="record" onClick={() => { onClose(); go(h.channelId, h.messageId, h.threadOf); }}>
+        <div class="top"><strong>{where(h)}</strong><span>{h.kind}</span>{h.file && <code>{h.file}</code>}{h.commit && <code>{h.commit.slice(0, 7)}</code>}<span style="margin-left:auto">{time(h.at)}</span></div>
+        <div>{mark(h.snippet)}</div></button>)}
+        {next && <button type="button" class="bt" onClick={() => void more()}>More results</button>}</div>
+    </div>
+  </div>;
+}
+
+export interface ViewerItem { attachment: Attachment; messageId: string; channelId: string; at: string; authorName: string }
+
+export function Viewer({ items, index, onClose, onJump, onReply }: {
+  items: ViewerItem[]; index: number; onClose: () => void; onJump: (item: ViewerItem) => void; onReply?: (item: ViewerItem) => void;
+}) {
+  const [i, setI] = useState(index);
+  const [zoom, setZoom] = useState(false);
+  const [text, setText] = useState<string | null>(null);
+  const item = items[i];
+  const a = item?.attachment;
+  useEffect(() => {
+    const key = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+      if (e.key === 'ArrowRight') setI(x => Math.min(items.length - 1, x + 1));
+      if (e.key === 'ArrowLeft') setI(x => Math.max(0, x - 1));
+    };
+    window.addEventListener('keydown', key);
+    return () => window.removeEventListener('keydown', key);
+  }, [items.length]);
+  useEffect(() => {
+    setText(null); setZoom(false);
+    if (a && (a.kind === 'text' || a.kind === 'csv' || a.kind === 'code')) fetch(a.url, { credentials: 'same-origin' }).then(r => r.text()).then(t => setText(t.slice(0, 200_000))).catch(() => setText('Could not load the file.'));
+  }, [a?.id]);
+  if (!a) return null;
+  return <div class="viewer" role="dialog" aria-label={a.name}>
+    <div class="vt"><div><div class="fn">{a.name}</div><div class="meta">{item.authorName}, {time(item.at)}, {a.pages ? `${a.pages} pages, ` : ''}{a.size >= 1e6 ? `${(a.size / 1e6).toFixed(1)} MB` : `${Math.round(a.size / 1e3)} KB`}</div></div>
+      <div class="acts">
+        {onReply && <button type="button" onClick={() => { onReply(item); onClose(); }}>Reply with this</button>}
+        {a.kind === 'image' && <button type="button" onClick={() => setZoom(!zoom)}>{zoom ? 'Fit' : '100 %'}</button>}
+        <a href={`${a.url}?download=1`}>Download</a>
+        <button type="button" aria-label="Close" onClick={onClose}>✕</button></div></div>
+    <div class="stage">
+      {i > 0 && <button type="button" class="nav" style="left:20px" aria-label="Previous" onClick={() => setI(i - 1)}>‹</button>}
+      {a.kind === 'image' ? <img src={a.url} alt={a.name} style={zoom ? 'max-width:none;max-height:none' : ''} />
+        : a.kind === 'pdf' ? <iframe src={a.url} title={a.name} />
+        : text !== null ? <pre>{text}</pre>
+        : <div class="card" style="max-width:420px"><div class="ct">{a.name}</div><p>No preview for this file type. Download it to open it in its own app.</p></div>}
+      {i < items.length - 1 && <button type="button" class="nav" style="right:20px" aria-label="Next" onClick={() => setI(i + 1)}>›</button>}
+    </div>
+    <div class="cap">{i + 1} of {items.length}. <button type="button" class="link-btn" style="color:var(--acc)" onClick={() => { onJump(item); onClose(); }}>Jump to message</button></div>
+    <div class="strip">{items.slice(Math.max(0, i - 6), i + 7).map(x => { const k = items.indexOf(x); return <button type="button" class={`th${k === i ? ' on' : ''}`} onClick={() => setI(k)}>
+      {x.attachment.kind === 'image' ? <img src={x.attachment.thumbUrl ?? x.attachment.url} alt="" /> : x.attachment.kind.toUpperCase()}</button>; })}</div>
+  </div>;
+}

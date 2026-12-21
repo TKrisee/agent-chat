@@ -1,0 +1,115 @@
+package server
+
+import (
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/TKrisee/agent-chat/internal/mcpproxy"
+	"github.com/TKrisee/agent-chat/internal/store"
+)
+
+func TestMCPOAuthSettingsFlowBindsStateResourceAndRotates(t *testing.T) {
+	db, err := store.Open(filepath.Join(t.TempDir(), "oauth.sqlite"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	ctx := t.Context()
+	const origin = "http://127.0.0.1:8412"
+	const resource = "https://mcp.example.test/mcp"
+	const issuer = "https://login.example.test"
+	rows, err := db.SaveMCPServers(ctx, "", map[string]store.MCPEdit{"fixture": {URL: resource}})
+	if err != nil || len(rows) != 1 {
+		t.Fatalf("set registry: %v", err)
+	}
+	o := NewMCPOAuth(db, origin)
+	tokenRequests := 0
+	o.discovery = &http.Client{CheckRedirect: rejectOAuthRedirect, Transport: oauthTransportFunc(func(req *http.Request) (*http.Response, error) {
+		code, body := 200, ""
+		header := http.Header{"Content-Type": []string{"application/json"}}
+		switch req.URL.String() {
+		case resource:
+			code = 401
+			header.Set("WWW-Authenticate", `Bearer resource_metadata="https://mcp.example.test/.well-known/oauth-protected-resource/mcp"`)
+		case "https://mcp.example.test/.well-known/oauth-protected-resource/mcp":
+			body = `{"resource":"` + resource + `","authorization_servers":["` + issuer + `"]}`
+		case issuer + "/.well-known/oauth-authorization-server":
+			body = `{"issuer":"` + issuer + `","authorization_endpoint":"` + issuer + `/authorize","token_endpoint":"` + issuer + `/token","registration_endpoint":"` + issuer + `/register","code_challenge_methods_supported":["S256"],"token_endpoint_auth_methods_supported":["none"]}`
+		case issuer + "/register":
+			code = 201
+			body = `{"client_id":"test-client","token_endpoint_auth_method":"none"}`
+		case issuer + "/token":
+			tokenRequests++
+			if err := req.ParseForm(); err != nil {
+				return nil, err
+			}
+			if tokenRequests == 1 && (req.Form.Get("resource") != resource || req.Form.Get("code_verifier") == "" || req.Form.Get("code") != "one-use-code") {
+				return nil, fmt.Errorf("invalid token binding")
+			}
+			if tokenRequests == 2 && req.Form.Get("refresh_token") != "refresh-1" {
+				return nil, fmt.Errorf("invalid refresh input")
+			}
+			body = fmt.Sprintf(`{"access_token":"access-%d","refresh_token":"refresh-%d","token_type":"Bearer","expires_in":%d}`, tokenRequests, tokenRequests, 1+(tokenRequests-1)*3599)
+		default:
+			return nil, fmt.Errorf("unexpected OAuth endpoint")
+		}
+		return &http.Response{StatusCode: code, Header: header, Body: io.NopCloser(strings.NewReader(body)), Request: req}, nil
+	})}
+	next, err := o.signIn(ctx, rows[0].ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	authorization, err := url.Parse(next)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if authorization.Query().Get("code_challenge_method") != "S256" || authorization.Query().Get("resource") != resource {
+		t.Fatal("authorization URL lacks proof binding")
+	}
+	query := url.Values{"state": {authorization.Query().Get("state")}, "code": {"one-use-code"}}
+	callback := func(host string) bool {
+		return o.callback(httptest.NewRequest(http.MethodGet, host+oauthCallbackPath+"?"+query.Encode(), nil))
+	}
+	if callback("http://127.0.0.1:8413") || !callback(origin) || callback(origin) {
+		t.Fatal("OAuth callback host or one-use state violated")
+	}
+	_, revision, err := db.MCPServerForOAuth(ctx, rows[0].ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	token, err := o.refresh(ctx, rows[0].ID, revision, resource)
+	if err != nil || token.AccessToken != "access-2" {
+		t.Fatalf("refresh failed: %v", err)
+	}
+	stored, err := db.MCPOAuthCredentials(ctx, rows[0].ID, resource)
+	if err != nil || stored == nil || stored.Token.RefreshToken != "refresh-2" || tokenRequests != 2 {
+		t.Fatal("rotated credentials were not persisted")
+	}
+	// The production proxy supplies a private collector. With no collector, the
+	// refresh-only client must not send a bearer that would evade filtering.
+	unobserved, err := o.HTTPClient(ctx, rows[0].ID, mcpproxy.Upstream{ID: rows[0].ID, URL: resource})
+	if err != nil {
+		t.Fatal(err)
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, resource, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resp, err := unobserved.Do(req); err == nil {
+		resp.Body.Close()
+		t.Fatal("sent a rotated bearer without a response filter")
+	}
+	if _, err := db.SaveMCPServers(ctx, rows[0].ID, map[string]store.MCPEdit{"fixture": {URL: "https://other.example.test/mcp"}}); err != nil {
+		t.Fatal(err)
+	}
+	stored, err = db.MCPOAuthCredentials(ctx, rows[0].ID, resource)
+	if err != nil || stored != nil {
+		t.Fatal("changing target did not revoke old OAuth credentials")
+	}
+}

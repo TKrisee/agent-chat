@@ -1,0 +1,10 @@
+.DS_Store
+# operator's reference screenshots (contain other people's Discord content)
+chat-reply/
+# build output and dependencies
+node_modules/
+web/dist/
+/bin/
+*.log
+/review/
+/agent-chat-plan/

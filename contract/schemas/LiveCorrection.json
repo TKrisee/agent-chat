@@ -1,0 +1,32 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["route", "assignments"],
+  "properties": {
+    "route": {"enum": ["steer", "new_scope", "question", "no_live_part"]},
+    "assignments": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["part_id", "instruction", "check", "keep_edits"],
+        "properties": {
+          "part_id": {"type": "string"},
+          "instruction": {"type": "string"},
+          "check": {
+            "anyOf": [
+              {"type": "null"},
+              {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["cmd", "timeout_s"],
+                "properties": {"cmd": {"type": "string"}, "timeout_s": {"type": "integer"}}
+              }
+            ]
+          },
+          "keep_edits": {"type": "boolean"}
+        }
+      }
+    }
+  }
+}
