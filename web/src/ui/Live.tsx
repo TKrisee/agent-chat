@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'preact/hooks';
-import { usageWindowTip, windowName } from './when';
+import { usageWindowRemaining, usageWindowTip, windowName } from './when';
 import type { JSX } from 'preact';
 import type { Engine, ProjectFile } from '../contract';
 import type { ViewerItem } from './Overlays';
@@ -19,6 +19,18 @@ function Slots({ s }: { s: State }) {
   </>;
 }
 
+function positionUsageTip(row: HTMLElement) {
+  const bounds = row.getBoundingClientRect();
+  const edge = 8;
+  const above = bounds.top > innerHeight - bounds.bottom;
+  const width = Math.min(bounds.width, innerWidth - 2 * edge, 260);
+  const x = Math.max(edge, Math.min(bounds.right - width, innerWidth - width - edge));
+  row.style.setProperty('--tip-left', `${x}px`);
+  row.style.setProperty('--tip-width', `${width}px`);
+  row.style.setProperty('--tip-top', above ? 'auto' : `${Math.max(edge, bounds.bottom + 2)}px`);
+  row.style.setProperty('--tip-bottom', above ? `${Math.max(edge, innerHeight - bounds.top + 2)}px` : 'auto');
+}
+
 function Usage({ s }: { s: State }) {
   if (!s.usage.some(usage => usage.windows.length)) return null;
   return <>
@@ -26,13 +38,18 @@ function Usage({ s }: { s: State }) {
     {s.usage.flatMap(u => u.windows.map(w => {
       const current = 'fresh' in w && typeof w.fresh === 'boolean' ? w.fresh : u.fresh;
       const seen = 'observedAt' in w && typeof w.observedAt === 'string' ? w.observedAt : u.observedAt;
-      const left = Math.max(0, Math.min(100, Math.round(100 - w.usedPct)));
-      const state = !current ? ' stale' : left <= u.reservePct ? ' low' : '';
+      const { left, atReserve, label } = usageWindowRemaining(w.usedPct, u.reservePct);
+      const state = !current ? ' stale' : atReserve ? ' low' : '';
       const tip = usageWindowTip(current, u.reservePct, w.resetsAt, seen);
-      return <div class={`urow${state}`} data-tip={tip || undefined} tabIndex={tip ? 0 : undefined} aria-label={tip ? tip.replace(/\n/g, '. ') : undefined}>
+      const name = `${u.provider === 'codex' ? 'Codex' : 'Claude'} ${windowName(w.name)}`;
+      const spokenLabel = label.replace(/^</, 'less than ').replace(/^>/, 'more than ');
+      const description = `${name}, ${spokenLabel} percent left${tip ? `. ${tip.replace(/\n/g, '. ')}` : ''}`;
+      return <div class={`urow${state}`} data-tip={tip || undefined} role="group" tabIndex={tip ? 0 : undefined} aria-label={description}
+        onMouseEnter={tip ? e => positionUsageTip(e.currentTarget) : undefined}
+        onFocus={tip ? e => { const row = e.currentTarget; requestAnimationFrame(() => positionUsageTip(row)); } : undefined}>
         <div class="urow-top">
-          <span class="urow-name">{u.provider === 'codex' ? 'Codex' : 'Claude'} {windowName(w.name)}</span>
-          <span class="urow-pct">{left} % left</span>
+          <span class="urow-name">{name}</span>
+          <span class="urow-pct">{label} % left</span>
         </div>
         <div class="bar"><i style={`width:${left}%`}></i></div>
       </div>;

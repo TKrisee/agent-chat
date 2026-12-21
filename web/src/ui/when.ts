@@ -11,12 +11,24 @@ export function windowName(name: string): string {
   return name === 'week' ? 'weekly' : /window$/i.test(name) ? name : `${name} window`;
 }
 
+export function usageWindowRemaining(usedPct: number, reservePct: number) {
+  const left = Math.max(0, Math.min(100, 100 - usedPct));
+  const atReserve = usedPct >= 100 - reservePct;
+  const rounded = Math.round(left);
+  if (rounded !== reservePct || usedPct === 100 - reservePct) {
+    return { left, atReserve, label: String(rounded) };
+  }
+  const decimal = Number(left.toFixed(2));
+  const label = decimal === reservePct ? `${atReserve ? '<' : '>'}${reservePct}` : String(decimal);
+  return { left, atReserve, label };
+}
+
 /** Hover text for a usage window: when it resets, when it was last seen if stale, and where new work pauses. */
 export function usageWindowTip(fresh: boolean, reservePct: number, resetsAt?: string, observedAt?: string, now = new Date()): string {
   const lines: string[] = [];
   if (resetsAt && Date.parse(resetsAt) > now.getTime()) lines.push(`Resets ${withDay(resetsAt, now)}`);
   if (!fresh) lines.push(observedAt && Number.isFinite(Date.parse(observedAt)) ? `Last seen ${withDay(observedAt, now)}` : 'Not seen recently');
-  if (reservePct > 0) lines.push(`New work pauses at ${reservePct} % left`);
+  if (reservePct > 0) lines.push(`New worker runs and consultations pause at ${reservePct} % left`);
   return lines.join('\n');
 }
 
