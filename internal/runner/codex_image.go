@@ -20,9 +20,9 @@ const generatedImageDirectory = "generated_images"
 
 var imageID = regexp.MustCompile(`^[A-Za-z0-9_-]{1,160}$`)
 var (
-	ErrImageVersion  = errors.New("Codex image staging is verified only with Codex CLI 0.177.1")
+	ErrImageVersion  = errors.New("Codex image generation requires Codex CLI " + MinimumCodexVersion + " or later")
 	ErrImageStaging  = errors.New("Codex image staging is unavailable for this worker")
-	errImageArtifact = errors.New("Codex image could not be securely moved into the worker checkout")
+	ErrImageArtifact = errors.New("The worker could not import the Codex image. A staged copy may remain in the Codex image folder.")
 )
 
 type imageItem struct {
@@ -53,24 +53,24 @@ func effectiveCodexHome() string {
 
 func prepareImageScope(home, cwd string) (*imageScope, error) {
 	if runtime.GOOS != "darwin" && runtime.GOOS != "linux" || home == "" {
-		return nil, errImageArtifact
+		return nil, ErrImageArtifact
 	}
 	real, err := filepath.EvalSymlinks(home)
 	if err != nil || pathContains(real, cwd) || pathContains(cwd, real) {
-		return nil, errImageArtifact
+		return nil, ErrImageArtifact
 	}
 	root, err := os.OpenRoot(real)
 	if err != nil {
-		return nil, errImageArtifact
+		return nil, ErrImageArtifact
 	}
 	defer root.Close()
 	homeIdentity, err := root.Stat(".")
 	if err != nil {
-		return nil, errImageArtifact
+		return nil, ErrImageArtifact
 	}
 	workspace, err := os.Lstat(cwd)
 	if err != nil || !workspace.IsDir() {
-		return nil, errImageArtifact
+		return nil, ErrImageArtifact
 	}
 	scope := &imageScope{homePath: filepath.Join(home, generatedImageDirectory),
 		sourcePath: filepath.Join(real, generatedImageDirectory), homeReal: real,
@@ -84,27 +84,27 @@ func prepareImageScope(home, cwd string) (*imageScope, error) {
 func (scope *imageScope) checkStagingRoot(thread string) error {
 	home, err := os.OpenRoot(scope.homeReal)
 	if err != nil {
-		return errImageArtifact
+		return ErrImageArtifact
 	}
 	defer home.Close()
 	identity, err := home.Stat(".")
 	if err != nil || !os.SameFile(identity, scope.homeIdentity) {
-		return errImageArtifact
+		return ErrImageArtifact
 	}
 	// The provider creates its output directory only when it produces an image.
 	if _, err := home.Lstat(generatedImageDirectory); errors.Is(err, os.ErrNotExist) {
 		return nil
 	} else if err != nil {
-		return errImageArtifact
+		return ErrImageArtifact
 	}
 	generated, err := openImageDirectory(home, generatedImageDirectory)
 	if err != nil {
-		return errImageArtifact
+		return ErrImageArtifact
 	}
 	defer generated.Close()
 	if thread != "" {
 		if _, err := generated.Lstat(thread); !errors.Is(err, os.ErrNotExist) {
-			return errImageArtifact
+			return ErrImageArtifact
 		}
 	}
 	return nil
@@ -112,7 +112,7 @@ func (scope *imageScope) checkStagingRoot(thread string) error {
 
 func (scope *imageScope) bindThread(thread string) error {
 	if !imageID.MatchString(thread) {
-		return errImageArtifact
+		return ErrImageArtifact
 	}
 	if err := scope.checkStagingRoot(thread); err != nil {
 		return err
@@ -126,76 +126,76 @@ func (scope *imageScope) bindThread(thread string) error {
 func openImageDirectory(root *os.Root, name string) (*os.Root, error) {
 	info, err := root.Lstat(name)
 	if err != nil || !info.IsDir() {
-		return nil, errImageArtifact
+		return nil, ErrImageArtifact
 	}
 	dir, err := root.OpenRoot(name)
 	if err != nil {
-		return nil, errImageArtifact
+		return nil, ErrImageArtifact
 	}
 	opened, err := dir.Stat(".")
 	if err != nil || !os.SameFile(info, opened) {
 		dir.Close()
-		return nil, errImageArtifact
+		return nil, ErrImageArtifact
 	}
 	return dir, nil
 }
 
 func (scope *imageScope) transfer(cwd, id string, item imageItem) (relative string, digest [32]byte, err error) {
 	if !imageID.MatchString(id) || item.status != "completed" || !(item.inline || item.fileRef) {
-		return "", digest, errImageArtifact
+		return "", digest, ErrImageArtifact
 	}
 	name := id + ".png"
 	if item.savedPath != filepath.Join(scope.homePath, name) && item.savedPath != filepath.Join(scope.sourcePath, name) {
-		return "", digest, errImageArtifact
+		return "", digest, ErrImageArtifact
 	}
 	home, err := os.OpenRoot(scope.homeReal)
 	if err != nil {
-		return "", digest, errImageArtifact
+		return "", digest, ErrImageArtifact
 	}
 	defer home.Close()
 	identity, err := home.Stat(".")
 	if err != nil || !os.SameFile(identity, scope.homeIdentity) {
-		return "", digest, errImageArtifact
+		return "", digest, ErrImageArtifact
 	}
 	generated, err := openImageDirectory(home, generatedImageDirectory)
 	if err != nil {
-		return "", digest, errImageArtifact
+		return "", digest, ErrImageArtifact
 	}
 	defer generated.Close()
 	source, err := openImageDirectory(generated, scope.thread)
 	if err != nil {
-		return "", digest, errImageArtifact
+		return "", digest, ErrImageArtifact
 	}
 	defer source.Close()
 	identity, err = source.Stat(".")
 	if err != nil || scope.sourceIdentity != nil && !os.SameFile(identity, scope.sourceIdentity) {
-		return "", digest, errImageArtifact
+		return "", digest, ErrImageArtifact
 	}
 	scope.sourceIdentity = identity
 	entry, err := source.Lstat(name)
 	if err != nil || !entry.Mode().IsRegular() {
-		return "", digest, errImageArtifact
+		return "", digest, ErrImageArtifact
 	}
 	handle, err := source.OpenFile(name, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
 	if err != nil {
-		return "", digest, errImageArtifact
+		return "", digest, ErrImageArtifact
 	}
 	defer handle.Close()
 	info, err := handle.Stat()
 	if err != nil || !info.Mode().IsRegular() || !os.SameFile(entry, info) || info.Size() < 1 || info.Size() > maxGeneratedImage {
-		return "", digest, errImageArtifact
+		return "", digest, ErrImageArtifact
 	}
 	stat, ok := info.Sys().(*syscall.Stat_t)
 	if !ok || stat.Nlink != 1 || stat.Uid != uint32(os.Geteuid()) {
-		return "", digest, errImageArtifact
+		return "", digest, ErrImageArtifact
 	}
 	data, err := io.ReadAll(io.LimitReader(handle, maxGeneratedImage+1))
 	if err != nil || int64(len(data)) != info.Size() {
-		return "", digest, errImageArtifact
+		return "", digest, ErrImageArtifact
 	}
 	digest = sha256.Sum256(data)
 	if item.inline && digest != item.digest {
-		return "", digest, errImageArtifact
+		return "", digest, ErrImageArtifact
 	}
 
 	// Only after positive provenance may we unlink a source. Unlink the exact
@@ -213,28 +213,28 @@ func (scope *imageScope) transfer(cwd, id string, item imageItem) (relative stri
 
 	config, err := png.DecodeConfig(bytes.NewReader(data))
 	if err != nil || config.Width < 1 || config.Height < 1 || config.Width > 8192 || config.Height > 8192 {
-		return "", digest, errImageArtifact
+		return "", digest, ErrImageArtifact
 	}
 	destination, err := os.OpenRoot(cwd)
 	if err != nil {
-		return "", digest, errImageArtifact
+		return "", digest, ErrImageArtifact
 	}
 	defer destination.Close()
 	identity, err = destination.Stat(".")
 	if err != nil || !os.SameFile(identity, scope.workspaceIdentity) {
-		return "", digest, errImageArtifact
+		return "", digest, ErrImageArtifact
 	}
 	if err := destination.Mkdir(generatedImageDirectory, 0700); err != nil && !errors.Is(err, os.ErrExist) {
-		return "", digest, errImageArtifact
+		return "", digest, ErrImageArtifact
 	}
 	dir, err := openImageDirectory(destination, generatedImageDirectory)
 	if err != nil {
-		return "", digest, errImageArtifact
+		return "", digest, ErrImageArtifact
 	}
 	defer dir.Close()
 	output, err := dir.OpenFile(name, os.O_WRONLY|os.O_CREATE|os.O_EXCL|syscall.O_NOFOLLOW, 0600)
 	if err != nil {
-		return "", digest, errImageArtifact
+		return "", digest, ErrImageArtifact
 	}
 	outputIdentity, statErr := output.Stat()
 	_, writeErr := output.Write(data)
@@ -243,7 +243,7 @@ func (scope *imageScope) transfer(cwd, id string, item imageItem) (relative stri
 		if current, err := dir.Lstat(name); err == nil && outputIdentity != nil && os.SameFile(current, outputIdentity) {
 			_ = dir.Remove(name)
 		}
-		return "", digest, errImageArtifact
+		return "", digest, ErrImageArtifact
 	}
 	placed = true
 	return filepath.Join(generatedImageDirectory, name), digest, nil

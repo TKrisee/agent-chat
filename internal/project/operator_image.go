@@ -13,6 +13,21 @@ import (
 
 const operatorImagePrompt = "Generate the requested image for this chat only with Codex image_generation. The app supplies an empty disposable workspace, with no project or check. Leave each generated PNG unchanged in generated_images/ under its original basename. Include its exact worktree-relative path and a short display name in WorkerReport.attachments. Do not edit any other files, install anything, run commands, or use Git. Return done only when the image exists. Otherwise return blocked.\n\nImage request:\n"
 
+// Use only fixed messages. Provider errors can contain private filesystem paths.
+func operatorImageBlocker(err error) string {
+	var outcome *modelOutcomeError
+	switch {
+	case errors.Is(err, runner.ErrImageVersion):
+		return runner.ErrImageVersion.Error() + ". Update Codex and ask again."
+	case errors.Is(err, runner.ErrImageStaging):
+		return "Codex could not prepare a safe image output folder. Check the generated_images directory in your Codex home for links or permission issues, then ask again."
+	case errors.Is(err, runner.ErrImageArtifact) || (errors.As(err, &outcome) && outcome.Outcome == runner.OutcomeFailed && outcome.Detail == runner.ErrImageArtifact.Error()):
+		return runner.ErrImageArtifact.Error() + " Check that Codex saves PNGs in its standard generated_images folder and that the folder is writable."
+	default:
+		return "Image generation needs a supported Codex installation and an available Codex model. Check your sign-in, model settings and usage allowance, then ask again."
+	}
+}
+
 // An attachment-only job neither creates a project nor enters the delivery
 // pipeline. The selected worker owns a fresh directory, even in a project chat.
 func (e *Engine) operatorImage(ctx context.Context, s *projectState, message store.Message, request imageRequest) error {
@@ -81,13 +96,7 @@ func (e *Engine) operatorImage(ctx context.Context, s *projectState, message sto
 	}
 	channel, err := e.open(ctx, tree.Path, "narrow", "low", "codex:", true, scope)
 	if err != nil {
-		if errors.Is(err, runner.ErrImageVersion) {
-			return fail("Image generation currently requires Codex CLI 0.177.1. Check the installed version and ask again.")
-		}
-		if errors.Is(err, runner.ErrImageStaging) {
-			return fail("Codex could not prepare a safe image output folder. Check the generated_images directory in your Codex home for links or permission issues, then ask again.")
-		}
-		return fail("Image generation needs a supported Codex installation and an available Codex model. Check your sign-in, model settings and usage allowance, then ask again.")
+		return fail(operatorImageBlocker(err))
 	}
 	defer func() {
 		closeCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -113,7 +122,7 @@ func (e *Engine) operatorImage(ctx context.Context, s *projectState, message sto
 			return fail("The image worker disconnected before confirming completion. No image was attached.")
 		}
 		if ctx.Err() == nil || len(paths) == 0 {
-			return fail("Codex could not finish generating this image. Check your Codex access and usage allowance, then ask again.")
+			return fail(operatorImageBlocker(err))
 		}
 		// A cancellation can race a completed native transfer. Verify only
 		// runner-confirmed outputs before deciding what must be kept.

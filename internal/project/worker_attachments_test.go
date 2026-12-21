@@ -4,15 +4,35 @@ import (
 	"bytes"
 	"crypto/sha256"
 	"database/sql"
+	"fmt"
 	"image"
 	"image/png"
 	"os"
 	"path/filepath"
+	"strings"
 	"syscall"
 	"testing"
 
+	"github.com/TKrisee/agent-chat/internal/runner"
 	"github.com/TKrisee/agent-chat/internal/store"
 )
+
+func TestOperatorImageBlockerUsesSafeGuidance(t *testing.T) {
+	const private = "/private/fixture"
+	for _, tc := range []struct {
+		err  error
+		want string
+	}{
+		{fmt.Errorf("%s: %w", private, runner.ErrImageVersion), runner.MinimumCodexVersion + " or later"},
+		{fmt.Errorf("%s: %w", private, runner.ErrImageStaging), "permission"},
+		{&modelOutcomeError{Outcome: runner.OutcomeFailed, Detail: runner.ErrImageArtifact.Error()}, "generated_images"},
+		{&modelOutcomeError{Outcome: runner.OutcomeFailed, Detail: runner.ErrImageArtifact.Error() + private}, "model settings"},
+	} {
+		if got := operatorImageBlocker(tc.err); !strings.Contains(got, tc.want) || strings.Contains(got, private) {
+			t.Errorf("unexpected operator notice %q", got)
+		}
+	}
+}
 
 func TestWorkerAttachmentsPinAndVerify(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "worker")

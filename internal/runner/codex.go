@@ -277,9 +277,9 @@ func (c *Codex) open(ctx context.Context, opt SessionOptions, allowImages bool) 
 	}
 	writableImageWorker := allowImages && opt.Role == "worker" && opt.WritableRoot != "" &&
 		!opt.NoTools && !opt.ReplyOnly && !opt.DisableImages
-	// Newer CLIs can change the host staging contract without changing the
-	// event schema. Enable migration only for a verified native implementation.
-	supportedImages := c.version == "codex-cli 0.177.1"
+	// The installed version only gates capability. Each result must still
+	// prove its path and provenance before the app touches the artifact.
+	supportedImages := supportedVersion(c.version)
 	if opt.Image {
 		if !writableImageWorker {
 			return nil, errors.New("Codex image generation requires a writable worker")

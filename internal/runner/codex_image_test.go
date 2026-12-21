@@ -192,7 +192,23 @@ func TestCodexImageTransferFailureRejectsCompletedTurn(t *testing.T) {
 	}})
 	turn.handleLocked(frame{method: "turn/completed", turn: turn.id, status: "completed"})
 	event := <-turn.events
-	if event.Kind != EventEnd || event.Outcome != OutcomeFailed || event.Text != errImageArtifact.Error() || len(event.GeneratedImages) != 0 {
+	if event.Kind != EventEnd || event.Outcome != OutcomeFailed || event.Text != ErrImageArtifact.Error() || len(event.GeneratedImages) != 0 {
 		t.Fatal("transfer failure did not produce a sanitized terminal failure")
+	}
+}
+
+func TestCodexImageWorkerAcceptsNewerSupportedVersion(t *testing.T) {
+	home, cwd := t.TempDir(), t.TempDir()
+	t.Setenv("CODEX_HOME", home)
+	t.Setenv("AGENTCHAT_FIXTURE_VERSION", "0.177.2")
+	c, _ := startFixture(t, time.Second)
+	options := SessionOptions{CWD: cwd, WritableRoot: cwd, Role: "worker", Image: true}
+	channel := openFixture(t, c, options).(*session)
+	defer channel.Close(t.Context())
+	if channel.images == nil {
+		t.Fatal("newer supported Codex worker did not bind verified staging")
+	}
+	if _, err := os.Lstat(filepath.Join(home, generatedImageDirectory)); !os.IsNotExist(err) {
+		t.Fatal("opening an image worker wrote to the Codex home")
 	}
 }

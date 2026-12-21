@@ -352,7 +352,7 @@ func (t *Turn) handleLocked(f frame) {
 		case f.status != "completed":
 			t.finishLocked(OutcomeFailed, f.detail)
 		case t.imageTransferFailed:
-			t.finishLocked(OutcomeFailed, errImageArtifact.Error())
+			t.finishLocked(OutcomeFailed, ErrImageArtifact.Error())
 		default:
 			if t.session.opt.MCPProxy.contains(t.final) {
 				t.finishLocked(OutcomeFailed, "Codex returned protected MCP authorization")
