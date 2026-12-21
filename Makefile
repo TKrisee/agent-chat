@@ -27,7 +27,11 @@ build build-service:
 		fi; \
 		version=; \
 	fi; \
-	go build $(if $(filter build,$@),-tags frontend) -ldflags "-X github.com/TKrisee/agent-chat/internal/server.Version=$$version" -o bin/agentchat ./cmd/agentchat
+	set -- $(if $(filter build,$@),-tags frontend); \
+	if [ -n "$$version" ]; then \
+		set -- "$$@" -trimpath -ldflags "-s -w -X github.com/TKrisee/agent-chat/internal/server.Version=$$version"; \
+	fi; \
+	go build "$$@" -o bin/agentchat ./cmd/agentchat
 
 test:
 	go test ./...
