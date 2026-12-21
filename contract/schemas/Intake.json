@@ -15,13 +15,27 @@
     "assumptions",
     "questions",
     "milestones",
-    "plan"
+    "plan",
+    "image"
   ],
   "properties": {
+    "image": {
+      "anyOf": [
+        {"type": "null"},
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["prompt"],
+          "properties": {"prompt": {"type": "string"}}
+        }
+      ],
+      "description": "A standalone request for a generated image to attach to chat. Null for project art, code-drawn assets, and ordinary work."
+    },
     "route": {
       "enum": [
         "new",
-        "existing"
+        "existing",
+        "image"
       ]
     },
     "project_id": {
@@ -224,7 +238,8 @@
                   "new_skill",
                   "model",
                   "effort",
-                  "narrow"
+                  "narrow",
+                  "image"
                 ],
                 "properties": {
                   "id": {
@@ -338,6 +353,10 @@
                       null
                     ],
                     "description": "Supported effort for the chosen model within the profile cap. Required for ordinary parts; use null for narrow parts."
+                  },
+                  "image": {
+                    "type": "boolean",
+                    "description": "True only if the part requires native image synthesis for a project file. Leave model and effort null for automatic selection within the profile."
                   },
                   "narrow": {
                     "type": "boolean"

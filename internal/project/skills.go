@@ -19,19 +19,19 @@ import (
 )
 
 type turnScope struct {
-	CompositeReadRoots                   []string
-	WarmReadRoots                        []string
-	UseHomeFolder                        bool
-	ProjectID, AvoidProvider, SkillQuery string
-	ReadRoots                            []string
-	Picks                                []skills.Selection
-	Pinned                               bool
-	ReplyOnly, EffortExplicit, Narrow    bool
-	StatusOnly, OfflineOnly              bool
-	mcpDirectory                         string
-	mcpRepository                        workspace.Project
-	mcpChannels                          []string
-	mcpRecords                           map[string]store.MCPRuntimeServer
+	CompositeReadRoots                             []string
+	WarmReadRoots                                  []string
+	UseHomeFolder                                  bool
+	ProjectID, AvoidProvider, SkillQuery           string
+	ReadRoots                                      []string
+	Picks                                          []skills.Selection
+	Pinned                                         bool
+	ReplyOnly, EffortExplicit, Narrow              bool
+	StatusOnly, OfflineOnly, Image, AttachmentOnly bool
+	mcpDirectory                                   string
+	mcpRepository                                  workspace.Project
+	mcpChannels                                    []string
+	mcpRecords                                     map[string]store.MCPRuntimeServer
 	// appTools are app-served MCP tools (consult, review) for this session.
 	appTools []mcpproxy.Internal
 }

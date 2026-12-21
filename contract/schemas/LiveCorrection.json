@@ -1,9 +1,21 @@
 {
   "type": "object",
   "additionalProperties": false,
-  "required": ["route", "assignments"],
+  "required": ["route", "assignments", "image"],
   "properties": {
-    "route": {"enum": ["steer", "new_scope", "question", "no_live_part"]},
+    "image": {
+      "anyOf": [
+        {"type": "null"},
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["prompt"],
+          "properties": {"prompt": {"type": "string"}}
+        }
+      ],
+      "description": "A standalone request for a generated image to attach to chat. Null for project art, code-drawn assets, and ordinary work."
+    },
+    "route": {"enum": ["steer", "new_scope", "question", "no_live_part", "image"]},
     "assignments": {
       "type": "array",
       "items": {

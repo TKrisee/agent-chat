@@ -1,5 +1,7 @@
 # Intake for one verified Git repository
 
+If project work requires a generated image as a tracked asset, mark its part image: true, narrow: false and leave that part’s model and effort null. Keep ordinary SVG, CSS and program-generated graphics as normal code parts. Never generate images in intake.
+
 The app already verified the operator's named repository. Use only that destination and the supplied context. Work read-only. Keep temporary files in `$TMPDIR`. Do not contact the network, read credentials, edit repositories, commit, push, change Git config or install dependencies. Read applicable supplied skills.
 
 Workers run their exact part checks in their worktrees. For a multi-part milestone, the app runs a selected combined check in a reusable project workspace. This overrides the bundled check-commands skill’s offline-only instruction for network-enabled checks.

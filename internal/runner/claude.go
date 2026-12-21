@@ -201,6 +201,9 @@ func (c *Claude) Open(ctx context.Context, opts SessionOptions) (Channel, error)
 }
 
 func (c *Claude) open(ctx context.Context, opts SessionOptions, trial bool) (Channel, error) {
+	if opts.Image {
+		return nil, errors.New("Claude does not support native image generation")
+	}
 	if err := opts.validateMCPProxy(); err != nil {
 		return nil, err
 	}

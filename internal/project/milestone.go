@@ -281,6 +281,9 @@ func (e *Engine) executeMilestone(ctx context.Context, s *projectState) error {
 }
 
 func validateReview(state *projectState, output leadTurn) error {
+	if output.Image != nil {
+		return errors.New("review cannot request an operator-only image")
+	}
 	current := state.Plan
 	review := output.Review
 	if review == nil || review.Milestone != current.Milestone.Number || review.Revision != current.Revision ||
@@ -604,6 +607,9 @@ func (e *Engine) followUp(ctx context.Context, s *projectState, message store.Me
 	ctx = context.WithValue(ctx, receiptKey{}, inputReceipt{message: message, recipient: "lead:" + s.ProjectID, handoff: handoff})
 
 	err = e.askLead(ctx, lead, s, "Reviewing project message", prompt, &output, func() error {
+		if output.Image != nil {
+			return validateImageReply(output, message)
+		}
 		if bareSkill && (output.Plan != nil || output.Review != nil || output.Done) {
 			return errors.New("a contextual skill request needs a reply without a new plan or delivery approval")
 		}
@@ -648,6 +654,9 @@ func (e *Engine) followUp(ctx context.Context, s *projectState, message store.Me
 		return e.inputError(ctx, message, err)
 	}
 
+	if output.Image != nil {
+		return e.operatorImage(ctx, s, message, *output.Image)
+	}
 	if err := e.saveQuestions(ctx, s, output.Questions, "follow-up:"+message.ID); err != nil {
 		return err
 	}

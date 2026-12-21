@@ -21,7 +21,7 @@ func TestEmbeddedTurnSchemas(t *testing.T) {
 			t.Fatalf("%s provider preflight: %v", name, err)
 		}
 		if name == "LiveCorrection" {
-			const steer = `{"route":"steer","assignments":[{"part_id":"p-widget","instruction":"Keep the widget and sort names.","check":{"cmd":"go test ./...","timeout_s":30},"keep_edits":true}]}`
+			const steer = `{"route":"steer","image":null,"assignments":[{"part_id":"p-widget","instruction":"Keep the widget and sort names.","check":{"cmd":"go test ./...","timeout_s":30},"keep_edits":true}]}`
 			if err := w.validate(normalized, steer); err != nil {
 				t.Fatalf("valid correction failed schema validation: %v", err)
 			}
@@ -32,7 +32,7 @@ func TestEmbeddedTurnSchemas(t *testing.T) {
 		if name != "LeadTurn" {
 			continue
 		}
-		const plan = `{"replies":[],"questions":[],"assumptions_changed":[],"review":null,"done":false,"plan":{"workspace":null,"revision":1,"based_on_revision":null,"milestone":{"n":1,"title":"Fixture","requirements":["r1"],"try_it":"go test"},"parts":[{"id":"p-part","title":"Fixture","goal":"Verify","requirements":["r1"],"folder":"fixture","depends_on":[],"prepare":null,"check":{"cmd":"go test","timeout_s":10},"skills":[],"new_skill":null,"model":"codex:fixture","effort":"medium","narrow":false}],"changes":{"keep":[],"cancel":[],"add":["p-part"]},"check_folder":"fixture","milestone_check":{"cmd":"go test","timeout_s":3600}}}`
+		const plan = `{"replies":[],"questions":[],"assumptions_changed":[],"review":null,"done":false,"image":null,"plan":{"workspace":null,"revision":1,"based_on_revision":null,"milestone":{"n":1,"title":"Fixture","requirements":["r1"],"try_it":"go test"},"parts":[{"id":"p-part","title":"Fixture","goal":"Verify","requirements":["r1"],"folder":"fixture","depends_on":[],"prepare":null,"check":{"cmd":"go test","timeout_s":10},"skills":[],"new_skill":null,"model":"codex:fixture","effort":"medium","narrow":false,"image":false}],"changes":{"keep":[],"cancel":[],"add":["p-part"]},"check_folder":"fixture","milestone_check":{"cmd":"go test","timeout_s":3600}}}`
 		if err := w.validate(normalized, plan); err != nil {
 			t.Fatalf("valid embedded result: %v", err)
 		}

@@ -45,6 +45,8 @@ type SessionOptions struct {
 	// SkillPaths are the exact app-supplied files eligible for read evidence.
 	SkillPaths                        []string
 	Narrow, EffortExplicit, ReplyOnly bool
+	DisableImages                     bool
+	Image                             bool
 	AllowWorkerNetwork                bool
 	NoTools, AllowWeb                 bool
 }
@@ -63,9 +65,11 @@ type Event struct {
 	Data                                        []byte
 	Outcome                                     string
 	// SkillReads is deduplicated successful read evidence on EventEnd only. A nil slice means unobserved.
-	SkillReads []string
-	Activity   *Activity
-	Command    *CommandObservation
+	SkillReads            []string
+	GeneratedImages       []string
+	GeneratedImageDigests map[string][32]byte
+	Activity              *Activity
+	Command               *CommandObservation
 }
 
 const (
@@ -105,6 +109,7 @@ type Codex struct {
 	stall            time.Duration
 	version          string
 	benchmarkTimings bool
+	imageHome        string
 }
 
 var _ Runner = (*Codex)(nil)
@@ -139,6 +144,7 @@ func NewCodex(ctx context.Context, config Config) (*Codex, error) {
 	if err != nil {
 		return nil, fmt.Errorf("Codex capability probe: %w", err)
 	}
+	imageHome := effectiveCodexHome()
 	cmd := exec.Command(executable, "--disable", "plugins", "--disable", "hooks", "--disable", "apps", "--disable", "memories", "--enable", "skip_host_skill_discovery", "app-server", "--listen", "stdio://")
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
@@ -159,7 +165,7 @@ func NewCodex(ctx context.Context, config Config) (*Codex, error) {
 		cmd: cmd, stdin: stdin, stdout: stdout, pending: make(map[string]chan frame),
 		dead: make(chan struct{}), exited: make(chan struct{}), timeout: config.RequestTimeout,
 	}
-	c := &Codex{w: w, sessions: make(map[string]*session), generation: generation.Add(1), stall: config.StallTimeout, version: reportedVersion, benchmarkTimings: os.Getenv("AGENTCHAT_BENCHMARK_TIMINGS") == "1"}
+	c := &Codex{w: w, sessions: make(map[string]*session), generation: generation.Add(1), stall: config.StallTimeout, version: reportedVersion, imageHome: imageHome, benchmarkTimings: os.Getenv("AGENTCHAT_BENCHMARK_TIMINGS") == "1"}
 	go func() {
 		w.read(stdout, c.notify)
 		_ = cmd.Wait()
@@ -232,6 +238,10 @@ func (opts SessionOptions) nativeWebEnabled() bool {
 }
 
 func (c *Codex) Open(ctx context.Context, opt SessionOptions) (Channel, error) {
+	return c.open(ctx, opt, true)
+}
+
+func (c *Codex) open(ctx context.Context, opt SessionOptions, allowImages bool) (Channel, error) {
 	cwd, err := ownedDirectory(opt.CWD)
 	if err != nil {
 		return nil, err
@@ -265,21 +275,49 @@ func (c *Codex) Open(ctx context.Context, opt SessionOptions) (Channel, error) {
 	if opt.NoTools && (opt.WritableRoot != "" || len(opt.ReadRoots) != 0 || len(opt.SkillPaths) != 0) {
 		return nil, errors.New("tool-free Codex turn cannot receive file scope or skills")
 	}
+	writableImageWorker := allowImages && opt.Role == "worker" && opt.WritableRoot != "" &&
+		!opt.NoTools && !opt.ReplyOnly && !opt.DisableImages
+	// Newer CLIs can change the host staging contract without changing the
+	// event schema. Enable migration only for a verified native implementation.
+	supportedImages := c.version == "codex-cli 0.177.1"
+	if opt.Image {
+		if !writableImageWorker {
+			return nil, errors.New("Codex image generation requires a writable worker")
+		}
+		if !supportedImages {
+			return nil, ErrImageVersion
+		}
+	}
+	var images *imageScope
+	instructions := opt.DeveloperInstructions
+	if writableImageWorker && supportedImages {
+		images, _ = prepareImageScope(c.imageHome, opt.CWD)
+		if images != nil {
+			instructions = withImageWorkspaceInstructions(instructions)
+		}
+	}
+	if opt.Image && images == nil {
+		return nil, ErrImageStaging
+	}
 	mcpConfig, err := c.threadMCPConfig(ctx, opt.CWD, opt.MCPProxy)
 	if err != nil {
 		return nil, err
 	}
 	params := map[string]any{
 		"cwd": opt.CWD, "ephemeral": true, "sandbox": "read-only", "approvalPolicy": "never",
-		"developerInstructions": opt.DeveloperInstructions,
+		"developerInstructions": instructions,
 	}
 	config := map[string]any{"web_search": "disabled", "mcp_servers": mcpConfig}
 	if opt.nativeWebEnabled() {
 		config["web_search"] = "live"
 	}
+	features := map[string]bool{"image_generation": images != nil, "image_generation_animation": false}
 	if opt.NoTools {
-		config["features"] = toolFreeFeatures()
+		features = toolFreeFeatures()
+		features["image_generation"] = false
+		features["image_generation_animation"] = false
 	}
+	config["features"] = features
 	var scratch workerScratch
 	if opt.WritableRoot != "" {
 		scratch, err = reserveWorkerScratch(opt.CWD)
@@ -305,6 +343,16 @@ func (c *Codex) Open(ctx context.Context, opt SessionOptions) (Channel, error) {
 		return nil, errors.New("Codex did not return a thread ID")
 	}
 	s := &session{c: c, id: id, opt: opt, scratch: scratch, skills: suppliedSkills(opt.SkillPaths)}
+	if images != nil {
+		if err := images.bindThread(id); err != nil {
+			_, _ = c.w.request(ctx, "thread/unsubscribe", map[string]string{"threadId": id})
+			if !opt.Image {
+				return c.open(ctx, opt, false)
+			}
+			return nil, ErrImageStaging
+		}
+		s.images = images
+	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	select {
@@ -372,6 +420,7 @@ type session struct {
 	active  *Turn
 	closed  bool
 	skills  skillScope
+	images  *imageScope
 }
 
 func (s *session) Start(ctx context.Context, opt TurnOptions) (*Turn, error) {

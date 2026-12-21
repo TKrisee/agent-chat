@@ -145,6 +145,9 @@ func (e *Engine) reviewWaveInput(ctx context.Context, s *projectState, packet st
 		decision, routeErr := e.routeLiveCorrection(ctx, s, message, live)
 		reason := "routing-error"
 		if routeErr == nil {
+			if decision.Image != nil {
+				return e.operatorImage(ctx, s, message, *decision.Image)
+			}
 			if update := routedWaveUpdate(s, message, live, decision); update != nil {
 				logWaveRoute("routed")
 				return e.saveWaveUpdate(ctx, s, update)
@@ -187,6 +190,9 @@ func (e *Engine) reviewWaveInput(ctx context.Context, s *projectState, packet st
 	ctx = context.WithValue(ctx, receiptKey{}, inputReceipt{message: message, recipient: "lead:" + s.ProjectID})
 
 	if err := e.askLead(ctx, channel, s, "Reviewing an operator correction", prompt, &output, func() error {
+		if output.Image != nil {
+			return validateImageReply(output, message)
+		}
 		if output.Review != nil || output.Done {
 			return errors.New("in-flight corrections cannot review or complete a milestone")
 		}
@@ -196,6 +202,9 @@ func (e *Engine) reviewWaveInput(ctx context.Context, s *projectState, packet st
 		return nil
 	}); err != nil {
 		return err
+	}
+	if output.Image != nil {
+		return e.operatorImage(ctx, s, message, *output.Image)
 	}
 	return e.saveWaveUpdate(ctx, s, &waveUpdate{MessageID: message.ID, Correction: message.Text,
 		Revision: s.Plan.Revision, Output: output, FallbackRestarts: replacedLiveParts(live, output.Plan)})

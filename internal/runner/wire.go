@@ -3,11 +3,14 @@ package runner
 import (
 	"bufio"
 	"context"
+	"crypto/sha256"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"io"
 	"os/exec"
 	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -37,6 +40,7 @@ type frame struct {
 	mcpServer                                                               string
 	willRetry                                                               bool
 	benchmarkAt                                                             time.Time
+	image                                                                   imageItem
 }
 
 func decodeFrame(data []byte) (frame, error) {
@@ -48,10 +52,15 @@ func decodeFrame(data []byte) (frame, error) {
 		return frame{}, err
 	}
 	f := frame{
-		method: envelope.Method, result: string(envelope.Result), failure: nonNull(envelope.Error),
-		params: string(envelope.Params), rawID: nonNull(envelope.ID),
+		method: envelope.Method, failure: nonNull(envelope.Error),
+		rawID: nonNull(envelope.ID),
 	}
 	if f.rawID != "" {
+		if len(data) >= maxFrame {
+			return frame{}, errors.New("oversized Codex RPC frame")
+		}
+		f.params = string(envelope.Params)
+		f.result = string(envelope.Result)
 		if f.method != "" {
 			f.id = f.rawID
 		} else {
@@ -68,6 +77,10 @@ func decodeFrame(data []byte) (frame, error) {
 		"item/agentMessage/delta", "item/reasoning/summaryTextDelta", "item/reasoning/summaryPartAdded", "item/reasoning/textDelta", "item/mcpToolCall/progress", "item/commandExecution/outputDelta", "item/fileChange/outputDelta",
 		"turn/plan/updated", "item/plan/delta", "turn/diff/updated", "thread/tokenUsage/updated", "error":
 	default:
+		if len(data) >= maxFrame {
+			return frame{}, errors.New("oversized Codex RPC frame")
+		}
+		f.params = string(envelope.Params)
 		return f, nil
 	}
 	if len(envelope.Params) == 0 {
@@ -89,6 +102,17 @@ func decodeFrame(data []byte) (frame, error) {
 	}
 	if err := json.Unmarshal(envelope.Params, &params); err != nil {
 		return frame{}, err
+	}
+	if params.Item.Type == "imageGeneration" && (f.method == "item/started" || f.method == "item/completed") {
+		if len(data) >= maxImageFrame {
+			return frame{}, errors.New("oversized Codex image frame")
+		}
+		f.image = decodeImageItem(envelope.Params)
+	} else {
+		if len(data) >= maxFrame {
+			return frame{}, errors.New("oversized Codex RPC frame")
+		}
+		f.params = string(envelope.Params)
 	}
 	f.thread, f.turn, f.willRetry = params.ThreadID, params.TurnID, params.WillRetry
 	if f.turn == "" {
@@ -185,10 +209,13 @@ func (w *wire) stop() {
 
 func (w *wire) read(stdout io.Reader, notify func(frame)) {
 	defer w.stop()
-	scanner := bufio.NewScanner(stdout)
-	scanner.Buffer(make([]byte, 64<<10), maxFrame)
-	for scanner.Scan() {
-		f, err := decodeFrame(scanner.Bytes())
+	reader := bufio.NewReaderSize(stdout, 64<<10)
+	for {
+		data, err := readCodexFrame(reader)
+		if err != nil {
+			return
+		}
+		f, err := decodeFrame(data)
 		if err != nil {
 			return
 		}
@@ -210,6 +237,27 @@ func (w *wire) read(stdout io.Reader, notify func(frame)) {
 	}
 }
 
+// Grow a buffer only for a long line and release it after that frame. The
+// general RPC limit is unchanged; only image notifications may use this pipe cap.
+func readCodexFrame(reader *bufio.Reader) ([]byte, error) {
+	part, err := reader.ReadSlice('\n')
+	if err == nil || (errors.Is(err, io.EOF) && len(part) != 0) {
+		return part, nil
+	}
+	var frame []byte
+	for errors.Is(err, bufio.ErrBufferFull) {
+		frame = append(frame, part...)
+		part, err = reader.ReadSlice('\n')
+		if len(frame)+len(part) >= maxImageFrame {
+			return nil, errors.New("oversized Codex RPC frame")
+		}
+	}
+	if err != nil && !errors.Is(err, io.EOF) {
+		return nil, err
+	}
+	return append(frame, part...), nil
+}
+
 func (w *wire) reject(f frame) {
 	// Preserve the provider's request ID and its wire type.
 	msg := map[string]any{"id": json.RawMessage(f.rawID)}
@@ -229,4 +277,31 @@ func (w *wire) reject(f frame) {
 		w.stop()
 	case <-w.dead:
 	}
+}
+
+// Generated image payloads never enter frame.params or event logs.
+func decodeImageItem(raw json.RawMessage) imageItem {
+	var fields struct {
+		Item struct{ Status, SavedPath, Result, FileID string }
+	}
+	if json.Unmarshal(raw, &fields) != nil {
+		return imageItem{}
+	}
+	item := imageItem{status: fields.Item.Status, savedPath: fields.Item.SavedPath}
+	value := strings.TrimSpace(fields.Item.Result)
+	if value == "" {
+		item.fileRef = fields.Item.FileID != ""
+		return item
+	}
+	if len(value) > (maxGeneratedImage+2)/3*4 || fields.Item.FileID != "" {
+		return item
+	}
+	hasher := sha256.New()
+	pixels := base64.NewDecoder(base64.StdEncoding.Strict(), strings.NewReader(value))
+	size, err := io.Copy(hasher, io.LimitReader(pixels, maxGeneratedImage+1))
+	if err == nil && size > 0 && size <= maxGeneratedImage {
+		item.inline = true
+		copy(item.digest[:], hasher.Sum(nil))
+	}
+	return item
 }

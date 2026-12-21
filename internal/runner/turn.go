@@ -34,6 +34,10 @@ type Turn struct {
 	ready, finished, stalled, limited bool
 	skillReads                        skillReads
 	toolFreeViolation                 bool
+	imageTransferFailed               bool
+	imageStarts, imageSeen            map[string]bool
+	generatedImages                   []string
+	imageDigests                      map[string][32]byte
 }
 
 func (t *Turn) awaitStarted(ctx context.Context) error {
@@ -245,7 +249,7 @@ func (t *Turn) finishLocked(outcome, detail string) {
 	if t.stalled && (outcome == OutcomeCompleted || outcome == OutcomeInterrupted || outcome == OutcomeFailed) {
 		outcome = OutcomeStalled
 	}
-	t.events <- t.decorate(Event{Kind: EventEnd, Outcome: outcome, Text: detail, SkillReads: t.skillReads.evidence()})
+	t.events <- t.decorate(Event{Kind: EventEnd, Outcome: outcome, Text: detail, SkillReads: t.skillReads.evidence(), GeneratedImages: t.generatedImages, GeneratedImageDigests: t.imageDigests})
 	close(t.events)
 	close(t.done)
 }
@@ -255,11 +259,11 @@ func (t *Turn) handleLocked(f frame) {
 		return
 	}
 	t.resetLocked()
-	unauthorizedTool := t.session.opt.NoTools || (f.kind == "webSearch" && !t.session.opt.nativeWebEnabled()) ||
+	unauthorizedTool := t.session.opt.NoTools || (f.kind == "imageGeneration" && t.session.images == nil) || (f.kind == "webSearch" && !t.session.opt.nativeWebEnabled()) ||
 		(f.kind == "mcpToolCall" && (t.session.opt.MCPProxy == nil || f.mcpServer != mcpProxyName))
 	if unauthorizedTool && (f.method == "item/started" || f.method == "item/completed") {
 		switch f.kind {
-		case "commandExecution", "fileChange", "mcpToolCall", "dynamicToolCall", "webSearch", "collabAgentToolCall":
+		case "commandExecution", "fileChange", "mcpToolCall", "dynamicToolCall", "webSearch", "collabAgentToolCall", "imageGeneration":
 			if !t.toolFreeViolation {
 				t.toolFreeViolation = true
 				go func() {
@@ -272,6 +276,9 @@ func (t *Turn) handleLocked(f frame) {
 			}
 			return
 		}
+	}
+	if f.kind == "imageGeneration" {
+		t.observeImage(f)
 	}
 	t.observeCodexActivity(f)
 	event := Event{ItemID: f.item}
@@ -344,6 +351,8 @@ func (t *Turn) handleLocked(f frame) {
 			t.finishLocked(OutcomeInterrupted, "")
 		case f.status != "completed":
 			t.finishLocked(OutcomeFailed, f.detail)
+		case t.imageTransferFailed:
+			t.finishLocked(OutcomeFailed, errImageArtifact.Error())
 		default:
 			if t.session.opt.MCPProxy.contains(t.final) {
 				t.finishLocked(OutcomeFailed, "Codex returned protected MCP authorization")

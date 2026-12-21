@@ -1,5 +1,7 @@
 # Route one operator message
 
+Use image only for a standalone request to generate and attach an image in chat. Set image.prompt and leave assignments empty. A request to add generated art to the project uses new_scope and normal lead planning. Code-drawn assets do not need image generation. Set image to null for every other route.
+
 Use only the supplied message, recent public operator context and live part summaries. Do not use tools, open files, load skills or solve the task. This turn only routes the message.
 
 - Use `steer` for changes within the same deliverable that clearly concern supplied live parts. For each affected part, name its exact ID and write a short instruction describing what to change, where, and what to preserve. Keep the requested behavior and original scope.

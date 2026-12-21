@@ -15,6 +15,7 @@ import (
 )
 
 type liveCorrection struct {
+	Image       *imageRequest              `json:"image,omitempty"`
 	Route       string                     `json:"route"`
 	Assignments []liveCorrectionAssignment `json:"assignments"`
 }
@@ -41,7 +42,10 @@ func (e *Engine) routeLiveCorrection(ctx context.Context, state *projectState, m
 	if err != nil {
 		return out, err
 	}
-	type activePart struct{ ID, Title, Goal, Check string }
+	type activePart struct {
+		ID, Title, Goal, Check string
+		Image                  bool
+	}
 	packet := struct {
 		Message string
 		Active  []activePart
@@ -50,7 +54,7 @@ func (e *Engine) routeLiveCorrection(ctx context.Context, state *projectState, m
 	for _, part := range live {
 		packet.Active = append(packet.Active, activePart{
 			ID: part.ID, Title: correctionLine(part.Title, 100), Goal: correctionLine(part.Goal, 220),
-			Check: correctionLine(part.Check.Command, 140),
+			Check: correctionLine(part.Check.Command, 140), Image: part.Image,
 		})
 	}
 	for _, item := range recent {
@@ -131,6 +135,15 @@ func correctionLine(value string, limit int) string {
 }
 
 func validateLiveCorrection(result liveCorrection, live []partSpec) error {
+	if result.Route == "image" {
+		if len(result.Assignments) == 0 && validImageRequest(result.Image) {
+			return nil
+		}
+		return errors.New("an attachment-only image needs a description and no revised assignments")
+	}
+	if result.Image != nil {
+		return errors.New("image is only for the attachment-only route")
+	}
 	switch result.Route {
 	case "new_scope", "question", "no_live_part":
 		if len(result.Assignments) == 0 {

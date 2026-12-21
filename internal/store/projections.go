@@ -439,7 +439,7 @@ func (s *Store) SendPartMessage(ctx context.Context, principal string, input Par
 		return err
 	}
 	defer tx.Rollback()
-	_, thread, _, err := partChannels(ctx, tx, principal, input.ProjectID, input.PartID)
+	project, thread, _, err := partChannels(ctx, tx, principal, input.ProjectID, input.PartID)
 	if err != nil {
 		return err
 	}
@@ -451,9 +451,9 @@ func (s *Store) SendPartMessage(ctx context.Context, principal string, input Par
 	if exists {
 		return tx.Commit()
 	}
-	_, err = insertMessage(ctx, tx, principal, Message{
+	_, err = insertWorkerMessage(ctx, tx, principal, project.ID, Message{
 		ChannelID: thread.ID, ThreadOf: input.PartID, ClientID: input.ClientID, Kind: "text", Text: input.Text, Author: input.Author,
-	}, "")
+	}, input.Images)
 	if err != nil {
 		return err
 	}

@@ -393,6 +393,7 @@ type PartCheckInput struct {
 type PartMessageInput struct {
 	ProjectID, PartID, ClientID, Text string
 	Author                            Author
+	Images                            []WorkerImage
 }
 
 type InboxItem struct {

@@ -78,7 +78,7 @@ func applyCostAvailability(ctx context.Context, opts runner.SessionOptions, sett
 	usable func(context.Context, string, runner.SessionOptions, int) error,
 ) (runner.SessionOptions, error) {
 	err := usable(ctx, opts.Provider, opts, settings.ReservePct.For(opts.Provider))
-	if err == nil || opts.Role != "worker" || opts.Narrow || !settings.SwitchWorkersOnLimit ||
+	if err == nil || opts.Role != "worker" || opts.Image || opts.Narrow || !settings.SwitchWorkersOnLimit ||
 		(!errors.Is(err, runner.ErrProviderReserve) && !errors.Is(err, runner.ErrProviderBlocked) && opts.AvoidProvider != opts.Provider) {
 		return opts, err
 	}
@@ -161,7 +161,33 @@ func supportedEffort(model store.ProviderModel, ceiling int) string {
 func chooseCostModel(opts runner.SessionOptions, profile store.CostProfile, key string, catalog []store.ProviderStatus) (runner.SessionOptions, error) {
 	switch opts.Role {
 	case "worker":
-		if opts.Narrow {
+		if opts.Image {
+			if opts.WritableRoot == "" || opts.NoTools || opts.ReplyOnly || opts.AvoidProvider == "codex" {
+				return opts, errors.New("image generation requires an available writable Codex worker")
+			}
+			opts.Provider, opts.Model, opts.Effort = "", "", ""
+			candidates := append([]string{profile.CheapModel}, profile.Models...)
+			for _, qualified := range candidates {
+				provider, model, ok := strings.Cut(qualified, ":")
+				if !ok || provider != "codex" {
+					continue
+				}
+				selected := allowedModel(profile, catalog, provider, model)
+				cap := effortRank(profile.MaxEffort)
+				for _, effort := range effortLevels[:cap] {
+					if slices.Contains(selected.Efforts, effort) {
+						opts.Provider, opts.Model, opts.Effort = provider, model, effort
+						break
+					}
+				}
+				if opts.Model != "" {
+					break
+				}
+			}
+			if opts.Model == "" {
+				return opts, fmt.Errorf("the %s profile has no available Codex model within its effort limit. Allow one in Settings to generate images", key)
+			}
+		} else if opts.Narrow {
 			opts.Provider, opts.Model, _ = strings.Cut(profile.CheapModel, ":")
 			opts.Effort = "low"
 		}

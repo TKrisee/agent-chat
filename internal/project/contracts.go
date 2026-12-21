@@ -2,6 +2,7 @@ package project
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"reflect"
 	"regexp"
@@ -65,6 +66,7 @@ type partSpec struct {
 	Model        *string     `json:"model"`
 	Effort       *string     `json:"effort"`
 	Narrow       bool        `json:"narrow"`
+	Image        bool        `json:"image,omitempty"`
 }
 
 type planChanges struct {
@@ -125,7 +127,16 @@ func (p plan) MarshalJSON() ([]byte, error) {
 	}{plain(p), check})
 }
 
+type imageRequest struct {
+	Prompt string `json:"prompt"`
+}
+
+func validImageRequest(image *imageRequest) bool {
+	return image != nil && strings.TrimSpace(image.Prompt) != "" && len(image.Prompt) <= 4000
+}
+
 type intake struct {
+	Image                *imageRequest `json:"image,omitempty"`
 	Route                string        `json:"route"`
 	ProjectID            *string       `json:"project_id"`
 	ForwardText          *string       `json:"forward_text"`
@@ -157,12 +168,13 @@ type reply struct {
 }
 
 type leadTurn struct {
-	Replies     []reply    `json:"replies"`
-	Questions   []question `json:"questions"`
-	Assumptions []string   `json:"assumptions_changed"`
-	Review      *review    `json:"review"`
-	Plan        *plan      `json:"plan"`
-	Done        bool       `json:"done"`
+	Image       *imageRequest `json:"image,omitempty"`
+	Replies     []reply       `json:"replies"`
+	Questions   []question    `json:"questions"`
+	Assumptions []string      `json:"assumptions_changed"`
+	Review      *review       `json:"review"`
+	Plan        *plan         `json:"plan"`
+	Done        bool          `json:"done"`
 }
 
 type blocker struct {
@@ -171,10 +183,11 @@ type blocker struct {
 }
 
 type workerReport struct {
-	Status  string   `json:"status"`
-	Summary string   `json:"summary"`
-	Prepare *string  `json:"prepare"`
-	Blocker *blocker `json:"blocker"`
+	Attachments []workerAttachment `json:"attachments"`
+	Status      string             `json:"status"`
+	Summary     string             `json:"summary"`
+	Prepare     *string            `json:"prepare"`
+	Blocker     *blocker           `json:"blocker"`
 }
 
 var partID = regexp.MustCompile(`^p-[a-z0-9-]{2,40}$`)
@@ -190,6 +203,16 @@ func validateIntake(in intake, existing map[string]bool) error {
 	}
 	if err := validateQuestions(in.Questions); err != nil {
 		return err
+	}
+	if in.Route == "image" {
+		if !validImageRequest(in.Image) || in.Plan != nil || len(in.Questions) != 0 || in.Folder != nil ||
+			in.ProjectID != nil || len(in.Milestones) != 0 || len(in.Requirements) != 0 {
+			return errors.New("an attachment-only image needs an image description and no project work")
+		}
+		return nil
+	}
+	if in.Image != nil {
+		return errors.New("image is only for the attachment-only route")
 	}
 	switch in.Route {
 	case "existing":

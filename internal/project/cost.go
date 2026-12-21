@@ -33,7 +33,7 @@ func costGuidance(policy *store.CostProfile, catalogs ...[]store.ProviderStatus)
 			}
 		}
 	}
-	return fmt.Sprintf("\nAllowed worker models and supported efforts: [%s]. Max effort: %s. Small-edit worker: %s at low. Give every non-narrow part an explicit model and effort. Choose a lower-cost low-effort pair for mechanical work, a moderate pair for ordinary work, and stronger pairs only when justified. Narrow uses the configured cheap model at low. Lead and intake never edit files.",
+	return fmt.Sprintf("\nAllowed worker models and supported efforts: [%s]. Max effort: %s. Small-edit worker: %s at low. Give every non-narrow part an explicit model and effort. Choose a lower-cost low-effort pair for mechanical work, a moderate pair for ordinary work, and stronger pairs only when justified. Narrow uses the configured cheap model at low. For a part requiring the native image tool, set image true, narrow false, and leave model and effort null for Codex selection within this profile. Lead and intake never edit files or generate images.",
 		strings.Join(choices, ", "), policy.MaxEffort, policy.CheapModel)
 }
 
@@ -42,6 +42,12 @@ func validatePlanCost(next *plan, policy *store.CostProfile, catalogs ...[]store
 		return nil
 	}
 	for i, part := range next.Parts {
+		if part.Image && !part.Narrow && part.Model == nil && part.Effort == nil {
+			continue // The worker router selects an allowed Codex model and effort.
+		}
+		if part.Image {
+			return fmt.Errorf("plan.parts[%d] (%s): use normal review for a project image part and leave model and effort null for profile-based Codex selection", i, part.ID)
+		}
 		if policy != nil && !part.Narrow && (part.Model == nil || part.Effort == nil) {
 			return fmt.Errorf("plan.parts[%d] (%s) requires an explicit model and effort from this cost profile", i, part.ID)
 		}
@@ -115,7 +121,7 @@ func supportedEfforts(model string, policy *store.CostProfile, catalog []store.P
 
 // Fill only missing settings from old queued plans; never rewrite a recorded choice.
 func legacyPartCost(part partSpec, policy *store.CostProfile, catalog []store.ProviderStatus) (partSpec, error) {
-	if policy == nil || part.Narrow || (part.Model != nil && part.Effort != nil) {
+	if policy == nil || part.Narrow || part.Image || (part.Model != nil && part.Effort != nil) {
 		return part, nil
 	}
 	models := append([]string{policy.LeadModel}, policy.Models...)

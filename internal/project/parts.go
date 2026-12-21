@@ -302,7 +302,7 @@ func (e *Engine) runPart(ctx context.Context, s *projectState, part partSpec, tr
 		role = "narrow"
 	}
 	partID := store.ProjectPartID(s.ProjectID, s.Plan.Milestone.Number, part.ID)
-	scope := turnScope{ProjectID: s.ProjectID, CompositeReadRoots: siblingRoots, UseHomeFolder: workspaceConfig.UseHomeFolder, WarmReadRoots: warmRoots, mcpDirectory: tree.Path, mcpChannels: []string{s.ChannelID, "thread:" + partID}, ReadRoots: []string{filepath.Dir(packet)}, Picks: s.PartSkills[part.ID], Pinned: len(s.PartSkills[part.ID]) > 0, EffortExplicit: part.Effort != nil, OfflineOnly: s.correctMilestoneActive()}
+	scope := turnScope{ProjectID: s.ProjectID, Image: part.Image, CompositeReadRoots: siblingRoots, UseHomeFolder: workspaceConfig.UseHomeFolder, WarmReadRoots: warmRoots, mcpDirectory: tree.Path, mcpChannels: []string{s.ChannelID, "thread:" + partID}, ReadRoots: []string{filepath.Dir(packet)}, Picks: s.PartSkills[part.ID], Pinned: len(s.PartSkills[part.ID]) > 0, EffortExplicit: part.Effort != nil, OfflineOnly: s.correctMilestoneActive()}
 	asker := &consultAsker{projectID: s.ProjectID, partID: part.ID, title: part.Title, partKey: partID, attemptTree: tree.Path}
 	if role == "worker" {
 		scope.appTools = e.consultTools(s, asker)
@@ -388,6 +388,9 @@ func (e *Engine) runPart(ctx context.Context, s *projectState, part partSpec, tr
 	}
 
 	input := workerPartInput(packet, tree.Path, part)
+	generated := make(map[string][32]byte)
+	var generatedPaths []string
+	ctx = withGeneratedImages(ctx, &generatedPaths, generated)
 	if len(siblingRoots) != 0 {
 		input += "\nRead-only sibling checkouts at frozen integration tips:\n" + strings.Join(siblingRoots, "\n")
 	}
@@ -474,7 +477,7 @@ func (e *Engine) runPart(ctx context.Context, s *projectState, part partSpec, tr
 		if err := e.askValid(turnCtx, channel, s, "WorkerReport", turnInput, &report, func() error { return validateReport(report) }, &repaired); err != nil {
 			var outcome *modelOutcomeError
 			provider, _ := runner.ChannelChoice(channel)
-			canSwitch := provider != "" && role == "worker" && !switched && attemptNumber < 3 &&
+			canSwitch := provider != "" && role == "worker" && !part.Image && !switched && attemptNumber < 3 &&
 				errors.As(err, &outcome) && outcome.Outcome == runner.OutcomeLimited
 			if !canSwitch {
 				result.err = err
@@ -701,6 +704,11 @@ func (e *Engine) runPart(ctx context.Context, s *projectState, part partSpec, tr
 				return
 			}
 		}
+		images, err := verifyProjectImages(ctx, tree, part.Image, paths, report.Attachments, generated)
+		if err != nil {
+			result.err = err
+			return
+		}
 		if len(paths) == 0 {
 			result.commit = head
 		} else {
@@ -718,6 +726,16 @@ func (e *Engine) runPart(ctx context.Context, s *projectState, part partSpec, tr
 		if err := e.partCheck(ctx, s, part, "part", checked, ""); err != nil {
 			result.err = err
 			return
+		}
+		if len(images) != 0 {
+			if err := e.cfg.Store.SendPartMessage(ctx, s.RequesterID, store.PartMessageInput{
+				ProjectID: s.ProjectID, PartID: partID,
+				ClientID: fmt.Sprintf("images:%d:%d", s.Plan.Revision, attemptNumber),
+				Text:     "Images from the checked part.", Author: chatter.author, Images: images,
+			}); err != nil {
+				result.err = err
+				return
+			}
 		}
 		result.firstCleanPass = !workspaceConfig.ChecksOutsideSandbox && !result.steered && attemptNumber == 1 && part.Prepare == nil &&
 			!repaired && !chatter.steered.Load()

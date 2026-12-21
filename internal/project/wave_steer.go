@@ -134,7 +134,7 @@ func steerReplacement(update *waveUpdate, old partSpec) (partSpec, bool) {
 	}
 	// Do not change filesystem scope, permissions, routing or dependencies of
 	// an already running worker. Only the goal and its proof can change.
-	if part.ID != old.ID || part.Narrow != old.Narrow ||
+	if part.ID != old.ID || part.Narrow != old.Narrow || part.Image != old.Image ||
 		!sameSteerOption(part.Model, old.Model) || !sameSteerOption(part.Effort, old.Effort) ||
 		!sameSteerOption(part.Prepare, old.Prepare) || part.NewSkill != nil || old.NewSkill != nil ||
 		!slices.Equal(part.Skills, old.Skills) ||

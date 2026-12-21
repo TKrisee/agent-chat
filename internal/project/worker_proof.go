@@ -28,8 +28,12 @@ type checkCommandStart struct {
 }
 
 func workerPartInput(packet, worktree string, part partSpec) string {
-	return fmt.Sprintf("Read the project context at %s. Your part is %s (%s). Goal: %s. Requirements: %s. Work only in %s.",
+	input := fmt.Sprintf("Read the project context at %s. Your part is %s (%s). Goal: %s. Requirements: %s. Work only in %s.",
 		packet, part.ID, part.Title, part.Goal, strings.Join(part.Requirements, ", "), worktree)
+	if part.Image {
+		input += "\nUse the native image generation tool for this part. Move the app-imported image to the project's requested path without changing its bytes, then run the check. Include images to show the operator in attachments."
+	}
+	return input
 }
 
 func workerCheckInstruction(provider, invocation string, spec checkSpec) string {

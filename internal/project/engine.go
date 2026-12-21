@@ -550,6 +550,12 @@ func (e *Engine) intake(ctx context.Context, message store.Message, states map[s
 			}
 			return nil
 		}
+		if in.Route == "image" && len(repos) == 0 && message.Skill == "" {
+			return nil
+		}
+		if in.Route == "image" {
+			return errors.New("use the normal project route for work targeting a named repository or skill")
+		}
 		if err := validateIntakeTarget(in, byID, repos, message.Text); err != nil {
 			return err
 		}
@@ -641,6 +647,9 @@ func (e *Engine) intake(ctx context.Context, message store.Message, states map[s
 			return validatePlanCost(staged.Intake.Plan, policy, e.costCatalog())
 		}); err != nil {
 			return e.inputError(ctx, message, err)
+		}
+		if staged.Intake.Route == "image" {
+			return e.operatorImage(ctx, nil, message, *staged.Intake.Image)
 		}
 		if staged.Intake.Route == "existing" {
 			return e.forwardIntake(ctx, message, byID[*staged.Intake.ProjectID], *staged.Intake.ForwardText)

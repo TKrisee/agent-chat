@@ -111,7 +111,7 @@ func (e *Engine) workerMessage(ctx context.Context, s *projectState, part partSp
 	}
 	opts := runner.SessionOptions{
 		CWD: filepath.Dir(packet), Model: name, Provider: provider, ProjectID: s.ProjectID, Role: "worker", Narrow: part.Narrow,
-		DeveloperInstructions: "Reply as the selected project's worker. This is a read-only chat turn. Briefly answer the operator about the assigned part using the supplied project packet. Do not edit files or claim to have edited them. Put your answer in summary, status done, prepare null, blocker null. If the operator requests changes, explain what should change so the lead can revise the plan.",
+		DeveloperInstructions: "Reply as the selected project's worker. This is a read-only chat turn. Briefly answer the operator about the assigned part using the supplied project packet. Do not edit files or claim to have edited them. Put your answer in summary, status done, prepare null, blocker null. If the operator requests changes, explain what should change so the lead can revise the plan. If they ask for an image, say to ask in the main project chat so a writable Codex worker can help. Do not generate or claim an image in a private or read-only reply.",
 	}
 	if len(picks) > 0 {
 		if err := e.addSkillContext(ctx, &opts, "worker", turnScope{Picks: picks}); err != nil {
