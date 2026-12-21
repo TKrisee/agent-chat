@@ -56,7 +56,7 @@ export function McpSection({ engine }: { engine: Engine }) {
           {s.locked ? <span class="pill men" style="margin-left:6px">locked</span>
             : s.auth === 'oauth' && <span class={`pill ${s.signedIn ? 'ok' : 'men'}`} style="margin-left:6px">{s.signedIn ? 'signed in' : 'not signed in'}</span>}</h2>
           <p><code>{target(s)}</code></p>
-          {s.locked && <p class="d">Agent Chat can't read this server's secrets from your system's credential store, so agents can't use it. Allow access when the app asks, then restart Agent Chat.</p>}
+          {s.locked && <p class="d">Agent Chat can't read this server's secrets from your system's credential store, so agents can't use it. Unlock the credential store and restart Agent Chat. If a secret is missing, enter it again or sign in again.</p>}
           {Boolean(s.envKeys?.length || s.headerKeys?.length) && <p class="d">Secrets: {[...(s.envKeys ?? []), ...(s.headerKeys ?? [])].map(k => `${k} ••••`).join(', ')}</p>}</div>
         <span class="btnrow">
           {s.transport === 'http' && (s.auth === 'oauth' || (s.auth !== 'static' && !s.headerKeys?.length)) &&
