@@ -37,10 +37,16 @@ type MCPOAuth struct {
 	flows         map[string]*mcpOAuthFlow
 	credentialsMu sync.Mutex
 	discovery     *http.Client
+	device        deviceProvider
+	devicesMu     sync.Mutex
+	devices       map[string]*mcpDeviceFlow
+	devicesClosed bool
+	devicesWG     sync.WaitGroup
 }
 
 func NewMCPOAuth(database *store.Store, origin string) *MCPOAuth {
-	return &MCPOAuth{database: database, origin: strings.TrimRight(origin, "/"), flows: map[string]*mcpOAuthFlow{}, discovery: oauthDiscoveryClient()}
+	client := oauthDiscoveryClient()
+	return &MCPOAuth{database: database, origin: strings.TrimRight(origin, "/"), flows: map[string]*mcpOAuthFlow{}, discovery: client, device: githubDeviceProvider{client: client, clientID: githubDeviceClientID}, devices: map[string]*mcpDeviceFlow{}}
 }
 
 func (s *Server) SetMCPOAuth(oauth *MCPOAuth) { s.mcpOAuth = oauth }
@@ -69,7 +75,7 @@ func (s *Server) mcpOAuthSignIn(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusUnprocessableEntity, err.Error())
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]string{"url": start})
+	writeJSON(w, http.StatusOK, start)
 }
 
 func (s *Server) mcpOAuthCallback(w http.ResponseWriter, r *http.Request) {
@@ -93,39 +99,49 @@ func (s *Server) mcpOAuthCallback(w http.ResponseWriter, r *http.Request) {
 	http.Redirect(w, r, "/#settings", http.StatusSeeOther)
 }
 
-func (o *MCPOAuth) signIn(request context.Context, id string) (string, error) {
+func (o *MCPOAuth) signIn(request context.Context, id string) (mcpSignInStart, error) {
 	server, revision, err := o.database.MCPServerForOAuth(request, id)
 	if errors.Is(err, store.ErrMCPCredentialsLocked) {
-		return "", err
+		return mcpSignInStart{}, err
 	}
 	if err != nil || server.URL == "" || len(server.Headers) != 0 {
-		return "", errors.New("Sign-in requires an HTTP MCP server with no static headers.")
+		return mcpSignInStart{}, errors.New("Sign-in requires an HTTP MCP server with no static headers.")
 	}
 	origin, err := url.Parse(o.origin)
 	if err != nil || origin.Scheme != "http" || (origin.Hostname() != "127.0.0.1" && origin.Hostname() != "localhost" && origin.Hostname() != "::1") || origin.Port() == "" || origin.Path != "" || origin.User != nil || origin.RawQuery != "" || origin.Fragment != "" {
-		return "", errors.New("The local callback address is unavailable.")
+		return mcpSignInStart{}, errors.New("The local callback address is unavailable.")
 	}
 	if !publicOAuthURL(server.URL) {
-		return "", errors.New("OAuth requires a public HTTPS MCP endpoint.")
+		return mcpSignInStart{}, errors.New("OAuth requires a public HTTPS MCP endpoint.")
 	}
 	client := o.discovery
 	initialCtx, cancelInitial := context.WithTimeout(request, 18*time.Second)
 	defer cancelInitial()
 	probe, err := http.NewRequestWithContext(initialCtx, http.MethodPost, server.URL, strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"Agent Chat","version":"1"}}}`))
 	if err != nil {
-		return "", errMCPOAuth
+		return mcpSignInStart{}, errMCPOAuth
 	}
 	probe.Header.Set("Content-Type", "application/json")
 	probe.Header.Set("Accept", "application/json, text/event-stream")
 	response, err := client.Do(probe)
 	if err != nil {
-		return "", errors.New("Could not reach the MCP endpoint for sign-in.")
+		return mcpSignInStart{}, errors.New("Could not reach the MCP endpoint for sign-in.")
 	}
 	challenge := response.Header.Clone()
 	response.Body.Close()
 	if response.StatusCode != http.StatusUnauthorized || !hasMCPBearerChallenge(challenge) {
-		return "", errors.New("The MCP endpoint did not request OAuth sign-in.")
+		return mcpSignInStart{}, errors.New("The MCP endpoint did not request OAuth sign-in.")
 	}
+	if o.device != nil && server.URL == githubMCPURL {
+		match, err := o.device.Match(initialCtx, server.URL, challenge)
+		if err != nil {
+			return mcpSignInStart{}, errors.New("Could not verify GitHub MCP sign-in settings.")
+		}
+		if match {
+			return o.startDevice(initialCtx, id, revision, server.URL)
+		}
+	}
+	o.cancelDeviceForServer(id)
 	flow := &mcpOAuthFlow{id: id, reply: make(chan *auth.AuthorizationResult, 1), done: make(chan error, 1), expires: time.Now().Add(5 * time.Minute)}
 	flowCtx, cancel := context.WithDeadline(context.Background(), flow.expires)
 	start := make(chan string, 1)
@@ -182,7 +198,7 @@ func (o *MCPOAuth) signIn(request context.Context, id string) (string, error) {
 	})
 	if err != nil {
 		cancel()
-		return "", errMCPOAuth
+		return mcpSignInStart{}, errMCPOAuth
 	}
 	probe = probe.WithContext(flowCtx)
 	go func() {
@@ -197,12 +213,12 @@ func (o *MCPOAuth) signIn(request context.Context, id string) (string, error) {
 	}()
 	select {
 	case next := <-start:
-		return next, nil
+		return mcpSignInStart{URL: next}, nil
 	case <-flow.done:
-		return "", errors.New("Could not start OAuth. The server must offer compatible discovery and dynamic client registration.")
+		return mcpSignInStart{}, errors.New("Could not start OAuth. The server must offer compatible discovery and dynamic client registration.")
 	case <-initialCtx.Done():
 		cancel()
-		return "", errors.New("MCP sign-in discovery timed out.")
+		return mcpSignInStart{}, errors.New("MCP sign-in discovery timed out.")
 	}
 }
 
@@ -348,7 +364,7 @@ func (o *MCPOAuth) HTTPClient(ctx context.Context, id string, upstream mcpproxy.
 			transport = o.discovery.Transport
 		}
 		resp, err := transport.RoundTrip(out)
-		if err == nil && resp.StatusCode == http.StatusUnauthorized && hasMCPBearerChallenge(resp.Header) {
+		if err == nil && resp.StatusCode == http.StatusUnauthorized && (hasMCPBearerChallenge(resp.Header) || (token != nil && server.URL == githubMCPURL)) {
 			o.requireSignIn(req.Context(), id, revision, server.URL, token)
 		}
 		return resp, err
@@ -369,15 +385,34 @@ func (o *MCPOAuth) refresh(ctx context.Context, id, revision, target string) (*o
 	if err != nil || credentials == nil {
 		return nil, err
 	}
+	if credentials.Provider != "" {
+		if credentials.Provider != store.MCPOAuthGitHubDevice || target != githubMCPURL || o.device == nil {
+			return nil, errMCPOAuth
+		}
+		config := o.device.Config()
+		if config.ClientID == "" || config.ClientID != credentials.Config.ClientID ||
+			config.Endpoint.TokenURL != githubTokenURL || config.Endpoint.AuthStyle != oauth2.AuthStyleInParams {
+			return nil, errMCPOAuth
+		}
+		credentials.Config = config
+	}
 	if credentials.Token.Valid() {
 		return &credentials.Token, nil
 	}
 	token, err := credentials.Config.TokenSource(context.WithValue(ctx, oauth2.HTTPClient, o.discovery), &credentials.Token).Token()
 	if err != nil {
 		var exchange *oauth2.RetrieveError
-		if credentials.Token.RefreshToken == "" || (errors.As(err, &exchange) && (exchange.ErrorCode == "invalid_grant" || exchange.ErrorCode == "invalid_client")) {
+		if credentials.Token.RefreshToken == "" || (errors.As(err, &exchange) && (exchange.ErrorCode == "invalid_grant" || exchange.ErrorCode == "invalid_client" ||
+			(target == githubMCPURL && (exchange.ErrorCode == "bad_refresh_token" || exchange.ErrorCode == "incorrect_client_credentials" || exchange.ErrorCode == "expired_token")))) {
 			o.markSignIn(ctx, id, revision, target, credentials.Token.AccessToken)
 		}
+		return nil, errMCPOAuth
+	}
+	if credentials.Provider == store.MCPOAuthGitHubDevice &&
+		(token.AccessToken == "" || token.AccessToken == credentials.Token.AccessToken ||
+			token.RefreshToken == "" || token.RefreshToken == credentials.Token.RefreshToken ||
+			!strings.EqualFold(token.TokenType, "Bearer") || !token.Expiry.After(time.Now())) {
+		o.markSignIn(ctx, id, revision, target, credentials.Token.AccessToken)
 		return nil, errMCPOAuth
 	}
 	credentials.Token = *token

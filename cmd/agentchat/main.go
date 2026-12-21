@@ -106,6 +106,7 @@ func runWithOptions(ctx context.Context, dataDirectory string, noBrowser, enable
 	})
 	handler.SetUpdateChecker(updates)
 	oauth := server.NewMCPOAuth(database, "http://"+listener.Addr().String())
+	defer oauth.Close()
 	handler.SetMCPOAuth(oauth)
 	proxy := mcpproxy.New(mcpproxy.Config{HTTPClient: oauth.HTTPClient})
 	defer proxy.Close()

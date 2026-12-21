@@ -28,25 +28,28 @@ type MCPEdit struct {
 }
 
 type MCPDescriptor struct {
-	ID         string   `json:"id"`
-	Name       string   `json:"name"`
-	Transport  string   `json:"transport"`
-	Auth       string   `json:"auth"`
-	Locked     bool     `json:"locked,omitempty"`
-	SignedIn   *bool    `json:"signedIn,omitempty"`
-	Command    string   `json:"command,omitempty"`
-	Args       []string `json:"args,omitempty"`
-	URL        string   `json:"url,omitempty"`
-	EnvKeys    []string `json:"envKeys,omitempty"`
-	HeaderKeys []string `json:"headerKeys,omitempty"`
+	ID            string   `json:"id"`
+	Name          string   `json:"name"`
+	Transport     string   `json:"transport"`
+	Auth          string   `json:"auth"`
+	Locked        bool     `json:"locked,omitempty"`
+	SignedIn      *bool    `json:"signedIn,omitempty"`
+	Command       string   `json:"command,omitempty"`
+	Args          []string `json:"args,omitempty"`
+	URL           string   `json:"url,omitempty"`
+	EnvKeys       []string `json:"envKeys,omitempty"`
+	HeaderKeys    []string `json:"headerKeys,omitempty"`
+	InstallURL    string   `json:"installUrl,omitempty"`
+	OAuthProvider string   `json:"-"`
 }
 
 type mcpRecord struct {
-	Command string
-	Args    []string
-	URL     string
-	Env     map[string]string
-	Headers map[string]string
+	Command       string
+	Args          []string
+	URL           string
+	Env           map[string]string
+	Headers       map[string]string
+	oauthProvider string
 }
 
 // MCPRuntimeServer is a private handoff to the app-owned MCP runtime.
@@ -220,12 +223,19 @@ func (s *Store) resolveMCP(ctx context.Context, row mcpRow) (mcpRecord, error) {
 	if row.oauthLegacy {
 		return mcpRecord{}, ErrMCPCredentialsLocked
 	}
+	var provider string
 	if row.oauthRef != "" {
-		if err := s.loadCredential(ctx, row.oauthRef, &MCPOAuthCredentials{}); err != nil {
+		credentials, err := s.loadBoundMCPOAuth(ctx, row.id, row.meta.URL, row.oauthRef)
+		if err != nil {
 			return mcpRecord{}, err
 		}
+		if credentials.Provider == MCPOAuthGitHubDevice {
+			provider = credentials.Provider
+		}
 	}
-	return s.hydrateMCP(ctx, row.meta)
+	record, err := s.hydrateMCP(ctx, row.meta)
+	record.oauthProvider = provider
+	return record, err
 }
 
 // An explicit value or null replaces the old value. Read the old credentials
@@ -258,7 +268,8 @@ func (s *Store) listMCPServers(ctx context.Context) ([]MCPDescriptor, error) {
 	for _, item := range rows {
 		meta := item.meta
 		row := MCPDescriptor{ID: item.id, Name: item.name, Command: meta.Command, Args: meta.Args, URL: meta.URL, EnvKeys: meta.EnvKeys, HeaderKeys: meta.HeaderKeys}
-		if _, err := s.resolveMCP(ctx, item); err != nil {
+		record, err := s.resolveMCP(ctx, item)
+		if err != nil {
 			if !errors.Is(err, ErrMCPCredentialsLocked) {
 				return nil, err
 			}
@@ -275,6 +286,9 @@ func (s *Store) listMCPServers(ctx context.Context) ([]MCPDescriptor, error) {
 		if item.oauthRequired && row.Auth == "none" && meta.URL != "" {
 			signedIn := item.oauthRef != "" && !row.Locked
 			row.Auth, row.SignedIn = "oauth", &signedIn
+			if signedIn {
+				row.OAuthProvider = record.oauthProvider
+			}
 		}
 		servers = append(servers, row)
 	}

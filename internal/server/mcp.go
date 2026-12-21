@@ -31,6 +31,9 @@ func (s *Server) mcpServers(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		servers, err = s.store.SaveMCPServers(r.Context(), input.ID, input.Servers)
+		if err == nil && input.ID != "" && s.mcpOAuth != nil {
+			s.mcpOAuth.cancelDeviceForServer(input.ID)
+		}
 	default:
 		w.Header().Set("Allow", "GET, POST")
 		writeError(w, http.StatusMethodNotAllowed, "Method not allowed")
@@ -52,6 +55,13 @@ func (s *Server) mcpServers(w http.ResponseWriter, r *http.Request) {
 		s.writeStoreError(w, err)
 		return
 	}
+	for i := range servers {
+		row := &servers[i]
+		if row.URL == githubMCPURL && row.OAuthProvider == store.MCPOAuthGitHubDevice &&
+			!row.Locked && row.SignedIn != nil && *row.SignedIn {
+			row.InstallURL = githubMCPInstallURL
+		}
+	}
 	writeJSON(w, http.StatusOK, map[string]any{"servers": servers})
 }
 
@@ -65,6 +75,9 @@ func (s *Server) removeMCPServer(w http.ResponseWriter, r *http.Request) {
 	if err := s.store.RemoveMCPServer(r.Context(), input.ID); err != nil {
 		s.writeStoreError(w, err)
 		return
+	}
+	if s.mcpOAuth != nil {
+		s.mcpOAuth.cancelDeviceForServer(input.ID)
 	}
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }

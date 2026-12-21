@@ -1,4 +1,4 @@
-import type { FolderListing, SkillFile, Attachment, Engine, EngineEvent, LocalSkill, McpServer, Message, ProjectFile, SearchHit, SkillRefreshResult, SkillSourceResolution, SkillsView, Snapshot, UpdateStatus } from './contract';
+import type { FolderListing, SkillFile, Attachment, Engine, EngineEvent, LocalSkill, McpServer, McpSignIn, McpSignInStatus, Message, ProjectFile, SearchHit, SkillRefreshResult, SkillSourceResolution, SkillsView, Snapshot, UpdateStatus } from './contract';
 
 const eventTypes = [
   'message.created', 'message.updated', 'project.updated', 'channel.updated',
@@ -199,7 +199,16 @@ export function httpEngine(): Engine {
       await post('/api/mcp/servers/remove', { id });
     },
     async signInMcpServer(id) {
-      return post<{ url?: string }>('/api/mcp/servers/signin', { id });
+      return post<McpSignIn>('/api/mcp/servers/signin', { id });
+    },
+    async mcpSignInStatus(flowId) {
+      await session();
+      const response = await fetch(`/api/mcp/servers/signin/status?flowId=${encodeURIComponent(flowId)}`, { credentials: 'same-origin' });
+      if (response.status === 404) return { status: 'expired', message: 'The sign-in request is no longer available. Click Sign in for a new one.' };
+      return responseData<{ status: McpSignInStatus; message?: string }>(response);
+    },
+    async cancelMcpSignIn(flowId) {
+      await post('/api/mcp/servers/signin/cancel', { flowId });
     },
     async setProjectMcp(projectId, mcpServers) {
       await post('/api/project', { projectId, mcpServers });

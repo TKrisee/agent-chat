@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'preact/hooks';
-import type { Engine, McpServer, McpSwitch, Project } from '../contract';
+import type { Engine, McpServer, McpSignIn, McpSwitch, Project } from '../contract';
+import { withDay } from './when';
 import { mcpDraft, parseMcpConfig } from './sources';
 
 const EXAMPLE = `{
@@ -23,6 +24,10 @@ export function McpSection({ engine }: { engine: Engine }) {
   const [text, setText] = useState('');
   const [editing, setEditing] = useState<string | null>(null);
   const [problem, setProblem] = useState('');
+  // A device sign-in waiting for the operator to enter its code on the provider's page.
+  const [device, setDevice] = useState<(McpSignIn & { serverId: string; flowId: string }) | null>(null);
+  const [copied, setCopied] = useState(false);
+  const starting = useRef(false);
   const load = () => engine.mcpServers().then(setServers).catch(e => setProblem(e instanceof Error ? e.message : 'Could not load MCP servers'));
   useEffect(() => {
     void load();
@@ -33,14 +38,63 @@ export function McpSection({ engine }: { engine: Engine }) {
     return () => { document.removeEventListener('visibilitychange', back); window.removeEventListener('focus', back); };
   }, []);
   const signIn = async (s: McpServer) => {
+    if (starting.current || device) return;
+    starting.current = true;
     setProblem('');
     // Open the tab first, inside the click, so the browser doesn't block it as a popup.
-    const tab = window.open('', '_blank');
+    let tab: Window | null = null;
     try {
-      const { url } = await engine.signInMcpServer(s.id);
-      if (url && tab) tab.location.href = url; else tab?.close();
+      tab = window.open('', '_blank');
+      if (tab) tab.opener = null;
+      const started = await engine.signInMcpServer(s.id);
+      const page = started.url ?? started.verificationUri;
+      if (page && tab) tab.location.href = page; else tab?.close();
+      if (started.flowId && started.userCode) { setCopied(false); setDevice({ ...started, serverId: s.id, flowId: started.flowId }); }
       await load();
     } catch (e) { tab?.close(); setProblem(e instanceof Error ? e.message : 'Could not start sign-in'); }
+    finally { starting.current = false; }
+  };
+  // Ask how the device sign-in is going until it ends. The engine keeps polling the provider itself.
+  useEffect(() => {
+    if (!device) return;
+    let stop = false;
+    let timer: ReturnType<typeof setTimeout>;
+    const expiresAt = Date.parse(device.expiresAt ?? '');
+    const expiredMessage = 'The code expired before it was entered. Click Sign in for a new one.';
+    const deadline = Number.isFinite(expiresAt) ? setTimeout(() => {
+      if (stop) return;
+      stop = true;
+      clearTimeout(timer);
+      setDevice(null);
+      setProblem(expiredMessage);
+    }, Math.max(0, expiresAt - Date.now())) : undefined;
+    const tick = async () => {
+      try {
+        const { status, message } = await engine.mcpSignInStatus(device.flowId);
+        if (stop || status === 'pending') return;
+        stop = true;
+        setDevice(null);
+        if (status === 'denied') setProblem('The sign-in was declined on the provider\'s page.');
+        else if (status === 'expired') setProblem(message || expiredMessage);
+        else if (status === 'failed') setProblem(message || 'The sign-in failed. Click Sign in to try again.');
+        else setProblem('');
+        await load();
+      } catch (e) { if (!stop) setProblem(e instanceof Error ? e.message : 'Could not check the sign-in'); }
+      finally { if (!stop) timer = setTimeout(() => void tick(), 3000); }
+    };
+    timer = setTimeout(() => void tick(), 3000);
+    return () => { stop = true; clearTimeout(timer); clearTimeout(deadline); };
+  }, [device?.flowId]);
+  const cancelDevice = async () => {
+    if (!device) return;
+    const { flowId } = device;
+    setDevice(null);
+    setProblem('');
+    try { await engine.cancelMcpSignIn(flowId); } catch { /* the flow ends on its own when the code expires */ }
+  };
+  const copyCode = async () => {
+    if (!device?.userCode) return;
+    try { await navigator.clipboard.writeText(device.userCode); setCopied(true); } catch { setCopied(false); }
   };
   const config = text.trim() ? parseMcpConfig(text) : null;
   const save = async () => {
@@ -63,13 +117,24 @@ export function McpSection({ engine }: { engine: Engine }) {
             : s.auth === 'oauth' && <span class={`pill ${s.signedIn ? 'ok' : 'men'}`} style="margin-left:6px">{s.signedIn ? 'signed in' : 'not signed in'}</span>}</h2>
           <p><code class="mcp-target" title={target(s)}>{shown(s)}</code></p>
           {s.locked && <p class="d">Agent Chat can't read this server's secrets from your system's credential store, so agents can't use it. Unlock the credential store and restart Agent Chat. If a secret is missing, enter it again or sign in again.</p>}
-          {Boolean(s.envKeys?.length || s.headerKeys?.length) && <p class="d">Secrets: {[...(s.envKeys ?? []), ...(s.headerKeys ?? [])].map(k => `${k} ••••`).join(', ')}</p>}</div>
+          {Boolean(s.envKeys?.length || s.headerKeys?.length) && <p class="d">Secrets: {[...(s.envKeys ?? []), ...(s.headerKeys ?? [])].map(k => `${k} ••••`).join(', ')}</p>}
+          {s.installUrl && s.signedIn && device?.serverId !== s.id && <p class="d">Choose which private repositories the app can access. <a href={s.installUrl} target="_blank" rel="noopener noreferrer">Choose repos</a></p>}
+          {device?.serverId === s.id && <div class="mcp-device" role="status">
+            <p>Enter this code on {device.verificationUri
+              ? <a href={device.verificationUri} target="_blank" rel="noopener noreferrer">{device.verificationUri.replace(/^https:\/\//, '')}</a>
+              : 'the page that opened'}:</p>
+            <p class="mcp-code-row"><code class="mcp-code">{device.userCode}</code>
+              <button type="button" class="bt" onClick={() => void copyCode()}>{copied ? 'Copied' : 'Copy code'}</button>
+              <button type="button" class="bt" onClick={() => void cancelDevice()}>Cancel</button></p>
+            <p class="d">Waiting for you to approve it.{device.expiresAt && Number.isFinite(Date.parse(device.expiresAt)) && ` The code works until ${withDay(device.expiresAt)}.`}</p>
+            {device.installUrl && <p class="d">Choose which private repositories the app can access. <a href={device.installUrl} target="_blank" rel="noopener noreferrer">Choose repos</a></p>}
+          </div>}</div>
         <span class="btnrow">
           {s.transport === 'http' && (s.auth === 'oauth' || (s.auth !== 'static' && !s.headerKeys?.length)) &&
-            <button type="button" class={`bt${s.auth === 'oauth' && !s.signedIn ? ' pri' : ''}`} title={s.auth === 'oauth' ? 'Sign in in your browser' : 'Check whether this server offers a browser sign-in'}
+            <button type="button" disabled={device !== null} class={`bt${s.auth === 'oauth' && !s.signedIn ? ' pri' : ''}`} title={s.auth === 'oauth' ? 'Sign in in your browser' : 'Check whether this server offers a browser sign-in'}
               onClick={() => void signIn(s)}>{s.auth === 'oauth' ? (s.signedIn ? 'Sign in again' : 'Sign in') : 'Check sign-in'}</button>}
           <button type="button" class="bt" onClick={() => { setEditing(s.id); setText(mcpDraft(s)); }}>Edit</button>
-          <button type="button" class="bt" onClick={() => void remove(s)}>Remove</button></span></div>)}
+          <button type="button" class="bt" disabled={device?.serverId === s.id} onClick={() => void remove(s)}>Remove</button></span></div>)}
       <div class="mcp-paste">
         <h2>{editing ? `Edit ${servers.find(s => s.id === editing)?.name ?? 'server'}` : 'Add servers'}</h2>
         <p class="d">{editing

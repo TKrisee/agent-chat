@@ -10,11 +10,13 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/TKrisee/agent-chat/internal/credential"
 	"github.com/TKrisee/agent-chat/internal/credential/credentialtest"
 	"github.com/TKrisee/agent-chat/internal/mcpproxy"
 	"github.com/TKrisee/agent-chat/internal/store"
+	"golang.org/x/oauth2"
 )
 
 func TestMCPOAuthSettingsFlowBindsStateResourceAndRotates(t *testing.T) {
@@ -68,7 +70,7 @@ func TestMCPOAuthSettingsFlowBindsStateResourceAndRotates(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	authorization, err := url.Parse(next)
+	authorization, err := url.Parse(next.URL)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -169,5 +171,69 @@ func TestMCPKnownOAuthServerDoesNotFallbackToAnonymous(t *testing.T) {
 	}
 	if _, _, err := db.MCPServerForOAuth(ctx, id); err != nil {
 		t.Fatalf("server could not be looked up for reauthentication: %v", err)
+	}
+}
+
+func TestMCPGitHubDeviceRefreshRequiresCompleteRotation(t *testing.T) {
+	const fresh = `{"access_token":"new-access","refresh_token":"new-refresh","token_type":"bEaReR","expires_in":28800}`
+	for _, test := range []struct {
+		name, response string
+		valid          bool
+	}{
+		{"complete", fresh, true},
+		{"missing_expiry", strings.Replace(fresh, `,"expires_in":28800`, "", 1), false},
+		{"wrong_type", strings.Replace(fresh, "bEaReR", "Other", 1), false},
+		{"missing_refresh", strings.Replace(fresh, `"refresh_token":"new-refresh",`, "", 1), false},
+		{"same_refresh", strings.Replace(fresh, "new-refresh", "old-refresh", 1), false},
+		{"same_access", strings.Replace(fresh, "new-access", "old-access", 1), false},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			ctx := t.Context()
+			db, err := store.OpenWithVault(filepath.Join(t.TempDir(), "oauth.sqlite"), credential.New(credentialtest.New(), t.TempDir()))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer db.Close()
+			rows, err := db.SaveMCPServers(ctx, "", map[string]store.MCPEdit{"fixture": {URL: githubMCPURL}})
+			if err != nil || len(rows) != 1 {
+				t.Fatalf("register: %v", err)
+			}
+			id := rows[0].ID
+			_, revision, err := db.MCPServerForOAuth(ctx, id)
+			if err != nil {
+				t.Fatal(err)
+			}
+			oauth := NewMCPOAuth(db, "http://127.0.0.1:8412")
+			defer oauth.Close()
+			oauth.device = fakeDeviceSignIn{}
+			calls := 0
+			oauth.discovery = &http.Client{CheckRedirect: rejectOAuthRedirect, Transport: oauthTransportFunc(func(req *http.Request) (*http.Response, error) {
+				calls++
+				if req.URL.String() != githubTokenURL || req.ParseForm() != nil ||
+					req.Form.Get("refresh_token") != "old-refresh" || req.Form.Get("client_secret") != "" {
+					t.Fatal("refresh did not use the pinned public-client request")
+				}
+				return &http.Response{StatusCode: http.StatusOK, Header: http.Header{"Content-Type": {"application/json"}}, Body: io.NopCloser(strings.NewReader(test.response)), Request: req}, nil
+			})}
+			if err := db.SaveMCPOAuth(ctx, id, revision, githubMCPURL, &store.MCPOAuthCredentials{
+				Provider: store.MCPOAuthGitHubDevice, Config: oauth.device.Config(),
+				Token: oauth2.Token{AccessToken: "old-access", RefreshToken: "old-refresh", TokenType: "Bearer", Expiry: time.Now().Add(-time.Hour)},
+			}); err != nil {
+				t.Fatal(err)
+			}
+			token, err := oauth.refresh(ctx, id, revision, githubMCPURL)
+			if calls != 1 {
+				t.Fatalf("refresh exchanges = %d, want 1", calls)
+			}
+			stored, storeErr := db.MCPOAuthCredentials(ctx, id, githubMCPURL)
+			if test.valid {
+				if err != nil || storeErr != nil || token == nil || stored == nil ||
+					token.AccessToken != "new-access" || stored.Token.RefreshToken != "new-refresh" {
+					t.Fatal("valid rotation did not persist")
+				}
+			} else if err == nil || token != nil || stored != nil || !errors.Is(storeErr, store.ErrMCPSignInRequired) {
+				t.Fatal("incomplete rotation did not retire credentials and require sign-in")
+			}
+		})
 	}
 }

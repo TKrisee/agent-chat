@@ -161,21 +161,21 @@ func (s *Store) cleanupCredentials() {
 // verified vault write and the SQLite swap have both succeeded.
 func (s *Store) prepareMCPCredentials(ctx context.Context) error {
 	rows, err := s.db.QueryContext(ctx, `
-SELECT id,data,0 FROM mcp_servers
- UNION ALL SELECT server_id,data,1 FROM mcp_oauth WHERE data IS NOT NULL`)
+SELECT id,data,0,'' FROM mcp_servers
+ UNION ALL SELECT server_id,data,1,target FROM mcp_oauth WHERE data IS NOT NULL`)
 	if err != nil {
 		return err
 	}
 	defer rows.Close()
 	type legacy struct {
-		id    string
-		data  []byte
-		oauth bool
+		id, target string
+		data       []byte
+		oauth      bool
 	}
 	var pending []legacy
 	for rows.Next() {
 		var row legacy
-		if err := rows.Scan(&row.id, &row.data, &row.oauth); err != nil {
+		if err := rows.Scan(&row.id, &row.data, &row.oauth, &row.target); err != nil {
 			return err
 		}
 		pending = append(pending, row)
@@ -185,7 +185,7 @@ SELECT id,data,0 FROM mcp_servers
 	}
 	defer s.cleanupCredentials()
 	for _, row := range pending {
-		if err := s.migrateCredential(ctx, row.id, row.data, row.oauth); err != nil && !errors.Is(err, ErrMCPCredentialsLocked) {
+		if err := s.migrateCredential(ctx, row.id, row.target, row.data, row.oauth); err != nil && !errors.Is(err, ErrMCPCredentialsLocked) {
 			return err
 		}
 	}
@@ -198,10 +198,20 @@ SELECT id,data,0 FROM mcp_servers
 	return err
 }
 
-func (s *Store) migrateCredential(ctx context.Context, id string, data []byte, oauth bool) error {
+func (s *Store) migrateCredential(ctx context.Context, id, target string, data []byte, oauth bool) error {
 	var meta mcpMetadata
-	raw := data
-	if !oauth {
+	var raw []byte
+	if oauth {
+		var credentials MCPOAuthCredentials
+		if target == "" || json.Unmarshal(data, &credentials) != nil || credentials.Provider != "" {
+			return ErrMCPCredentialsLocked
+		}
+		var err error
+		raw, err = marshalBoundMCPOAuth(id, target, &credentials)
+		if err != nil {
+			return err
+		}
+	} else {
 		def, values, err := decodeMCP(data)
 		if err != nil || len(values.Env)+len(values.Headers) == 0 {
 			return err
@@ -224,7 +234,7 @@ func (s *Store) migrateCredential(ctx context.Context, id string, data []byte, o
 	defer tx.Rollback()
 	var result sql.Result
 	if oauth {
-		result, err = tx.ExecContext(ctx, "UPDATE mcp_oauth SET data=NULL,credential_ref=? WHERE server_id=? AND CAST(data AS BLOB)=?", ref, id, data)
+		result, err = tx.ExecContext(ctx, "UPDATE mcp_oauth SET data=NULL,credential_ref=? WHERE server_id=? AND target=? AND CAST(data AS BLOB)=?", ref, id, target, data)
 	} else {
 		meta.Ref = ref
 		safe, marshalErr := json.Marshal(meta)

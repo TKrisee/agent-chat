@@ -41,7 +41,13 @@ The cost profiles are `budget`, `balanced`, and `all_in`. Each profile contains 
 
 `GET /api/skills` returns the skills library and source information. The API also provides `GET /api/skills/local-imports`, `GET /api/skills/files`, and `GET /api/skills/export`. Use `POST` for `/api/skills/refresh`, `/api/skills/state`, `/api/skills/sources`, `/api/skills/sources/resolve`, `/api/skills/import`, and `/api/skills/upload`. Use the current client and handler types for each operation. A source can be pending or failed. A saved source is not proof that its skills were imported.
 
-`GET /api/mcp/servers` lists MCP descriptors. `POST /api/mcp/servers` accepts an optional `id` and an `mcpServers` map. `POST /api/mcp/servers/remove` removes a server. `POST /api/mcp/servers/signin` checks how the server authenticates and starts OAuth when supported. `GET /api/mcp/oauth/callback` returns to Settings after sign-in. MCP credentials are not exposed as ordinary settings fields.
+`GET /api/mcp/servers` lists MCP descriptors. `POST /api/mcp/servers` accepts an optional `id` and an `mcpServers` map. `POST /api/mcp/servers/remove` removes a server. A signed-in GitHub device-flow descriptor includes the optional `installUrl` for the Agent Chat GitHub App. See the [MCP registry handler](../internal/server/mcp.go).
+
+`POST /api/mcp/servers/signin` accepts `{id}`. Browser authorization returns `{url}`. `GET /api/mcp/oauth/callback` returns to Settings after browser authorization succeeds. See the [OAuth handlers](../internal/server/mcp_oauth.go).
+
+GitHub device sign-in returns `{flowId, status, userCode, verificationUri, expiresAt, installUrl}`. The initial `status` is `pending`. `expiresAt` is a UTC RFC 3339 timestamp. `installUrl` points to the [Agent Chat GitHub App installation page](https://github.com/apps/agent-chat-orchestrator-mcp/installations/new). The API returns the code the operator enters on GitHub. The app keeps the separate device code and OAuth tokens private.
+
+`GET /api/mcp/servers/signin/status?flowId=…` returns `{status, message?}`. The possible statuses are `pending`, `signed_in`, `denied`, `expired`, `failed`, and `canceled`. `POST /api/mcp/servers/signin/cancel` accepts `{flowId}` and returns the same status shape. Cancellation stops pending polling. Unknown flows return `404`. The start, status, and cancel endpoints require an authenticated browser session and return `Cache-Control: no-store`. See the [device sign-in handlers](../internal/server/mcp_device.go).
 
 ## Files and updates
 

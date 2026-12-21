@@ -202,7 +202,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if allowMethod(w, r, http.MethodPost) {
 			s.startSession(w, r)
 		}
-	case "/api/snapshot", "/api/events", "/api/messages", "/api/send", "/api/read", "/api/answer", "/api/control", "/api/inbox", "/api/settings", "/api/project", "/api/project/folders", "/api/project/folders/remove", "/api/launch", "/api/launch/stop", "/api/edit", "/api/delete", "/api/react", "/api/pin", "/api/unread", "/api/search", "/api/mcp/servers", "/api/mcp/servers/remove", "/api/mcp/servers/signin", "/api/update", "/api/update/check":
+	case "/api/snapshot", "/api/events", "/api/messages", "/api/send", "/api/read", "/api/answer", "/api/control", "/api/inbox", "/api/settings", "/api/project", "/api/project/folders", "/api/project/folders/remove", "/api/launch", "/api/launch/stop", "/api/edit", "/api/delete", "/api/react", "/api/pin", "/api/unread", "/api/search", "/api/mcp/servers", "/api/mcp/servers/remove", "/api/mcp/servers/signin", "/api/mcp/servers/signin/status", "/api/mcp/servers/signin/cancel", "/api/update", "/api/update/check":
 		if !s.authenticated(r) {
 			writeError(w, http.StatusUnauthorized, "Open Agent Chat from its launch URL")
 			return
@@ -266,6 +266,10 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			if allowMethod(w, r, http.MethodPost) {
 				s.mcpOAuthSignIn(w, r)
 			}
+		case "/api/mcp/servers/signin/status":
+			s.mcpDeviceStatus(w, r)
+		case "/api/mcp/servers/signin/cancel":
+			s.mcpDeviceCancel(w, r)
 		case "/api/mcp/servers/remove":
 			if allowMethod(w, r, http.MethodPost) {
 				s.removeMCPServer(w, r)

@@ -15,9 +15,41 @@ CREATE TABLE mcp_oauth (
 );
 `
 
+const MCPOAuthGitHubDevice = "github-device"
+
 type MCPOAuthCredentials struct {
-	Config oauth2.Config
-	Token  oauth2.Token
+	Config   oauth2.Config
+	Token    oauth2.Token
+	Provider string `json:",omitempty"`
+}
+
+type mcpOAuthCredentialRecord struct {
+	MCPOAuthCredentials
+	ServerID string
+	Target   string
+}
+
+func marshalBoundMCPOAuth(id, target string, credentials *MCPOAuthCredentials) ([]byte, error) {
+	if id == "" || target == "" {
+		return nil, ErrInvalid
+	}
+	return json.Marshal(mcpOAuthCredentialRecord{MCPOAuthCredentials: *credentials, ServerID: id, Target: target})
+}
+
+func (s *Store) loadBoundMCPOAuth(ctx context.Context, id, target, ref string) (*MCPOAuthCredentials, error) {
+	var record mcpOAuthCredentialRecord
+	if err := s.loadCredential(ctx, ref, &record); err != nil {
+		return nil, err
+	}
+	// Original generic DCR records only contained Config and Token. Device
+	// tokens have always been provider-marked and must have both bindings.
+	if record.ServerID == "" && record.Target == "" && record.Provider == "" {
+		return &record.MCPOAuthCredentials, nil
+	}
+	if record.ServerID == "" || record.Target == "" || record.ServerID != id || record.Target != target {
+		return nil, ErrMCPCredentialsLocked
+	}
+	return &record.MCPOAuthCredentials, nil
 }
 
 var ErrMCPSignInRequired = errors.New("MCP sign-in required")
@@ -43,11 +75,7 @@ func (s *Store) MCPOAuthCredentials(ctx context.Context, id, target string) (*MC
 		}
 		return nil, nil
 	}
-	var credential MCPOAuthCredentials
-	if err := s.loadCredential(ctx, ref, &credential); err != nil {
-		return nil, err
-	}
-	return &credential, nil
+	return s.loadBoundMCPOAuth(ctx, id, target, ref)
 }
 
 func (s *Store) SaveMCPOAuth(ctx context.Context, id, revision, target string, credentials *MCPOAuthCredentials) error {
@@ -56,7 +84,7 @@ func (s *Store) SaveMCPOAuth(ctx context.Context, id, revision, target string, c
 	defer s.cleanupCredentials()
 	var ref string
 	if credentials != nil {
-		raw, err := json.Marshal(credentials)
+		raw, err := marshalBoundMCPOAuth(id, target, credentials)
 		if err != nil {
 			return err
 		}
