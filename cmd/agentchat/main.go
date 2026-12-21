@@ -80,13 +80,7 @@ func runWithOptions(ctx context.Context, dataDirectory string, noBrowser, enable
 	}
 	defer lock.Close()
 
-	if credentials != nil && (noBrowser || loginLaunch) {
-		credentials.EndStartup()
-	}
 	database, err := store.OpenWithVault(filepath.Join(dataDirectory, "agentchat.sqlite3"), credential.New(credentials, dataDirectory))
-	if credentials != nil && !noBrowser && !loginLaunch {
-		credentials.EndStartup()
-	}
 	if err != nil {
 		return fmt.Errorf("open database: %w", err)
 	}

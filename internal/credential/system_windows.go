@@ -34,8 +34,7 @@ var (
 
 type windowsSystem struct{}
 
-func NewSystem() System           { return windowsSystem{} }
-func (windowsSystem) EndStartup() {}
+func NewSystem() System { return windowsSystem{} }
 
 func (windowsSystem) Get(ctx context.Context, account string) ([]byte, error) {
 	if err := validSystemInput(ctx, account, nil); err != nil {

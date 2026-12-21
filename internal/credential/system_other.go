@@ -8,7 +8,6 @@ type unavailableSystem struct{}
 
 func NewSystem() System { return unavailableSystem{} }
 
-func (unavailableSystem) EndStartup() {}
 func (unavailableSystem) Get(context.Context, string) ([]byte, error) {
 	return nil, ErrUnavailable
 }

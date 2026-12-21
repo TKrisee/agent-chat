@@ -12,8 +12,7 @@ const secretDestination = "org.freedesktop.secrets"
 
 type linuxSystem struct{}
 
-func NewSystem() System         { return linuxSystem{} }
-func (linuxSystem) EndStartup() {}
+func NewSystem() System { return linuxSystem{} }
 
 type secretServiceValue struct {
 	Session     dbus.ObjectPath

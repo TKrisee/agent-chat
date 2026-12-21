@@ -26,10 +26,7 @@ type Backend interface {
 	Delete(ctx context.Context, account string) error
 }
 
-type System interface {
-	Backend
-	EndStartup()
-}
+type System = Backend
 
 const (
 	chunkSize = 1536 // Unpadded base64 of 1,536 bytes fits a 2,048-byte backend value.

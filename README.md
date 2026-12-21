@@ -47,7 +47,8 @@ To add a skill source, open **Settings** > **Skills**. Paste a repository URL, o
 To add servers, paste a standard `mcpServers` JSON object in **Settings** > **MCP servers**. Each server needs its own name. Use 1–64 ASCII letters, digits, dashes, or underscores.
 
 - Put the credentials of a command-line server in `env`. Put the credentials of a web server in `headers`.
-- Agent Chat keeps these credentials and sign-ins in your system's credential store, such as the macOS Keychain, and never gives them to agents. After an update, macOS may ask once for access when you start the app yourself. Where no credential store is available, the app refuses to save secrets.
+- Agent Chat keeps these credentials and sign-ins in your system's credential store, such as the macOS Keychain, and never gives them to agents. Where no credential store is available, the app refuses to save secrets.
+- After an update, macOS may ask for Keychain access. Choose **Always Allow**. With **Allow**, the app can use the saved secrets until it quits, and macOS may ask again when the app saves a new one, such as a new sign-in or a refreshed token. If you deny access, the affected servers show as locked.
 - The first start of a version with the credential store moves existing secrets into it. If that move fails, the affected servers show as locked and keep their old values until a later start moves them.
 - A web server with static headers needs HTTPS. Loopback addresses such as `127.0.0.1` and `[::1]` are the exception.
 - A web server without credentials can use plain HTTP.

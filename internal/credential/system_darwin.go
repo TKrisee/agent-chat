@@ -7,20 +7,9 @@ package credential
 #cgo LDFLAGS: -framework Security -framework CoreFoundation
 #include <Security/Security.h>
 #include <stdlib.h>
-#include <stdbool.h>
-
-// SecKeychain interaction policy is process-wide. Caller serializes these
-// operations and restores the original policy before leaving the call.
-static OSStatus agentChatKeychain(int operation, Boolean startup, const char *service, UInt32 serviceLen,
+static OSStatus agentChatKeychain(int operation, const char *service, UInt32 serviceLen,
 	const char *account, UInt32 accountLen, const void *input, UInt32 inputLen,
 	void **output, UInt32 *outputLen) {
-	Boolean previous = false;
-	if (!startup) {
-		OSStatus status = SecKeychainGetUserInteractionAllowed(&previous);
-		if (status != errSecSuccess) return status;
-		status = SecKeychainSetUserInteractionAllowed(false);
-		if (status != errSecSuccess) return status;
-	}
 	SecKeychainItemRef item = NULL;
 	OSStatus status;
 	if (operation == 0) {
@@ -37,10 +26,6 @@ static OSStatus agentChatKeychain(int operation, Boolean startup, const char *se
 		}
 	}
 	if (item) CFRelease(item);
-	if (!startup) {
-		OSStatus restore = SecKeychainSetUserInteractionAllowed(previous);
-		if (status == errSecSuccess && restore != errSecSuccess) status = restore;
-	}
 	return status;
 }
 */
@@ -49,9 +34,11 @@ import "C"
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"maps"
 	"strings"
 	"sync"
 	"unsafe"
@@ -71,22 +58,23 @@ const (
 var systemKeychainMu sync.Mutex
 
 type macSystem struct {
-	background bool
-	attempted  map[string]bool
-	native     func(operation int, profile string, data []byte, interactive bool) ([]byte, error)
+	profiles map[string]macProfile
+	native   func(operation int, profile string, data []byte) ([]byte, error)
 }
 
-func NewSystem() System {
-	return &macSystem{attempted: make(map[string]bool), native: nativeMacKeychain}
+type macProfile struct {
+	entries   map[string]string
+	digest    [sha256.Size]byte
+	uncertain bool
+}
+
+func NewSystem() System { return newMacSystem(nativeMacKeychain) }
+
+func newMacSystem(native func(int, string, []byte) ([]byte, error)) *macSystem {
+	return &macSystem{profiles: make(map[string]macProfile), native: native}
 }
 
 func (*macSystem) CredentialValueLimit() int { return macValueMaxBytes }
-
-func (s *macSystem) EndStartup() {
-	systemKeychainMu.Lock()
-	defer systemKeychainMu.Unlock()
-	s.background = true
-}
 
 func (s *macSystem) Get(ctx context.Context, account string) ([]byte, error) {
 	return s.call(ctx, 0, account, nil)
@@ -116,27 +104,39 @@ func (s *macSystem) call(ctx context.Context, operation int, account string, dat
 		return nil, ErrUnavailable
 	}
 	profile := "profile:" + scope
-	interactive := !s.background && !s.attempted[profile]
-	s.attempted[profile] = true
-	blob, err := s.native(macRead, profile, nil, interactive)
+	current, cached := s.profiles[profile]
 	writeOperation := macUpdate
-	entries := make(map[string]string)
-	switch {
-	case err == nil:
-		if len(blob) > macProfileMaxBytes || json.Unmarshal(blob, &entries) != nil || entries == nil {
+	if !cached {
+		blob, err := s.native(macRead, profile, nil)
+		switch {
+		case err == nil:
+			if len(blob) > macProfileMaxBytes || json.Unmarshal(blob, &current.entries) != nil || current.entries == nil {
+				return nil, ErrUnavailable
+			}
+			current.digest = sha256.Sum256(blob)
+			s.profiles[profile] = current
+		case errors.Is(err, ErrNotFound):
+			if operation != 1 {
+				return nil, ErrNotFound
+			}
+			writeOperation = macCreate
+			current.entries = make(map[string]string)
+		default:
+			return nil, err
+		}
+	}
+	saved, exists := current.entries[key]
+	if !exists && operation != 1 && current.uncertain {
+		// An unverified write may have created this key on disk. A cached miss
+		// cannot settle durable cleanup until the native state is known.
+		latest, err := s.native(macRead, profile, nil)
+		if err != nil || sha256.Sum256(latest) != current.digest {
 			return nil, ErrUnavailable
 		}
-	case errors.Is(err, ErrNotFound):
-		if operation != 1 {
-			return nil, ErrNotFound
-		}
-		writeOperation = macCreate
-	default:
-		return nil, err
+		current.uncertain = false
+		s.profiles[profile] = current
 	}
-	saved, exists := entries[key]
-	switch operation {
-	case 0:
+	if operation == 0 {
 		if !exists {
 			return nil, ErrNotFound
 		}
@@ -145,12 +145,14 @@ func (s *macSystem) call(ctx context.Context, operation int, account string, dat
 			return nil, err
 		}
 		return result, nil
-	case 1:
+	}
+	if operation == 2 && !exists {
+		return nil, ErrNotFound
+	}
+	entries := maps.Clone(current.entries)
+	if operation == 1 {
 		entries[key] = string(data)
-	case 2:
-		if !exists {
-			return nil, ErrNotFound
-		}
+	} else {
 		delete(entries, key)
 	}
 	next, err := json.Marshal(entries)
@@ -160,29 +162,43 @@ func (s *macSystem) call(ctx context.Context, operation int, account string, dat
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	if _, err := s.native(writeOperation, profile, next, false); err != nil {
+	// The initial native read is sufficient for an uncached profile. Before
+	// changing a cached profile, verify it hasn't changed in the Keychain.
+	if cached {
+		latest, err := s.native(macRead, profile, nil)
+		if err != nil || sha256.Sum256(latest) != current.digest {
+			return nil, ErrUnavailable
+		}
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	// A native write can change the Keychain even if it or the subsequent
+	// readback reports an error. Preserve known values, but distrust misses.
+	if writeOperation == macUpdate {
+		current.uncertain = true
+		s.profiles[profile] = current
+	}
+	if _, err := s.native(writeOperation, profile, next); err != nil {
 		return nil, ErrUnavailable
 	}
-	// Always verify the exact saved value natively, with interaction disabled.
-	observed, err := s.native(macRead, profile, nil, false)
+	// Always verify the exact saved value from the Keychain.
+	observed, err := s.native(macRead, profile, nil)
 	if err != nil || !bytes.Equal(observed, next) {
 		return nil, ErrUnavailable
 	}
+	s.profiles[profile] = macProfile{entries: entries, digest: sha256.Sum256(observed)}
 	return nil, nil
 }
 
-func nativeMacKeychain(operation int, account string, data []byte, interactive bool) ([]byte, error) {
+func nativeMacKeychain(operation int, account string, data []byte) ([]byte, error) {
 	service := C.CString(systemService)
 	defer C.free(unsafe.Pointer(service))
 	name := C.CString(account)
 	defer C.free(unsafe.Pointer(name))
 	var output unsafe.Pointer
 	var size C.UInt32
-	var startup C.Boolean
-	if interactive {
-		startup = 1
-	}
-	status := C.agentChatKeychain(C.int(operation), startup,
+	status := C.agentChatKeychain(C.int(operation),
 		service, C.UInt32(len(systemService)), name, C.UInt32(len(account)),
 		unsafe.Pointer(unsafe.SliceData(data)), C.UInt32(len(data)), &output, &size)
 	if output != nil {
