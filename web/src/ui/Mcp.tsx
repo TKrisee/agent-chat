@@ -9,7 +9,13 @@ const EXAMPLE = `{
   }
 }`;
 
-const target = (s: McpServer) => s.transport === 'http' ? s.url : [s.command, ...(s.args ?? [])].join(' ');
+const quote = (a: string) => /\s/.test(a) ? `"${a}"` : a;
+/** Full command line, for the tooltip. */
+const target = (s: McpServer) => s.transport === 'http' ? s.url : [s.command ?? '', ...(s.args ?? [])].map(quote).join(' ');
+/** Shown command line: the program's name, and home folders as ~. */
+const home = (a: string) => a.replace(/^(\/Users\/[^/]+|\/home\/[^/]+|[A-Za-z]:\\Users\\[^\\]+)(?=[\\/]|$)/, '~');
+const shown = (s: McpServer) => s.transport === 'http' ? s.url
+  : [(s.command ?? '').split(/[\\/]/).pop() ?? '', ...(s.args ?? []).map(home)].map(quote).join(' ');
 
 /** Settings › MCP servers: one list for the whole app; projects switch servers on for their lead and workers. */
 export function McpSection({ engine }: { engine: Engine }) {
@@ -55,7 +61,7 @@ export function McpSection({ engine }: { engine: Engine }) {
         <div><h2><span class="mcp-name">{s.name}</span><span class="pill" style="margin-left:8px">{s.transport === 'http' ? 'web' : 'command'}</span>
           {s.locked ? <span class="pill men" style="margin-left:6px">locked</span>
             : s.auth === 'oauth' && <span class={`pill ${s.signedIn ? 'ok' : 'men'}`} style="margin-left:6px">{s.signedIn ? 'signed in' : 'not signed in'}</span>}</h2>
-          <p><code>{target(s)}</code></p>
+          <p><code class="mcp-target" title={target(s)}>{shown(s)}</code></p>
           {s.locked && <p class="d">Agent Chat can't read this server's secrets from your system's credential store, so agents can't use it. Unlock the credential store and restart Agent Chat. If a secret is missing, enter it again or sign in again.</p>}
           {Boolean(s.envKeys?.length || s.headerKeys?.length) && <p class="d">Secrets: {[...(s.envKeys ?? []), ...(s.headerKeys ?? [])].map(k => `${k} ••••`).join(', ')}</p>}</div>
         <span class="btnrow">
