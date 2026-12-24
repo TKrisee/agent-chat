@@ -2,6 +2,7 @@ package project
 
 import (
 	"context"
+	"slices"
 	"strings"
 	"time"
 
@@ -54,16 +55,10 @@ func (e *Engine) projectPlan(ctx context.Context, state *projectState) error {
 }
 
 func partRequirements(requirements []requirement, ids []string) []string {
-	text := make(map[string]string, len(requirements))
-	for _, requirement := range requirements {
-		text[requirement.ID] = requirement.Text
-	}
-	result := make([]string, 0, len(ids))
-	for _, id := range ids {
-		if description := text[id]; description != "" {
-			result = append(result, id+": "+description)
-		} else {
-			result = append(result, id)
+	result := append([]string{}, ids...)
+	for i, id := range ids {
+		if at := slices.IndexFunc(requirements, func(r requirement) bool { return r.ID == id && r.Text != "" }); at >= 0 {
+			result[i] += ": " + requirements[at].Text
 		}
 	}
 	return result

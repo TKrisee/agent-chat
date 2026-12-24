@@ -81,10 +81,15 @@ html,body{width:100vw;height:100vh;overflow:hidden;background:var(--bg0);color:v
 .chan{color:var(--acc);font-weight:600;cursor:pointer}
 code{font:12.5px var(--mono);background:var(--bg0);border:1px solid var(--line);border-radius:4px;padding:1px 5px;color:#e6d7a8}
 pre{font:12.5px/1.5 var(--mono);background:var(--bg0);border:1px solid var(--line);border-radius:8px;padding:10px 12px;color:var(--tx1);margin-top:6px;white-space:pre-wrap}
-.reacts{display:flex;flex-wrap:wrap;gap:6px;margin-top:6px}
+.reacts{position:relative;display:flex;flex-wrap:wrap;gap:6px;margin-top:6px}
 .react{height:24px;padding:0 8px;border-radius:12px;background:var(--bg3);border:1px solid var(--line2);font:inherit;display:inline-flex;align-items:center;gap:6px;max-width:100%;color:var(--tx1);cursor:pointer}
 .react.mine{background:var(--acc-bg);border-color:var(--acc)}
-.react span{font-size:12px;color:var(--tx2);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.react b{font-size:12px}
+.react.add{color:var(--tx2)}
+/* above the row, not the chip: a narrow thread has no room beside it */
+.react-who{position:absolute;left:0;bottom:calc(100% + 6px);z-index:3;display:none;align-items:center;gap:12px;max-width:min(320px,100%);padding:10px 14px;background:var(--bg1);border:1px solid var(--line2);border-radius:8px;box-shadow:0 6px 18px rgba(0,0,0,.35);font-size:13px;text-align:left;pointer-events:none}
+.react-who i{font-size:34px;line-height:1;font-style:normal}
+.react:hover .react-who,.react:focus-visible .react-who{display:flex}
 
 /* cards (embeds) */
 .card{margin-top:8px;border:1px solid var(--line);border-left:4px solid var(--acc);background:var(--bg1);border-radius:8px;padding:12px 14px;max-width:640px}
@@ -212,7 +217,7 @@ pre{font:12.5px/1.5 var(--mono);background:var(--bg0);border:1px solid var(--lin
 .viewer .vt .meta{font-size:12.5px;color:var(--tx3)}
 .viewer .vt .acts{margin-left:auto;display:flex;gap:8px}
 .viewer .stage{flex:1;display:flex;align-items:center;justify-content:center;position:relative;min-height:0}
-.viewer .nav{position:absolute;top:50%;margin-top:-22px;width:44px;height:44px;border:0;border-radius:50%;background:rgba(255,255,255,.08);display:grid;place-items:center;color:var(--tx0);font-size:20px;cursor:pointer}
+.viewer .nav{position:absolute;top:50%;margin-top:-22px;width:44px;height:44px;border:1px solid rgba(255,255,255,.18);border-radius:50%;background:rgba(6,8,12,.72);display:grid;place-items:center;color:#fff;font-size:20px;cursor:pointer}
 .viewer .strip{height:96px;display:flex;align-items:center;justify-content:center;gap:10px;padding-bottom:10px}
 .viewer .th{width:78px;height:58px;padding:0;border-radius:6px;border:2px solid transparent;background:var(--bg3);display:grid;place-items:center;font-size:11px;color:var(--tx2);overflow:hidden;cursor:pointer}
 .viewer .th.on{border-color:var(--acc)}

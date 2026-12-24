@@ -285,6 +285,11 @@ export function MessageView({ m, me, onChannel, onOpenChannel, linkedKind, onOpe
   const text = displayText(m);
   const openThread = m.threadOf ? onOpenPart?.(m.threadOf) : undefined;
   const react = (emoji: string) => actions.onReact?.(m, emoji, !m.reactions.some(r => r.emoji === emoji && !r.by));
+  const addReaction = {
+    title: 'Add reaction', 'aria-label': 'Add reaction', 'aria-haspopup': 'dialog' as const, 'aria-expanded': Boolean(picker),
+    onMouseDown: (e: MouseEvent) => { if (picker) e.stopPropagation(); },
+    onClick: (e: MouseEvent) => { const r = (e.currentTarget as HTMLElement).getBoundingClientRect(); setPicker(picker ? null : r); setMenu(null); },
+  };
   const saveEdit = async () => {
     const next = editing?.trim();
     if (!next || next === m.text) { setEditing(null); return; }
@@ -322,15 +327,14 @@ export function MessageView({ m, me, onChannel, onOpenChannel, linkedKind, onOpe
         {m.waiting && <div class="note waiting">Waiting for {recipientName ?? 'the Lead'}</div>}
         {m.reactions.length > 0 && <div class="reacts">{[...new Set(m.reactions.map(r => r.emoji))].map(emoji => {
           const by = new Set(m.reactions.filter(r => r.emoji === emoji).map(r => r.by ?? 'You'));
-          const names = [...by].join(', ');
-          return <button type="button" class={`react${by.has('You') ? ' mine' : ''}`} title={names} onClick={() => react(emoji)}>{emoji}{names !== 'You' && <span>{names}</span>}</button>;
-        })}</div>}
+          const who = `Reacted by ${new Intl.ListFormat('en').format([...by].map(name => name === 'You' ? 'you' : name))}`;
+          return <button type="button" class={`react${by.has('You') ? ' mine' : ''}`} aria-label={`${emoji} ${who}`} onClick={() => react(emoji)}>
+            {emoji}<b>{by.size}</b><span class="react-who"><i>{emoji}</i>{who}</span></button>;
+        })}{actions.onReact && <button type="button" class="react add" {...addReaction}><Icon name="smile" /></button>}</div>}
       </div>
       {editing === null && <div class={`tools-h${menu || picker ? ' open' : ''}`}>
         {actions.onReact && <span class="quick">{QUICK.map(e => <button type="button" class="ib" aria-label={`React ${e}`} onClick={() => react(e)}>{e}</button>)}</span>}
-        {actions.onReact && <button type="button" class="ib" title="Add reaction" aria-label="Add reaction" aria-haspopup="dialog" aria-expanded={Boolean(picker)}
-          onMouseDown={e => picker && e.stopPropagation()}
-          onClick={e => { const r = (e.currentTarget as HTMLElement).getBoundingClientRect(); setPicker(picker ? null : r); setMenu(null); }}><Icon name="smile" /></button>}
+        {actions.onReact && <button type="button" class="ib" {...addReaction}><Icon name="smile" /></button>}
         {actions.onReply && <button type="button" class="ib" title="Reply" aria-label="Reply" onClick={() => actions.onReply!(m)}><Icon name="reply" /></button>}
         {openThread && <button type="button" class="ib" title="Open thread" aria-label="Open thread" onClick={openThread}><Icon name="thread" /></button>}
         {mine && actions.onEdit && m.text && <button type="button" class="ib" title="Edit" aria-label="Edit" onClick={() => setEditing(m.text)}><Icon name="edit" /></button>}

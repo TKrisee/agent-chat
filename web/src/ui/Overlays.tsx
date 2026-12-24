@@ -83,7 +83,12 @@ export function Viewer({ items, index, onClose, onJump }: {
         <button type="button" aria-label="Close" onClick={onClose}>✕</button></div></div>
     <div class="stage">
       {i > 0 && <button type="button" class="nav" style="left:20px" aria-label="Previous" onClick={() => setI(i - 1)}>‹</button>}
-      {a.kind === 'image' ? <img src={a.url} alt={a.name} style={zoom ? 'max-width:none;max-height:none' : ''} />
+      {a.kind === 'image' ? (zoom
+        ? <div class="pan" tabIndex={0}><img src={a.url} alt={a.name} onLoad={e => {
+          const pan = e.currentTarget.parentElement!;
+          pan.scrollTo((pan.scrollWidth - pan.clientWidth) / 2, (pan.scrollHeight - pan.clientHeight) / 2);
+        }} /></div>
+        : <img src={a.url} alt={a.name} />)
         : a.kind === 'video' ? <video key={a.id} src={a.url} controls autoPlay playsInline aria-label={a.name} />
         : a.kind === 'audio' ? <audio key={a.id} src={a.url} controls autoPlay aria-label={a.name} />
         : a.kind === 'pdf' ? <iframe src={a.url} title={a.name} />

@@ -162,7 +162,11 @@ func (s *Server) reactMessage(ctx context.Context, input messageMenuInput) (stor
 	if input.On == nil {
 		return store.Message{}, store.ErrInvalid
 	}
-	return s.Store.ReactMessage(ctx, input.MessageID, store.Reaction{Emoji: input.Emoji}, *input.On)
+	message, err := s.Store.ReactMessage(ctx, input.MessageID, store.Reaction{Emoji: input.Emoji}, *input.On)
+	if err == nil && *input.On && message.Author.Kind != "operator" && s.Reacted != nil {
+		s.Reacted(context.WithoutCancel(ctx), message, input.Emoji)
+	}
+	return message, err
 }
 
 func (s *Server) pinMessage(ctx context.Context, input messageMenuInput) (store.Message, error) {

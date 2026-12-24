@@ -199,7 +199,7 @@ func (e *Engine) chatLine(ctx context.Context, projectID string, message store.M
 		to := "someone who left"
 		if member, err := e.cfg.Store.Member(ctx, projectID, message.TargetMemberID); err == nil {
 			to = member.Name
-			if member.State == "offline" {
+			if member.State == "offline" && member.Kind != "reviewer" {
 				to += " (finished)"
 			}
 		}

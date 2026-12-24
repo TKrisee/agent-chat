@@ -153,7 +153,7 @@ func TestWhatTheReviewerFindsGoesBackToTheSameWorker(t *testing.T) {
 		t.Fatalf("the Reviewer didn't look again with the worker's answer: %q", m.looks)
 	}
 	chat := m.read(t)
-	if !strings.Contains(chat, "Reviewer → Worker 1 (finished): "+pastDays.Message) || !strings.Contains(chat, "Worker 1 → Reviewer (finished): Fixed. Past days are blocked.") {
+	if !strings.Contains(chat, "Reviewer → Worker 1 (finished): "+pastDays.Message) || !strings.Contains(chat, "Worker 1 → Reviewer: Fixed. Past days are blocked.") {
 		t.Fatalf("the chat doesn't show the review:\n%s", chat)
 	}
 	if body, err := os.ReadFile(filepath.Join(m.folder, "page.txt")); err != nil || string(body) != "days to come\n" || !gone(filepath.Join(m.folder, "left.txt")) {

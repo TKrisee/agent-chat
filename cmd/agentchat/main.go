@@ -163,6 +163,7 @@ func runWithOptions(ctx context.Context, dataDirectory string, noBrowser, enable
 			config.AgentProblem = reportAgentStartupProblem(serviceContext, database, err)
 		} else {
 			config.SubmitProjectInput = agents.engine.Submit
+			config.Reacted = agents.engine.Reacted
 			config.RemoveProject = agents.engine.RemoveProject
 			config.InspectFolder = func(inspectCtx context.Context, path string) (string, string, error) {
 				repo, err := agents.workspaces.InspectExisting(inspectCtx, path)

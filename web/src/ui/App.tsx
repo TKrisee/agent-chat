@@ -1,6 +1,6 @@
 import { useUpdate } from './useUpdate';
 import { useEffect, useRef, useState } from 'preact/hooks';
-import type { Engine, Message as M, Snapshot } from '../contract';
+import type { Channel, Engine, EngineEvent, Message as M, Snapshot } from '../contract';
 import { reduce } from '../store';
 import { Sidebar } from './Sidebar';
 import { Chat, InboxView, jumpTo } from './Chat';
@@ -30,6 +30,13 @@ export function App({ engine }: { engine: Engine }) {
   useEffect(() => {
     let disposed = false;
     let disconnect = () => {};
+    // A new plan sends a hundred events at once. Everything that arrives together is drawn once.
+    let arrived: [number, EngineEvent][] = [];
+    const apply = () => {
+      const events = arrived;
+      arrived = [];
+      if (!disposed) setS(current => current && events.reduce((state, [seq, event]) => reduce(state, seq, event), current));
+    };
     const connect = async () => {
       try {
         const snapshot = await engine.snapshot();
@@ -39,7 +46,7 @@ export function App({ engine }: { engine: Engine }) {
         disconnect = engine.subscribe(snapshot.seq, (seq, event) => {
           if (disposed) return;
           if (event.type === 'resync') { disconnect(); void connect(); }
-          else setS(current => current ? reduce(current, seq, event) : current);
+          else if (arrived.push([seq, event]) === 1) setTimeout(apply, 30); // not a frame: a hidden page gets none, but notifies
         });
       } catch (error) {
         if (!disposed) setProblem(error instanceof Error ? error.message : 'Could not load Agent Chat');
@@ -68,12 +75,16 @@ export function App({ engine }: { engine: Engine }) {
   const part = channel?.projectId && partID ? s?.parts.find(p => p.id === partID && p.projectId === channel.projectId) : undefined;
   const threadChannel = part ? s?.channels.find(c => c.kind === 'thread' && c.partId === part.id) : undefined;
 
-  useEffect(() => {
-    if (channel && channel.id !== unreadHold.current && (channel.unread || channel.mentions) && s) void engine.read(channel.id, s.seq).catch(() => undefined);
-  }, [engine, channel?.id, channel?.unread, channel?.mentions, s?.seq]);
-  useEffect(() => {
-    if (threadChannel && threadChannel.id !== unreadHold.current && (threadChannel.unread || threadChannel.mentions) && s) void engine.read(threadChannel.id, s.seq).catch(() => undefined);
-  }, [engine, threadChannel?.id, threadChannel?.unread, threadChannel?.mentions, s?.seq]);
+  // An open chat is read up to its newest message, once for each: being read is an event too, so doing it on
+  // every event would answer itself.
+  const useRead = (open?: Channel) => {
+    const unread = Boolean(open && (open.unread || open.mentions));
+    useEffect(() => {
+      if (open && unread && s && open.id !== unreadHold.current) void engine.read(open.id, s.seq).catch(() => undefined);
+    }, [engine, open?.id, unread, open && s?.messages[open.id]?.at(-1)?.id]);
+  };
+  useRead(channel);
+  useRead(threadChannel);
   // Notifications for @you (09: deliveries, questions, problems), only while the tab is hidden.
   useEffect(() => {
     if (!s || s.settings.notifications === 'off' || !('Notification' in window)) return;

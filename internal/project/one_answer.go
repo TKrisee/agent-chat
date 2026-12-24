@@ -34,14 +34,12 @@ func (e *Engine) workerAnswers(s *projectState, message store.Message) bool {
 // answerOnce has the Lead answer such a command in one turn of its own, beside
 // whatever the project does.
 func (e *Engine) answerOnce(ctx context.Context, s *projectState, message store.Message) error {
-	if s != nil {
-		var err error
-		if s, err = e.copyOf(ctx, s.ChannelID); err != nil {
-			return err
-		}
-	}
 	if s == nil {
 		return e.rejectSkillCommand(ctx, message, fmt.Errorf("open a project chat and send /%s there", message.Skill))
+	}
+	s, err := e.copyOf(ctx, s.ChannelID)
+	if s == nil {
+		return err
 	}
 	answer, err := e.leadAnswer(ctx, s, message)
 	if ctx.Err() != nil {

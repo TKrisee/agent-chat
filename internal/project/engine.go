@@ -516,7 +516,10 @@ func (e *Engine) Run(stop context.Context) (runErr error) {
 				if busy[key] {
 					continue
 				}
-				if e.hasHanded(key) {
+				e.activeMu.Lock()
+				handed := len(e.handed[key]) != 0
+				e.activeMu.Unlock()
+				if handed {
 					delete(failed, state.ProjectID)
 					start(key, state.ProjectID, true, func(jobCtx context.Context) error { return e.applyHanded(jobCtx, state) })
 					continue

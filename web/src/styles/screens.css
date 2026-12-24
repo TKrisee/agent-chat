@@ -136,6 +136,8 @@ pre.check-output{max-height:220px;overflow:auto;white-space:pre-wrap;overflow-wr
 .file-row{display:flex;gap:8px;align-items:center;width:100%;background:transparent;border:0;border-top:1px solid var(--line);padding:7px 0;color:var(--tx1);font:inherit;font-size:13px;text-align:left;cursor:pointer}
 .viewer .stage video{max-width:90%;max-height:100%}
 .viewer .stage img{max-width:90%;max-height:100%;object-fit:contain}
+.viewer .pan{width:100%;height:100%;overflow:auto;display:flex;outline:0}
+.viewer .stage .pan img{flex:none;margin:auto;max-width:none;max-height:none}
 .viewer .stage iframe,.viewer .stage pre{width:80%;height:100%;border:0;border-radius:6px}
 .viewer .stage iframe{background:#fff}
 .viewer .stage pre{background:var(--bg1);color:var(--tx1);overflow:auto;padding:16px;box-sizing:border-box}

@@ -3,6 +3,7 @@ package project
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"sync"
 	"time"
@@ -171,6 +172,20 @@ func (e *Engine) give(ctx context.Context, s *projectState, live *liveTurn, mess
 	e.activeMu.Unlock()
 }
 
+// Reacted tells the agents at work that the customer put an emoji on a message:
+// the one who wrote it, and the Lead. The others see it when they read the chat.
+func (e *Engine) Reacted(ctx context.Context, on store.Message, emoji string) {
+	const what = "The customer put %s on message #%d in the project chat, which %s wrote: %s\n\nTake it as if they had said it in words, but don't answer it. " +
+		"When it goes against what you are doing or were told to do next, stop that and tell whoever decides it. When the message has more than one thing in it and you can't tell which they mean, ask them in a sentence."
+	e.activeMu.Lock()
+	defer e.activeMu.Unlock()
+	for _, live := range e.live {
+		if live.channelID == on.ChannelID && (live.member == on.Author.ID || live.name == "Lead") {
+			live.giving.Go(func() { _ = live.steer(ctx, fmt.Sprintf(what, emoji, on.Seq, on.Author.Name, on.Text)) })
+		}
+	}
+}
+
 // forLead takes the messages that wait for the Lead, for a turn that starts
 // now. A skill command is read alone; others that came together are read
 // together.
@@ -271,12 +286,6 @@ func (e *Engine) wakeBuild(channelID string) bool {
 	default:
 	}
 	return building
-}
-
-func (e *Engine) hasHanded(channelID string) bool {
-	e.activeMu.Lock()
-	defer e.activeMu.Unlock()
-	return len(e.handed[channelID]) != 0
 }
 
 // toBuild has a running build act on a message, and reports whether one took

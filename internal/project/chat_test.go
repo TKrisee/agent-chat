@@ -510,6 +510,34 @@ func TestATagGoesToThatAgentAlone(t *testing.T) {
 	}
 }
 
+// The customer's emoji reaches the one who wrote the message, at its next step.
+func TestTheCustomersReactionReachesItsAuthorAtWork(t *testing.T) {
+	t.Parallel()
+	f := newChatFixture(t)
+	author, other, lead := &recordedSteer{}, &recordedSteer{}, &recordedSteer{}
+	var leave []func()
+	for name, turn := range map[string]*recordedSteer{"p-main": author, "p-tests": other} {
+		leave = append(leave, f.listen(&seat{member: f.worker(name), channelID: f.state.ChannelID}, turn))
+	}
+	leave = append(leave, f.listen(f.takeLead(f.state), lead))
+	shown, _, err := f.say(t.Context(), store.ChatPost{ProjectID: f.state.ProjectID, From: f.worker("p-main"), Text: "Here is your logo."})
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.Reacted(t.Context(), shown, "👍")
+	for _, done := range leave {
+		done()
+	}
+	for _, turn := range []*recordedSteer{author, lead} {
+		if len(turn.inputs) != 1 || !strings.Contains(turn.inputs[0], "👍") || !strings.Contains(turn.inputs[0], "Here is your logo.") {
+			t.Errorf("heard %q", turn.inputs)
+		}
+	}
+	if len(other.inputs) != 0 {
+		t.Errorf("the other worker was interrupted: %q", other.inputs)
+	}
+}
+
 // The Lead and a worker react to messages of anyone, and read the reactions.
 func TestAgentsReactToMessages(t *testing.T) {
 	t.Parallel()

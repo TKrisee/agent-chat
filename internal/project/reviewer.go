@@ -57,13 +57,7 @@ func (e *Engine) reviewPart(ctx context.Context, s *projectState, result *partRe
 	scope.Image, scope.AllowOutsideWorkerCommands, scope.AvoidProvider, scope.Picks = false, false, "", nil
 	scope.ReadRoots, scope.appTools = append(scope.ReadRoots, dir), e.chatTools(s.ProjectID, reviewerID(s.ProjectID))[1:] // to read the chat
 	r.scope = scope
-	if err := e.reviewing(ctx, s.ProjectID, 1, nil); err != nil {
-		return err
-	}
-	defer func() {
-		_ = os.Remove(r.file)
-		_ = e.reviewing(context.WithoutCancel(ctx), s.ProjectID, -1, nil)
-	}()
+	defer os.Remove(r.file)
 
 	result.review = "The Reviewer couldn't look at it, so nobody has tried this part besides its worker."
 	r.about = fmt.Sprintf("Try part %s (%s), which %s has finished. Goal: %s Requirements: %s. Their text and what the customer asked for are in %s. You are in the part's folder, %s.",
@@ -148,9 +142,10 @@ func (r *partReview) try(ctx context.Context, commit, input string) (found findi
 		return found, err
 	}
 	defer closeChannel(channel)
-	if err := r.reviewing(ctx, r.state.ProjectID, 0, channel); err != nil {
+	if err := r.reviewing(ctx, r.state.ProjectID, 1, channel); err != nil {
 		return found, err
 	}
+	defer r.reviewing(context.WithoutCancel(ctx), r.state.ProjectID, -1, nil)
 	check := r.result.check
 	input = strings.TrimSpace(r.about+"\n"+input) + fmt.Sprintf("\nEverything the part changed: %s\nIts check %q passed. The end of its output:\n%s\n\nThe chat with %s so far:\n%s",
 		r.file, check.Command, check.Stdout+check.Stderr, r.result.workerName, chat)

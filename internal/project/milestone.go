@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"slices"
 	"strings"
 	"time"
@@ -378,11 +379,9 @@ func (e *Engine) releaseLead(id string) {
 
 func (e *Engine) closeLeads() {
 	e.leadMu.Lock()
-	channels := e.leads
-	e.leads = map[string]runner.Channel{}
-	e.leadMCP = map[string]string{}
+	projects := slices.Collect(maps.Keys(e.leads))
 	e.leadMu.Unlock()
-	for _, channel := range channels {
-		closeChannel(channel)
+	for _, id := range projects {
+		e.releaseLead(id)
 	}
 }
