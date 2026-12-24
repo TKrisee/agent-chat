@@ -11,5 +11,7 @@ import (
 var contents embed.FS
 
 func Assets() fs.FS {
-	return embeddedAssets(contents, "dist")
+	// fs.Sub fails only for an invalid path, and this one is constant.
+	assets, _ := fs.Sub(contents, "dist")
+	return assets
 }

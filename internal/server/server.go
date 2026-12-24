@@ -10,6 +10,7 @@ import (
 	"io"
 	"io/fs"
 	"log/slog"
+	"maps"
 	"mime"
 	"net"
 	"net/http"
@@ -18,6 +19,9 @@ import (
 	"sync"
 	"time"
 
+	"github.com/TKrisee/agent-chat/internal/costprofile"
+	"github.com/TKrisee/agent-chat/internal/debug"
+	"github.com/TKrisee/agent-chat/internal/skills"
 	"github.com/TKrisee/agent-chat/internal/store"
 )
 
@@ -26,88 +30,70 @@ const (
 	bootstrapTTL  = 2 * time.Minute
 )
 
+// Config is what the server serves. Every field is set before serving.
+type Config struct {
+	Store *store.Store
+	// Host is the listener's address; the browser origin is http://Host.
+	Host   string
+	Assets fs.FS
+	Logger *slog.Logger
+	// StartPort is the preferred port tried at binding. A pending
+	// preference save does not alter it.
+	StartPort int
+	Updates   UpdateChecker
+	Launches  LaunchController
+	MCPOAuth  *MCPOAuth
+	MCPProxy  http.Handler
+	// RuntimeView is a read-only snapshot of observed process state;
+	// UsageView the cheap usage projection the event stream sends.
+	RuntimeView     func(context.Context) store.RuntimeView
+	UsageView       func(context.Context) []store.ProviderUsage
+	SettingsChanged func(context.Context, store.SettingsPatch, store.Settings) error
+	Skills          *skills.Library
+
+	// Set when agent runs started. Without them the chat stays usable and
+	// AgentProblem says why work is paused.
+	SubmitProjectInput func(context.Context, store.Message) error
+	RemoveProject      func(context.Context, string) error
+	// InspectFolder returns a project member's canonical repository root
+	// and its Git common directory.
+	InspectFolder func(context.Context, string) (string, string, error)
+	AgentProblem  string
+}
+
 type Server struct {
-	mcpProxy           http.Handler
-	mcpOAuth           *MCPOAuth
-	startPort          int
-	ActivePort         int
-	launchController   LaunchController
-	store              *store.Store
-	host               string
-	origin             string
-	assets             http.Handler
-	logger             *slog.Logger
-	submitProjectInput func(context.Context, store.Message) error
-	agentProblem       string
-	runtimeView        func(context.Context) store.RuntimeView
-	skillBridge        SkillBridge
-	settingsChanged    func(context.Context, store.SettingsPatch, store.Settings) error
-	inspectFolder      func(context.Context, string) (string, string, error)
-	updates            UpdateChecker
+	Config
+	ActivePort      int
+	projectLaunchMu sync.Mutex
+	origin          string
+	assets          http.Handler
+	api             *http.ServeMux
 
 	mu        sync.Mutex
 	bootstrap map[string]time.Time
 }
 
-func New(database *store.Store, host string, assets fs.FS, logger *slog.Logger) (*Server, error) {
-	_, portText, _ := net.SplitHostPort(host)
+func New(cfg Config) *Server {
+	_, portText, _ := net.SplitHostPort(cfg.Host)
 	activePort, _ := strconv.Atoi(portText)
-	return &Server{
-		ActivePort: activePort, startPort: activePort, store: database, host: host, origin: "http://" + host,
-		assets: http.FileServer(http.FS(assets)), logger: logger,
-		bootstrap: make(map[string]time.Time),
-	}, nil
+	s := &Server{
+		Config: cfg, ActivePort: activePort, origin: "http://" + cfg.Host,
+		assets: http.FileServer(http.FS(cfg.Assets)), bootstrap: make(map[string]time.Time),
+	}
+	s.api = s.routes()
+	return s
 }
 
-// EnableProjectInputs connects the durable chat outbox to the project engine.
-// The process calls this once, before serving HTTP.
-func (s *Server) EnableProjectInputs(submit func(context.Context, store.Message) error) {
-	s.submitProjectInput = submit
-}
-
-// SetAgentStartupProblem describes a failed optional agent startup. The
-// process sets it before serving HTTP; the chat remains usable.
-func (s *Server) SetAgentStartupProblem(message string) {
-	s.agentProblem = message
-}
-
-// SetRuntimeView installs a read-only snapshot of observed process state before serving.
-func (s *Server) SetRuntimeView(view func(context.Context) store.RuntimeView) {
-	s.runtimeView = view
-}
-
-func (s *Server) SetSettingsChanged(callback func(context.Context, store.SettingsPatch, store.Settings) error) {
-	s.settingsChanged = callback
-}
-
-// SetStartPort records the preference attempted during binding. Call before
-// serving requests. A pending preference save does not alter it.
-func (s *Server) SetStartPort(port int) {
-	s.startPort = port
-}
-
-func (s *Server) applyRuntime(ctx context.Context, settings *store.Settings) []any {
-	settings.ActivePort, settings.StartPort = s.ActivePort, s.startPort
+func (s *Server) applyRuntime(ctx context.Context, settings *store.Settings) []store.ProviderUsage {
+	settings.ActivePort, settings.StartPort = s.ActivePort, s.StartPort
 	settings.AppVersion, settings.AppCommit = AppVersion()
-	usage := []any{}
-	if s.runtimeView != nil {
-		view := s.runtimeView(ctx)
-		if view.Providers != nil {
-			settings.Providers = view.Providers
-		}
-		settings.Storage = view.Storage
-		settings.AppRuntime = view.App
-		for _, window := range view.Usage {
-			usage = append(usage, window)
-		}
+	view := s.RuntimeView(ctx)
+	if view.Providers != nil {
+		settings.Providers = view.Providers
 	}
-	settings.Profiles = store.EffectiveProfiles(settings.Profiles, settings.Providers)
-	for key, profile := range settings.Profiles {
-		profile.DisableCheapModel = false
-		settings.Profiles[key] = profile
-	}
-
-	return usage
+	settings.Storage = view.Storage
+	settings.Profiles = costprofile.Profiles(settings.Profiles, settings.Providers)
+	return view.Usage
 }
 
 func randomToken() (string, error) {
@@ -126,18 +112,7 @@ func (s *Server) LaunchURL() (string, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	now := time.Now()
-	var oldestToken string
-	var oldestExpiry time.Time
-	for pending, expiry := range s.bootstrap {
-		if !expiry.After(now) {
-			delete(s.bootstrap, pending)
-		} else if oldestToken == "" || expiry.Before(oldestExpiry) {
-			oldestToken, oldestExpiry = pending, expiry
-		}
-	}
-	if len(s.bootstrap) >= 32 {
-		delete(s.bootstrap, oldestToken)
-	}
+	maps.DeleteFunc(s.bootstrap, func(_ string, expiry time.Time) bool { return !expiry.After(now) })
 	s.bootstrap[token] = now.Add(bootstrapTTL)
 	return s.origin + "/#t=" + token, nil
 }
@@ -147,162 +122,136 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Referrer-Policy", "no-referrer")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.Header().Set("Cross-Origin-Resource-Policy", "same-origin")
-	if r.URL.Path == mcpProxyPath {
-		if r.Host != s.host || (len(r.Header.Values("Origin")) != 0 && !s.originAllowed(r)) {
-			writeError(w, http.StatusForbidden, "Request origin is not allowed")
-			return
-		}
-		if s.mcpProxy == nil {
-			http.NotFound(w, r)
-			return
-		}
-		s.mcpProxy.ServeHTTP(w, r)
+	if r.URL.Path == MCPProxyPath {
+		s.MCPProxy.ServeHTTP(w, r)
 		return
 	}
-	if r.Host != s.host || !s.originAllowed(r) {
+	if r.Host != s.Host || !s.originAllowed(r) {
 		writeError(w, http.StatusForbidden, "Request origin is not allowed")
 		return
 	}
-	if r.URL.Path == "/api/folders" {
-		if !s.authenticated(r) {
-			writeError(w, http.StatusUnauthorized, "Open Agent Chat from its launch URL")
-			return
-		}
-		if r.Header.Get("Origin") == "" && r.Header.Get("Sec-Fetch-Site") != "same-origin" {
-			writeError(w, http.StatusForbidden, "Request origin is not allowed")
-			return
-		}
-		if allowMethod(w, r, http.MethodGet) {
-			s.folders(w, r)
-		}
-		return
-	}
-	if strings.HasPrefix(r.URL.Path, "/api/skills/") || r.URL.Path == "/api/skills" {
-		if !s.authenticated(r) {
-			writeError(w, http.StatusUnauthorized, "Open Agent Chat from its launch URL")
-			return
-		}
-		s.skills(w, r)
-		return
-	}
-	if strings.HasPrefix(r.URL.Path, "/api/attachments/") || r.URL.Path == "/api/attachments" {
-		if !s.authenticated(r) {
-			writeError(w, http.StatusUnauthorized, "Open Agent Chat from its launch URL")
-			return
-		}
-		s.attachments(w, r)
-		return
-	}
-	switch r.URL.Path {
-	case "/api/mcp/oauth/callback":
-		if allowMethod(w, r, http.MethodGet) {
-			s.mcpOAuthCallback(w, r)
-		}
-	case "/api/session":
-		if allowMethod(w, r, http.MethodPost) {
-			s.startSession(w, r)
-		}
-	case "/api/snapshot", "/api/events", "/api/messages", "/api/send", "/api/read", "/api/answer", "/api/control", "/api/inbox", "/api/settings", "/api/project", "/api/project/folders", "/api/project/folders/remove", "/api/launch", "/api/launch/stop", "/api/edit", "/api/delete", "/api/react", "/api/pin", "/api/unread", "/api/search", "/api/mcp/servers", "/api/mcp/servers/remove", "/api/mcp/servers/signin", "/api/mcp/servers/signin/status", "/api/mcp/servers/signin/cancel", "/api/update", "/api/update/check":
-		if !s.authenticated(r) {
-			writeError(w, http.StatusUnauthorized, "Open Agent Chat from its launch URL")
-			return
-		}
-		switch r.URL.Path {
-		case "/api/snapshot":
-			if allowMethod(w, r, http.MethodGet) {
-				s.snapshot(w, r)
-			}
-		case "/api/events":
-			if allowMethod(w, r, http.MethodGet) {
-				s.events(w, r)
-			}
-		case "/api/messages":
-			if allowMethod(w, r, http.MethodGet) {
-				s.messages(w, r)
-			}
-		case "/api/send":
-			if allowMethod(w, r, http.MethodPost) {
-				s.send(w, r)
-			}
-		case "/api/answer":
-			if allowMethod(w, r, http.MethodPost) {
-				s.answer(w, r)
-			}
-		case "/api/control":
-			if allowMethod(w, r, http.MethodPost) {
-				s.control(w, r)
-			}
-		case "/api/edit", "/api/delete", "/api/react", "/api/pin":
-			if allowMethod(w, r, http.MethodPost) {
-				s.messageMenu(w, r)
-			}
-		case "/api/unread":
-			if allowMethod(w, r, http.MethodPost) {
-				s.unread(w, r)
-			}
-		case "/api/search":
-			if allowMethod(w, r, http.MethodGet) {
-				s.search(w, r)
-			}
-		case "/api/launch", "/api/launch/stop":
-			if allowMethod(w, r, http.MethodPost) {
-				s.launch(w, r)
-			}
-		case "/api/settings":
-			if allowMethod(w, r, http.MethodPost) {
-				s.settings(w, r)
-			}
-		case "/api/update":
-			if allowMethod(w, r, http.MethodGet) {
-				s.updateStatus(w, r, false)
-			}
-		case "/api/update/check":
-			if allowMethod(w, r, http.MethodPost) {
-				s.updateStatus(w, r, true)
-			}
-		case "/api/mcp/servers":
-			s.mcpServers(w, r)
-		case "/api/mcp/servers/signin":
-			if allowMethod(w, r, http.MethodPost) {
-				s.mcpOAuthSignIn(w, r)
-			}
-		case "/api/mcp/servers/signin/status":
-			s.mcpDeviceStatus(w, r)
-		case "/api/mcp/servers/signin/cancel":
-			s.mcpDeviceCancel(w, r)
-		case "/api/mcp/servers/remove":
-			if allowMethod(w, r, http.MethodPost) {
-				s.removeMCPServer(w, r)
-			}
-		case "/api/project":
-			if allowMethod(w, r, http.MethodPost) {
-				s.projectPreferences(w, r)
-			}
-		case "/api/project/folders", "/api/project/folders/remove":
-			if allowMethod(w, r, http.MethodPost) {
-				s.projectFolders(w, r)
-			}
-		case "/api/inbox":
-			if allowMethod(w, r, http.MethodPost) {
-				s.inbox(w, r)
-			}
-		case "/api/read":
-			if allowMethod(w, r, http.MethodPost) {
-				s.read(w, r)
-			}
-		}
-	default:
-		if strings.HasPrefix(r.URL.Path, "/api/") || r.URL.Path == "/api" {
-			writeError(w, http.StatusNotFound, "Endpoint is not available")
-			return
-		}
+	if r.URL.Path != "/api" && !strings.HasPrefix(r.URL.Path, "/api/") {
 		if r.Method != http.MethodGet && r.Method != http.MethodHead {
-			allowMethod(w, r, http.MethodGet)
+			w.Header().Set("Allow", "GET, HEAD")
+			writeError(w, http.StatusMethodNotAllowed, "Method is not allowed")
 			return
 		}
 		w.Header().Set("Content-Security-Policy", "default-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'; object-src 'none'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:")
 		s.assets.ServeHTTP(w, r)
+		return
 	}
+	if _, pattern := s.api.Handler(r); pattern == "" {
+		// The mux's own 404 and 405, in the API's JSON shape.
+		w = jsonErrors{w}
+	}
+	s.api.ServeHTTP(w, r)
+}
+
+// routes maps each API endpoint to its handler. Only the session start and
+// the OAuth callback answer a browser without a session.
+func (s *Server) routes() *http.ServeMux {
+	mux := http.NewServeMux()
+	mux.HandleFunc("POST /api/session", s.startSession)
+	mux.HandleFunc("GET "+oauthCallbackPath, s.mcpOAuthCallback)
+	handlers := map[string]http.HandlerFunc{
+		"GET /api/snapshot":                   s.snapshot,
+		"GET /api/events":                     s.events,
+		"GET /api/messages":                   s.messages,
+		"GET /api/search":                     s.search,
+		"GET /api/folders":                    s.folders,
+		"GET /api/update":                     func(w http.ResponseWriter, r *http.Request) { s.updateStatus(w, r, false) },
+		"POST /api/update/check":              func(w http.ResponseWriter, r *http.Request) { s.updateStatus(w, r, true) },
+		"POST /api/send":                      jsonRoute(s, s.send),
+		"POST /api/answer":                    jsonRoute(s, s.answer),
+		"POST /api/control":                   jsonRoute(s, s.control),
+		"POST /api/edit":                      s.messageMenu(s.editMessage),
+		"POST /api/delete":                    s.messageMenu(s.deleteMessage),
+		"POST /api/react":                     s.messageMenu(s.reactMessage),
+		"POST /api/pin":                       s.messageMenu(s.pinMessage),
+		"POST /api/unread":                    jsonRoute(s, s.unread),
+		"POST /api/launch":                    s.launch,
+		"POST /api/launch/stop":               s.launch,
+		"POST /api/settings":                  s.settings,
+		"GET /api/mcp/servers":                s.mcpServers,
+		"POST /api/mcp/servers":               s.saveMCPServers,
+		"POST /api/mcp/servers/signin":        s.mcpOAuthSignIn,
+		"GET /api/mcp/servers/signin/status":  s.mcpDeviceStatus,
+		"POST /api/mcp/servers/signin/cancel": s.mcpDeviceCancel,
+		"POST /api/mcp/servers/remove":        jsonRoute(s, s.removeMCPServer),
+		"POST /api/project":                   s.projectPreferences,
+		"POST /api/project/remove":            s.projectRemove,
+		"POST /api/project/folders":           s.projectFolders,
+		"POST /api/project/folders/remove":    s.projectFolders,
+		"POST /api/inbox":                     jsonRoute(s, s.inbox),
+		"POST /api/read":                      jsonRoute(s, s.read),
+		"GET /api/skills":                     s.skillLibrary,
+		"GET /api/skills/local-imports":       s.skillLocalImports,
+		"POST /api/skills/state":              jsonRoute(s, s.skillState),
+		"POST /api/skills/import":             jsonRoute(s, s.importSkills),
+		"POST /api/skills/upload":             s.uploadSkill,
+		"GET /api/skills/files":               s.skillFiles,
+		"GET /api/attachments":                s.listAttachments,
+		"POST /api/attachments":               s.uploadAttachment,
+		"GET /api/attachments/{id}":           s.attachment,
+	}
+	if debug.On { // what the page reports of itself
+		handlers["POST /api/debug"] = jsonRoute(s, func(_ context.Context, page map[string]any) (any, error) {
+			slog.Debug("page", "says", page)
+			return struct{}{}, nil
+		})
+	}
+	for pattern, handle := range handlers {
+		mux.HandleFunc(pattern, func(w http.ResponseWriter, r *http.Request) {
+			if !s.authenticated(r) {
+				writeError(w, http.StatusUnauthorized, "Open Agent Chat from its launch URL")
+				return
+			}
+			handle(w, r)
+		})
+	}
+	return mux
+}
+
+// jsonErrors turns the mux's plain-text 404 and 405 into API errors.
+type jsonErrors struct{ http.ResponseWriter }
+
+func (w jsonErrors) WriteHeader(status int) {
+	message := "Endpoint is not available"
+	if status == http.StatusMethodNotAllowed {
+		message = "Method is not allowed"
+	}
+	writeError(w.ResponseWriter, status, message)
+}
+
+func (jsonErrors) Write(data []byte) (int, error) { return len(data), nil }
+
+// jsonRoute decodes the request body into In, runs handle and answers with
+// its result, or with the store error it returns.
+func jsonRoute[In any](s *Server, handle func(context.Context, In) (any, error)) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		var input In
+		if !decodeBody(w, r, &input) {
+			return
+		}
+		out, err := handle(r.Context(), input)
+		if err != nil {
+			s.writeStoreError(w, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, out)
+	}
+}
+
+// page reads a list's before cursor and limit. The store checks the limit.
+func page(r *http.Request, limit int) (int64, int, bool) {
+	values := r.URL.Query()
+	before, ok := cursor(values.Get("before"))
+	if raw := values.Get("limit"); raw != "" && ok {
+		var err error
+		limit, err = strconv.Atoi(raw)
+		ok = err == nil
+	}
+	return before, limit, ok
 }
 
 func (s *Server) originAllowed(r *http.Request) bool {
@@ -311,15 +260,6 @@ func (s *Server) originAllowed(r *http.Request) bool {
 		return len(origins) == 1 && origins[0] == s.origin
 	}
 	return r.Method == http.MethodGet || r.Method == http.MethodHead
-}
-
-func allowMethod(w http.ResponseWriter, r *http.Request, method string) bool {
-	if r.Method == method {
-		return true
-	}
-	w.Header().Set("Allow", method)
-	writeError(w, http.StatusMethodNotAllowed, "Method is not allowed")
-	return false
 }
 
 func (s *Server) startSession(w http.ResponseWriter, r *http.Request) {
@@ -341,8 +281,8 @@ func (s *Server) startSession(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusInternalServerError, "Could not start the browser session")
 			return
 		}
-		if err := s.store.SaveBrowserSession(r.Context(), sha256.Sum256([]byte(value)), time.Now().Add(24*time.Hour)); err != nil {
-			s.logger.Error("could not save browser session", "error", err)
+		if err := s.Store.SaveBrowserSession(r.Context(), sha256.Sum256([]byte(value)), time.Now().Add(24*time.Hour)); err != nil {
+			s.Logger.Error("could not save browser session", "error", err)
 			writeError(w, http.StatusInternalServerError, "Could not start the browser session")
 			return
 		}
@@ -355,23 +295,20 @@ func (s *Server) startSession(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) authenticated(r *http.Request) bool {
 	cookie, err := r.Cookie(sessionCookie)
-	if err != nil || len(cookie.Value) != 64 {
+	if err != nil {
 		return false
 	}
-	if _, err := hex.DecodeString(cookie.Value); err != nil {
-		return false
-	}
-	valid, err := s.store.BrowserSessionMatches(r.Context(), sha256.Sum256([]byte(cookie.Value)), time.Now())
+	valid, err := s.Store.BrowserSessionMatches(r.Context(), sha256.Sum256([]byte(cookie.Value)), time.Now())
 	return err == nil && valid
 }
 
 func (s *Server) snapshot(w http.ResponseWriter, r *http.Request) {
-	snapshot, err := s.store.Snapshot(r.Context(), store.OperatorID)
+	snapshot, err := s.Store.Snapshot(r.Context())
 	if err != nil {
 		s.writeStoreError(w, err)
 		return
 	}
-	snapshot.Usage = s.applyRuntime(r.Context(), &snapshot.Settings)
+	snapshot.Usage = append(snapshot.Usage, s.applyRuntime(r.Context(), &snapshot.Settings)...)
 	for i := range snapshot.Projects {
 		s.applyLaunch(r.Context(), &snapshot.Projects[i])
 	}
@@ -379,26 +316,17 @@ func (s *Server) snapshot(w http.ResponseWriter, r *http.Request) {
 		store.Snapshot
 		AgentRuns    bool   `json:"agentRuns"`
 		AgentProblem string `json:"agentProblem,omitempty"`
-	}{snapshot, s.submitProjectInput != nil, s.agentProblem})
+	}{snapshot, s.SubmitProjectInput != nil, s.AgentProblem})
 }
 
 func (s *Server) messages(w http.ResponseWriter, r *http.Request) {
-	values := r.URL.Query()
-	before, ok := cursor(values.Get("before"))
+	before, limit, ok := page(r, 200)
 	if !ok {
-		writeError(w, http.StatusBadRequest, "Invalid message cursor")
+		s.writeStoreError(w, store.ErrInvalid)
 		return
 	}
-	limit := 200
-	if raw := values.Get("limit"); raw != "" {
-		var err error
-		limit, err = strconv.Atoi(raw)
-		if err != nil || limit < 1 || limit > 200 {
-			writeError(w, http.StatusBadRequest, "Message limit must be between 1 and 200")
-			return
-		}
-	}
-	messages, err := s.store.FilterMessages(r.Context(), store.OperatorID, values.Get("channel"), values.Get("threadOf"), values.Get("pinned") == "1", before, limit)
+	values := r.URL.Query()
+	messages, err := s.Store.FilterMessages(r.Context(), values.Get("channel"), values.Get("threadOf"), values.Get("pinned") == "1", before, limit)
 	if err != nil {
 		s.writeStoreError(w, err)
 		return
@@ -406,40 +334,8 @@ func (s *Server) messages(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"messages": messages})
 }
 
-func (s *Server) send(w http.ResponseWriter, r *http.Request) {
-	var input store.SendInput
-	if !decodeBody(w, r, &input) {
-		return
-	}
-	message, err := s.store.Send(r.Context(), store.OperatorID, input)
-	if err != nil {
-		s.writeStoreError(w, err)
-		return
-	}
-	if s.submitProjectInput != nil {
-		if err := s.submitProjectInput(context.WithoutCancel(r.Context()), message); err != nil {
-			// A send is already committed. Keep the successful response and let
-			// startup recovery see the input even if the wake failed.
-			s.logger.Error("could not wake project engine", "error", err)
-		}
-	}
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "message": message})
-}
-
-func (s *Server) read(w http.ResponseWriter, r *http.Request) {
-	var input struct {
-		ChannelID string `json:"channelId"`
-		Seq       int64  `json:"seq"`
-	}
-	if !decodeBody(w, r, &input) {
-		return
-	}
-	channel, err := s.store.MarkRead(r.Context(), store.OperatorID, input.ChannelID, input.Seq)
-	if err != nil {
-		s.writeStoreError(w, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "channel": channel})
+func (s *Server) send(ctx context.Context, input store.SendInput) (any, error) {
+	return s.queued(ctx)(s.Store.Send(ctx, input))
 }
 
 func cursor(raw string) (int64, bool) {
@@ -485,9 +381,18 @@ func writeError(w http.ResponseWriter, status int, message string) {
 }
 
 func (s *Server) writeStoreError(w http.ResponseWriter, err error) {
+	var refused skills.Refused
 	switch {
+	case errors.As(err, &refused):
+		writeError(w, http.StatusBadRequest, refused.Error())
 	case errors.Is(err, context.Canceled):
 		return
+	case errors.Is(err, store.ErrButtonAnswerRequired):
+		writeError(w, http.StatusBadRequest, "Press Allow or Deny on this card. To say something about it, write in the chat.")
+	case errors.Is(err, costprofile.ErrProfileLeadRemoved):
+		writeError(w, http.StatusBadRequest, "Switch the Lead model before removing it from the profile.")
+	case errors.Is(err, store.ErrMCPCredentialsLocked):
+		writeError(w, http.StatusServiceUnavailable, mcpCredentialsLocked)
 	case errors.Is(err, store.ErrInvalid):
 		writeError(w, http.StatusBadRequest, "Request is not valid")
 	case errors.Is(err, store.ErrNotFound):
@@ -495,12 +400,18 @@ func (s *Server) writeStoreError(w http.ResponseWriter, err error) {
 	case errors.Is(err, store.ErrUnsupported):
 		writeError(w, http.StatusUnprocessableEntity, "This operation is not available yet")
 	default:
-		s.logger.Error("database request failed", "error", err)
+		s.Logger.Error("database request failed", "error", err)
 		writeError(w, http.StatusInternalServerError, "Could not complete the request")
 	}
 }
 
 func (s *Server) events(w http.ResponseWriter, r *http.Request) {
+	heartbeat := time.NewTicker(15 * time.Second)
+	defer heartbeat.Stop()
+	s.streamEvents(w, r, heartbeat.C)
+}
+
+func (s *Server) streamEvents(w http.ResponseWriter, r *http.Request, heartbeat <-chan time.Time) {
 	raw := r.Header.Get("Last-Event-ID")
 	if raw == "" {
 		raw = r.URL.Query().Get("since")
@@ -510,7 +421,7 @@ func (s *Server) events(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "Invalid event cursor")
 		return
 	}
-	sequence, err := s.store.Sequence(r.Context(), store.OperatorID)
+	sequence, err := s.Store.Sequence(r.Context())
 	if err != nil {
 		s.writeStoreError(w, err)
 		return
@@ -538,41 +449,62 @@ func (s *Server) events(w http.ResponseWriter, r *http.Request) {
 	if !writeFrame("event: activity\ndata: {\"channelId\":\"\",\"text\":\"\"}\n\n") {
 		return
 	}
-	sentActivity := map[string]string{}
-	heartbeat := time.NewTicker(15 * time.Second)
-	defer heartbeat.Stop()
+	sentActivity := map[string]store.Activity{}
+	var sentUsage string
+	writeUsage := func() bool {
+		usage := s.UsageView(r.Context())
+		if usage == nil {
+			usage = []store.ProviderUsage{}
+		}
+		payload, err := json.Marshal(struct {
+			Usage []store.ProviderUsage `json:"usage"`
+		}{usage})
+		if err != nil {
+			return false
+		}
+		if data := string(payload); data != sentUsage {
+			if !writeFrame("event: usage\ndata: " + data + "\n\n") {
+				return false
+			}
+			sentUsage = data
+		}
+		return true
+	}
+	if !writeUsage() {
+		return
+	}
 	for {
-		changed := s.store.EventsChanged()
-		active, activityChanged, err := s.store.VisibleActivity(r.Context(), store.OperatorID)
+		changed := s.Store.EventsChanged()
+		active, activityChanged, err := s.Store.VisibleActivity(r.Context())
 		if err != nil {
 			return
 		}
-		for id, text := range sentActivity {
-			if _, ok := active[id]; !ok && text != "" {
-				active[id] = ""
+		for id := range sentActivity {
+			if _, ok := active[id]; !ok {
+				active[id] = store.Activity{}
 			}
 		}
-		for id, text := range active {
-			if sentActivity[id] == text {
+		for id, activity := range active {
+			if sentActivity[id] == activity {
 				continue
 			}
 			payload, err := json.Marshal(struct {
 				ChannelID string `json:"channelId"`
-				Text      string `json:"text"`
-			}{id, text})
+				store.Activity
+			}{id, activity})
 			if err != nil || !writeFrame("event: activity\ndata: "+string(payload)+"\n\n") {
 				return
 			}
-			if text == "" {
+			if activity.Text == "" {
 				delete(sentActivity, id)
 			} else {
-				sentActivity[id] = text
+				sentActivity[id] = activity
 			}
 		}
-		batch, err := s.store.Events(r.Context(), store.OperatorID, after, 200)
+		batch, err := s.Store.Events(r.Context(), after, 200)
 		if err != nil {
 			if r.Context().Err() == nil {
-				s.logger.Error("event stream read failed", "error", err)
+				s.Logger.Error("event stream read failed", "error", err)
 			}
 			return
 		}
@@ -585,29 +517,15 @@ func (s *Server) events(w http.ResponseWriter, r *http.Request) {
 				writeFrame("event: resync\ndata: {}\n\n")
 				return
 			}
-			if event.Type == "settings.updated" {
-				var settings store.Settings
-				if err := json.Unmarshal(event.Data, &settings); err != nil {
-					return
-				}
-				s.applyRuntime(r.Context(), &settings)
-				data, err := json.Marshal(settings)
-				if err != nil {
-					return
-				}
-				event.Data = data
+			var err error
+			switch event.Type {
+			case "settings.updated":
+				event.Data, err = reshape(event.Data, func(settings *store.Settings) { s.applyRuntime(r.Context(), settings) })
+			case "project.updated":
+				event.Data, err = reshape(event.Data, func(project *store.Project) { s.applyLaunch(r.Context(), project) })
 			}
-			if event.Type == "project.updated" {
-				var project store.Project
-				if err := json.Unmarshal(event.Data, &project); err != nil {
-					return
-				}
-				s.applyLaunch(r.Context(), &project)
-				data, err := json.Marshal(project)
-				if err != nil {
-					return
-				}
-				event.Data = data
+			if err != nil {
+				return
 			}
 			frame := "id: " + strconv.FormatInt(event.Seq, 10) + "\nevent: " + event.Type + "\ndata: " + string(event.Data) + "\n\n"
 			if !writeFrame(frame) {
@@ -623,10 +541,20 @@ func (s *Server) events(w http.ResponseWriter, r *http.Request) {
 			return
 		case <-changed:
 		case <-activityChanged:
-		case <-heartbeat.C:
-			if !writeFrame(": keepalive\n\n") {
+		case <-heartbeat:
+			if !writeUsage() || !writeFrame(": keepalive\n\n") {
 				return
 			}
 		}
 	}
+}
+
+// reshape decodes an event's data, adjusts it for the browser and encodes it again.
+func reshape[T any](data json.RawMessage, adjust func(*T)) (json.RawMessage, error) {
+	var value T
+	if err := json.Unmarshal(data, &value); err != nil {
+		return nil, err
+	}
+	adjust(&value)
+	return json.Marshal(value)
 }

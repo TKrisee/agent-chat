@@ -1,6 +1,6 @@
 /** One page of older history. `joined` means the page came from a request another call had already
  * started: the caller should wait for it, not add it to the chat a second time. */
-export interface OlderPage<T> { page: T[]; joined: boolean }
+interface OlderPage<T> { page: T[]; joined: boolean }
 
 /**
  * Loads a chat's older history one page at a time. Scroll events fire many times while the list is

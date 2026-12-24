@@ -12,32 +12,29 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"testing/fstest"
 	"time"
 
+	"github.com/TKrisee/agent-chat/internal/credential"
+	"github.com/TKrisee/agent-chat/internal/launch"
+	"github.com/TKrisee/agent-chat/internal/skills"
 	"github.com/TKrisee/agent-chat/internal/store"
+	"github.com/TKrisee/agent-chat/internal/update"
 )
 
 func testServer(t *testing.T) (*Server, *httptest.Server) {
 	t.Helper()
-	database, err := store.Open(filepath.Join(t.TempDir(), "test.sqlite3"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = database.Close() })
+	database := openStore(t, nil)
 	listener, err := net.Listen("tcp4", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
 	}
-	handler, err := New(database, listener.Addr().String(), fstest.MapFS{
-		"index.html": {Data: []byte("<h1>Agent Chat</h1>")},
-	}, slog.New(slog.NewTextHandler(io.Discard, nil)))
-	if err != nil {
-		_ = listener.Close()
-		t.Fatal(err)
-	}
+	config := testConfig(t, database, listener.Addr().String())
+	config.Assets = fstest.MapFS{"index.html": {Data: []byte("<h1>Agent Chat</h1>")}}
+	handler := New(config)
 	httpServer := &httptest.Server{Listener: listener, Config: &http.Server{Handler: handler}}
 	httpServer.Start()
 	t.Cleanup(httpServer.Close)
@@ -118,12 +115,16 @@ func TestBootstrapIsSingleUseAndCookieOnly(t *testing.T) {
 	response := request(t, client, "POST", host.URL+"/api/session", host.URL, token, "", nil)
 	cookies := response.Cookies()
 	readBody(t, response, 200)
-	if len(cookies) != 1 || !cookies[0].HttpOnly || cookies[0].Path != "/api" || cookies[0].SameSite != http.SameSiteStrictMode {
+	if len(cookies) != 1 || !cookies[0].HttpOnly || cookies[0].Path != "/api" || cookies[0].SameSite != http.SameSiteStrictMode ||
+		cookies[0].MaxAge != 0 || !cookies[0].Expires.IsZero() {
 		t.Fatalf("unexpected session cookie attributes: %v", cookies)
 	}
 	readBody(t, request(t, client, "POST", host.URL+"/api/session", host.URL, token, "", nil), 401)
 	readBody(t, request(t, client, "POST", host.URL+"/api/send", "", "", `{"clientId":"probe"}`, cookies[0]), 403)
 	readBody(t, request(t, client, "GET", host.URL+"/api/snapshot", "", "", "", cookies[0]), 200)
+	for _, forged := range []string{"not-a-session", strings.Repeat("0", 64), cookies[0].Value + "0"} {
+		readBody(t, request(t, client, "GET", host.URL+"/api/snapshot", "", "", "", &http.Cookie{Name: sessionCookie, Value: forged}), 401)
+	}
 
 	fresh := strings.TrimPrefix(launchURL(t, handler).Fragment, "t=")
 	if fresh == token {
@@ -137,6 +138,18 @@ func TestBootstrapIsSingleUseAndCookieOnly(t *testing.T) {
 	readBody(t, request(t, client, "GET", host.URL+"/api/snapshot", "", "", "", cookies[0]), 200)
 	readBody(t, request(t, client, "POST", host.URL+"/api/session", host.URL, fresh, "", nil), 401)
 
+	for _, unknown := range []string{"/api", "/api/nothing", "/api/attachments/a/b"} {
+		if body := readBody(t, request(t, client, "GET", host.URL+unknown, "", "", "", cookies[0]), 404); !strings.Contains(body, `"error":"Endpoint is not available"`) {
+			t.Fatalf("%s: %s", unknown, body)
+		}
+	}
+	wrongMethod := request(t, client, "GET", host.URL+"/api/send", "", "", "", cookies[0])
+	if allow := wrongMethod.Header.Get("Allow"); allow != "POST" {
+		t.Fatalf("Allow: %q", allow)
+	}
+	if body := readBody(t, wrongMethod, 405); !strings.Contains(body, `"ok":false`) {
+		t.Fatalf("method error: %s", body)
+	}
 }
 
 func launchURL(t *testing.T, handler *Server) *url.URL {
@@ -152,13 +165,88 @@ func launchURL(t *testing.T, handler *Server) *url.URL {
 	return launch
 }
 
+// testConfig serves db's app at host with no web files, a silent log, an
+// update check that is off and no agent runs.
+func testConfig(t *testing.T, db *store.Store, host string) Config {
+	t.Helper()
+	launches := launch.New()
+	t.Cleanup(func() { _ = launches.Close() })
+	oauth := NewMCPOAuth(db, "http://"+host)
+	t.Cleanup(oauth.Close)
+	_, port, _ := net.SplitHostPort(host)
+	startPort, _ := strconv.Atoi(port)
+	library, err := skills.Open(t.TempDir(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return Config{
+		Store: db, Host: host, Assets: fstest.MapFS{}, Logger: slog.New(slog.NewTextHandler(io.Discard, nil)), StartPort: startPort,
+		Updates: update.New("", func(context.Context) bool { return false }), Launches: launches,
+		MCPOAuth: oauth, MCPProxy: http.NotFoundHandler(), Skills: library,
+		RuntimeView: func(context.Context) store.RuntimeView { return store.RuntimeView{} },
+		UsageView:   func(context.Context) []store.ProviderUsage { return nil },
+	}
+}
+
+// openStore opens a fresh app database, with vault when it is set, that
+// closes when the test ends.
+func openStore(t *testing.T, vault *credential.Vault) *store.Store {
+	t.Helper()
+	db, err := store.Open(filepath.Join(t.TempDir(), "app.sqlite"), vault)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	return db
+}
+
+// apiCall sends one request from the app's own origin, with body as JSON
+// and cookie when they are set, and fails the test unless the answer has
+// status.
+func apiCall(t *testing.T, handler *Server, cookie *http.Cookie, method, path, body string, status int) *httptest.ResponseRecorder {
+	t.Helper()
+	req := httptest.NewRequest(method, handler.origin+path, strings.NewReader(body))
+	req.Header.Set("Origin", handler.origin)
+	if body != "" {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	if cookie != nil {
+		req.AddCookie(cookie)
+	}
+	out := httptest.NewRecorder()
+	handler.ServeHTTP(out, req)
+	if out.Code != status {
+		t.Fatalf("%s %s %s: got %d %s, want %d", method, path, body, out.Code, out.Body.String(), status)
+	}
+	return out
+}
+
+// newHandler is the server of testConfig.
+func newHandler(t *testing.T, db *store.Store, host string) *Server {
+	t.Helper()
+	return New(testConfig(t, db, host))
+}
+
+// signIn exchanges a fresh launch token for a browser session, as opening
+// the launch URL does, and returns the session cookie.
+func signIn(t *testing.T, handler *Server) *http.Cookie {
+	t.Helper()
+	req := httptest.NewRequest(http.MethodPost, handler.origin+"/api/session", nil)
+	req.Header.Set("Origin", handler.origin)
+	req.Header.Set("Authorization", "Bearer "+strings.TrimPrefix(launchURL(t, handler).Fragment, "t="))
+	out := httptest.NewRecorder()
+	handler.ServeHTTP(out, req)
+	cookies := out.Result().Cookies()
+	if out.Code != http.StatusOK || len(cookies) != 1 {
+		t.Fatalf("sign-in: got %d with %d cookies: %s", out.Code, len(cookies), out.Body.String())
+	}
+	return cookies[0]
+}
+
 func TestChatSendReplayAndLiveEvents(t *testing.T) {
 	handler, host := testServer(t)
 	client := host.Client()
-	launch := launchURL(t, handler)
-	session := request(t, client, "POST", host.URL+"/api/session", host.URL, strings.TrimPrefix(launch.Fragment, "t="), "", nil)
-	cookie := session.Cookies()[0]
-	readBody(t, session, 200)
+	cookie := signIn(t, handler)
 
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()

@@ -1,6 +1,7 @@
 package store
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"database/sql"
@@ -12,33 +13,31 @@ import (
 )
 
 const messageColumns = `m.id,coalesce(m.client_id,''),m.channel_id,m.author_kind,m.author_id,m.author_name,m.author_provider,m.author_model,
-m.requester_id,m.created_at,m.kind,m.body,m.ping,m.mention_id,m.seq,m.card,coalesce(m.linked_channel_id,''),
-coalesce(nullif(m.routed_part,''),(SELECT part_id FROM channels WHERE id=m.channel_id),''),
+m.created_at,m.kind,m.body,m.ping,m.mentions_me,m.seq,m.card,coalesce(m.linked_channel_id,''),
+coalesce((SELECT part_id FROM channels WHERE id=m.channel_id),''),
 m.interaction,m.detail,
 EXISTS(SELECT 1 FROM handled_inputs WHERE message_id=m.id),
-EXISTS(SELECT 1 FROM messages observed WHERE observed.reply_to=m.id AND observed.author_kind IN ('lead','worker')),
 m.pinned,m.deleted,m.edited_at,m.consumed_before,
 coalesce(r.id,''),coalesce(r.author_name,''),coalesce(r.author_kind,''),coalesce(r.body,''),coalesce(r.deleted,0),
 EXISTS(SELECT 1 FROM attachments WHERE message_id=r.id AND NOT r.deleted),
 (SELECT json_group_array(json_object('id',id,'name',name,'mime',mime,'kind',kind,'size',size,'url','/api/attachments/'||id))
  FROM (SELECT * FROM attachments WHERE message_id=m.id AND NOT m.deleted ORDER BY position)),
-(SELECT json_group_array(json_object('emoji',emoji,'count',n,'principals',json(active_principals)))
- FROM (SELECT emoji,count(*) n,json_group_array(principal) active_principals
- FROM message_reactions WHERE message_id=m.id GROUP BY emoji ORDER BY emoji))`
+(SELECT json_group_array(emoji) FROM (SELECT emoji FROM message_reactions WHERE message_id=m.id ORDER BY emoji))`
 
 const messageJoin = ` FROM messages m LEFT JOIN messages r ON r.id=m.reply_to `
 
-func scanMessage(row scanner, principal string) (Message, error) {
+func scanMessage(row scanner) (Message, error) {
 	var message Message
-	var date, mention, editedAt string
-	var consumedBefore, replyDeleted, handled, replied bool
+	var date, editedAt string
+	var consumedBefore, replyDeleted, handled bool
 	var rawReactions, rawAttachments []byte
+	var reactions []string
 	var reply ReplyRef
 	var card, rawInteraction []byte
 	err := row.Scan(&message.ID, &message.ClientID, &message.ChannelID,
 		&message.Author.Kind, &message.Author.ID, &message.Author.Name, &message.Author.Provider, &message.Author.Model,
-		&message.RequesterID, &date, &message.Kind, &message.Text, &message.Ping, &mention, &message.Seq, &card, &message.ProjectChannelID,
-		&message.ThreadOf, &rawInteraction, &message.Detail, &handled, &replied, &message.Pinned, &message.Deleted, &editedAt, &consumedBefore,
+		&date, &message.Kind, &message.Text, &message.Ping, &message.MentionsMe, &message.Seq, &card, &message.ProjectChannelID,
+		&message.ThreadOf, &rawInteraction, &message.Detail, &handled, &message.Pinned, &message.Deleted, &editedAt, &consumedBefore,
 		&reply.MessageID, &reply.AuthorName, &reply.AuthorKind, &reply.Excerpt, &replyDeleted, &reply.HasAttachment, &rawAttachments, &rawReactions)
 	if err != nil {
 		return Message{}, recordError(err)
@@ -47,29 +46,15 @@ func scanMessage(row scanner, principal string) (Message, error) {
 	if err != nil {
 		return Message{}, err
 	}
-	message.MentionsMe = mention == principal
-	message.Attachments = []any{}
-	if len(rawAttachments) != 0 {
-		var attachments []Attachment
-		if err := json.Unmarshal(rawAttachments, &attachments); err != nil {
-			return Message{}, err
-		}
-		for _, attachment := range attachments {
-			message.Attachments = append(message.Attachments, attachment)
-		}
+	if err := json.Unmarshal(rawAttachments, &message.Attachments); err != nil {
+		return Message{}, err
 	}
-	message.Reactions = []any{}
-	if len(rawReactions) != 0 {
-		var reactions []struct {
-			Reaction
-			Principals []string
-		}
-		if err := json.Unmarshal(rawReactions, &reactions); err != nil {
-			return Message{}, err
-		}
-		for _, reaction := range reactions {
-			message.Reactions = append(message.Reactions, Reaction{Emoji: reaction.Emoji, Count: reaction.Count, Mine: slices.Contains(reaction.Principals, principal)})
-		}
+	if err := json.Unmarshal(rawReactions, &reactions); err != nil {
+		return Message{}, err
+	}
+	message.Reactions = make([]Reaction, len(reactions))
+	for i, reaction := range reactions {
+		message.Reactions[i].Emoji, message.Reactions[i].By, _ = strings.Cut(reaction, " ")
 	}
 	if editedAt != "" {
 		at, err := time.Parse(time.RFC3339Nano, editedAt)
@@ -92,223 +77,170 @@ func scanMessage(row scanner, principal string) (Message, error) {
 		if err := json.Unmarshal(rawInteraction, &interaction); err != nil {
 			return Message{}, err
 		}
-		if interaction.ThreadOf != "" {
-			message.ThreadOf = interaction.ThreadOf
-		}
 		message.TargetMemberID, message.Action = interaction.TargetMemberID, interaction.Action
-		message.Skill, message.SkillID, message.SkillVersion = interaction.Skill, interaction.SkillID, interaction.SkillVersion
-		message.Routing, message.Steered = interaction.Routing, interaction.Steered
+		message.Skill = interaction.Skill
 	}
-	if message.Action != nil || (message.Skill == "" && exactControlText(message.Text)) {
-		message.Routing = nil
-	} else if handled && message.Routing != nil && message.Routing.State == "pending" {
-		if replied {
-			message.Routing.State = "received"
-		} else {
-			// A historical handled row can also mean skipped or stopped. It
-			// proves no further dispatch is queued, but not agent receipt.
-			message.Routing = nil
-		}
-	}
+	message.Waiting = !handled && message.waits()
 	if reply.MessageID != "" {
-		reply.AuthorInitials = initials(reply.AuthorName)
 		if replyDeleted {
-			reply.AuthorName, reply.AuthorInitials, reply.Excerpt = "Unavailable", "", "Message unavailable"
+			reply.AuthorName, reply.Excerpt = "Unavailable", "Message unavailable"
 		} else {
-			reply.Excerpt = shortExcerpt(reply.Excerpt)
+			reply.Excerpt = excerpt(reply.Excerpt, 160)
 		}
 		message.ReplyTo = &reply
 	}
 	return message, nil
 }
 
-func (s *Store) Send(ctx context.Context, principal string, input SendInput) (Message, error) {
-	if principal == "" || strings.TrimSpace(input.ClientID) == "" || input.ChannelID == "" {
-		return Message{}, ErrInvalid
-	}
-	if err := s.acquireProjectInputFence(ctx); err != nil {
-		return Message{}, err
-	}
-	defer s.releaseProjectInputFence()
-	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil {
-		return Message{}, err
-	}
-	defer tx.Rollback()
+// waits reports whether the chat shows that the message waits until it is
+// handled: one that an agent reads, and a press on Stop, Pause, Resume or
+// Remove. An answer shows on its card.
+func (m Message) waits() bool {
+	return m.Author.Kind == "operator" && (m.Action == nil || m.Action.Kind != "answer") && !m.Deleted && m.ChannelID != ShopID
+}
 
-	channel, err := lookupChannel(ctx, tx, principal, input.ChannelID)
-	if err != nil {
-		return Message{}, err
-	}
-	if channel.Kind == "thread" {
-		if input.ThreadOf == "" {
-			return Message{}, ErrUnsupported
-		}
-		if input.ThreadOf != channel.PartID {
-			return Message{}, ErrInvalid
-		}
-		input.ThreadOf = channel.PartID
-		_, channel, err = lookupProjectChannel(ctx, tx, principal, channel.ProjectID)
-		if err != nil {
-			return Message{}, err
-		}
-		input.ChannelID = channel.ID
-	}
-	existing, err := scanMessage(tx.QueryRowContext(ctx, "SELECT "+messageColumns+messageJoin+
-		"WHERE m.author_id=? AND m.channel_id=? AND m.client_id=?", principal, input.ChannelID, input.ClientID), principal)
-	if err == nil {
-		return existing, tx.Commit()
-	}
-	if !errors.Is(err, ErrNotFound) {
-		return Message{}, err
-	}
-	if len(input.AttachmentIDs) > MaxAttachments {
+// ForAgent reports whether an agent reads the message, and not only the app.
+func (m Message) ForAgent() bool { return m.Action == nil || m.Action.Kind == ChoiceAction }
+
+// queryMessage reads the one message a WHERE clause selects.
+func queryMessage(ctx context.Context, q querier, where string, args ...any) (Message, error) {
+	return scanMessage(q.QueryRowContext(ctx, "SELECT "+messageColumns+messageJoin+where, args...))
+}
+
+// Message is one message by ID.
+func (s *Store) Message(ctx context.Context, id string) (Message, error) {
+	return queryMessage(ctx, s.db, "WHERE m.id=?", id)
+}
+
+// queryMessages reads every message a WHERE clause selects.
+func queryMessages(ctx context.Context, q querier, where string, args ...any) ([]Message, error) {
+	return queryAll(ctx, q, func(row scanner) (Message, error) { return scanMessage(row) },
+		"SELECT "+messageColumns+messageJoin+where, args...)
+}
+
+// messageByClient is the message an author already sent with a client ID,
+// so a retried send returns it instead of posting twice.
+func messageByClient(ctx context.Context, q querier, channel, author, clientID string) (Message, error) {
+	return queryMessage(ctx, q, "WHERE m.author_id=? AND m.channel_id=? AND m.client_id=?", author, channel, clientID)
+}
+
+func (s *Store) Send(ctx context.Context, input SendInput) (Message, error) {
+	if strings.TrimSpace(input.ClientID) == "" || input.ChannelID == "" {
 		return Message{}, ErrInvalid
 	}
-	if strings.TrimSpace(input.Text) == "" && input.Skill == "" && input.invocationSource == "" && input.Action == nil && len(input.AttachmentIDs) == 0 {
-		return Message{}, ErrInvalid
-	}
-	if err := validateRouting(ctx, tx, channel, input); err != nil {
-		return Message{}, err
-	}
-	user := operator(principal)
-	message := Message{
-		ClientID: input.ClientID, ChannelID: input.ChannelID, Author: Author{Kind: "operator", ID: principal, Name: user.Name},
-		RequesterID: principal, Kind: "text", Text: input.Text, Ping: input.Ping, ThreadOf: input.ThreadOf, TargetMemberID: input.TargetMemberID, Action: input.Action,
-	}
-	if input.invocationSource != "" {
-		source, err := scanMessage(tx.QueryRowContext(ctx, "SELECT "+messageColumns+messageJoin+"WHERE m.id=? AND m.channel_id=? AND m.author_id=? AND NOT m.deleted", input.invocationSource, ShopID, principal), principal)
+	return writeValue(ctx, s, func(tx *sql.Tx) (Message, error) {
+		channel, err := lookupChannel(ctx, tx, input.ChannelID)
 		if err != nil {
 			return Message{}, err
 		}
-		if source.Skill == "" || source.SkillID == "" || source.SkillVersion == "" || channel.Kind != "project" {
+		if channel.Kind == "thread" {
+			return Message{}, ErrInvalid // a part's thread is its worker's record
+		}
+		if existing, err := messageByClient(ctx, tx, input.ChannelID, OperatorID, input.ClientID); !errors.Is(err, ErrNotFound) {
+			return existing, err
+		}
+		if len(input.AttachmentIDs) > MaxAttachments {
 			return Message{}, ErrInvalid
 		}
-		message.Skill, message.SkillID, message.SkillVersion = source.Skill, source.SkillID, source.SkillVersion
-	}
-	if input.Skill != "" {
-		skill, err := activeSkillByName(ctx, tx, input.Skill)
-		if err != nil {
+		if strings.TrimSpace(input.Text) == "" && input.Skill == "" && input.Action == nil && len(input.AttachmentIDs) == 0 {
+			return Message{}, ErrInvalid
+		}
+		if err := validateRouting(ctx, tx, channel, input); err != nil {
 			return Message{}, err
 		}
-		message.Skill, message.SkillID, message.SkillVersion = skill.Name, skill.ID, skill.Version
-	}
-	if channel.Kind == "project" && input.Action == nil && (message.Skill != "" || !exactControlText(input.Text)) {
-		message.Routing = &MessageRouting{State: "pending", RecipientID: input.TargetMemberID}
-	}
-	var mention string
-	if input.ReplyTo != "" {
-		reply, err := scanMessage(tx.QueryRowContext(ctx, "SELECT "+messageColumns+messageJoin+
-			"WHERE m.id=? AND (m.channel_id=? OR (?<>'' AND m.channel_id=(SELECT id FROM channels WHERE part_id=? AND project_id=?)))", input.ReplyTo, input.ChannelID, input.ThreadOf, input.ThreadOf, channel.ProjectID), principal)
-		if err != nil {
-			return Message{}, err
+		user := operator()
+		message := Message{
+			ClientID: input.ClientID, ChannelID: input.ChannelID, Author: Author{Kind: "operator", ID: OperatorID, Name: user.Name},
+			Kind: "text", Text: input.Text, Ping: input.Ping, TargetMemberID: input.TargetMemberID, Action: input.Action, Skill: input.Skill,
 		}
-		message.ReplyTo = &ReplyRef{
-			MessageID: reply.ID, AuthorName: reply.Author.Name, AuthorInitials: initials(reply.Author.Name),
-			AuthorKind: reply.Author.Kind, Excerpt: shortExcerpt(reply.Text), HasAttachment: len(reply.Attachments) > 0,
+		if input.ReplyTo != "" {
+			reply, err := queryMessage(ctx, tx, "JOIN channels c ON c.id=m.channel_id WHERE m.id=? AND (m.channel_id=? OR c.project_id=?)", input.ReplyTo, input.ChannelID, channel.ProjectID)
+			if err != nil {
+				return Message{}, err
+			}
+			message.ReplyTo = replyTo(reply)
+			// An answer to the Lead's question is a message to the Lead.
+			if channel.Kind == "project" && input.Action != nil && input.Action.SourceMessageID == reply.ID && reply.Card.LeadQuestion() {
+				message.Action = nil
+				if option := input.Action.OptionID; option != "" {
+					message.Action = &ProjectAction{Kind: ChoiceAction, SourceMessageID: reply.ID, OptionID: option}
+				}
+				if message, err = insertMessage(ctx, tx, message); err != nil {
+					return Message{}, err
+				}
+				return message, answerLeadQuestion(ctx, tx, reply, message)
+			}
+			// Commit project settings with the authenticated button press. The
+			// engine still consumes the saved answer to continue its own work.
+			if input.Action != nil && input.Action.Kind == "answer" && input.Action.SourceMessageID == reply.ID &&
+				reply.Card != nil && reply.Card.QuestionCard != nil && reply.Card.QuestionCard.projectSetting() {
+				if len(input.AttachmentIDs) != 0 {
+					return Message{}, ErrInvalid
+				}
+				message, err = insertMessage(ctx, tx, message)
+				if err != nil {
+					return Message{}, err
+				}
+				_, err = resolveQuestion(ctx, tx, reply, message)
+				return message, err
+			}
 		}
-		if input.Ping && reply.Author.Kind != "app" && reply.Author.ID != principal {
-			mention = reply.Author.ID
+		message, err = insertMessage(ctx, tx, message)
+		if err != nil || len(input.AttachmentIDs) == 0 {
+			return message, err
 		}
-	}
-	if len(input.AttachmentIDs) == 0 {
-		return s.persistMessage(ctx, tx, principal, message, mention)
-	}
-	message, err = insertMessage(ctx, tx, principal, message, mention)
-	if err != nil {
-		return Message{}, err
-	}
-	for position, id := range input.AttachmentIDs {
-		attachment, err := claimAttachment(ctx, tx, principal, input.ChannelID, message.ID, id, position)
-		if err != nil {
-			return Message{}, err
+		for position, id := range input.AttachmentIDs {
+			attachment, err := claimAttachment(ctx, tx, input.ChannelID, message.ID, id, position)
+			if err != nil {
+				return Message{}, err
+			}
+			message.Attachments = append(message.Attachments, attachment)
 		}
-		message.Attachments = append(message.Attachments, attachment)
-	}
-	if err := writeEvent(ctx, tx, message.Seq, message); err != nil {
-		return Message{}, err
-	}
-	return message, s.commitEvents(tx)
+		return message, writeEvent(ctx, tx, message.Seq, message)
+	})
 }
 
 // SendAppMessage publishes an app-authored message to an accessible conversation.
-func (s *Store) SendAppMessage(ctx context.Context, principal string, input AppMessageInput) (Message, error) {
-	if principal == "" || input.ChannelID == "" || strings.TrimSpace(input.Text) == "" {
+func (s *Store) SendAppMessage(ctx context.Context, input AppMessageInput) (Message, error) {
+	if input.ChannelID == "" || strings.TrimSpace(input.Text) == "" {
 		return Message{}, ErrInvalid
 	}
-	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil {
-		return Message{}, err
-	}
-	defer tx.Rollback()
-	channel, err := lookupChannel(ctx, tx, principal, input.ChannelID)
-	if err != nil {
-		return Message{}, err
-	}
-	if input.ProjectChannelID != "" {
-		thread, err := lookupChannel(ctx, tx, principal, input.ProjectChannelID)
-		if err != nil {
+	return writeValue(ctx, s, func(tx *sql.Tx) (Message, error) {
+		if _, err := lookupChannel(ctx, tx, input.ChannelID); err != nil {
 			return Message{}, err
 		}
-		if channel.Kind != "project" || thread.Kind != "thread" || channel.ProjectID != thread.ProjectID {
-			return Message{}, ErrInvalid
+		if input.ClientID != "" {
+			if existing, err := messageByClient(ctx, tx, input.ChannelID, "app", input.ClientID); !errors.Is(err, ErrNotFound) {
+				return existing, err
+			}
 		}
-	}
-
-	if input.ClientID != "" {
-		message, err := scanMessage(tx.QueryRowContext(ctx, "SELECT "+messageColumns+messageJoin+
-			"WHERE m.author_id='app' AND m.channel_id=? AND m.client_id=?", input.ChannelID, input.ClientID), principal)
-		if err == nil {
-			return message, tx.Commit()
+		message := Message{
+			ChannelID: input.ChannelID, ClientID: input.ClientID,
+			Author: appAuthor, Kind: "app", Text: input.Text, Detail: input.Detail, MentionsMe: input.MentionOperator,
+			TargetMemberID: input.TargetMemberID, Skill: input.Skill,
 		}
-		if !errors.Is(err, ErrNotFound) {
-			return Message{}, err
+		if input.ReplyTo != "" {
+			source, err := queryMessage(ctx, tx, "WHERE m.id=?", input.ReplyTo)
+			if err != nil {
+				return Message{}, err
+			}
+			message.ReplyTo = replyTo(source)
 		}
-	}
-	message := Message{
-		ChannelID: input.ChannelID, RequesterID: input.RequesterID, ClientID: input.ClientID,
-		Author: Author{Kind: "app", ID: "app", Name: "App"}, Kind: "app", Text: input.Text, Detail: input.Detail, ProjectChannelID: input.ProjectChannelID,
-	}
-	if input.Consult != nil {
-		message.Kind, message.Card = "consult", &MessageCard{Type: "consult", Consult: input.Consult}
-	}
-	var mention string
-	if input.MentionOperator {
-		mention = principal
-		message, err := insertMessage(ctx, tx, principal, message, mention)
-		if err != nil {
-			return Message{}, err
+		message, err := insertMessage(ctx, tx, message)
+		if err != nil || !input.MentionOperator {
+			return message, err
 		}
-		title := strings.TrimSpace(input.Title)
-		if title == "" {
-			title = "Agent Chat activity"
-		}
-		if err := insertInbox(ctx, tx, principal, message, "mention", title); err != nil {
-			return Message{}, err
-		}
-		return message, s.commitEvents(tx)
-	}
-	return s.persistMessage(ctx, tx, principal, message, mention)
+		return message, insertInbox(ctx, tx, message, "mention", cmp.Or(input.Title, "Agent Chat activity"))
+	})
 }
 
-func (s *Store) persistMessage(ctx context.Context, tx *sql.Tx, principal string, message Message, mention string) (Message, error) {
-	message, err := insertMessage(ctx, tx, principal, message, mention)
-	if err != nil {
-		return Message{}, err
-	}
-	if err := s.commitEvents(tx); err != nil {
-		return Message{}, err
-	}
-	return message, nil
-}
-
-func insertMessage(ctx context.Context, tx *sql.Tx, principal string, message Message, mention string) (Message, error) {
+func insertMessage(ctx context.Context, tx *sql.Tx, message Message) (Message, error) {
 	message.ID = "message-" + rand.Text()
 	message.At = time.Now().UTC()
-	message.MentionsMe = mention == principal
-	message.Attachments = []any{}
-	message.Reactions = []any{}
-	seq, err := reserveEvent(ctx, tx, message.ChannelID, "", "message.created")
+	message.Attachments = []Attachment{}
+	message.Reactions = []Reaction{}
+	message.Waiting = message.waits()
+	seq, err := reserveEvent(ctx, tx, message.ChannelID, "message.created")
 	if err != nil {
 		return Message{}, err
 	}
@@ -325,101 +257,71 @@ func insertMessage(ctx context.Context, tx *sql.Tx, principal string, message Me
 		}
 	}
 	var interaction []byte
-	if message.ThreadOf != "" || message.TargetMemberID != "" || message.Action != nil || message.Skill != "" || message.Routing != nil || message.Steered != nil {
-		interaction, err = json.Marshal(messageInteraction{Skill: message.Skill, SkillID: message.SkillID, SkillVersion: message.SkillVersion, ThreadOf: message.ThreadOf, TargetMemberID: message.TargetMemberID, Action: message.Action, Routing: message.Routing, Steered: message.Steered})
+	if message.TargetMemberID != "" || message.Action != nil || message.Skill != "" {
+		interaction, err = json.Marshal(messageInteraction{Skill: message.Skill, TargetMemberID: message.TargetMemberID, Action: message.Action})
 		if err != nil {
 			return Message{}, err
 		}
 	}
 	if _, err := tx.ExecContext(ctx, `
-INSERT INTO messages(id,seq,channel_id,client_id,author_kind,author_id,author_name,requester_id,created_at,kind,body,reply_to,ping,mention_id,card,linked_channel_id,author_provider,author_model,interaction,routed_part,pinned,detail)
-VALUES(?,?,?,nullif(?,''),?,?,?,?,?,?,?,nullif(?,''),?,?,?,nullif(?,''),?,?,?,?,?,?)`,
+INSERT INTO messages(id,seq,channel_id,client_id,author_kind,author_id,author_name,created_at,kind,body,reply_to,ping,mentions_me,card,linked_channel_id,author_provider,author_model,interaction,pinned,detail)
+VALUES(?,?,?,nullif(?,''),?,?,?,?,?,?,nullif(?,''),?,?,?,nullif(?,''),?,?,?,?,?)`,
 		message.ID, message.Seq, message.ChannelID, message.ClientID, message.Author.Kind,
-		message.Author.ID, message.Author.Name, message.RequesterID, message.At.Format(time.RFC3339Nano),
-		message.Kind, message.Text, replyID, message.Ping, mention, card, message.ProjectChannelID,
-		message.Author.Provider, message.Author.Model, interaction, message.ThreadOf, message.Pinned, message.Detail); err != nil {
+		message.Author.ID, message.Author.Name, message.At.Format(time.RFC3339Nano),
+		message.Kind, message.Text, replyID, message.Ping, message.MentionsMe, card, message.ProjectChannelID,
+		message.Author.Provider, message.Author.Model, interaction, message.Pinned, message.Detail); err != nil {
 		return Message{}, err
 	}
 	if err := writeEvent(ctx, tx, seq, message); err != nil {
 		return Message{}, err
 	}
-	if message.Author.ID != principal || message.MentionsMe {
-		channel, err := lookupChannel(ctx, tx, principal, message.ChannelID)
+	if message.Author.Kind != "operator" || message.MentionsMe {
+		channel, err := lookupChannel(ctx, tx, message.ChannelID)
 		if err != nil {
 			return Message{}, err
 		}
-		if err := addEvent(ctx, tx, message.ChannelID, principal, "channel.updated", channel); err != nil {
+		if err := addEvent(ctx, tx, message.ChannelID, "channel.updated", channel); err != nil {
 			return Message{}, err
 		}
 	}
 	return message, nil
 }
 
-func (s *Store) Messages(ctx context.Context, principal, channel string, before int64, limit int) ([]Message, error) {
-	return s.FilterMessages(ctx, principal, channel, "", false, before, limit)
-}
-
-func (s *Store) FilterMessages(ctx context.Context, principal, channel, threadOf string, pinned bool, before int64, limit int) ([]Message, error) {
-	if principal == "" || channel == "" || before < 0 || !validLimit(limit) {
+func (s *Store) FilterMessages(ctx context.Context, channel, threadOf string, pinned bool, before int64, limit int) ([]Message, error) {
+	if channel == "" || before < 0 || !validLimit(limit) {
 		return nil, ErrInvalid
 	}
-	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
-	if err != nil {
-		return nil, err
-	}
-	defer tx.Rollback()
-	if _, err := lookupChannel(ctx, tx, principal, channel); err != nil {
-		return nil, err
-	}
-	messages, err := listFilteredMessages(ctx, tx, principal, channel, threadOf, pinned, before, limit)
-	if err != nil {
-		return nil, err
-	}
-	return messages, tx.Commit()
-}
-
-func listMessages(ctx context.Context, q querier, principal, channel string, before int64, limit int) ([]Message, error) {
-	return listFilteredMessages(ctx, q, principal, channel, "", false, before, limit)
-}
-
-func listFilteredMessages(ctx context.Context, q querier, principal, channel, threadOf string, pinned bool, before int64, limit int) ([]Message, error) {
-	rows, err := q.QueryContext(ctx, "SELECT "+messageColumns+messageJoin+`
-WHERE (m.channel_id=? OR (?<>'' AND m.channel_id=(
-    SELECT t.id FROM channels t JOIN channels p ON p.project_id=t.project_id
-    WHERE t.part_id=? AND p.id=?))) AND (?='' OR m.routed_part=? OR m.channel_id=(SELECT id FROM channels WHERE part_id=?))
-AND (NOT ? OR m.pinned) AND (?=0 OR m.seq<?) ORDER BY m.seq DESC LIMIT ?`,
-		channel, threadOf, threadOf, channel, threadOf, threadOf, threadOf, pinned, before, before, limit)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	messages := []Message{}
-	for rows.Next() {
-		message, err := scanMessage(rows, principal)
-		if err != nil {
+	return readValue(ctx, s, func(tx *sql.Tx) ([]Message, error) {
+		if _, err := lookupChannel(ctx, tx, channel); err != nil {
 			return nil, err
 		}
-		messages = append(messages, message)
-	}
-	for i, j := 0, len(messages)-1; i < j; i, j = i+1, j-1 {
-		messages[i], messages[j] = messages[j], messages[i]
-	}
-	return messages, rows.Err()
+		return listMessages(ctx, tx, channel, threadOf, pinned, before, limit)
+	})
 }
 
-func shortExcerpt(text string) string {
+// listMessages reads a channel, or with threadOf a part's thread together
+// with what the project chat said to and from its worker.
+func listMessages(ctx context.Context, q querier, channel, threadOf string, pinned bool, before int64, limit int) ([]Message, error) {
+	messages, err := queryMessages(ctx, q, `
+WHERE (m.channel_id=? AND (?='' OR 'worker:'||? IN (m.author_id,json_extract(CAST(m.interaction AS TEXT),'$.TargetMemberID')))
+  OR m.channel_id=(SELECT id FROM channels WHERE part_id=nullif(?,'')))
+AND (NOT ? OR m.pinned) AND (?=0 OR m.seq<?) ORDER BY m.seq DESC LIMIT ?`,
+		channel, threadOf, threadOf, threadOf, pinned, before, before, limit)
+	slices.Reverse(messages)
+	return messages, err
+}
+
+// replyTo quotes a message in the reply to it.
+func replyTo(source Message) *ReplyRef {
+	return &ReplyRef{MessageID: source.ID, AuthorName: source.Author.Name, AuthorKind: source.Author.Kind,
+		Excerpt: excerpt(source.Text, 160), HasAttachment: len(source.Attachments) > 0}
+}
+
+// excerpt puts text on one line and clips it after limit characters.
+func excerpt(text string, limit int) string {
 	display := []rune(strings.Join(strings.Fields(text), " "))
-	if len(display) > 160 {
-		return string(display[:160]) + "…"
+	if len(display) > limit {
+		return string(display[:limit]) + "…"
 	}
 	return string(display)
-}
-
-func exactControlText(text string) bool {
-	switch strings.ToLower(strings.TrimSpace(text)) {
-	case "stop", "pause", "resume", "/stop", "/pause", "/resume":
-		return true
-	default:
-		return false
-	}
 }

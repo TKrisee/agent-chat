@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { it } from 'node:test';
-import { mcpDraft, parseMcpConfig, sourceScope } from '../ui/sources.ts';
+import { mcpDraft, parseMcpConfig } from '../ui/sources.ts';
 
 it('accepts the standard mcpServers object and nothing else', () => {
   assert.deepEqual(parseMcpConfig('{"mcpServers":{"boost":{"command":"php","args":["artisan","boost:mcp"]}}}'),
@@ -14,10 +14,4 @@ it('edits a server without echoing secrets', () => {
   assert.deepEqual(draft, { mcpServers: { docs: { url: 'https://x' } } });
   assert.deepEqual(JSON.parse(mcpDraft({ id: 'b', name: 'boost', transport: 'stdio', command: 'php', args: ['artisan'], envKeys: ['TOKEN'] })),
     { mcpServers: { boost: { command: 'php', args: ['artisan'] } } });
-});
-
-it('names a source scope only when it has one', () => {
-  assert.equal(sourceScope({}), '');
-  assert.equal(sourceScope({ ref: 'main', refKind: 'head', folder: '.ai/laravel/skill' }), 'branch main, folder .ai/laravel/skill');
-  assert.equal(sourceScope({ ref: 'v2', refKind: 'tag' }), 'tag v2');
 });

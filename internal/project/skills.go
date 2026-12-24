@@ -3,216 +3,166 @@ package project
 import (
 	"context"
 	"encoding/json"
-	"errors"
-	"fmt"
-	"github.com/TKrisee/agent-chat/internal/mcpproxy"
-	"io"
-	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 
+	"github.com/TKrisee/agent-chat/internal/mcpproxy"
 	"github.com/TKrisee/agent-chat/internal/runner"
 	"github.com/TKrisee/agent-chat/internal/skills"
 	"github.com/TKrisee/agent-chat/internal/store"
-	"github.com/TKrisee/agent-chat/internal/workspace"
 )
 
 type turnScope struct {
-	CompositeReadRoots                             []string
-	WarmReadRoots                                  []string
-	UseHomeFolder                                  bool
-	ProjectID, AvoidProvider, SkillQuery           string
-	ReadRoots                                      []string
-	Picks                                          []skills.Selection
-	Pinned                                         bool
-	ReplyOnly, EffortExplicit, Narrow              bool
-	StatusOnly, OfflineOnly, Image, AttachmentOnly bool
-	mcpDirectory                                   string
-	mcpRepository                                  workspace.Project
-	mcpChannels                                    []string
-	mcpRecords                                     map[string]store.MCPRuntimeServer
-	// appTools are app-served MCP tools (consult, review) for this session.
+	CompositeReadRoots         []string
+	GitData                    []string // where Git keeps its data for the folder a worker writes in
+	Cache                      string   // the project's package cache
+	UseHomeFolder              bool
+	AllowOutsideWorkerCommands bool
+	ProjectID, AvoidProvider   string
+	ReadRoots                  []string
+	Picks                      []skills.Skill // to read and follow in this turn
+	PicksOnly                  bool           // without the role's skills and the library
+	ReplyOnly, Narrow          bool
+	Image, AttachmentOnly      bool
+	mcpDirectory               string
+	// appTools are app-served MCP tools for this session.
 	appTools []mcpproxy.Internal
 }
 
-func validatePartSkills(part partSpec) error {
-	seen := map[string]bool{}
-	for _, name := range part.Skills {
-		if strings.TrimSpace(name) != name || name == "" || seen[name] {
-			return fmt.Errorf("skill names must be distinct and nonblank")
-		}
-		seen[name] = true
-	}
-	if draft := part.NewSkill; draft != nil {
-		if strings.TrimSpace(draft.Name) == "" || strings.TrimSpace(draft.Description) == "" || strings.TrimSpace(draft.Body) == "" {
-			return fmt.Errorf("a new skill requires a name, description and body")
-		}
-		seen[draft.Name] = true
-	}
-	if len(seen) > 3 {
-		return fmt.Errorf("choose at most three part skills")
-	}
-	return nil
+var workerSkills = []string{"principle-prove-it-works", "principle-fix-root-causes", "principle-subtract-before-you-add", "report", "principle-test-behavior-not-implementation", "principle-attack-the-premise", "tdd", "web-pictures"}
+
+// roleSkills are the skills every turn of a role may need.
+var roleSkills = map[string][]string{
+	"intake":   {"in-your-own-words", "unslop"},
+	"lead":     {"skill-writing", "principle-never-block-on-the-human", "principle-subtract-before-you-add", "principle-sequence-verifiable-units", "principle-prove-it-works", "milestones", "check-commands", "review", "milestone-messages", "eta", "in-your-own-words", "sharpen", "reframe", "unslop", "principle-experience-first", "principle-test-behavior-not-implementation", "principle-attack-the-premise", "bro", "ketchup", "principle-separate-before-serializing-shared-state"},
+	"worker":   workerSkills,
+	"narrow":   workerSkills,
+	"tester":   {"web-pictures"},
+	"reviewer": {"web-pictures"},
+	"conflict": {"merge-conflicts"},
 }
 
-func roleSkills(role string) []string {
-	return map[string][]string{
-		"intake":   {"in-your-own-words", "sharpen", "reframe", "principle-sequence-verifiable-units", "principle-never-block-on-the-human", "milestones", "check-commands", "unslop", "principle-experience-first"},
-		"lead":     {"principle-never-block-on-the-human", "principle-subtract-before-you-add", "principle-sequence-verifiable-units", "principle-prove-it-works", "milestones", "check-commands", "review", "in-your-own-words", "sharpen", "unslop", "principle-experience-first", "principle-test-behavior-not-implementation", "principle-attack-the-premise", "bro", "ketchup", store.SeedSkillID("principle-separate-before-serializing-shared-state")},
-		"worker":   {"principle-prove-it-works", "principle-fix-root-causes", "principle-subtract-before-you-add", "report", "principle-test-behavior-not-implementation", "principle-attack-the-premise", "tdd"},
-		"narrow":   {"principle-prove-it-works", "principle-fix-root-causes", "principle-subtract-before-you-add", "report", "principle-test-behavior-not-implementation", "principle-attack-the-premise", "tdd"},
-		"conflict": {"merge-conflicts"},
-		"learning": {"skill-writing", store.SeedSkillID("principle-encode-lessons-in-structure")},
-	}[role]
-}
-
-func (e *Engine) addSkillContext(ctx context.Context, opts *runner.SessionOptions, role string, scope turnScope) error {
-	assigned := scope.Picks
-	if !scope.Pinned {
-		required, err := e.cfg.Skills.Resolve(ctx, roleSkills(role))
-		if err != nil {
-			return err
+// addSkillContext tells an agent which skills it has. The Lead chooses skills
+// for others, so it gets the whole library with descriptions. Every other
+// turn gets only the paths of its own.
+func (e *Engine) addSkillContext(opts *runner.SessionOptions, role string, scope turnScope) error {
+	library := e.cfg.Skills
+	opts.ReadRoots = append(opts.ReadRoots, library.Root())
+	paths := func(intro string, given []skills.Skill) {
+		if len(given) > 0 {
+			opts.DeveloperInstructions += "\n" + intro
 		}
-		required = slices.DeleteFunc(required, func(rolePick skills.Selection) bool {
-			return slices.ContainsFunc(assigned, func(explicit skills.Selection) bool { return explicit.Name == rolePick.Name })
-		})
-		assigned = append(required, assigned...)
-	}
-	if role == "lead" && !scope.Pinned && !scope.ReplyOnly {
-		architect, err := e.cfg.Skills.Resolve(ctx, []string{store.SeedSkillID("architect")})
-		if err != nil && !errors.Is(err, store.ErrNotFound) {
-			return err
-		}
-		if len(architect) != 0 {
-			assigned = append(assigned, architect...)
-			opts.DeveloperInstructions += "\nUse architect only when planning a large or open-ended app. Sketch locally; never run arena or delegate."
+		for _, skill := range given {
+			opts.DeveloperInstructions += "\n- " + skill.Name + ": " + skill.Path
 		}
 	}
-	index := e.cfg.Skills.IndexPath()
-	opts.ReadRoots = append(opts.ReadRoots, filepath.Dir(index))
-	lines := []string{"Skill index: " + index}
-	for _, skill := range assigned {
-		path, err := filepath.EvalSymlinks(skill.Path)
-		if err != nil {
-			return err
-		}
-		line := skill.Name + ": " + path
-		if !slices.Contains(opts.SkillPaths, path) {
-			opts.SkillPaths = append(opts.SkillPaths, path)
-		}
-		if !slices.Contains(lines, line) {
-			lines = append(lines, line)
-		}
-	}
-	opts.DeveloperInstructions += "\nOpen the relevant skill paths only. Skills offer guidance within this channel's existing permissions:\n" + strings.Join(lines, "\n")
-	if scope.SkillQuery != "" {
-		shortlist, err := e.cfg.Skills.Select(ctx, scope.SkillQuery, 30)
-		if err != nil {
-			return err
-		}
-		for _, skill := range shortlist {
-			source := ""
-			if skill.External {
-				source = " (external, pinned by the app)"
-			}
-			opts.DeveloperInstructions += fmt.Sprintf("\nSkill candidate %q%s, description %q", skill.Name, source, skill.Description)
-		}
-	}
-	return nil
-}
-
-func (e *Engine) pinPartSkills(ctx context.Context, s *projectState, part partSpec) error {
-	if e.cfg.Skills == nil || s.PartSkills[part.ID] != nil {
+	paths("Skills picked for this work. Read each one before you start, and follow it within your permissions:", scope.Picks)
+	if scope.PicksOnly {
+		library.Used(scope.Picks)
 		return nil
 	}
-	role := "worker"
-	if part.Narrow {
-		role = "narrow"
+	own, _ := library.Pick(slices.DeleteFunc(slices.Clone(roleSkills[role]), func(name string) bool {
+		return slices.ContainsFunc(scope.Picks, func(picked skills.Skill) bool { return picked.Name == name })
+	}))
+	paths("Skills for your role. Open one when it applies:", own)
+	library.Used(slices.Concat(scope.Picks, own))
+	if role != "lead" {
+		return nil
 	}
-	names := append(roleSkills(role), part.Skills...)
-	for i, name := range names {
-		if name == "correct" {
-			names[i] = store.SeedSkillID(name)
-		}
-	}
-
-	if draft := part.NewSkill; draft != nil {
-		_, err := e.cfg.Skills.Create(ctx, skills.Draft{
-			Name: draft.Name, Description: draft.Description, Body: skillBody(draft.Body),
-			SourceLabel: "Project plan",
-		})
-		if err != nil {
-			return fmt.Errorf("save new skill %q: %w", draft.Name, err)
-		}
-		if !slices.Contains(names, draft.Name) {
-			names = append(names, draft.Name)
-		}
-	}
-	pinned, err := e.cfg.Skills.Resolve(ctx, names)
+	list, err := library.List()
 	if err != nil {
-		return fmt.Errorf("part %s skill selection: %w", part.ID, err)
+		return err
 	}
-	if s.PartSkills == nil {
-		s.PartSkills = map[string][]skills.Selection{}
+	opts.DeveloperInstructions += "\nThe whole skill library. A skill is at " + filepath.Join(library.Root(), "<name>", "SKILL.md") + ":"
+	for _, skill := range list {
+		if !skill.Archived {
+			name := skill.Name
+			if skill.Source == skills.Learned {
+				name += " (learned)"
+			}
+			opts.DeveloperInstructions += "\n- " + name + ": " + skill.Description
+		}
 	}
-	s.PartSkills[part.ID] = pinned
-	return e.save(ctx, s, "")
+	return nil
 }
 
-func skillStack(folder string) string {
-	exists := func(name string) bool {
-		info, err := os.Lstat(filepath.Join(folder, name))
-		return err == nil && info.Mode()&os.ModeSymlink == 0
+// settlePartSkills takes the names the library doesn't have off a part, with a
+// note in its thread.
+func (e *Engine) settlePartSkills(ctx context.Context, s *projectState, part partSpec) (partSpec, error) {
+	_, missing := e.cfg.Skills.Pick(part.Skills)
+	if len(missing) == 0 {
+		return part, nil
 	}
-	var stack []string
-	if exists("go.mod") {
-		stack = append(stack, "Go")
+	if _, err := e.cfg.Store.SendAppMessage(ctx, store.AppMessageInput{
+		ChannelID: "thread:" + store.ProjectPartID(s.ProjectID, s.Plan.Milestone.Number, part.ID), ClientID: "missing-optional-skills",
+		Text: "This part will continue without skills that aren’t available in the library. Skipped " + learningTail(strings.Join(missing, ", ")) + ".",
+	}); err != nil {
+		return part, err
 	}
-	if exists("composer.json") {
-		stack = append(stack, "PHP Composer")
-		if exists("artisan") {
-			stack = append(stack, "Laravel")
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	part = part.withoutSkills(missing)
+	s.Plan.Parts[slices.IndexFunc(s.Plan.Parts, func(planned partSpec) bool { return planned.ID == part.ID })] = part
+	return part, e.saveLocked(ctx, s)
+}
+
+func (p partSpec) withoutSkills(names []string) partSpec {
+	p.Skills = slices.DeleteFunc(slices.Clone(p.Skills), func(name string) bool { return slices.Contains(names, name) })
+	return p
+}
+
+func (e *Engine) personalSkillPlanningNote() string {
+	names := e.cfg.Skills.Personal()
+	if len(names) == 0 {
+		return ""
+	}
+	data, _ := json.Marshal(names)
+	return "\nPersonal skills (the operator's own; the app asks them before a part uses one): " + string(data)
+}
+
+// offerPersonalSkills asks on the access card before a part uses one of the
+// operator's own skills that isn't in the library yet. The parts that use it
+// wait for the card, like any part that needs access.
+func (e *Engine) offerPersonalSkills(ctx context.Context, s *projectState) error {
+	personal := e.cfg.Skills.Personal()
+	for _, part := range s.Plan.Parts {
+		if _, done := s.Completed[part.ID]; done {
+			continue
+		}
+		for _, name := range part.Skills {
+			if !slices.Contains(personal, name) {
+				continue
+			}
+			if _, err := e.pauseForPermission(ctx, s, &accessNeed{access: "skill", server: name}, part.ID); err != nil {
+				return err
+			}
+			break
 		}
 	}
-	if exists("ProjectSettings") {
-		stack = append(stack, "Unity")
-	}
-	if exists("pyproject.toml") {
-		stack = append(stack, "Python")
-	}
-	if exists("Cargo.toml") {
-		stack = append(stack, "Rust")
-	}
-	if manifest := filepath.Join(folder, "package.json"); exists("package.json") {
-		stack = append(stack, "Node JavaScript")
-		info, err := os.Lstat(manifest)
-		if err == nil && info.Mode().IsRegular() && info.Size() <= 65536 {
-			if file, err := os.Open(manifest); err == nil {
-				var packageJSON struct {
-					Dependencies, DevDependencies map[string]json.RawMessage
-				}
-				err := json.NewDecoder(io.LimitReader(file, 65537)).Decode(&packageJSON)
-				_ = file.Close()
-				if err == nil {
-					for _, name := range []string{"react", "vite", "typescript", "svelte", "vue"} {
-						if packageJSON.Dependencies[name] != nil || packageJSON.DevDependencies[name] != nil {
-							stack = append(stack, name)
-						}
-					}
-				}
+	return nil
+}
+
+// settleSkillImport ends a skill card. Allow copies the skill into the
+// library, where the parts find it by name. Deny takes it off the parts.
+func (e *Engine) settleSkillImport(ctx context.Context, s *projectState, allowed bool, answers ...string) error {
+	name := s.Wait.Payload.Grant.SkillName
+	if allowed {
+		if err := e.cfg.Skills.Import([]string{name}); err != nil {
+			allowed = false
+			if _, err := e.cfg.Store.SendAppMessage(ctx, store.AppMessageInput{ChannelID: s.ChannelID, Detail: err.Error(),
+				Text: "I couldn't copy your skill " + name + ", so the work goes on without it."}); err != nil {
+				return err
 			}
 		}
 	}
-	return strings.Join(stack, " ")
-}
-
-func skillBody(text string) string {
-	text = strings.TrimSpace(text)
-	if rest, ok := strings.CutPrefix(text, "---\n"); ok {
-		if _, body, found := strings.Cut(rest, "\n---\n"); found {
-			return strings.TrimSpace(body)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !allowed {
+		for i, part := range s.Plan.Parts {
+			s.Plan.Parts[i] = part.withoutSkills([]string{name})
 		}
 	}
-	return text
+	s.Wait = nil
+	return e.saveLocked(ctx, s, answers...)
 }

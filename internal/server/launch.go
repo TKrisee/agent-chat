@@ -14,76 +14,60 @@ type LaunchController interface {
 	Status(projectID string) store.LaunchResult
 }
 
-// LegacyLaunchController checks the one legacy static entry point against the
-// verified delivery. No generic file discovery is performed by the server.
-type LegacyLaunchController interface {
-	CanLaunchLegacy(context.Context, store.LaunchTarget) bool
-}
-
-func (s *Server) SetLaunchController(controller LaunchController) { s.launchController = controller }
-
 func (s *Server) applyLaunch(ctx context.Context, project *store.Project) {
-	project.Launch = nil
-	target, err := s.store.ProjectLaunchTarget(ctx, store.OperatorID, project.ID)
+	target, err := s.Store.ProjectLaunchTarget(ctx, project.ID)
 	if err != nil {
 		return
 	}
-	if target.Spec != nil {
-		label := "Open project"
-		if target.Spec.Kind == "run" {
-			label = "Run project"
-		}
-		project.Launch = &store.LaunchPreview{Kind: target.Spec.Kind, Label: label, Folder: target.Spec.Folder, MergedCheckSkipped: target.MergedCheckSkipped}
-	} else if supports, ok := s.launchController.(LegacyLaunchController); ok && supports.CanLaunchLegacy(ctx, target) {
-		project.Launch = &store.LaunchPreview{Kind: "open", Label: "Open project"}
-	}
-	if project.Launch != nil && s.launchController != nil {
-		state := s.launchController.Status(project.ID)
-		project.Launch.Running, project.Launch.URL = state.Running, state.URL
-	}
+	state := s.Launches.Status(project.ID)
+	project.Launch = target.Preview()
+	project.Launch.Running, project.Launch.URL = state.Running, state.URL
 }
 
 func (s *Server) launch(w http.ResponseWriter, r *http.Request) {
+	s.projectLaunchMu.Lock()
+	defer s.projectLaunchMu.Unlock()
+
 	var input struct {
 		ProjectID string `json:"projectId"`
 	}
 	if !decodeBody(w, r, &input) {
 		return
 	}
-	if s.launchController == nil {
-		s.writeStoreError(w, store.ErrUnsupported)
-		return
-	}
-	target, err := s.store.ProjectLaunchTarget(r.Context(), store.OperatorID, input.ProjectID)
+	target, err := s.Store.ProjectLaunchTarget(r.Context(), input.ProjectID)
 	if err != nil {
 		s.writeStoreError(w, err)
 		return
 	}
 	stop := r.URL.Path == "/api/launch/stop"
+	if !stop {
+		pending, err := s.Store.ProjectRemovalPending(r.Context(), input.ProjectID)
+		if err != nil {
+			s.writeStoreError(w, err)
+			return
+		}
+		if pending {
+			writeError(w, http.StatusConflict, "This project is queued for removal.")
+			return
+		}
+	}
 	var state store.LaunchResult
 	if stop {
-		state, err = s.launchController.Stop(r.Context(), target)
+		state, err = s.Launches.Stop(r.Context(), target)
 	} else {
-		if target.Spec == nil {
-			supports, ok := s.launchController.(LegacyLaunchController)
-			if !ok || !supports.CanLaunchLegacy(r.Context(), target) {
-				s.writeStoreError(w, store.ErrNotFound)
-				return
-			}
-		}
-		state, err = s.launchController.Launch(r.Context(), target)
+		state, err = s.Launches.Launch(r.Context(), target)
 	}
 	if err != nil {
 		if errors.Is(err, store.ErrUnsupported) || errors.Is(err, store.ErrInvalid) || errors.Is(err, store.ErrNotFound) {
 			s.writeStoreError(w, err)
 		} else {
-			s.logger.Error("project launch operation failed", "error", err)
+			s.Logger.Error("project launch operation failed", "error", err)
 			writeError(w, http.StatusConflict, "Could not open or run the delivered project.")
 		}
 		return
 	}
-	if err := s.store.NotifyProjectLaunch(context.WithoutCancel(r.Context()), store.OperatorID, input.ProjectID); err != nil {
-		s.logger.Error("could not update project launch status", "error", err)
+	if err := s.Store.NotifyProjectLaunch(context.WithoutCancel(r.Context()), input.ProjectID); err != nil {
+		s.Logger.Error("could not update project launch status", "error", err)
 	}
 	writeJSON(w, http.StatusOK, struct {
 		OK bool `json:"ok"`

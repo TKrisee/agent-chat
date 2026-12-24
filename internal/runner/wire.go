@@ -3,45 +3,141 @@ package runner
 import (
 	"bufio"
 	"context"
-	"crypto/sha256"
-	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"io"
 	"os/exec"
+	"slices"
 	"strconv"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/TKrisee/agent-chat/internal/debug"
+	"github.com/TKrisee/agent-chat/internal/platform"
 )
 
 const maxFrame = 4 << 20
 
 var ErrDisconnected = errors.New("Codex app-server disconnected")
 
+// lineProcess is a CLI that takes JSON lines on stdin and writes JSON lines
+// on stdout. Stopping it kills its whole process group.
+type lineProcess struct {
+	cmd     *exec.Cmd
+	stdin   io.WriteCloser
+	stdout  io.ReadCloser
+	stop    context.CancelFunc
+	dead    <-chan struct{}
+	exited  chan struct{}
+	writeMu sync.Mutex
+	timeout time.Duration
+	talk    *debug.Transcript
+}
+
+// startLineProcess starts the CLI after configure (when given) has set its
+// folder, environment and error output. about says in a debug build whose
+// process it is.
+func startLineProcess(name string, about any, executable string, args []string, timeout time.Duration, configure func(*exec.Cmd)) (*lineProcess, error) {
+	ctx, stop := context.WithCancel(context.Background())
+	cmd := exec.CommandContext(ctx, executable, args...)
+	if configure != nil {
+		configure(cmd)
+	}
+	group := platform.NewGroup(cmd)
+	stdin, err := cmd.StdinPipe()
+	if err != nil {
+		stop()
+		return nil, err
+	}
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		stop()
+		return nil, errors.Join(err, stdin.Close())
+	}
+	// The reader ends on stop even when a child that left the group keeps stdout.
+	cmd.Cancel = func() error { return errors.Join(group.End(), stdout.Close()) }
+	cmd.WaitDelay = time.Second
+	if err := group.Start(); err != nil {
+		stop()
+		return nil, err
+	}
+	return &lineProcess{cmd: cmd, stdin: stdin, stdout: stdout, stop: stop, dead: ctx.Done(), exited: make(chan struct{}), timeout: timeout,
+		talk: debug.NewTranscript(name, about)}, nil
+}
+
+// serve reads stdout with read, then stops and reaps the process, runs ended
+// and closes exited.
+func (p *lineProcess) serve(read func(io.Reader), ended func()) {
+	go func() {
+		read(p.talk.Tee(p.stdout))
+		p.stop()
+		p.talk.Close(p.cmd.Wait())
+		ended()
+		close(p.exited)
+	}()
+}
+
+// writeLine writes one JSON line. A write that doesn't finish in time stops
+// the process, since its input stream is then in an unknown state. A write
+// to a stopped process fails at once.
+func (p *lineProcess) writeLine(ctx context.Context, message any) error {
+	data, err := json.Marshal(message)
+	if err != nil {
+		return err
+	}
+	if len(data) >= maxFrame {
+		return errors.New("provider message is too large")
+	}
+	ctx, cancel := context.WithTimeout(ctx, p.timeout)
+	defer cancel()
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	done := make(chan error, 1)
+	go func() {
+		p.writeMu.Lock()
+		defer p.writeMu.Unlock()
+		select {
+		case <-p.dead:
+			done <- ErrDisconnected
+			return
+		default:
+		}
+		p.talk.Sent(data)
+		_, err := p.stdin.Write(append(data, '\n'))
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		if err != nil {
+			p.stop()
+		}
+		return err
+	case <-ctx.Done():
+		p.stop()
+		return ctx.Err()
+	}
+}
+
 type wire struct {
-	cmd      *exec.Cmd
-	stdin    io.WriteCloser
-	stdout   io.ReadCloser
-	writeMu  sync.Mutex
-	mu       sync.Mutex
-	pending  map[string]chan frame
-	dead     chan struct{}
-	exited   chan struct{}
-	stopOnce sync.Once
-	next     atomic.Uint64
-	timeout  time.Duration
+	*lineProcess
+	mu      sync.Mutex
+	pending map[string]chan frame
+	next    atomic.Uint64
 }
 
 type frame struct {
-	id, rawID, method, result, failure, params                              string
-	thread, turn, status, item, kind, phase, message, command, exit, detail string
-	mcpServer                                                               string
-	willRetry                                                               bool
-	benchmarkAt                                                             time.Time
-	image                                                                   imageItem
+	id, rawID, method, result, failure                       string
+	thread, turn, status, item, kind, phase, message, detail string
+	willRetry                                                bool
+	image                                                    imageItem
 }
+
+// codexNotifications are the notifications whose params the runner reads.
+var codexNotifications = []string{"turn/started", "turn/completed", "item/started", "item/completed",
+	"item/agentMessage/delta", "item/reasoning/summaryTextDelta", "item/reasoning/summaryPartAdded", "item/reasoning/textDelta", "item/mcpToolCall/progress", "item/commandExecution/outputDelta", "item/fileChange/outputDelta",
+	"turn/plan/updated", "item/plan/delta", "turn/diff/updated", "thread/tokenUsage/updated", "error"}
 
 func decodeFrame(data []byte) (frame, error) {
 	var envelope struct {
@@ -55,11 +151,27 @@ func decodeFrame(data []byte) (frame, error) {
 		method: envelope.Method, failure: nonNull(envelope.Error),
 		rawID: nonNull(envelope.ID),
 	}
-	if f.rawID != "" {
-		if len(data) >= maxFrame {
-			return frame{}, errors.New("oversized Codex RPC frame")
+	var params struct {
+		ThreadID, TurnID string
+		WillRetry        bool
+		Error            json.RawMessage
+		Turn             struct {
+			ID, Status string
+			Error      json.RawMessage
 		}
-		f.params = string(envelope.Params)
+		Item struct{ ID, Type, Phase, Text string }
+	}
+	if f.rawID == "" && len(envelope.Params) != 0 && slices.Contains(codexNotifications, f.method) {
+		if err := json.Unmarshal(envelope.Params, &params); err != nil {
+			return frame{}, err
+		}
+	}
+	// Only image items may pass the RPC limit; readCodexFrame caps them.
+	image := params.Item.Type == "imageGeneration" && (f.method == "item/started" || f.method == "item/completed")
+	if len(data) >= maxFrame && !image {
+		return frame{}, errors.New("oversized Codex RPC frame")
+	}
+	if f.rawID != "" {
 		f.result = string(envelope.Result)
 		if f.method != "" {
 			f.id = f.rawID
@@ -72,47 +184,8 @@ func decodeFrame(data []byte) (frame, error) {
 		}
 		return f, nil
 	}
-	switch f.method {
-	case "turn/started", "turn/completed", "item/started", "item/completed",
-		"item/agentMessage/delta", "item/reasoning/summaryTextDelta", "item/reasoning/summaryPartAdded", "item/reasoning/textDelta", "item/mcpToolCall/progress", "item/commandExecution/outputDelta", "item/fileChange/outputDelta",
-		"turn/plan/updated", "item/plan/delta", "turn/diff/updated", "thread/tokenUsage/updated", "error":
-	default:
-		if len(data) >= maxFrame {
-			return frame{}, errors.New("oversized Codex RPC frame")
-		}
-		f.params = string(envelope.Params)
-		return f, nil
-	}
-	if len(envelope.Params) == 0 {
-		return f, nil
-	}
-	var params struct {
-		ThreadID, TurnID string
-		WillRetry        bool
-		Error            json.RawMessage
-		Turn             struct {
-			ID, Status string
-			Error      json.RawMessage
-		}
-		Item struct {
-			ID, Type, Phase, Text, Command string
-			Server                         string
-			ExitCode                       *int
-		}
-	}
-	if err := json.Unmarshal(envelope.Params, &params); err != nil {
-		return frame{}, err
-	}
-	if params.Item.Type == "imageGeneration" && (f.method == "item/started" || f.method == "item/completed") {
-		if len(data) >= maxImageFrame {
-			return frame{}, errors.New("oversized Codex image frame")
-		}
+	if image {
 		f.image = decodeImageItem(envelope.Params)
-	} else {
-		if len(data) >= maxFrame {
-			return frame{}, errors.New("oversized Codex RPC frame")
-		}
-		f.params = string(envelope.Params)
 	}
 	f.thread, f.turn, f.willRetry = params.ThreadID, params.TurnID, params.WillRetry
 	if f.turn == "" {
@@ -123,11 +196,7 @@ func decodeFrame(data []byte) (frame, error) {
 		f.detail = nonNull(params.Error)
 	}
 	f.item, f.kind, f.phase = params.Item.ID, params.Item.Type, params.Item.Phase
-	f.message, f.command = params.Item.Text, params.Item.Command
-	f.mcpServer = params.Item.Server
-	if params.Item.ExitCode != nil {
-		f.exit = strconv.Itoa(*params.Item.ExitCode)
-	}
+	f.message = params.Item.Text
 	return f, nil
 }
 
@@ -136,23 +205,6 @@ func nonNull(value json.RawMessage) string {
 		return ""
 	}
 	return string(value)
-}
-
-func (w *wire) send(message any) error {
-	data, err := json.Marshal(message)
-	if err != nil {
-		return err
-	}
-	if len(data) >= maxFrame {
-		return errors.New("Codex message is too large")
-	}
-	w.writeMu.Lock()
-	defer w.writeMu.Unlock()
-	_, err = w.stdin.Write(append(data, '\n'))
-	if err != nil {
-		w.stop()
-	}
-	return err
 }
 
 func (w *wire) request(ctx context.Context, method string, params any) (string, error) {
@@ -168,18 +220,8 @@ func (w *wire) request(ctx context.Context, method string, params any) (string, 
 	w.pending[key] = reply
 	w.mu.Unlock()
 	defer func() { w.mu.Lock(); delete(w.pending, key); w.mu.Unlock() }()
-	sent := make(chan error, 1)
-	go func() { sent <- w.send(map[string]any{"id": id, "method": method, "params": params}) }()
-	select {
-	case err := <-sent:
-		if err != nil {
-			return "", err
-		}
-	case <-ctx.Done():
-		w.stop()
-		return "", ctx.Err()
-	case <-w.dead:
-		return "", ErrDisconnected
+	if err := w.writeLine(ctx, map[string]any{"id": id, "method": method, "params": params}); err != nil {
+		return "", err
 	}
 	select {
 	case f := <-reply:
@@ -198,17 +240,7 @@ type providerError struct{ method, detail string }
 
 func (e *providerError) Error() string { return "Codex " + e.method + ": " + e.detail }
 
-func (w *wire) stop() {
-	w.stopOnce.Do(func() {
-		close(w.dead)
-		_ = w.stdin.Close()
-		_ = w.cmd.Process.Kill()
-		_ = w.stdout.Close()
-	})
-}
-
 func (w *wire) read(stdout io.Reader, notify func(frame)) {
-	defer w.stop()
 	reader := bufio.NewReaderSize(stdout, 64<<10)
 	for {
 		data, err := readCodexFrame(reader)
@@ -269,39 +301,14 @@ func (w *wire) reject(f frame) {
 	default:
 		msg["error"] = map[string]any{"code": -32601, "message": "Unsupported server request"}
 	}
-	done := make(chan error, 1)
-	go func() { done <- w.send(msg) }()
-	select {
-	case <-done:
-	case <-time.After(w.timeout):
-		w.stop()
-	case <-w.dead:
-	}
+	_ = w.writeLine(context.Background(), msg)
 }
 
-// Generated image payloads never enter frame.params or event logs.
+// Generated image payloads never enter a frame or event logs.
 func decodeImageItem(raw json.RawMessage) imageItem {
 	var fields struct {
-		Item struct{ Status, SavedPath, Result, FileID string }
+		Item struct{ Status, SavedPath string }
 	}
-	if json.Unmarshal(raw, &fields) != nil {
-		return imageItem{}
-	}
-	item := imageItem{status: fields.Item.Status, savedPath: fields.Item.SavedPath}
-	value := strings.TrimSpace(fields.Item.Result)
-	if value == "" {
-		item.fileRef = fields.Item.FileID != ""
-		return item
-	}
-	if len(value) > (maxGeneratedImage+2)/3*4 || fields.Item.FileID != "" {
-		return item
-	}
-	hasher := sha256.New()
-	pixels := base64.NewDecoder(base64.StdEncoding.Strict(), strings.NewReader(value))
-	size, err := io.Copy(hasher, io.LimitReader(pixels, maxGeneratedImage+1))
-	if err == nil && size > 0 && size <= maxGeneratedImage {
-		item.inline = true
-		copy(item.digest[:], hasher.Sum(nil))
-	}
-	return item
+	_ = json.Unmarshal(raw, &fields)
+	return imageItem{status: fields.Item.Status, savedPath: fields.Item.SavedPath}
 }

@@ -2,28 +2,47 @@ package store
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 )
 
+// openStore opens the database at path and closes it when the test ends.
 func openStore(t *testing.T, path string) *Store {
 	t.Helper()
-	st, err := Open(path)
+	st, err := Open(path, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(func() { _ = st.Close() })
 	return st
+}
+
+// newStore opens a fresh database in a temporary folder.
+func newStore(t *testing.T) *Store {
+	t.Helper()
+	return openStore(t, filepath.Join(t.TempDir(), "store.sqlite"))
+}
+
+// newProject creates a project in a fresh folder.
+func newProject(t *testing.T, st *Store, name string) (Project, Channel) {
+	t.Helper()
+	project, channel, err := st.CreateProject(t.Context(), "", ProjectInput{Name: name, Folder: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return project, channel
 }
 
 func TestChatPersistsAndReplaysFromSnapshot(t *testing.T) {
 	ctx := context.Background()
 	path := filepath.Join(t.TempDir(), "chat space.sqlite3")
 	st := openStore(t, path)
-	t.Cleanup(func() { _ = st.Close() })
 
-	snapshot, err := st.Snapshot(ctx, OperatorID)
+	snapshot, err := st.Snapshot(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -32,23 +51,20 @@ func TestChatPersistsAndReplaysFromSnapshot(t *testing.T) {
 		t.Fatalf("unexpected initial snapshot: %+v", snapshot)
 	}
 
-	project, channel, err := st.CreateProject(ctx, OperatorID, ProjectInput{Name: "Week Grid", Folder: filepath.Join(t.TempDir(), "week-grid")})
-	if err != nil {
-		t.Fatal(err)
-	}
-	first, err := st.Send(ctx, OperatorID, SendInput{
+	project, channel := newProject(t, st, "Week Grid")
+	first, err := st.Send(ctx, SendInput{
 		ClientID: "one", ChannelID: channel.ID, Text: "Build a weekly grid",
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	app, err := st.SendAppMessage(ctx, OperatorID, AppMessageInput{
-		ChannelID: channel.ID, RequesterID: OperatorID, Text: "Saved that request", MentionOperator: true,
+	app, err := st.SendAppMessage(ctx, AppMessageInput{
+		ChannelID: channel.ID, Text: "Saved that request", MentionOperator: true,
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	last, err := st.Send(ctx, OperatorID, SendInput{
+	last, err := st.Send(ctx, SendInput{
 		ClientID: "two", ChannelID: channel.ID, Text: "Thanks", ReplyTo: app.ID, Ping: true,
 	})
 	if err != nil {
@@ -57,11 +73,11 @@ func TestChatPersistsAndReplaysFromSnapshot(t *testing.T) {
 	if last.ReplyTo == nil || last.ReplyTo.Excerpt != app.Text || last.ReplyTo.MessageID != app.ID {
 		t.Fatalf("reply was not bound to its source: %+v", last.ReplyTo)
 	}
-	events, err := st.Events(ctx, OperatorID, snapshot.Seq, 20)
+	events, err := st.Events(ctx, snapshot.Seq, 20)
 	if err != nil {
 		t.Fatal(err)
 	}
-	wantKinds := []string{"project.updated", "channel.updated", "message.created", "message.created", "channel.updated", "inbox.updated", "message.created"}
+	wantKinds := []string{"project.updated", "channel.updated", "member.updated", "message.created", "message.created", "channel.updated", "inbox.updated", "message.created"}
 	if len(events) != len(wantKinds) {
 		t.Fatalf("got %d events, want %d", len(events), len(wantKinds))
 	}
@@ -74,7 +90,7 @@ func TestChatPersistsAndReplaysFromSnapshot(t *testing.T) {
 		t.Fatal(err)
 	}
 	st = openStore(t, path)
-	recovered, err := st.Snapshot(ctx, OperatorID)
+	recovered, err := st.Snapshot(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -86,18 +102,18 @@ func TestChatPersistsAndReplaysFromSnapshot(t *testing.T) {
 	if recovered.Messages[channel.ID][2].ReplyTo.MessageID != app.ID {
 		t.Fatal("restart lost reply linkage")
 	}
-	history, err := st.Messages(ctx, OperatorID, channel.ID, last.Seq, 2)
+	history, err := st.FilterMessages(ctx, channel.ID, "", false, last.Seq, 2)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if len(history) != 2 || history[0].ID != first.ID || history[1].ID != app.ID {
 		t.Fatalf("unexpected history page: %+v", history)
 	}
-	marked, err := st.MarkRead(ctx, OperatorID, channel.ID, recovered.Seq)
+	marked, err := st.MarkRead(ctx, channel.ID, recovered.Seq)
 	if err != nil || marked.Unread != 0 || marked.Mentions != 0 || marked.LastReadSeq != recovered.Seq {
 		t.Fatalf("mark read: %+v, %v", marked, err)
 	}
-	tail, err := st.Events(ctx, OperatorID, recovered.Seq, 20)
+	tail, err := st.Events(ctx, recovered.Seq, 20)
 	if err != nil || len(tail) != 2 || tail[0].Type != "channel.updated" || tail[1].Type != "inbox.updated" {
 		t.Fatalf("events after snapshot: %+v, %v", tail, err)
 	}
@@ -105,8 +121,7 @@ func TestChatPersistsAndReplaysFromSnapshot(t *testing.T) {
 
 func TestSendIdempotencyUnderConcurrencyAndScopes(t *testing.T) {
 	ctx := context.Background()
-	st := openStore(t, filepath.Join(t.TempDir(), "chat.sqlite3"))
-	t.Cleanup(func() { _ = st.Close() })
+	st := newStore(t)
 	input := SendInput{ClientID: "retry", ChannelID: ShopID, Text: "Original"}
 
 	const callers = 8
@@ -120,7 +135,7 @@ func TestSendIdempotencyUnderConcurrencyAndScopes(t *testing.T) {
 		workers.Add(1)
 		go func() {
 			defer workers.Done()
-			message, err := st.Send(ctx, OperatorID, input)
+			message, err := st.Send(ctx, input)
 			results <- result{message, err}
 		}()
 	}
@@ -138,42 +153,84 @@ func TestSendIdempotencyUnderConcurrencyAndScopes(t *testing.T) {
 			t.Fatalf("retry created a second message: %s vs %s", row.message.ID, savedID)
 		}
 	}
-	before, err := st.Sequence(ctx, OperatorID)
+	before, err := st.Sequence(ctx)
 	if err != nil || before != 1 {
 		t.Fatalf("duplicate sends changed sequence: %d, %v", before, err)
 	}
 	input.Text = "Changed input on retry"
-	retry, err := st.Send(ctx, OperatorID, input)
+	retry, err := st.Send(ctx, input)
 	if err != nil || retry.ID != savedID || retry.Text != "Original" {
 		t.Fatalf("retry failed to return original: %+v, %v", retry, err)
 	}
-	other, err := st.Send(ctx, "another-principal", input)
-	if err != nil || other.ID == savedID {
-		t.Fatalf("different principals deduplicated incorrectly: %+v, %v", other, err)
-	}
-	_, channel, err := st.CreateProject(ctx, OperatorID, ProjectInput{Name: "Second", Folder: t.TempDir()})
-	if err != nil {
-		t.Fatal(err)
-	}
+	_, channel := newProject(t, st, "Second")
 	input.ChannelID = channel.ID
-	if _, err := st.Send(ctx, "another-principal", input); !errors.Is(err, ErrNotFound) {
-		t.Fatalf("another principal sent to a private project: %v", err)
-	}
 	input.ReplyTo = savedID
-	before, err = st.Sequence(ctx, OperatorID)
+	before, err = st.Sequence(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := st.Send(ctx, OperatorID, input); !errors.Is(err, ErrNotFound) {
+	if _, err := st.Send(ctx, input); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("cross-channel reply was accepted: %v", err)
 	}
-	after, err := st.Sequence(ctx, OperatorID)
+	after, err := st.Sequence(ctx)
 	if err != nil || after != before {
 		t.Fatalf("failed send leaked an event: %d → %d, %v", before, after, err)
 	}
 	input.ReplyTo = ""
-	separate, err := st.Send(ctx, OperatorID, input)
+	separate, err := st.Send(ctx, input)
 	if err != nil || separate.ID == savedID {
 		t.Fatalf("different conversations deduplicated incorrectly: %+v, %v", separate, err)
+	}
+}
+
+func TestSearchPagesNewestFirst(t *testing.T) {
+	ctx := context.Background()
+	st := newStore(t)
+	var sent []Message
+	for _, text := range []string{"apple one", "pear", "apple two", "apple three"} {
+		message, err := st.Send(ctx, SendInput{ClientID: text, ChannelID: ShopID, Text: text})
+		if err != nil {
+			t.Fatal(err)
+		}
+		sent = append(sent, message)
+	}
+	first, err := st.Search(ctx, "APPLE", "", 0, 2)
+	if err != nil || len(first.Hits) != 2 || first.Hits[0].MessageID != sent[3].ID || first.Hits[1].MessageID != sent[2].ID ||
+		first.NextBefore != sent[2].Seq {
+		t.Fatalf("first page: %+v %v", first, err)
+	}
+	rest, err := st.Search(ctx, "apple", "", first.NextBefore, 2)
+	if err != nil || len(rest.Hits) != 1 || rest.Hits[0].MessageID != sent[0].ID || rest.NextBefore != 0 {
+		t.Fatalf("next page: %+v %v", rest, err)
+	}
+}
+
+// A database another version made is refused, by name, and left as it is.
+func TestDatabaseOfAnotherVersionIsRefused(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "agentchat.sqlite3")
+	raw, err := sql.Open("sqlite3", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := raw.Exec("CREATE TABLE projects (id TEXT); PRAGMA user_version = 23"); err != nil {
+		t.Fatal(err)
+	}
+	if err := raw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if st, err := Open(path, nil); err == nil || !strings.Contains(err.Error(), path) {
+		if st != nil {
+			st.Close()
+		}
+		t.Fatalf("Open = %v, want a refusal naming %s", err, path)
+	}
+	raw, err = sql.Open("sqlite3", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer raw.Close()
+	var version int
+	if err := raw.QueryRow("PRAGMA user_version").Scan(&version); err != nil || version != 23 {
+		t.Fatalf("the refused database changed: version %d, %v", version, err)
 	}
 }

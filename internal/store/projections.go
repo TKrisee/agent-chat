@@ -5,8 +5,10 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"slices"
 	"strconv"
 	"strings"
+	"time"
 )
 
 func ProjectPartID(projectID string, milestone int, logicalID string) string {
@@ -17,26 +19,12 @@ func milestoneID(projectID string, index int) string {
 	return projectID + ":" + strconv.Itoa(index)
 }
 
-func listProjectRecords[T any](ctx context.Context, q querier, table, principal string) ([]T, error) {
-	return readRecords[T](ctx, q, "SELECT r.data FROM "+table+
-		" r JOIN projects p ON p.id=r.project_id WHERE p.owner_id=? ORDER BY r.rowid", principal)
+func listProjectRecords[T any](ctx context.Context, q querier, table string) ([]T, error) {
+	return readRecords[T](ctx, q, "SELECT data FROM "+table+" ORDER BY rowid")
 }
 
 func readRecords[T any](ctx context.Context, q querier, statement string, args ...any) ([]T, error) {
-	rows, err := q.QueryContext(ctx, statement, args...)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	result := []T{}
-	for rows.Next() {
-		item, err := readRecord[T](rows)
-		if err != nil {
-			return nil, err
-		}
-		result = append(result, item)
-	}
-	return result, rows.Err()
+	return queryAll(ctx, q, readRecord[T], statement, args...)
 }
 
 func readRecord[T any](row scanner) (T, error) {
@@ -51,208 +39,199 @@ func readRecord[T any](row scanner) (T, error) {
 	return item, nil
 }
 
-func (s *Store) SaveProjectPlan(ctx context.Context, principal, projectID string, plan ProjectPlan) error {
-	if principal == "" || projectID == "" || plan.Revision < 1 || plan.Milestone < 1 {
-		return ErrInvalid
-	}
-	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback()
-	_, projectChannel, err := lookupProjectChannel(ctx, tx, principal, projectID)
-	if err != nil {
-		return err
-	}
-
-	var currentMilestone, currentRevision int
-	err = tx.QueryRowContext(ctx, "SELECT milestone,revision FROM project_projection_heads WHERE project_id=?", projectID).
-		Scan(&currentMilestone, &currentRevision)
-	if err == nil && (plan.Milestone < currentMilestone ||
-		(plan.Milestone == currentMilestone && plan.Revision <= currentRevision)) {
-		return tx.Commit()
-	}
-	if err != nil && !errors.Is(err, sql.ErrNoRows) {
-		return err
-	}
-	if _, err := tx.ExecContext(ctx, `
-INSERT INTO project_projection_heads(project_id,milestone,revision) VALUES(?,?,?)
-ON CONFLICT(project_id) DO UPDATE SET milestone=excluded.milestone,revision=excluded.revision`,
-		projectID, plan.Milestone, plan.Revision); err != nil {
-		return err
-	}
-
-	for _, milestone := range plan.Milestones {
-		if milestone.Index < 1 || strings.TrimSpace(milestone.Title) == "" {
-			return ErrInvalid
-		}
-		switch milestone.State {
-		case "done", "current", "next":
-		default:
-			return ErrInvalid
-		}
-		milestone.ID, milestone.ProjectID = milestoneID(projectID, milestone.Index), projectID
-		if err := writeMilestone(ctx, tx, projectChannel.ID, milestone); err != nil {
-			return err
-		}
-	}
-
-	prior, err := readRecords[Part](ctx, tx,
-		"SELECT data FROM project_parts WHERE project_id=? AND milestone=?", projectID, plan.Milestone)
-	if err != nil {
-		return err
-	}
-	previous := make(map[string]Part, len(prior))
-	for _, part := range prior {
-		previous[part.ID] = part
-	}
-	keep := make(map[string]bool, len(plan.Keep))
-	for _, id := range plan.Keep {
-		keep[id] = true
-	}
-
-	card := PlanCard{Rev: plan.Revision, Parts: make([]PlanPart, 0, len(plan.Parts))}
-	current := make(map[string]bool, len(plan.Parts))
-	prefix := ProjectPartID(projectID, plan.Milestone, "")
-	for _, part := range plan.Parts {
-		if !strings.HasPrefix(part.ID, prefix) || len(part.ID) == len(prefix) || current[part.ID] ||
-			strings.TrimSpace(part.Title) == "" || !validPartStatus(part.Status) {
-			return ErrInvalid
-		}
-		part.ProjectID, part.Milestone = projectID, plan.Milestone
-		if old, ok := previous[part.ID]; ok && keep[part.ID] {
-			part.Status, part.Worker, part.Provider, part.Model = old.Status, old.Worker, old.Provider, old.Model
-			part.Try, part.LastCmd, part.Note, part.Worktree, part.Detail = old.Try, old.LastCmd, old.Note, old.Worktree, old.Detail
-		}
-		if err := writePart(ctx, tx, projectChannel.ID, part); err != nil {
-			return err
-		}
-		if err := ensurePartThread(ctx, tx, principal, part); err != nil {
-			return err
-		}
-		current[part.ID] = true
-		card.Parts = append(card.Parts, PlanPart{ID: part.ID, Title: part.Title, Status: part.Status, Detail: part.CheckCommand})
-	}
-	for _, old := range prior {
-		if current[old.ID] || old.Status == "cancelled" {
-			continue
-		}
-		old.Status = "cancelled"
-		if err := writePart(ctx, tx, projectChannel.ID, old); err != nil {
-			return err
-		}
-		if err := writeWorkerPresence(ctx, tx, projectChannel.ID, old); err != nil {
-			return err
-		}
-	}
-	if currentMilestone != 0 && currentMilestone < plan.Milestone {
-		history, err := readRecords[Part](ctx, tx, "SELECT data FROM project_parts WHERE project_id=? AND milestone=?", projectID, currentMilestone)
+func (s *Store) SaveProjectPlan(ctx context.Context, projectID string, plan ProjectPlan) error {
+	return s.write(ctx, func(tx *sql.Tx) error {
+		_, projectChannel, err := lookupProjectChannel(ctx, tx, projectID)
 		if err != nil {
 			return err
 		}
-		for _, part := range history {
-			if err := writeWorkerPresence(ctx, tx, projectChannel.ID, Part{ID: part.ID, ProjectID: part.ProjectID,
-				Worker: part.Worker, Model: part.Model, Provider: part.Provider, Status: "cancelled"}); err != nil {
+
+		var currentMilestone, currentRevision int
+		err = tx.QueryRowContext(ctx, "SELECT milestone,revision FROM project_projection_heads WHERE project_id=?", projectID).
+			Scan(&currentMilestone, &currentRevision)
+		if err == nil && (plan.Milestone < currentMilestone ||
+			(plan.Milestone == currentMilestone && plan.Revision <= currentRevision)) {
+			return nil
+		}
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, `
+INSERT INTO project_projection_heads(project_id,milestone,revision) VALUES(?,?,?)
+ON CONFLICT(project_id) DO UPDATE SET milestone=excluded.milestone,revision=excluded.revision`,
+			projectID, plan.Milestone, plan.Revision); err != nil {
+			return err
+		}
+
+		for _, milestone := range plan.Milestones {
+			milestone.ID, milestone.ProjectID = milestoneID(projectID, milestone.Index), projectID
+			if err := writeMilestone(ctx, tx, projectChannel.ID, milestone); err != nil {
 				return err
 			}
 		}
-	}
 
-	if strings.TrimSpace(plan.Brief) != "" {
-		if err := upsertProjectPin(ctx, tx, principal, projectChannel.ID, "brief", "Brief: "+plan.Brief); err != nil {
+		if err := dropMilestones(ctx, tx, projectChannel.ID, projectID, len(plan.Milestones)); err != nil {
 			return err
 		}
-	}
-	if plan.Assumptions != nil {
-		text := "Assumptions: - " + strings.Join(plan.Assumptions, "\n- ")
-		if len(plan.Assumptions) == 0 {
-			text = ""
-		}
-		if err := upsertProjectPin(ctx, tx, principal, projectChannel.ID, "assumptions", text); err != nil {
-			return err
-		}
-	}
-	previousPins, err := readRecords[string](ctx, tx,
-		"SELECT json_quote(id) FROM messages WHERE channel_id=? AND pinned AND kind IN ('plan','replan')", projectChannel.ID)
-	if err != nil {
-		return err
-	}
-	for _, id := range previousPins {
-		if _, err := tx.ExecContext(ctx, "UPDATE messages SET pinned=0 WHERE id=?", id); err != nil {
-			return err
-		}
-		old, err := scanMessage(tx.QueryRowContext(ctx, "SELECT "+messageColumns+messageJoin+"WHERE m.id=?", id), principal)
+
+		prior, err := readRecords[Part](ctx, tx,
+			"SELECT data FROM project_parts WHERE project_id=? AND milestone=?", projectID, plan.Milestone)
 		if err != nil {
 			return err
 		}
-		if err := addEvent(ctx, tx, projectChannel.ID, principal, "message.updated", old); err != nil {
+		previous := make(map[string]Part, len(prior))
+		for _, part := range prior {
+			previous[part.ID] = part
+		}
+		keep := make(map[string]bool, len(plan.Keep))
+		for _, id := range plan.Keep {
+			keep[id] = true
+		}
+
+		// Every part has its worker from the start, so the operator and the
+		// other agents can write to it before it runs.
+		named := make(map[string]bool, len(plan.Parts))
+		for id := range keep {
+			named[previous[id].Worker] = true
+		}
+		card := PlanCard{Rev: plan.Revision, Parts: make([]PlanPart, 0, len(plan.Parts))}
+		current := make(map[string]bool, len(plan.Parts))
+		for _, part := range plan.Parts {
+			part.ProjectID, part.Milestone = projectID, plan.Milestone
+			running := false
+			if old, ok := previous[part.ID]; ok && keep[part.ID] {
+				part.Status, part.Worker, part.Provider, part.Model, part.Effort = old.Status, old.Worker, old.Provider, old.Model, old.Effort
+				part.Note, part.Worktree = old.Note, old.Worktree
+				worker, err := projectMember(ctx, tx, projectID, "worker:"+part.ID)
+				if err != nil {
+					return err
+				}
+				running = worker.State == "running"
+			} else {
+				for n := 1; part.Worker == "" || named[part.Worker]; n++ {
+					part.Worker = "Worker " + strconv.Itoa(n)
+				}
+				named[part.Worker] = true
+			}
+			if err := writePart(ctx, tx, projectChannel.ID, part); err != nil {
+				return err
+			}
+			if err := writeWorkerPresence(ctx, tx, projectChannel.ID, part, running); err != nil {
+				return err
+			}
+			if err := ensurePartThread(ctx, tx, part); err != nil {
+				return err
+			}
+			if previous[part.ID].ID != "" && !keep[part.ID] {
+				if _, err := insertMessage(ctx, tx, Message{ChannelID: "thread:" + part.ID, ThreadOf: part.ID, Kind: "app", Author: appAuthor,
+					Text: "The lead planned this part anew."}); err != nil {
+					return err
+				}
+			}
+			current[part.ID] = true
+			card.Parts = append(card.Parts, PlanPart{ID: part.ID, Title: part.Title, Status: part.Status, Detail: part.CheckCommand})
+		}
+		for _, old := range prior {
+			if current[old.ID] || old.Status == "cancelled" {
+				continue
+			}
+			old.Status = "cancelled"
+			if err := writePart(ctx, tx, projectChannel.ID, old); err != nil {
+				return err
+			}
+			if err := writeWorkerPresence(ctx, tx, projectChannel.ID, old, false); err != nil {
+				return err
+			}
+		}
+
+		kind := "plan"
+		chatCard := &MessageCard{Type: kind, PlanCard: &card}
+		if currentMilestone == plan.Milestone && currentRevision > 0 {
+			kind = "replan"
+			replan := &ReplanCard{Kept: []string{}, Cancelled: []string{}, Added: []string{}}
+			for _, part := range card.Parts {
+				if keep[part.ID] {
+					replan.Kept = append(replan.Kept, part.Title)
+				} else {
+					replan.Added = append(replan.Added, part.Title)
+				}
+			}
+			for _, part := range prior {
+				if !current[part.ID] && part.Status != "cancelled" {
+					replan.Cancelled = append(replan.Cancelled, part.Title)
+				}
+			}
+			if len(replan.Cancelled)+len(replan.Added) == 0 {
+				return nil // only a later milestone changed, which the Lead tells them
+			}
+			chatCard.Type, chatCard.ReplanCard = kind, replan
+		}
+
+		previousPins, err := readRecords[string](ctx, tx,
+			"SELECT json_quote(id) FROM messages WHERE channel_id=? AND pinned AND kind IN ('plan','replan')", projectChannel.ID)
+		if err != nil {
 			return err
 		}
-	}
-	kind := "plan"
-	chatCard := &MessageCard{Type: kind, PlanCard: &card}
-	if currentMilestone == plan.Milestone && currentRevision > 0 {
-		kind = "replan"
-		replan := &ReplanCard{Kept: []string{}, Cancelled: []string{}, Added: []string{}}
-		for _, part := range card.Parts {
-			if keep[part.ID] {
-				replan.Kept = append(replan.Kept, part.Title)
-			} else {
-				replan.Added = append(replan.Added, part.Title)
+		for _, id := range previousPins {
+			if _, err := tx.ExecContext(ctx, "UPDATE messages SET pinned=0 WHERE id=?", id); err != nil {
+				return err
+			}
+			old, err := queryMessage(ctx, tx, "WHERE m.id=?", id)
+			if err != nil {
+				return err
+			}
+			if err := addEvent(ctx, tx, projectChannel.ID, "message.updated", old); err != nil {
+				return err
 			}
 		}
-		for _, part := range prior {
-			if !current[part.ID] && part.Status != "cancelled" {
-				replan.Cancelled = append(replan.Cancelled, part.Title)
-			}
+		if _, err := insertMessage(ctx, tx, Message{
+			ChannelID: projectChannel.ID, Author: appAuthor, Kind: kind,
+			Card: chatCard, Pinned: true,
+		}); err != nil {
+			return err
 		}
-		chatCard.Type, chatCard.ReplanCard = kind, replan
-	}
-	if _, err := insertMessage(ctx, tx, principal, Message{
-		ChannelID: projectChannel.ID, Author: Author{Kind: "app", ID: "app", Name: "App"}, Kind: kind,
-		Card: chatCard, Pinned: true,
-	}, ""); err != nil {
-		return err
-	}
-	return s.commitEvents(tx)
-}
-
-func validPartStatus(status string) bool {
-	switch status {
-	case "queued", "running", "fixing", "merged", "cancelled", "blocked":
-		return true
-	default:
-		return false
-	}
+		return nil
+	})
 }
 
 func writeMilestone(ctx context.Context, tx *sql.Tx, channelID string, milestone Milestone) error {
-	data, err := json.Marshal(milestone)
-	if err != nil {
+	was, err := readRecord[Milestone](tx.QueryRowContext(ctx, "SELECT data FROM project_milestones WHERE id=?", milestone.ID))
+	if err != nil && !errors.Is(err, ErrNotFound) {
 		return err
 	}
-	if _, err := tx.ExecContext(ctx, `
-INSERT INTO project_milestones(id,project_id,number,data) VALUES(?,?,?,?)
-ON CONFLICT(id) DO UPDATE SET data=excluded.data`, milestone.ID, milestone.ProjectID, milestone.Index, data); err != nil {
-		return err
+	milestone.Clock = was.Clock
+	return saveRecord(ctx, tx, channelID, "milestone.updated", milestone, `INSERT INTO project_milestones(id,project_id,number,data)
+VALUES(?,?,?,?) ON CONFLICT(id) DO UPDATE SET data=excluded.data`, milestone.ID, milestone.ProjectID, milestone.Index)
+}
+
+// dropMilestones takes the milestones after last off the project's roadmap.
+func dropMilestones(ctx context.Context, tx *sql.Tx, channelID, projectID string, last int) error {
+	gone, err := readRecords[Milestone](ctx, tx, "DELETE FROM project_milestones WHERE project_id=? AND number>? RETURNING data", projectID, last)
+	for _, milestone := range gone {
+		milestone.State = "dropped"
+		err = errors.Join(err, addEvent(ctx, tx, channelID, "milestone.updated", milestone))
 	}
-	return addEvent(ctx, tx, channelID, "", "milestone.updated", milestone)
+	return err
 }
 
 func writePart(ctx context.Context, tx *sql.Tx, channelID string, part Part) error {
-	data, err := json.Marshal(part)
+	return saveRecord(ctx, tx, channelID, "part.updated", part, `INSERT INTO project_parts(id,project_id,milestone,data)
+VALUES(?,?,?,?) ON CONFLICT(id) DO UPDATE SET data=excluded.data`, part.ID, part.ProjectID, part.Milestone)
+}
+
+// saveRecord upserts a projection row, its JSON last, and publishes it.
+func saveRecord(ctx context.Context, tx *sql.Tx, channelID, event string, record any, upsert string, keys ...any) error {
+	data, err := json.Marshal(record)
 	if err != nil {
 		return err
 	}
-	if _, err := tx.ExecContext(ctx, `
-INSERT INTO project_parts(id,project_id,milestone,data) VALUES(?,?,?,?)
-ON CONFLICT(id) DO UPDATE SET data=excluded.data`, part.ID, part.ProjectID, part.Milestone, data); err != nil {
+	if _, err := tx.ExecContext(ctx, upsert, append(keys, data)...); err != nil {
 		return err
 	}
-	return addEvent(ctx, tx, channelID, "", "part.updated", part)
+	return addEvent(ctx, tx, channelID, event, record)
 }
 
-func ensurePartThread(ctx context.Context, tx *sql.Tx, principal string, part Part) error {
+func ensurePartThread(ctx context.Context, tx *sql.Tx, part Part) error {
 	channelID := "thread:" + part.ID
 	changes, err := tx.ExecContext(ctx, `
 INSERT INTO channels(id,kind,project_id,title,part_id) VALUES(?,'project',?,?,?)
@@ -265,203 +244,134 @@ ON CONFLICT(id) DO UPDATE SET title=excluded.title WHERE channels.title<>exclude
 	if err != nil || count == 0 {
 		return err
 	}
-	channel, err := lookupChannel(ctx, tx, principal, channelID)
+	channel, err := lookupChannel(ctx, tx, channelID)
 	if err != nil {
 		return err
 	}
-	return addEvent(ctx, tx, channelID, "", "channel.updated", channel)
+	return addEvent(ctx, tx, channelID, "channel.updated", channel)
 }
 
-func (s *Store) UpdatePart(ctx context.Context, principal string, update Part) error {
-	if principal == "" || update.ProjectID == "" || update.ID == "" || !validPartStatus(update.Status) {
-		return ErrInvalid
-	}
-	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback()
-	_, projectChannel, err := lookupProjectChannel(ctx, tx, principal, update.ProjectID)
-	if err != nil {
-		return err
-	}
-	part, err := readRecord[Part](tx.QueryRowContext(ctx, "SELECT data FROM project_parts WHERE id=? AND project_id=?", update.ID, update.ProjectID))
-	if err != nil {
-		return err
-	}
-	part.Status, part.Try, part.Note, part.Detail = update.Status, update.Try, update.Note, update.Detail
-	if update.Worker != "" {
-		part.Provider, part.Model = update.Provider, update.Model
-		if update.Worker == "Lead" {
-			part.Worker = update.Worker
-		} else if update.Status == "running" || update.Status == "fixing" {
-			part.Worker, err = assignWorkerName(ctx, tx, part.ProjectID, part.ID)
-			if err != nil {
-				return err
-			}
+func (s *Store) UpdatePart(ctx context.Context, update Part) error {
+	return s.write(ctx, func(tx *sql.Tx) error {
+		_, projectChannel, err := lookupProjectChannel(ctx, tx, update.ProjectID)
+		if err != nil {
+			return err
 		}
-	}
-	if update.LastCmd != "" {
-		part.LastCmd = update.LastCmd
-	}
-	if update.Worktree != "" {
-		part.Worktree = update.Worktree
-	}
-	if err := writePart(ctx, tx, projectChannel.ID, part); err != nil {
-		return err
-	}
-	if err := writeWorkerPresence(ctx, tx, projectChannel.ID, part); err != nil {
-		return err
-	}
-	return s.commitEvents(tx)
-}
-
-func writeWorkerPresence(ctx context.Context, tx *sql.Tx, channelID string, part Part) error {
-	if part.Worker == "" || part.Worker == "Lead" {
-		return nil
-	}
-	state, doing := "offline", ""
-	switch part.Status {
-	case "fixing", "running":
-		state, doing = "running", part.Title
-	case "cancelled":
-		state = "offline"
-	}
-	return writeMember(ctx, tx, channelID, Member{
-		ID: "worker:" + part.ID, ProjectID: part.ProjectID, Name: part.Worker, Kind: "worker",
-		Provider: part.Provider, Model: part.Model, State: state, Doing: doing,
+		part, err := readRecord[Part](tx.QueryRowContext(ctx, "SELECT data FROM project_parts WHERE id=? AND project_id=?", update.ID, update.ProjectID))
+		if err != nil {
+			return err
+		}
+		part.Status, part.Note = update.Status, update.Note
+		if update.Provider != "" {
+			part.Provider, part.Model = update.Provider, update.Model
+		}
+		if update.Worktree != "" {
+			part.Worktree = update.Worktree
+		}
+		if err := writePart(ctx, tx, projectChannel.ID, part); err != nil {
+			return err
+		}
+		return writeWorkerPresence(ctx, tx, projectChannel.ID, part, part.Status == "running")
 	})
 }
 
-func (s *Store) UpdateMember(ctx context.Context, principal string, member Member) error {
-	if principal == "" || member.ID == "" || member.ProjectID == "" || member.Name == "" {
-		return ErrInvalid
-	}
-	switch member.Kind {
-	case "lead", "worker":
-	default:
-		return ErrInvalid
-	}
-	switch member.State {
-	case "idle", "running", "warm", "offline":
-	default:
-		return ErrInvalid
-	}
-	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil {
+// writeWorkerPresence shows a part's worker: running, waiting for its first
+// or next turn, or offline once its part is finished or cancelled.
+func writeWorkerPresence(ctx context.Context, tx *sql.Tx, channelID string, part Part, running bool) error {
+	was, err := projectMember(ctx, tx, part.ProjectID, "worker:"+part.ID)
+	if err != nil && !errors.Is(err, ErrNotFound) {
 		return err
 	}
-	defer tx.Rollback()
-	_, projectChannel, err := lookupProjectChannel(ctx, tx, principal, member.ProjectID)
-	if err != nil {
-		return err
+	state, doing := "waiting", part.Title
+	switch {
+	case part.Status == "merged" || part.Status == "cancelled":
+		state, doing = "offline", ""
+	case running:
+		state = "running"
 	}
-	if err := writeMember(ctx, tx, projectChannel.ID, member); err != nil {
-		return err
-	}
-	return s.commitEvents(tx)
+	err = writeMember(ctx, tx, channelID, Member{
+		ID: "worker:" + part.ID, ProjectID: part.ProjectID, Name: part.Worker, Kind: "worker",
+		Provider: part.Provider, Model: part.Model, Effort: part.Effort, State: state, Doing: doing,
+		Clock: was.run(state == "running"),
+	})
+	return errors.Join(err, runMilestone(ctx, tx, part))
+}
+
+func (s *Store) UpdateMember(ctx context.Context, member Member) error {
+	return s.write(ctx, func(tx *sql.Tx) error {
+		_, projectChannel, err := lookupProjectChannel(ctx, tx, member.ProjectID)
+		if err != nil {
+			return err
+		}
+		return writeMember(ctx, tx, projectChannel.ID, member)
+	})
 }
 
 func writeMember(ctx context.Context, tx *sql.Tx, channelID string, member Member) error {
-	data, err := json.Marshal(member)
-	if err != nil {
-		return err
-	}
-	if _, err := tx.ExecContext(ctx, `
-INSERT INTO project_members(id,project_id,data) VALUES(?,?,?)
-ON CONFLICT(id) DO UPDATE SET data=excluded.data`, member.ID, member.ProjectID, data); err != nil {
-		return err
-	}
-	return addEvent(ctx, tx, channelID, "", "member.updated", member)
+	return saveRecord(ctx, tx, channelID, "member.updated", member, `INSERT INTO project_members(id,project_id,data)
+VALUES(?,?,?) ON CONFLICT(id) DO UPDATE SET data=excluded.data`, member.ID, member.ProjectID)
 }
 
-func (s *Store) RecordPartCheck(ctx context.Context, principal string, input PartCheckInput) error {
-	if principal == "" || input.ProjectID == "" || input.PartID == "" || input.ReceiptID == "" ||
-		input.Stage == "" || input.Check.Command == "" || (input.Check.Passed && (input.Check.ExitCode == nil || *input.Check.ExitCode != 0)) {
+func (s *Store) RecordPartCheck(ctx context.Context, input PartCheckInput) error {
+	return s.write(ctx, func(tx *sql.Tx) error {
+		_, thread, part, err := partChannels(ctx, tx, input.ProjectID, input.PartID)
+		if err != nil {
+			return err
+		}
+		_, err = insertMessage(ctx, tx, Message{
+			ChannelID: thread.ID, ThreadOf: part.ID, Kind: "check", Author: appAuthor,
+			Card: &MessageCard{Type: "check", PartCheckCard: &PartCheckCard{Part: part.Title, CheckSummary: input.Check}},
+		})
+		return err
+	})
+}
+
+func (s *Store) SendPartMessage(ctx context.Context, input PartMessageInput) error {
+	if strings.TrimSpace(input.Text) == "" {
 		return ErrInvalid
 	}
-	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil {
+	return s.write(ctx, func(tx *sql.Tx) error {
+		_, thread, _, err := partChannels(ctx, tx, input.ProjectID, input.PartID)
+		if err != nil {
+			return err
+		}
+		if _, err := messageByClient(ctx, tx, thread.ID, input.Author.ID, input.ClientID); !errors.Is(err, ErrNotFound) {
+			return err
+		}
+		_, err = insertMessage(ctx, tx, Message{
+			ChannelID: thread.ID, ThreadOf: input.PartID, ClientID: input.ClientID, Kind: "text", Text: input.Text, Author: input.Author,
+		})
 		return err
-	}
-	defer tx.Rollback()
-	projectChannel, thread, part, err := partChannels(ctx, tx, principal, input.ProjectID, input.PartID)
-	if err != nil {
-		return err
-	}
-	var recorded bool
-	if err := tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM part_checks WHERE part_id=? AND receipt_id=?)", part.ID, input.ReceiptID).Scan(&recorded); err != nil {
-		return err
-	}
-	if recorded {
-		return tx.Commit()
-	}
-	message, err := insertMessage(ctx, tx, principal, Message{
-		ChannelID: thread.ID, ThreadOf: part.ID, Kind: "check", Author: Author{Kind: "app", ID: "app", Name: "App"},
-		Card: &MessageCard{Type: "check", PartCheckCard: &PartCheckCard{Part: part.Title, Stage: input.Stage, CheckSummary: input.Check}},
-	}, "")
-	if err != nil {
-		return err
-	}
-	if _, err := tx.ExecContext(ctx, "INSERT INTO part_checks(part_id,receipt_id,message_id) VALUES(?,?,?)",
-		part.ID, input.ReceiptID, message.ID); err != nil {
-		return err
-	}
-	outcome := "failed"
-	if input.Check.Passed {
-		outcome = "passed"
-	}
-	stage := "check"
-	if input.Stage == "combined" {
-		stage = "combined check"
-	}
-	if _, err := insertMessage(ctx, tx, principal, Message{
-		ChannelID: projectChannel.ID, Kind: "app", Author: Author{Kind: "app", ID: "app", Name: "App"},
-		Text: part.Title + " " + stage + " " + outcome + ".", ProjectChannelID: thread.ID,
-	}, ""); err != nil {
-		return err
-	}
-	part.LastCmd = input.Check.Command
-	if err := writePart(ctx, tx, projectChannel.ID, part); err != nil {
-		return err
-	}
-	return s.commitEvents(tx)
+	})
 }
 
-func (s *Store) SendPartMessage(ctx context.Context, principal string, input PartMessageInput) error {
-	if principal == "" || input.ProjectID == "" || input.PartID == "" || input.ClientID == "" ||
-		strings.TrimSpace(input.Text) == "" || (input.Author.Kind != "worker" && input.Author.Kind != "lead") ||
-		input.Author.ID == "" || input.Author.Name == "" {
-		return ErrInvalid
-	}
-	tx, err := s.db.BeginTx(ctx, nil)
+// PartReport is what a part's worker last reported, with its check, or
+// nothing when the worker has more to do: the part's thread goes on after the
+// check, or someone has written to the worker since.
+func (s *Store) PartReport(ctx context.Context, projectID, partID string) (report string, check CheckSummary, err error) {
+	project, thread, _, err := partChannels(ctx, s.db, projectID, partID)
 	if err != nil {
-		return err
+		return "", check, err
 	}
-	defer tx.Rollback()
-	project, thread, _, err := partChannels(ctx, tx, principal, input.ProjectID, input.PartID)
-	if err != nil {
-		return err
+	messages, err := listMessages(ctx, s.db, project.ID, partID, false, 0, 40)
+	for _, message := range slices.Backward(messages) {
+		switch {
+		case message.TargetMemberID == "worker:"+partID:
+			return "", CheckSummary{}, err
+		case message.ChannelID != thread.ID:
+		case check.Command != "":
+			return message.Text, check, err
+		case message.Kind != "check":
+			return "", check, err
+		default:
+			check = message.Card.CheckSummary
+		}
 	}
-	var exists bool
-	if err := tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM messages WHERE channel_id=? AND author_id=? AND client_id=?)",
-		thread.ID, input.Author.ID, input.ClientID).Scan(&exists); err != nil {
-		return err
-	}
-	if exists {
-		return tx.Commit()
-	}
-	_, err = insertWorkerMessage(ctx, tx, principal, project.ID, Message{
-		ChannelID: thread.ID, ThreadOf: input.PartID, ClientID: input.ClientID, Kind: "text", Text: input.Text, Author: input.Author,
-	}, input.Images)
-	if err != nil {
-		return err
-	}
-	return s.commitEvents(tx)
+	return "", CheckSummary{}, err
 }
 
-func partChannels(ctx context.Context, q querier, principal, projectID, partID string) (Channel, Channel, Part, error) {
-	_, projectChannel, err := lookupProjectChannel(ctx, q, principal, projectID)
+func partChannels(ctx context.Context, q querier, projectID, partID string) (Channel, Channel, Part, error) {
+	_, projectChannel, err := lookupProjectChannel(ctx, q, projectID)
 	if err != nil {
 		return Channel{}, Channel{}, Part{}, err
 	}
@@ -469,146 +379,58 @@ func partChannels(ctx context.Context, q querier, principal, projectID, partID s
 	if err != nil {
 		return Channel{}, Channel{}, Part{}, err
 	}
-	thread, err := lookupChannel(ctx, q, principal, "thread:"+partID)
+	thread, err := lookupChannel(ctx, q, "thread:"+partID)
 	return projectChannel, thread, part, err
 }
 
-func upsertProjectPin(ctx context.Context, tx *sql.Tx, principal, channel, slot, text string) error {
-	clientID := "project-pin:" + slot
-	message, err := scanMessage(tx.QueryRowContext(ctx, "SELECT "+messageColumns+messageJoin+"WHERE m.channel_id=? AND m.author_id='app' AND m.client_id=?", channel, clientID), principal)
-	if errors.Is(err, ErrNotFound) {
-		if text == "" {
-			return nil
+// SetPartWorker shows whether a part's worker runs, and with which model. It
+// returns the worker.
+func (s *Store) SetPartWorker(ctx context.Context, projectID, partID string, running bool, provider, model, effort string) (Member, error) {
+	return writeValue(ctx, s, func(tx *sql.Tx) (Member, error) {
+		channel, _, part, err := partChannels(ctx, tx, projectID, partID)
+		if err != nil {
+			return Member{}, err
 		}
-		_, err = insertMessage(ctx, tx, principal, Message{ChannelID: channel, ClientID: clientID, Author: Author{Kind: "app", ID: "app", Name: "App"}, Kind: "app", Text: text, Pinned: true}, "")
-		return err
-	}
-	if err != nil {
-		return err
-	}
-	if message.Text == text && message.Pinned == (text != "") {
-		return nil
-	}
-	message.Text, message.Pinned = text, text != ""
-	if text == "" {
-		message.Text = "Assumptions cleared"
-	}
-	if _, err := tx.ExecContext(ctx, "UPDATE messages SET body=?,pinned=? WHERE id=?", message.Text, message.Pinned, message.ID); err != nil {
-		return err
-	}
-	return addEvent(ctx, tx, channel, principal, "message.updated", message)
+		if provider != "" {
+			part.Provider, part.Model, part.Effort = provider, model, effort
+			if err := writePart(ctx, tx, channel.ID, part); err != nil {
+				return Member{}, err
+			}
+		}
+		if err := writeWorkerPresence(ctx, tx, channel.ID, part, running); err != nil {
+			return Member{}, err
+		}
+		return projectMember(ctx, tx, projectID, "worker:"+partID)
+	})
 }
 
-func assignWorkerName(ctx context.Context, tx *sql.Tx, projectID, partID string) (string, error) {
-	members, err := readRecords[Member](ctx, tx, "SELECT data FROM project_members WHERE project_id=?", projectID)
-	if err != nil {
-		return "", err
-	}
-	used := make(map[int]bool)
-	for _, member := range members {
-		if member.Kind != "worker" || member.State != "running" {
-			continue
+// ResetPresence shows no member as running, after the app started.
+func (s *Store) ResetPresence(ctx context.Context) error {
+	return s.write(ctx, func(tx *sql.Tx) error {
+		if _, err := tx.ExecContext(ctx, "UPDATE project_milestones SET data=CAST(json_remove(CAST(data AS TEXT),'$.since') AS BLOB)"); err != nil {
+			return err // when their last run ended is unknown
 		}
-		number, ok := strings.CutPrefix(member.Name, "Worker ")
-		n, err := strconv.Atoi(number)
-		if !ok || err != nil || n < 1 {
-			continue
-		}
-		if member.ID == "worker:"+partID {
-			return member.Name, nil
-		}
-		used[n] = true
-	}
-	for n := 1; ; n++ {
-		if !used[n] {
-			return "Worker " + strconv.Itoa(n), nil
-		}
-	}
-}
-
-func (s *Store) PartWorkerName(ctx context.Context, principal, projectID, partID string) (string, error) {
-	if _, _, err := lookupProjectChannel(ctx, s.db, principal, projectID); err != nil {
-		return "", err
-	}
-	part, err := readRecord[Part](s.db.QueryRowContext(ctx, "SELECT data FROM project_parts WHERE id=? AND project_id=?", partID, projectID))
-	return part.Worker, err
-}
-
-func (s *Store) StartPartWorker(ctx context.Context, principal, projectID, partID, provider, model string) (string, error) {
-	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil {
-		return "", err
-	}
-	defer tx.Rollback()
-	_, channel, err := lookupProjectChannel(ctx, tx, principal, projectID)
-	if err != nil {
-		return "", err
-	}
-	part, err := readRecord[Part](tx.QueryRowContext(ctx, "SELECT data FROM project_parts WHERE id=? AND project_id=?", partID, projectID))
-	if err != nil {
-		return "", err
-	}
-	worker, err := assignWorkerName(ctx, tx, projectID, partID)
-	if err != nil {
-		return "", err
-	}
-	part.Worker, part.Provider, part.Model = worker, provider, model
-	if err := writePart(ctx, tx, channel.ID, part); err != nil {
-		return "", err
-	}
-	part.Status = "running"
-	if err := writeWorkerPresence(ctx, tx, channel.ID, part); err != nil {
-		return "", err
-	}
-	return worker, s.commitEvents(tx)
-}
-
-func (s *Store) FinishPartWorker(ctx context.Context, principal, projectID, partID string) error {
-	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback()
-	_, channel, err := lookupProjectChannel(ctx, tx, principal, projectID)
-	if err != nil {
-		return err
-	}
-	member, err := readRecord[Member](tx.QueryRowContext(ctx, "SELECT data FROM project_members WHERE id=? AND project_id=?", "worker:"+partID, projectID))
-	if errors.Is(err, ErrNotFound) || (err == nil && member.State == "offline") {
-		return nil
-	}
-	if err != nil {
-		return err
-	}
-	member.State, member.Doing = "offline", ""
-	if err := writeMember(ctx, tx, channel.ID, member); err != nil {
-		return err
-	}
-	return s.commitEvents(tx)
-}
-
-func (s *Store) ResetWorkerPresence(ctx context.Context, principal string) error {
-	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback()
-	members, err := listProjectRecords[Member](ctx, tx, "project_members", principal)
-	if err != nil {
-		return err
-	}
-	for _, member := range members {
-		if member.Kind != "worker" || member.State == "offline" {
-			continue
-		}
-		_, channel, err := lookupProjectChannel(ctx, tx, principal, member.ProjectID)
+		members, err := listProjectRecords[Member](ctx, tx, "project_members")
 		if err != nil {
 			return err
 		}
-		member.State, member.Doing = "offline", ""
-		if err := writeMember(ctx, tx, channel.ID, member); err != nil {
-			return err
+		for _, member := range members {
+			if member.State != "running" {
+				continue
+			}
+			_, channel, err := lookupProjectChannel(ctx, tx, member.ProjectID)
+			if err != nil {
+				return err
+			}
+			member.Since = time.Time{} // when it ended is unknown
+			member.State = map[string]string{"worker": "waiting", "lead": "idle"}[member.Kind]
+			if member.State == "" {
+				member.State = "offline" // the Tester or the Reviewer
+			}
+			if err := writeMember(ctx, tx, channel.ID, member); err != nil {
+				return err
+			}
 		}
-	}
-	return s.commitEvents(tx)
+		return nil
+	})
 }

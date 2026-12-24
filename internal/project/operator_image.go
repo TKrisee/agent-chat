@@ -3,9 +3,10 @@ package project
 import (
 	"context"
 	"errors"
+	"maps"
 	"os"
 	"path/filepath"
-	"time"
+	"slices"
 
 	"github.com/TKrisee/agent-chat/internal/runner"
 	"github.com/TKrisee/agent-chat/internal/store"
@@ -17,8 +18,6 @@ const operatorImagePrompt = "Generate the requested image for this chat only wit
 func operatorImageBlocker(err error) string {
 	var outcome *modelOutcomeError
 	switch {
-	case errors.Is(err, runner.ErrImageVersion):
-		return runner.ErrImageVersion.Error() + ". Update Codex and ask again."
 	case errors.Is(err, runner.ErrImageStaging):
 		return "Codex could not prepare a safe image output folder. Check the generated_images directory in your Codex home for links or permission issues, then ask again."
 	case errors.Is(err, runner.ErrImageArtifact) || (errors.As(err, &outcome) && outcome.Outcome == runner.OutcomeFailed && outcome.Detail == runner.ErrImageArtifact.Error()):
@@ -31,19 +30,13 @@ func operatorImageBlocker(err error) string {
 // An attachment-only job neither creates a project nor enters the delivery
 // pipeline. The selected worker owns a fresh directory, even in a project chat.
 func (e *Engine) operatorImage(ctx context.Context, s *projectState, message store.Message, request imageRequest) error {
-	if !validImageRequest(&request) || message.Author.Kind != "operator" || message.ID == "" ||
-		(s == nil && message.ChannelID != store.ShopID) || (s != nil && message.ChannelID != s.ChannelID) {
-		return store.ErrInvalid
-	}
 	select {
 	case e.slots <- struct{}{}:
 		defer func() { <-e.slots }()
+	case <-pausing(ctx):
+		return errInputPending
 	case <-ctx.Done():
 		return ctx.Err()
-	}
-	pending, err := e.cfg.Store.PendingImageRequest(ctx, message.Author.ID, message.ChannelID, message.ID)
-	if err != nil || !pending {
-		return err
 	}
 	ctx, clear := e.activity(ctx, "Image worker", "Generating your image", message.ChannelID)
 	defer clear()
@@ -52,8 +45,8 @@ func (e *Engine) operatorImage(ctx context.Context, s *projectState, message sto
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		if _, err := e.cfg.Store.SendAppMessage(ctx, message.Author.ID, store.AppMessageInput{
-			ChannelID: message.ChannelID, RequesterID: message.Author.ID, ClientID: clientID, Text: text,
+		if _, err := e.cfg.Store.SendAppMessage(ctx, store.AppMessageInput{
+			ChannelID: message.ChannelID, ClientID: clientID, Text: text,
 		}); err != nil {
 			return err
 		}
@@ -63,91 +56,45 @@ func (e *Engine) operatorImage(ctx context.Context, s *projectState, message sto
 	if err != nil {
 		return fail("Could not create an image workspace. Check available disk space and try again.")
 	}
-	tree, err := workerAttachmentRoot(dir)
-	if err != nil {
-		return fail("Could not verify the image workspace. Please try again.")
-	}
-	scratch, err := os.OpenRoot(dir)
-	if err != nil {
-		return fail("Could not verify the image workspace. Please try again.")
-	}
-	defer scratch.Close()
-	owned, err := scratch.Stat(".")
-	if err != nil || workerDirectoryID(owned) != tree.Identity {
-		return fail("Could not verify the image workspace. Please try again.")
-	}
-	settled, retainVerified := true, false
-	defer func() {
-		// Keep the original descriptor pinned through cleanup. A replaced
-		// directory or unconfirmed provider stop must be left alone.
-		if !settled || retainVerified {
-			return
-		}
-		if current, err := os.Lstat(dir); err == nil && os.SameFile(owned, current) {
-			// Remove only the runner's output folder through the pinned root.
-			// Leave unrelated entries intact if the worker violated its scope.
-			_ = scratch.RemoveAll("generated_images")
-			_ = os.Remove(dir)
-		}
-	}()
-	scope := turnScope{Image: true, AttachmentOnly: true, OfflineOnly: true}
+	defer os.RemoveAll(dir)
+	scope := turnScope{Image: true, AttachmentOnly: true}
 	if s != nil {
 		scope.ProjectID = s.ProjectID
 	}
-	channel, err := e.open(ctx, tree.Path, "narrow", "low", "codex:", true, scope)
+	channel, err := e.open(ctx, dir, "narrow", "low", "codex:", true, scope)
 	if err != nil {
 		return fail(operatorImageBlocker(err))
 	}
-	defer func() {
-		closeCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
-		if channel.Close(closeCtx) != nil {
-			settled = false
-		}
-	}()
-	provider, model := actualChoice(channel, "codex:")
+	defer closeChannel(channel)
+	provider, model, _ := actualChoice(channel, "codex:")
 	actor := store.Author{Kind: "worker", ID: "worker:image", Name: "Image worker", Provider: provider, Model: model}
-	ctx = context.WithValue(ctx, receiptKey{}, inputReceipt{message: message, recipient: actor.ID, handoff: true})
-	var paths []string
 	generated := make(map[string][32]byte)
-	ctx = withGeneratedImages(ctx, &paths, generated)
+	ctx = context.WithValue(ctx, generatedImageKey{}, generated)
 	var report workerReport
 	err = e.askValid(ctx, channel, s, "WorkerReport", operatorImagePrompt+request.Prompt, &report, func() error {
 		return validateReport(report)
 	})
-	if err != nil {
-		var outcome *modelOutcomeError
-		if errors.As(err, &outcome) && uncertainOutcome(outcome.Outcome) {
-			settled = false
-			return fail("The image worker disconnected before confirming completion. No image was attached.")
-		}
-		if ctx.Err() == nil || len(paths) == 0 {
-			return fail(operatorImageBlocker(err))
-		}
-		// A cancellation can race a completed native transfer. Verify only
-		// runner-confirmed outputs before deciding what must be kept.
-		report.Attachments = nil
-	} else if report.Status != "done" || report.Prepare != nil || len(paths) == 0 {
+	switch {
+	case errors.Is(err, errInputPending):
+		return err
+	case err != nil:
+		return fail(operatorImageBlocker(err))
+	case report.Status != "done" || len(generated) == 0:
 		return fail("Codex returned no verified image. Check that image generation is available and ask again.")
 	}
-	// A provider-confirmed output can still be presented if the report omitted
-	// attachments. Never scan the workspace for plausible substitutes.
+	// Only the images the runner confirmed are attached. A report that lists
+	// none presents them all; the workspace is never scanned for others.
 	if len(report.Attachments) == 0 {
-		for _, path := range paths {
+		for _, path := range slices.Sorted(maps.Keys(generated)) {
 			report.Attachments = append(report.Attachments, workerAttachment{RelativePath: path, DisplayName: filepath.Base(path)})
 		}
 	}
-	images, err := loadWorkerAttachments(context.WithoutCancel(ctx), tree, report.Attachments, paths, generated)
+	images, err := loadGeneratedImages(dir, report.Attachments, generated)
 	if err != nil {
 		return fail("The generated files could not be verified as safe image attachments. Try asking for fewer or smaller images.")
 	}
-	if err := ctx.Err(); err != nil {
-		retainVerified = true
-		return err
-	}
-	_, err = e.cfg.Store.SendWorkerImages(ctx, message.Author.ID, store.WorkerImageInput{
+	_, err = e.cfg.Store.SendWorkerImages(ctx, store.WorkerImageInput{
 		ChannelID: message.ChannelID, SourceID: message.ID, ClientID: clientID, Author: actor, Text: report.Summary, Images: images,
 	})
-	retainVerified = err != nil
 	return err
 }

@@ -5,6 +5,5 @@ chat-reply/
 node_modules/
 web/dist/
 /bin/
+/agentchat
 *.log
-/review/
-/agent-chat-plan/

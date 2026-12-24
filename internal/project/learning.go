@@ -6,296 +6,132 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"path/filepath"
-	"slices"
 	"strings"
+	"sync"
 	"time"
 
-	"github.com/TKrisee/agent-chat/internal/skills"
+	"github.com/TKrisee/agent-chat/internal/mcpproxy"
 	"github.com/TKrisee/agent-chat/internal/store"
 )
 
+// What the agents learn is kept in the skill library, for every project. The
+// Lead writes there with save_skill: when the customer gives a tip, when a
+// part needs a way of working nobody has written down, and in the /learn turn
+// that the app asks for after a milestone.
+
 type learningFailure struct {
-	Part, Command, Stdout, Stderr string
-	Attempt                       int
-	Behavioral                    bool
+	Part, Command, Stdout string
 }
 
-type learningPart struct {
-	ID, Goal, Summary string
-	Folder            string `json:",omitempty"`
-	Attempts          int
-	Skills            []skills.Selection
-}
+func learningTail(text string) string { return tail(text, 1600) }
 
-type learningMember struct{ Name, Commit string }
-
-type learningSnapshot struct {
-	Members     []learningMember `json:",omitempty"`
-	Milestone   string
-	Parts       []learningPart
-	Failures    []learningFailure
-	Corrections []string
-}
-
-type learningEdit struct {
-	Name   string `json:"name"`
-	Body   string `json:"body"`
-	Reason string `json:"reason"`
-}
-
-type learningTurn struct {
-	Edits []learningEdit `json:"edits"`
-	New   []skillDraft   `json:"new_skills"`
-}
-
-type learningJob struct {
-	ProjectID, ChannelID, RequesterID string
-	Snapshot                          learningSnapshot
-	Result                            *learningTurn
-	Done                              bool
-	Try                               int
-	Next                              time.Time
-}
-
-func infrastructureEvidence(text string) bool {
-	text = strings.ToLower(text)
-	for _, marker := range []string{
-		"offline check preparation", "package-lock.json", "npm-install", "npm ci", "npm setup",
-		"cannot find module", "err_module_not_found", "sandbox", "operation not permitted",
-		"rate limit", "usage allowance", "provider", "credential", "network",
-	} {
-		if strings.Contains(text, marker) {
-			return true
-		}
-	}
-	return false
-}
-
-func filterLearningEvidence(snapshot *learningSnapshot) {
-	snapshot.Failures = slices.DeleteFunc(snapshot.Failures, func(f learningFailure) bool {
-		return !f.Behavioral || infrastructureEvidence(f.Command+"\n"+f.Stdout+"\n"+f.Stderr)
-	})
-	snapshot.Corrections = slices.DeleteFunc(snapshot.Corrections, infrastructureEvidence)
-}
-
-func learningTail(text string) string {
-	const limit = 1600
+// tail is the last limit bytes of text.
+func tail(text string, limit int) string {
 	if len(text) > limit {
 		return text[len(text)-limit:]
 	}
 	return text
 }
 
-type skillReadKey struct{}
+// leadTools are the app's tools of a Lead session.
+func (e *Engine) leadTools(s *projectState) []mcpproxy.Internal {
+	return append(e.chatTools(s.ProjectID, leadID(s.ProjectID)), e.historyTool(s), e.skillTool(s.ProjectID), e.programTool())
+}
 
-func (e *Engine) recordSkillOutcome(ctx context.Context, s *projectState, result partResult, reads []string) {
-	if result.check.TreeID == "" {
-		return
-	}
-	attemptID := safeID(fmt.Sprintf("%s:%d:%d:%s:%s:%d", s.ProjectID, s.Plan.Milestone.Number, s.Plan.Revision, result.part.ID, result.tree.Path, result.attempt))
-	for _, pinned := range s.PartSkills[result.part.ID] {
-		var observed []string
-		if path, err := filepath.EvalSymlinks(pinned.Path); err == nil && slices.Contains(reads, path) {
-			observed = []string{filepath.Base(path)}
-		}
-		_ = e.cfg.Skills.RecordUse(ctx, skills.Use{
-			ID: pinned.ID, Version: pinned.Version, AttemptID: attemptID, ObservedFiles: observed,
-			FirstTryPass: result.attempt == 1 && result.check.Passed,
-		})
+// skillWrites keeps two of a project's Lead turns, or two projects, from
+// writing over each other's lesson.
+var skillWrites sync.Mutex
+
+func (e *Engine) skillTool(projectID string) mcpproxy.Internal {
+	read := time.Now() // what the session can have read of the library
+	return mcpproxy.Internal{
+		Name: "save_skill", Description: "Keep a way of working as a skill, for the agents of every project. Read the house skill skill-writing first. A name the library has gets your new text, so read that skill and keep what is still right in it.",
+		InputSchema: map[string]any{
+			"type": "object", "additionalProperties": false, "required": []string{"learned"},
+			"properties": map[string]any{
+				"name":        text("The skill's name, in lowercase letters, numbers and hyphens."),
+				"description": text("When to apply it, in one line. The library's list shows only this."),
+				"text":        text("The whole text of its SKILL.md."),
+				"out_of_use":  map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "Names of learned skills this one replaces. Without a name and a text: the ones the customer doesn't want any more."},
+				"learned":     text("What every project does from now on because of this, in one plain sentence. The chat shows it to the customer."),
+				"files":       filesArgument,
+			},
+		},
+		Handle: func(ctx context.Context, args json.RawMessage) (string, error) {
+			var in struct {
+				Name, Description, Text, Learned string
+				OutOfUse                         []string `json:"out_of_use"`
+				Files                            []string
+			}
+			if err := json.Unmarshal(args, &in); err != nil {
+				return "", errors.New("give name, description, text and learned as texts, and files as a list of paths")
+			}
+			write := in.Name != ""
+			if strings.TrimSpace(in.Learned) == "" || strings.TrimSpace(in.Text) == "" == write || !write && len(in.OutOfUse) == 0 {
+				return "", errors.New("give the skill's name and whole text, and say in learned what every project does from now on")
+			}
+			files, err := workplaceOf(ctx).read(in.Files)
+			if err != nil {
+				return "", err
+			}
+			skillWrites.Lock()
+			defer skillWrites.Unlock()
+			if err := e.cfg.Skills.CheckLearned(in.OutOfUse); err != nil {
+				return "", err
+			}
+			if have, _ := e.cfg.Skills.Pick([]string{in.Name}); len(have) == 1 {
+				if info, err := os.Stat(have[0].Path); err == nil && info.ModTime().After(read) {
+					read = time.Now()
+					return "", fmt.Errorf("%s has a new text since you read it: read it again, keep what is new in it, and save it then", in.Name)
+				}
+			}
+			detail := "Skill for every project: " + in.Name
+			if write {
+				more := map[string][]byte{}
+				for _, file := range files {
+					path, data := file.File()
+					more[path] = data
+				}
+				if err := e.cfg.Skills.Save(in.Name, hideSecrets(in.Description), hideSecrets(in.Text), more); err != nil {
+					return "", err
+				}
+			} else {
+				detail = "Out of use: " + strings.Join(in.OutOfUse, ", ")
+			}
+			for _, name := range in.OutOfUse {
+				if err := e.cfg.Skills.Archive(name, true); err != nil {
+					return "", err
+				}
+			}
+			read = time.Now()
+			_, _, err = e.say(ctx, store.ChatPost{ProjectID: projectID, From: leadID(projectID), Text: in.Learned, Detail: detail})
+			return "Saved, and the customer reads your sentence in the chat. Name the skill in the parts that need it.", err
+		},
 	}
 }
 
-func (e *Engine) learningRoot() string { return filepath.Join(e.cfg.ContextDir, "learning") }
-
-func (e *Engine) queueLearning(s *projectState, commit string, members ...learningMember) error {
-	if e.cfg.Skills == nil {
+// learnFrom has the Lead look at a delivered milestone for what other
+// projects can use, in a turn beside the work. A milestone of small edits
+// that all went well has nothing to learn from.
+func (e *Engine) learnFrom(ctx context.Context, s *projectState) error {
+	worth := len(s.LearningEvidence) != 0 || len(s.LearningCorrections) != 0
+	var seen strings.Builder
+	fmt.Fprintf(&seen, "Milestone %d: %s\n", s.Plan.Milestone.Number, s.Plan.Milestone.Title)
+	for _, part := range s.Plan.Parts {
+		worth = worth || !part.Narrow
+		fmt.Fprintf(&seen, "\n%s (skills: %s)\n%s\n", part.Title, strings.Join(part.Skills, ", "), s.Completed[part.ID].Summary)
+	}
+	for _, failure := range s.LearningEvidence {
+		fmt.Fprintf(&seen, "\nFailed in %s: %s\n%s\n", failure.Part, failure.Command, failure.Stdout)
+	}
+	for _, correction := range s.LearningCorrections {
+		fmt.Fprintf(&seen, "\nThe customer corrected: %s\n", correction)
+	}
+	s.LearningEvidence, s.LearningCorrections = nil, nil
+	if !worth {
 		return nil
 	}
-	dir := filepath.Join(e.learningRoot(), safeID(s.ProjectID+":"+commit))
-	path := filepath.Join(dir, "job.json")
-	if _, err := os.Stat(path); err == nil {
-		return nil
-	} else if !errors.Is(err, os.ErrNotExist) {
-		return err
-	}
-	if err := os.MkdirAll(dir, 0700); err != nil {
-		return err
-	}
-	job := learningJob{
-		ProjectID: s.ProjectID, ChannelID: s.ChannelID, RequesterID: s.RequesterID,
-		Snapshot: learningSnapshot{Milestone: s.Plan.Milestone.Title, Members: members,
-			Failures: s.LearningEvidence, Corrections: s.LearningCorrections},
-	}
-	for _, spec := range s.Plan.Parts {
-		receipt := s.Completed[spec.ID]
-		job.Snapshot.Parts = append(job.Snapshot.Parts, learningPart{
-			ID: spec.ID, Folder: spec.Folder, Goal: spec.Goal, Summary: receipt.Summary, Attempts: receipt.AttemptNumber, Skills: s.PartSkills[spec.ID],
-		})
-	}
-	filterLearningEvidence(&job.Snapshot)
-	return saveLearning(path, job)
-}
-
-func saveLearning(path string, job learningJob) error {
-	data, err := json.Marshal(job)
-	if err != nil {
-		return err
-	}
-	return writeStateFile(path, data)
-}
-
-func (e *Engine) learningLoop(ctx context.Context) {
-	ticker := time.NewTicker(2 * time.Second)
-	defer ticker.Stop()
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case <-ticker.C:
-			e.tryLearning(ctx)
-		}
-	}
-}
-
-func (e *Engine) tryLearning(ctx context.Context) {
-	e.activeMu.Lock()
-	if len(e.active) > 0 {
-		e.activeMu.Unlock()
-		return
-	}
-	learningCtx, stop := context.WithCancel(ctx)
-	e.learningCancel = stop
-	e.activeMu.Unlock()
-	defer func() {
-		stop()
-		e.activeMu.Lock()
-		e.learningCancel = nil
-		e.activeMu.Unlock()
-	}()
-
-	dirs, err := os.ReadDir(e.learningRoot())
-	if err != nil {
-		return
-	}
-	for _, entry := range dirs {
-		if learningCtx.Err() != nil {
-			return
-		}
-		if !entry.IsDir() {
-			continue
-		}
-		path := filepath.Join(e.learningRoot(), entry.Name(), "job.json")
-		raw, err := os.ReadFile(path)
-		if err != nil {
-			continue
-		}
-		var job learningJob
-		if err := json.Unmarshal(raw, &job); err != nil || job.Done || job.Try >= 3 || job.Next.After(time.Now()) {
-			continue
-		}
-		if err := e.learn(learningCtx, path, &job); err != nil && learningCtx.Err() == nil {
-			job.Try++
-			job.Next = time.Now().Add(time.Duration(job.Try) * time.Minute)
-			_ = saveLearning(path, job)
-		}
-		return
-	}
-}
-
-func (e *Engine) learn(ctx context.Context, path string, job *learningJob) error {
-	evidenceCount := len(job.Snapshot.Failures) + len(job.Snapshot.Corrections)
-	filterLearningEvidence(&job.Snapshot)
-	if evidenceCount != len(job.Snapshot.Failures)+len(job.Snapshot.Corrections) {
-		job.Result = nil
-	}
-	if len(job.Snapshot.Failures) == 0 && len(job.Snapshot.Corrections) == 0 {
-		job.Result, job.Done = nil, true
-		return saveLearning(path, *job)
-	}
-	if err := saveLearning(path, *job); err != nil {
-		return err
-	}
-	known := make(map[string]skills.Selection)
-	for _, part := range job.Snapshot.Parts {
-		for _, pinned := range part.Skills {
-			known[pinned.Name] = pinned
-		}
-	}
-	if job.Result == nil {
-		selection := make([]skills.Selection, 0, len(known))
-		for _, pinned := range known {
-			selection = append(selection, pinned)
-		}
-		channel, err := e.open(ctx, filepath.Dir(path), "learning", "low", "", false, turnScope{ProjectID: job.ProjectID, Picks: selection})
-		if err != nil {
-			return err
-		}
-		defer closeChannel(channel)
-		var output learningTurn
-		prompt := "Read the settled milestone snapshot at " + path + ". Suggest only concrete changes supported by the logged failures, fixes and corrections. Edit only named, mutable skills listed in the snapshot. Never revise pinned third-party skills. Infrastructure failures are not lessons. Preserve behavior assertions and never replace them with syntax or source checks. Empty lists are appropriate when no change is supported."
-		if err := e.askValid(ctx, channel, nil, "Learning", prompt, &output, func() error { return validateLearning(output, known) }); err != nil {
-			return err
-		}
-		job.Result = &output
-		if err := saveLearning(path, *job); err != nil {
-			return err
-		}
-	}
-	notices := []string{}
-	for _, edit := range job.Result.Edits {
-		old := known[edit.Name]
-		if old.ID == "" || old.Immutable {
-			continue
-		}
-		selected, err := e.cfg.Skills.ApplyLearning(ctx, skills.Learning{ID: old.ID, BaseVersion: old.Version, Body: skillBody(edit.Body)})
-		if errors.Is(err, store.ErrInvalid) || errors.Is(err, store.ErrNotFound) {
-			continue // A newer operator edit or archived skill stays intact.
-		}
-		if err != nil {
-			return err
-		}
-		if selected.Version != old.Version {
-			notices = append(notices, "Updated skill "+selected.Name+": "+strings.TrimSpace(edit.Reason))
-		}
-	}
-	for _, draft := range job.Result.New {
-		selected, err := e.cfg.Skills.Create(ctx, skills.Draft{
-			Name: draft.Name, Description: draft.Description, Body: skillBody(draft.Body), SourceLabel: "Milestone learning",
-		})
-		if errors.Is(err, store.ErrInvalid) {
-			continue
-		}
-		if err != nil {
-			return err
-		}
-		notices = append(notices, "Created provisional skill "+selected.Name+".")
-	}
-	for _, line := range notices {
-		if _, err := e.cfg.Store.SendAppMessage(ctx, job.RequesterID, store.AppMessageInput{
-			ChannelID: job.ChannelID, RequesterID: job.RequesterID,
-			ClientID: "learning:" + filepath.Base(filepath.Dir(path)) + ":" + safeID(line), Text: line,
-		}); err != nil {
-			return err
-		}
-	}
-	job.Done = true
-	return saveLearning(path, *job)
-}
-
-func validateLearning(output learningTurn, known map[string]skills.Selection) error {
-	seen := map[string]bool{}
-	for _, edit := range output.Edits {
-		if known[edit.Name].ID == "" || known[edit.Name].Immutable || seen[edit.Name] || skillBody(edit.Body) == "" || strings.TrimSpace(edit.Reason) == "" {
-			return fmt.Errorf("learning edit %q needs a unique used skill, revised body and specific reason", edit.Name)
-		}
-		seen[edit.Name] = true
-	}
-	for _, draft := range output.New {
-		if draft.Name == "" || known[draft.Name].ID != "" || seen[draft.Name] || strings.TrimSpace(draft.Description) == "" || skillBody(draft.Body) == "" {
-			return fmt.Errorf("new skill %q needs a unique name, description and body", draft.Name)
-		}
-		seen[draft.Name] = true
-	}
-	return nil
+	_, err := e.cfg.Store.SendAppMessage(ctx, store.AppMessageInput{ChannelID: s.ChannelID, ClientID: fmt.Sprintf("learn:%d", s.Plan.Milestone.Number),
+		TargetMemberID: leadID(s.ProjectID), Skill: "learn", Text: "The Lead looks at what other projects can learn from this milestone.", Detail: seen.String()})
+	return err
 }

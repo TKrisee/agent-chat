@@ -1,17 +1,21 @@
 package server
 
-import "runtime/debug"
+import (
+	"runtime/debug"
+
+	"github.com/TKrisee/agent-chat/internal/update"
+)
 
 // Version is the release tag, set at build time with
 // -ldflags "-X github.com/TKrisee/agent-chat/internal/server.Version=v1.2.0".
 var Version string
 
 // AppVersion reports the running build: its release tag, or "development build"
-// when none was stamped, and the Git commit Go recorded, marked when the tree had
+// when no stable tag was stamped, and the Git commit Go recorded, marked when the tree had
 // uncommitted changes.
 func AppVersion() (version, commit string) {
 	version = Version
-	if version == "" {
+	if !update.Stable(version) {
 		version = "development build"
 	}
 	info, ok := debug.ReadBuildInfo()

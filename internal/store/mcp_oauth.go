@@ -5,118 +5,108 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"maps"
 
 	"golang.org/x/oauth2"
 )
 
-const mcpOAuthMigration = `
-CREATE TABLE mcp_oauth (
- server_id TEXT PRIMARY KEY REFERENCES mcp_servers(id) ON DELETE CASCADE, target TEXT NOT NULL, data BLOB, required INTEGER NOT NULL DEFAULT 0
-);
-`
-
-const MCPOAuthGitHubDevice = "github-device"
-
 type MCPOAuthCredentials struct {
-	Config   oauth2.Config
-	Token    oauth2.Token
-	Provider string `json:",omitempty"`
-}
-
-type mcpOAuthCredentialRecord struct {
-	MCPOAuthCredentials
-	ServerID string
-	Target   string
-}
-
-func marshalBoundMCPOAuth(id, target string, credentials *MCPOAuthCredentials) ([]byte, error) {
-	if id == "" || target == "" {
-		return nil, ErrInvalid
-	}
-	return json.Marshal(mcpOAuthCredentialRecord{MCPOAuthCredentials: *credentials, ServerID: id, Target: target})
-}
-
-func (s *Store) loadBoundMCPOAuth(ctx context.Context, id, target, ref string) (*MCPOAuthCredentials, error) {
-	var record mcpOAuthCredentialRecord
-	if err := s.loadCredential(ctx, ref, &record); err != nil {
-		return nil, err
-	}
-	// Original generic DCR records only contained Config and Token. Device
-	// tokens have always been provider-marked and must have both bindings.
-	if record.ServerID == "" && record.Target == "" && record.Provider == "" {
-		return &record.MCPOAuthCredentials, nil
-	}
-	if record.ServerID == "" || record.Target == "" || record.ServerID != id || record.Target != target {
-		return nil, ErrMCPCredentialsLocked
-	}
-	return &record.MCPOAuthCredentials, nil
+	Config oauth2.Config
+	Token  oauth2.Token
 }
 
 var ErrMCPSignInRequired = errors.New("MCP sign-in required")
 
+const mcpAtTarget = " WHERE m.id=? AND json_extract(m.data,'$.URL')=?"
+
+// MCPOAuthCredentials is nil for a server that never asked for a sign-in.
 func (s *Store) MCPOAuthCredentials(ctx context.Context, id, target string) (*MCPOAuthCredentials, error) {
-	s.mcpMu.Lock()
-	defer s.mcpMu.Unlock()
-	var ref string
-	var legacy, required bool
-	err := s.db.QueryRowContext(ctx, "SELECT credential_ref,data IS NOT NULL,required FROM mcp_oauth WHERE server_id=? AND target=?", id, target).Scan(&ref, &legacy, &required)
-	if errors.Is(err, sql.ErrNoRows) {
-		return nil, nil
-	}
-	if err != nil {
+	rows, err := s.mcpRows(ctx, mcpAtTarget, id, target)
+	if err != nil || len(rows) == 0 || rows[0].meta.SignedIn == nil {
 		return nil, err
 	}
-	if legacy {
-		return nil, ErrMCPCredentialsLocked
+	if !rows[0].meta.signedIn() {
+		return nil, ErrMCPSignInRequired
 	}
-	if ref == "" {
-		if required {
-			return nil, ErrMCPSignInRequired
-		}
-		return nil, nil
-	}
-	return s.loadBoundMCPOAuth(ctx, id, target, ref)
+	values, err := s.loadMCPValues(ctx, id)
+	return values.OAuth, err
 }
 
-func (s *Store) SaveMCPOAuth(ctx context.Context, id, revision, target string, credentials *MCPOAuthCredentials) error {
+// SaveMCPOAuth keeps the sign-in to a server that is still at target. Without
+// credentials the server needs a new one.
+func (s *Store) SaveMCPOAuth(ctx context.Context, id, target string, credentials *MCPOAuthCredentials) error {
 	s.mcpMu.Lock()
 	defer s.mcpMu.Unlock()
-	defer s.cleanupCredentials()
-	var ref string
-	if credentials != nil {
-		raw, err := marshalBoundMCPOAuth(id, target, credentials)
-		if err != nil {
-			return err
-		}
-		ref, err = s.stageCredential(ctx, raw)
-		if err != nil {
-			return err
-		}
-	}
-	tx, err := s.db.BeginTx(ctx, nil)
+	rows, err := s.mcpRows(ctx, mcpAtTarget, id, target)
 	if err != nil {
 		return err
 	}
-	defer tx.Rollback()
-	if err := retireCredentials(ctx, tx, id, false, true); err != nil {
-		return err
-	}
-	result, err := tx.ExecContext(ctx, `
-INSERT INTO mcp_oauth (server_id,target,credential_ref,required)
-SELECT id,?,?,1 FROM mcp_servers WHERE id=? AND revision=? AND json_extract(data,'$.URL')=?
-ON CONFLICT(server_id) DO UPDATE SET target=excluded.target,data=NULL,credential_ref=excluded.credential_ref,required=1`, target, ref, id, revision, target)
-	if err != nil {
-		return err
-	}
-	count, err := result.RowsAffected()
-	if err != nil {
-		return err
-	}
-	if count != 1 {
+	if len(rows) == 0 || rows[0].meta.static() {
 		return ErrNotFound
 	}
-	if err := adoptCredential(ctx, tx, ref); err != nil {
+	meta := rows[0].meta
+	if credentials != nil {
+		err = s.saveMCPValues(ctx, id, mcpValues{OAuth: credentials})
+	} else if meta.signedIn() {
+		err = s.removeMCPValues(ctx, id)
+	}
+	if err != nil {
 		return err
 	}
-	return tx.Commit()
+	signedIn, before := credentials != nil, meta.SignedIn
+	meta.SignedIn = &signedIn
+	data, err := json.Marshal(meta)
+	if err != nil {
+		return err
+	}
+	defer s.wakeForAccess()
+	return s.write(ctx, func(tx *sql.Tx) error {
+		save := func() error {
+			_, err := tx.ExecContext(ctx, "UPDATE mcp_servers SET data=? WHERE id=?", data, id)
+			return err
+		}
+		if before != nil && *before == signedIn {
+			return save()
+		}
+		if signedIn { // else after the news, which skips a server that waits for a sign-in
+			if err := save(); err != nil {
+				return err
+			}
+		}
+		projects, err := readRecords[string](ctx, tx, "SELECT json_quote(project_id) FROM project_mcp WHERE server_id=? ORDER BY project_id", id)
+		if err != nil {
+			return err
+		}
+		for _, projectID := range projects {
+			project, channel, err := lookupProjectChannel(ctx, tx, projectID)
+			if err != nil {
+				return err
+			}
+			had, has := maps.Clone(project.MCPServers), project.MCPServers
+			delete(had, id)
+			if !signedIn {
+				had, has = has, had
+			}
+			project.MCPServers = has
+			if err := announceMCP(ctx, tx, project, channel.ID, had); err != nil {
+				return err
+			}
+		}
+		if !signedIn {
+			return save()
+		}
+		return nil
+	})
+}
+
+// MCPSignedInServer is a server at target with an OAuth sign-in.
+func (s *Store) MCPSignedInServer(ctx context.Context, target string) (string, error) {
+	rows, err := s.mcpRows(ctx, " WHERE json_extract(m.data,'$.URL')=? AND json_extract(m.data,'$.SignedIn') ORDER BY m.id", target)
+	if err != nil {
+		return "", err
+	}
+	if len(rows) == 0 {
+		return "", ErrMCPSignInRequired
+	}
+	return rows[0].id, nil
 }

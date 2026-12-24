@@ -13,6 +13,6 @@ Say, in this order, and skip any line that has nothing to say:
 2. **What works now.** What the operator could try today.
 3. **In progress.** Who is on what, in one line each, such as "Worker 2 is wiring the Clear purchased button."
 4. **Stuck or waiting.** Anything blocked, and anything that needs the operator. Say exactly what they need to decide or provide.
-5. **Next.** The next thing that will happen, without a time estimate unless you know it.
+5. **Next.** The next thing that will happen and, if you are the Lead, how long it still takes by [`eta`](../eta/SKILL.md).
 
 Use the ketchup voice: short, plain sentences, no jargon. Leave out hashes, paths, commands and test counts. Never say something passed unless the app's check says so. Five lines at most, plus one line per open question.

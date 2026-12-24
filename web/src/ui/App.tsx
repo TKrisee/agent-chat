@@ -1,22 +1,22 @@
 import { useUpdate } from './useUpdate';
 import { useEffect, useRef, useState } from 'preact/hooks';
-import type { Engine, Message as M } from '../contract';
-import { reduce, type State } from '../store';
-import { DEMO } from '../engine';
+import type { Engine, Message as M, Snapshot } from '../contract';
+import { reduce } from '../store';
 import { Sidebar } from './Sidebar';
 import { Chat, InboxView, jumpTo } from './Chat';
 import { ShopLive, ProjectPanel } from './Live';
 import { PartInfo, PartThread } from './Thread';
-import { SettingsView, SkillsView } from './Settings';
+import { SettingsView } from './Settings';
 import { SearchOverlay, Viewer, type ViewerItem } from './Overlays';
 import { slug } from './format';
 import { plain } from './Markdown';
+import { messageActions } from './Message';
 
-const PAGES = ['inbox', 'settings', 'skills'];
+const PAGES = ['inbox', 'settings'];
 
 export function App({ engine }: { engine: Engine }) {
   const update = useUpdate(engine);
-  const [s, setS] = useState<State | null>(null);
+  const [s, setS] = useState<Snapshot | null>(null);
   const [problem, setProblem] = useState('');
   const [reload, setReload] = useState(0);
   // The MCP sign-in callback returns to /#settings.
@@ -34,7 +34,7 @@ export function App({ engine }: { engine: Engine }) {
       try {
         const snapshot = await engine.snapshot();
         if (disposed) return;
-        setS({ ...snapshot, activity: snapshot.activity ?? {} });
+        setS(snapshot);
         setProblem('');
         disconnect = engine.subscribe(snapshot.seq, (seq, event) => {
           if (disposed) return;
@@ -56,6 +56,13 @@ export function App({ engine }: { engine: Engine }) {
   }, []);
 
   const selected = s?.channels.find(c => c.id === sel);
+  // A channel can disappear while it's open, for example when its project is
+  // removed. Go back to the Shop and drop the stale address and thread.
+  useEffect(() => {
+    if (!s || selected || PAGES.includes(sel) || sel === 'shop') return;
+    setSel('shop'); setPartID(null);
+    history.replaceState(null, '', '?c=shop');
+  }, [s, selected, sel]);
   const channelId = selected || PAGES.includes(sel) ? sel : 'shop';
   const channel = selected ?? s?.channels.find(c => c.id === channelId);
   const part = channel?.projectId && partID ? s?.parts.find(p => p.id === partID && p.projectId === channel.projectId) : undefined;
@@ -95,15 +102,6 @@ export function App({ engine }: { engine: Engine }) {
     history.replaceState(null, '', `?c=${encodeURIComponent(destination?.kind === 'thread' ? s!.channels.find(c => c.projectId === destination.projectId && c.kind === 'project')!.id : id)}`);
     if (messageId) setFocus({ id: messageId, n: Date.now() });
   };
-  useEffect(() => {
-    const openSettings = () => {
-      if (location.hash !== '#settings') return;
-      setSel('settings');
-      setPartID(null);
-    };
-    window.addEventListener('hashchange', openSettings);
-    return () => window.removeEventListener('hashchange', openSettings);
-  }, []);
   useEffect(() => { // message links: ?c=channel#m=<id>
     const m = /#m=([\w-]+)/.exec(location.hash);
     if (s && m) { setFocus({ id: m[1], n: Date.now() }); history.replaceState(null, '', location.pathname + location.search); }
@@ -131,34 +129,25 @@ export function App({ engine }: { engine: Engine }) {
     try { await engine.markUnread(m.id); }
     catch (error) { unreadHold.current = undefined; throw error; }
   };
-  const threadActions = {
-    onReact: (m: M, emoji: string, on: boolean) => void engine.react(m.id, emoji, on).catch(() => undefined),
-    onEdit: (m: M, text: string) => engine.edit(m.id, text),
-    onOpenAttachment: openAttachment,
-    onMarkUnread: (m: M) => void markUnread(m).catch(() => undefined),
-    onPin: (m: M, on: boolean) => void engine.pin(m.id, on).catch(() => undefined),
-    onDelete: (m: M) => { if (confirm('Delete this message? Anything an agent already did with it stays done.')) void engine.remove(m.id).catch(() => undefined); },
-  };
-  const page = channelId === 'inbox' || channelId === 'settings' || channelId === 'skills';
+  const threadActions = messageActions(engine, markUnread, openAttachment, () => undefined);
+  const page = PAGES.includes(channelId);
   return (
     <div class={`app${page ? ' no-right' : ''}`}>
       <Sidebar s={s} sel={channelId} go={go} onSearch={() => setSearching(true)} updateReady={update.status?.state === 'available'} />
       {channelId === 'inbox' ? <InboxView s={s} engine={engine} go={go} />
-        : channelId === 'settings' ? <SettingsView s={s} engine={engine} onSkills={() => go('skills')} update={update} />
-        : channelId === 'skills' ? <SkillsView engine={engine} onBack={() => go('settings')} />
+        : channelId === 'settings' ? <SettingsView s={s} engine={engine} update={update} />
         : part ? <PartThread key={part.id} channel={threadChannel} part={part} s={s} engine={engine} focusMessage={focus?.id} onClose={() => setPartID(null)} actions={threadActions} />
         : <Chat key={channelId} s={s} engine={engine} channelId={channelId} onChannel={goSlug} onOpenChannel={go}
             onOpenPart={id => { setPartID(id); }} onOpenAttachment={openAttachment} onMarkUnread={markUnread} onSearch={() => setSearching(true)}
-            demo={DEMO} focusMessage={focus && !part ? focus.id : undefined} />}
+            focusMessage={focus && !part ? focus.id : undefined} />}
       {channelId === 'shop' && <ShopLive s={s} go={go} />}
       {!page && part
-        ? <PartInfo part={part} />
+        ? <PartInfo part={part} providers={s.settings.providers} />
         : !page && channel?.projectId && <ProjectPanel s={s} engine={engine} projectId={channel.projectId} onOpenPart={id => setPartID(id)}
             onOpenFile={(items, index) => setViewer({ items, index })} />}
       {searching && <SearchOverlay s={s} engine={engine} projectId={channel?.projectId} onClose={() => setSearching(false)} go={go} />}
       {viewer && <Viewer items={viewer.items} index={viewer.index} onClose={() => setViewer(null)}
         onJump={item => { go(item.channelId, item.messageId); requestAnimationFrame(() => jumpTo(item.messageId)); }} />}
-      {DEMO && <div class="demo">Demo with mock data. No real agents run.</div>}
     </div>
   );
 }

@@ -11,30 +11,10 @@ export function windowName(name: string): string {
   return name === 'week' ? 'weekly' : /window$/i.test(name) ? name : `${name} window`;
 }
 
-export function usageWindowRemaining(usedPct: number, reservePct: number) {
-  const left = Math.max(0, Math.min(100, 100 - usedPct));
-  const atReserve = usedPct >= 100 - reservePct;
-  const rounded = Math.round(left);
-  if (rounded !== reservePct || usedPct === 100 - reservePct) {
-    return { left, atReserve, label: String(rounded) };
-  }
-  const decimal = Number(left.toFixed(2));
-  const label = decimal === reservePct ? `${atReserve ? '<' : '>'}${reservePct}` : String(decimal);
-  return { left, atReserve, label };
-}
-
-/** Hover text for a usage window: when it resets, when it was last seen if stale, and where new work pauses. */
-export function usageWindowTip(fresh: boolean, reservePct: number, resetsAt?: string, observedAt?: string, now = new Date()): string {
-  const lines: string[] = [];
-  if (resetsAt && Date.parse(resetsAt) > now.getTime()) lines.push(`Resets ${withDay(resetsAt, now)}`);
-  if (!fresh) lines.push(observedAt && Number.isFinite(Date.parse(observedAt)) ? `Last seen ${withDay(observedAt, now)}` : 'Not seen recently');
-  if (reservePct > 0) lines.push(`New worker runs and consultations pause at ${reservePct} % left`);
-  return lines.join('\n');
-}
-
-export function usageWindowTiming(fresh: boolean, resetsAt?: string, observedAt?: string, now = new Date()): string {
-  const parts: string[] = [];
-  if (!fresh) parts.push(observedAt && Number.isFinite(Date.parse(observedAt)) ? `Last seen ${withDay(observedAt, now)}` : 'Last seen');
-  if (resetsAt && Date.parse(resetsAt) > now.getTime()) parts.push(`resets ${withDay(resetsAt, now)}`);
-  return parts.map(part => `. ${part[0].toUpperCase()}${part.slice(1)}`).join('');
+/** When a usage window resets, and when it was read if that is long ago. */
+export function usageWindowNotes(fresh: boolean, resetsAt?: string, observedAt?: string, now = new Date()): string[] {
+  const notes: string[] = [];
+  if (resetsAt && Date.parse(resetsAt) > now.getTime()) notes.push(`Resets ${withDay(resetsAt, now)}`);
+  if (!fresh && observedAt) notes.push(`Last seen ${withDay(observedAt, now)}`);
+  return notes;
 }

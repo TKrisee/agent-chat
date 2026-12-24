@@ -5,38 +5,45 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io/fs"
 	"log/slog"
 	"net"
 	"net/http"
 	"os"
-	"os/exec"
 	"os/signal"
 	"path/filepath"
-	"strings"
 	"syscall"
 	"time"
 
 	"github.com/TKrisee/agent-chat/internal/credential"
+	"github.com/TKrisee/agent-chat/internal/debug"
 	"github.com/TKrisee/agent-chat/internal/launch"
 	"github.com/TKrisee/agent-chat/internal/mcpproxy"
 	"github.com/TKrisee/agent-chat/internal/platform"
 	"github.com/TKrisee/agent-chat/internal/server"
+	"github.com/TKrisee/agent-chat/internal/skills"
 	"github.com/TKrisee/agent-chat/internal/store"
 	"github.com/TKrisee/agent-chat/internal/update"
+	"github.com/TKrisee/agent-chat/internal/workspace"
+	"github.com/TKrisee/agent-chat/seed"
 	"github.com/TKrisee/agent-chat/web"
 )
 
 func main() {
 	dataDirectory := flag.String("data-dir", "", "data directory (default: user configuration directory/AgentChat)")
-	noBrowser := flag.Bool("no-browser", false, "print the one-use launch URL instead of opening a browser")
+	noBrowser := flag.Bool("no-browser", false, "at start, print the one-use launch URL instead of opening a browser")
 	enableAgentRuns := flag.Bool("enable-agent-runs", defaultAgentRuns, "run agents on project requests in this app data directory")
 	manageLogin := flag.Bool("manage-login-item", false, "allow explicit Settings changes to manage this installed app's login item")
 	loginLaunch := flag.Bool("login-launch", false, "resume saved projects without opening a browser at login")
+	path := flag.String("path", "", "PATH to run with; Start on login saves the one the app had")
 
 	flag.Parse()
 	if flag.NArg() != 0 {
 		flag.Usage()
 		os.Exit(2)
+	}
+	if *path != "" {
+		os.Setenv("PATH", *path)
 	}
 
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -47,11 +54,7 @@ func main() {
 	}
 }
 
-func run(ctx context.Context, dataDirectory string, noBrowser, enableAgentRuns bool) error {
-	return runWithOptions(ctx, dataDirectory, noBrowser, enableAgentRuns, false, false, nil)
-}
-
-func runWithOptions(ctx context.Context, dataDirectory string, noBrowser, enableAgentRuns, manageLogin, loginLaunch bool, credentials credential.System) error {
+func runWithOptions(ctx context.Context, dataDirectory string, noBrowser, enableAgentRuns, manageLogin, loginLaunch bool, credentials credential.Backend) error {
 	if dataDirectory == "" {
 		configDirectory, err := os.UserConfigDir()
 		if err != nil {
@@ -68,25 +71,29 @@ func runWithOptions(ctx context.Context, dataDirectory string, noBrowser, enable
 		if loginLaunch {
 			return nil
 		}
-		url, err := requestLaunchURL(ctx, dataDirectory)
-		if err != nil {
-			return fmt.Errorf("Agent Chat is already running but could not provide a launch URL: %w", err)
+		if noBrowser {
+			fmt.Println("Agent Chat is already running. Start it without --no-browser to open it in your browser.")
+			return nil
 		}
-		openBrowser(ctx, url, noBrowser)
+		if err := requestOpen(ctx, dataDirectory); err != nil {
+			return fmt.Errorf("Agent Chat is already running but could not open your browser: %w", err)
+		}
 		return nil
 	}
 	if err != nil {
 		return err
 	}
 	defer lock.Close()
-
-	database, err := store.OpenWithVault(filepath.Join(dataDirectory, "agentchat.sqlite3"), credential.New(credentials, dataDirectory))
+	if err := debug.Open(dataDirectory); err != nil {
+		return fmt.Errorf("open the debug log: %w", err)
+	}
+	database, err := store.Open(filepath.Join(dataDirectory, "agentchat.sqlite3"), credential.New(credentials, dataDirectory))
 	if err != nil {
 		return fmt.Errorf("open database: %w", err)
 	}
 	defer database.Close()
 
-	prefs, err := database.Settings(ctx, store.OperatorID)
+	prefs, err := database.Settings(ctx)
 	if err != nil {
 		return err
 	}
@@ -95,22 +102,15 @@ func runWithOptions(ctx context.Context, dataDirectory string, noBrowser, enable
 		return fmt.Errorf("listen on localhost: %w", err)
 	}
 	defer listener.Close()
-	handler, err := server.New(database, listener.Addr().String(), web.Assets(), slog.Default())
-	if err != nil {
-		return fmt.Errorf("create local session: %w", err)
-	}
-	handler.SetStartPort(prefs.Port)
+	address := listener.Addr().String()
 	updates := update.New(server.Version, func(checkCtx context.Context) bool {
-		settings, err := database.Settings(checkCtx, store.OperatorID)
+		settings, err := database.Settings(checkCtx)
 		return err == nil && settings.CheckUpdates
 	})
-	handler.SetUpdateChecker(updates)
-	oauth := server.NewMCPOAuth(database, "http://"+listener.Addr().String())
+	oauth := server.NewMCPOAuth(database, "http://"+address)
 	defer oauth.Close()
-	handler.SetMCPOAuth(oauth)
 	proxy := mcpproxy.New(mcpproxy.Config{HTTPClient: oauth.HTTPClient})
 	defer proxy.Close()
-	proxyURL := handler.SetMCPProxy(proxy)
 	executable, err := os.Executable()
 	if err != nil && manageLogin {
 		return fmt.Errorf("resolve app executable: %w", err)
@@ -118,73 +118,58 @@ func runWithOptions(ctx context.Context, dataDirectory string, noBrowser, enable
 	platformRuntime := platform.New(platform.Config{Executable: executable, DataDirectory: dataDirectory, ManageLogin: manageLogin})
 	defer platformRuntime.Close()
 	platformRuntime.KeepAwake(prefs.KeepAwake)
-	platformRuntime.InspectLogin(ctx)
+	// The saved choice applies at every start, so a default-on login entry
+	// exists and keeps this start's PATH.
+	if err := platformRuntime.SetLoginPreference(prefs.StartOnLogin); err != nil {
+		slog.Warn("could not apply start on login", "error", err)
+	}
 	serviceContext, cancelService := context.WithCancel(ctx)
 	defer cancelService()
 	projectLauncher := launch.New()
 	defer projectLauncher.Close()
-	handler.SetLaunchController(projectLauncher)
-	library, err := openSkillLibrary(serviceContext, dataDirectory, database, handler)
+	builtIn, err := fs.Sub(seed.Files, "skills")
 	if err != nil {
-		if serviceContext.Err() != nil {
-			return serviceContext.Err()
-		}
-		slog.Warn("skill library unavailable", "error", err)
+		return err
 	}
-
-	handler.SetSettingsChanged(func(changeCtx context.Context, patch store.SettingsPatch, settings store.Settings) error {
-		if patch.KeepAwake != nil {
-			platformRuntime.KeepAwake(settings.KeepAwake)
-		}
-		if patch.StartOnLogin != nil {
-			platformRuntime.SetLoginPreference(changeCtx, settings.StartOnLogin)
-		}
-		return nil
-	})
-	var providers *providerRuntime
-	storageOnly := &providerRuntime{database: database, data: dataDirectory}
-	storageOnly.measureStorage(serviceContext)
-	handler.SetRuntimeView(func(viewCtx context.Context) store.RuntimeView {
-		var view store.RuntimeView
-		if providers != nil {
-			view = providers.view(viewCtx)
-		} else {
-			settings, _ := database.Settings(viewCtx, store.OperatorID)
-			storageOnly.mu.RLock()
-			storage := storageOnly.storage
-			storageOnly.mu.RUnlock()
-			view.Storage = storageAtVolume(storage, dataDirectory, settings.FreeFloorGB)
-		}
-		state := platformRuntime.Status()
-		notes := []string{}
-		if state.LoginNote != "" {
-			notes = append(notes, state.LoginNote)
-		}
-		if state.KeepAwakeNote != "" {
-			notes = append(notes, state.KeepAwakeNote)
-		}
-		view.App = &store.AppRuntimeStatus{Login: state.LoginState, Awake: state.KeepAwakeState, Note: strings.Join(notes, " ")}
-		return view
-	})
+	library, err := skills.Open(dataDirectory, builtIn)
+	if err != nil {
+		return fmt.Errorf("open the skill library: %w", err)
+	}
+	providers := &providerRuntime{database: database, data: dataDirectory}
+	providers.measureStorage(serviceContext)
+	config := server.Config{
+		Store: database, Host: address, Assets: web.Assets(), Logger: slog.Default(), StartPort: prefs.Port,
+		Updates: updates, Launches: projectLauncher, MCPOAuth: oauth, MCPProxy: proxy, Skills: library,
+		UsageView:   providers.usageView,
+		RuntimeView: providers.view,
+		SettingsChanged: func(_ context.Context, patch store.SettingsPatch, settings store.Settings) error {
+			if patch.KeepAwake != nil {
+				platformRuntime.KeepAwake(settings.KeepAwake)
+			}
+			if patch.StartOnLogin != nil {
+				return platformRuntime.SetLoginPreference(settings.StartOnLogin)
+			}
+			return nil
+		},
+	}
 	var agentDone chan error
 	if enableAgentRuns {
-		agents, err := openAgentRuns(serviceContext, dataDirectory, database, platformRuntime, library, mcpBinding{proxy: proxy, url: proxyURL})
-		if agents != nil && agents.runtime != nil {
-			providers = agents.runtime
-		}
+		binding := mcpBinding{proxy: proxy, url: "http://" + address + server.MCPProxyPath, pulls: oauth.GitHubPullRequests()}
+		agents, err := openAgentRuns(serviceContext, providers, platformRuntime, library, binding)
 		if err != nil {
 			if serviceContext.Err() != nil {
 				return serviceContext.Err()
 			}
-			reportAgentStartupProblem(serviceContext, handler, database, err)
+			config.AgentProblem = reportAgentStartupProblem(serviceContext, database, err)
 		} else {
-			handler.EnableProjectInputs(agents.engine.Submit)
-			handler.SetFolderInspector(func(inspectCtx context.Context, path string) (string, string, error) {
+			config.SubmitProjectInput = agents.engine.Submit
+			config.RemoveProject = agents.engine.RemoveProject
+			config.InspectFolder = func(inspectCtx context.Context, path string) (string, string, error) {
 				repo, err := agents.workspaces.InspectExisting(inspectCtx, path)
 				return repo.Folder, repo.CommonDir, err
-			})
+			}
 			runtimeDone := make(chan struct{})
-			go func() { defer close(runtimeDone); agents.runtime.monitor(serviceContext) }()
+			go func() { defer close(runtimeDone); providers.monitor(serviceContext) }()
 
 			done := make(chan error, 1)
 			agentDone = done
@@ -193,10 +178,11 @@ func runWithOptions(ctx context.Context, dataDirectory string, noBrowser, enable
 				cancelService()
 				<-done
 				<-runtimeDone
-				_ = agents.providerResources.Close()
+				_ = agents.router.Close()
 			}()
 		}
 	}
+	handler := server.New(config)
 	localLauncher, err := listenLauncher(dataDirectory)
 	if err != nil {
 		return fmt.Errorf("listen for local relaunches: %w", err)
@@ -204,14 +190,20 @@ func runWithOptions(ctx context.Context, dataDirectory string, noBrowser, enable
 	launcherDone := make(chan struct{})
 	go func() {
 		defer close(launcherDone)
-		serveLauncher(localLauncher, handler.LaunchURL)
+		serveLauncher(localLauncher, dataDirectory, func() error {
+			url, err := handler.LaunchURL()
+			if err != nil {
+				return err
+			}
+			return openBrowser(serviceContext, url)
+		})
 	}()
 	defer func() {
 		_ = localLauncher.Close()
 		<-launcherDone
 	}()
 	httpServer := &http.Server{
-		Handler: handler, ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 10 * time.Second,
+		Handler: debug.Requests(handler), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 10 * time.Second,
 		IdleTimeout: 60 * time.Second,
 		BaseContext: func(net.Listener) context.Context { return serviceContext },
 	}
@@ -225,7 +217,12 @@ func runWithOptions(ctx context.Context, dataDirectory string, noBrowser, enable
 			_ = httpServer.Close()
 			return fmt.Errorf("create launch URL: %w", err)
 		}
-		openBrowser(ctx, url, noBrowser)
+		if noBrowser {
+			fmt.Println(url)
+		} else if err := openBrowser(ctx, url); err != nil {
+			fmt.Fprintln(os.Stderr, "Could not open a browser. Open this one-use launch URL:")
+			fmt.Println(url)
+		}
 	}
 
 	var agentError error
@@ -251,49 +248,50 @@ func runWithOptions(ctx context.Context, dataDirectory string, noBrowser, enable
 	return nil
 }
 
-func reportAgentStartupProblem(ctx context.Context, handler *server.Server, database *store.Store, startupErr error) {
+// reportAgentStartupProblem tells the operator that agent work is paused and
+// returns the notice the app shows.
+func reportAgentStartupProblem(ctx context.Context, database *store.Store, startupErr error) string {
 	const title = "Agent providers could not start"
-	const message = "Agent work is paused. Check the provider installation and check sandbox, then restart Agent Chat. Chat messages are still saved."
-	handler.SetAgentStartupProblem(message)
+	message := "Agent work is paused. Check the provider installation and check sandbox, then restart Agent Chat. Chat messages are still saved."
+	if errors.Is(startupErr, workspace.ErrGit) {
+		message = startupErr.Error()
+	}
 	slog.Warn("agent work is paused", "error", startupErr)
-	if _, err := database.SendAppMessage(ctx, store.OperatorID, store.AppMessageInput{
-		ChannelID: store.ShopID, RequesterID: store.OperatorID, ClientID: "agent-startup-unavailable",
-		Title: title, Text: message, MentionOperator: true,
+	if _, err := database.SendAppMessage(ctx, store.AppMessageInput{
+		ChannelID: store.ShopID, ClientID: "agent-startup-unavailable",
+		Title: title, Text: message, Detail: startupErr.Error(), MentionOperator: true,
 	}); err != nil {
 		slog.Error("could not save agent startup notice", "error", err)
 	}
+	return message
 }
 
 func listenPreview(port int) (net.Listener, error) {
 	listener, err := net.Listen("tcp4", fmt.Sprintf("127.0.0.1:%d", port))
-	if errors.Is(err, syscall.EADDRINUSE) {
+	if err != nil {
 		return net.Listen("tcp4", "127.0.0.1:0")
 	}
-	return listener, err
+	return listener, nil
 }
 
-func openBrowser(ctx context.Context, url string, noBrowser bool) {
-	if !noBrowser {
-		openContext, cancel := context.WithTimeout(ctx, 5*time.Second)
-		defer cancel()
-		if err := exec.CommandContext(openContext, "/usr/bin/open", url).Run(); err == nil {
-			return
-		}
-		fmt.Fprintln(os.Stderr, "Could not open a browser. Open this one-use launch URL:")
-	}
-	fmt.Println(url)
+const openTimeout = 5 * time.Second
+
+func openBrowser(ctx context.Context, url string) error {
+	ctx, cancel := context.WithTimeout(ctx, openTimeout)
+	defer cancel()
+	return platform.OpenWithSystem(ctx, url)
 }
 
 var errInstanceRunning = errors.New("Agent Chat is already running for this data directory")
 
 func lockDirectory(directory string) (*os.File, error) {
-	file, err := os.OpenFile(filepath.Join(directory, ".instance.lock"), os.O_CREATE|os.O_RDWR|syscall.O_NOFOLLOW, 0600)
+	file, err := os.OpenFile(filepath.Join(directory, ".instance.lock"), os.O_CREATE|os.O_RDWR, 0600)
 	if err != nil {
 		return nil, fmt.Errorf("open instance lock: %w", err)
 	}
-	if err := syscall.Flock(int(file.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+	if err := platform.LockFile(file); err != nil {
 		_ = file.Close()
-		if errors.Is(err, syscall.EWOULDBLOCK) || errors.Is(err, syscall.EAGAIN) {
+		if errors.Is(err, platform.ErrLocked) {
 			return nil, errInstanceRunning
 		}
 		return nil, fmt.Errorf("lock data directory: %w", err)

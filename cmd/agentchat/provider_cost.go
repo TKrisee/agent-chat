@@ -1,252 +1,207 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
 	"slices"
 	"strings"
+	"time"
 
+	"github.com/TKrisee/agent-chat/internal/costprofile"
 	"github.com/TKrisee/agent-chat/internal/runner"
 	"github.com/TKrisee/agent-chat/internal/store"
 )
 
-var effortLevels = []string{"low", "medium", "high", "xhigh"}
-
-func effortRank(effort string) int { return slices.Index(effortLevels, effort) + 1 }
-
-func claudeCostModels() []store.ProviderModel {
-	// Stable CLI aliases, with a conservative set of documented model
-	// capabilities. Availability still depends on the signed-in account.
-	return []store.ProviderModel{
-		{ID: "haiku", Label: "Haiku", Efforts: []string{"low", "medium"}, DefaultEffort: "medium"},
-		{ID: "sonnet", Label: "Sonnet", IsDefault: true, Efforts: []string{"low", "medium", "high"}, DefaultEffort: "medium"},
-		{ID: "opus", Label: "Opus", Efforts: []string{"low", "medium", "high", "xhigh"}, DefaultEffort: "medium"},
-		{ID: "fable", Label: "Fable", Efforts: []string{"low", "medium", "high", "xhigh"}, DefaultEffort: "medium"},
-	}
+// costPolicy is the cost profile of a project, or of the app when projectID
+// is empty, for the models offered now.
+func (p *providerRuntime) costPolicy(ctx context.Context, projectID string) (costprofile.Policy, error) {
+	return p.seededPolicy(ctx, projectID, projectID)
 }
 
-func (p *providerRuntime) costCatalog() []store.ProviderStatus {
-	p.mu.RLock()
-	defer p.mu.RUnlock()
-	return []store.ProviderStatus{p.observed["codex"].status, p.observed["claude"].status}
-}
-
-func (p *providerRuntime) costPolicy(ctx context.Context, projectID string) (store.CostProfile, error) {
-	settings, err := p.database.Settings(ctx, store.OperatorID)
+func (p *providerRuntime) seededPolicy(ctx context.Context, projectID, seed string) (costprofile.Policy, error) {
+	settings, err := p.database.Settings(ctx)
 	if err != nil {
-		return store.CostProfile{}, err
+		return costprofile.Policy{}, err
 	}
-	_, profile, err := p.effectiveCost(ctx, projectID, settings, p.costCatalog())
-	return profile, err
+	name, err := p.database.ProjectProfile(ctx, projectID)
+	return costprofile.New(name, seed, settings.Profiles[name], p.catalog()), err
 }
 
-func (p *providerRuntime) effectiveCost(ctx context.Context, projectID string, settings store.Settings, catalog []store.ProviderStatus) (string, store.CostProfile, error) {
-	key := settings.Profile
-	if projectID != "" {
-		var err error
-		key, err = p.database.ProjectProfile(ctx, store.OperatorID, projectID)
-		if err != nil {
-			return "", store.CostProfile{}, err
-		}
-	}
-	if key == "" {
-		key = "balanced"
-	}
-	profile, ok := store.EffectiveProfiles(settings.Profiles, catalog)[key]
-	if !ok {
-		return "", store.CostProfile{}, fmt.Errorf("unknown cost profile %q", key)
-	}
-	return key, profile, nil
+func isLead(opts runner.SessionOptions) bool { return opts.Role == "lead" || opts.Role == "intake" }
+
+// on is opts on another model, "provider:model".
+func on(opts runner.SessionOptions, model, effort string) runner.SessionOptions {
+	opts.Provider, opts.Model, _ = strings.Cut(model, ":")
+	opts.Effort = effort
+	return opts
 }
 
-func (p *providerRuntime) resolveCostRoute(ctx context.Context, opts runner.SessionOptions, settings store.Settings) (runner.SessionOptions, error) {
-	catalog := p.costCatalog()
-	key, profile, err := p.effectiveCost(ctx, opts.ProjectID, settings, catalog)
+// resolve chooses the provider, model and effort of a new session.
+func (p *providerRuntime) resolve(ctx context.Context, opts runner.SessionOptions) (runner.SessionOptions, error) {
+	settings, err := p.database.Settings(ctx)
 	if err != nil {
 		return opts, err
 	}
-	opts, err = chooseCostModel(opts, profile, key, catalog)
+	// The first intake has no project yet. Its folder is its own.
+	seed := cmp.Or(opts.ProjectID, opts.CWD)
+	policy, err := p.seededPolicy(ctx, opts.ProjectID, seed)
 	if err != nil {
 		return opts, err
 	}
-	return applyCostAvailability(ctx, opts, settings, profile, key, catalog, p.usable)
-}
-
-func applyCostAvailability(ctx context.Context, opts runner.SessionOptions, settings store.Settings,
-	profile store.CostProfile, key string, catalog []store.ProviderStatus,
-	usable func(context.Context, string, runner.SessionOptions, int) error,
-) (runner.SessionOptions, error) {
-	err := usable(ctx, opts.Provider, opts, settings.ReservePct.For(opts.Provider))
-	if err == nil || opts.Role != "worker" || opts.Image || opts.Narrow || !settings.SwitchWorkersOnLimit ||
-		(!errors.Is(err, runner.ErrProviderReserve) && !errors.Is(err, runner.ErrProviderBlocked) && opts.AvoidProvider != opts.Provider) {
+	if isLead(opts) {
+		return p.chooseLead(opts, policy, settings)
+	}
+	kind := ""
+	switch {
+	case opts.Image:
+		// Only Codex makes images. The work is the tool's, so the lowest effort will do.
+		kind, opts = "Codex", on(opts, "", "")
+		for _, model := range append([]string{policy.CheapModel}, policy.Models...) {
+			if efforts := policy.Supported(model); opts.Model == "" && strings.HasPrefix(model, "codex:") && len(efforts) != 0 {
+				opts = on(opts, model, efforts[0])
+			}
+		}
+	case opts.Narrow && opts.Model == "":
+		kind, opts = "small-edit", on(opts, policy.CheapModel, "low")
+	}
+	if kind != "" && opts.Model == "" {
+		return opts, fmt.Errorf("the %s cost profile has no available %s model. Allow one in Settings", policy.Name, kind)
+	}
+	opts.Effort = cmp.Or(opts.Effort, "low")
+	if err := check(policy, opts); err != nil {
 		return opts, err
 	}
-	// Prefer a declared economy choice, then another model explicitly
-	// allowed by this profile. A replacement never raises the effort.
-	candidates := []string{profile.CheapModel}
-	candidates = append(candidates, store.EconomyModels()...)
-	candidates = append(candidates, profile.Models...)
-	seen := map[string]bool{}
-	for _, qualified := range candidates {
-		provider, model, ok := strings.Cut(qualified, ":")
-		if !ok || seen[qualified] || provider == opts.Provider || provider == opts.AvoidProvider {
-			continue
-		}
-		seen[qualified] = true
-		fallback := opts
-		fallback.Provider, fallback.Model = provider, model
-		selected := allowedModel(profile, catalog, provider, model)
-		fallback.Effort = supportedEffort(selected, min(effortRank(opts.Effort), effortRank(profile.MaxEffort)))
-		if fallback.Effort == "" {
-			continue
-		}
-		picked, pickErr := chooseCostModel(fallback, profile, key, catalog)
-		if pickErr == nil && usable(ctx, provider, picked, settings.ReservePct.For(provider)) == nil {
-			return picked, nil
+	err = p.usable(opts, settings)
+	var limit *runner.LimitError
+	if !errors.As(err, &limit) || opts.Role != "worker" || opts.Image || opts.Exact || !settings.SwitchWorkersOnLimit {
+		return opts, err
+	}
+	// Another allowed model at the same effort takes the work.
+	others := policy.Models
+	if opts.Narrow {
+		others = policy.Small
+	}
+	for _, model := range costprofile.Neutral(seed, others) {
+		if next := on(opts, model, opts.Effort); check(policy, next) == nil && p.usable(next, settings) == nil {
+			return next, nil
 		}
 	}
 	return opts, err
 }
 
-func (p *providerRuntime) validateCostTurn(ctx context.Context, bound runner.SessionOptions) error {
-	settings, err := p.database.Settings(ctx, store.OperatorID)
+func check(policy costprofile.Policy, opts runner.SessionOptions) error {
+	return policy.Check(opts.Provider+":"+opts.Model, opts.Effort)
+}
+
+// validate runs before each turn of an open session. A session whose choice
+// the settings no longer allow opens again.
+func (p *providerRuntime) validate(ctx context.Context, bound runner.SessionOptions) error {
+	settings, err := p.database.Settings(ctx)
 	if err != nil {
 		return err
 	}
-	catalog := p.costCatalog()
-	key, profile, err := p.effectiveCost(ctx, bound.ProjectID, settings, catalog)
+	policy, err := p.costPolicy(ctx, bound.ProjectID)
 	if err != nil {
 		return err
 	}
-	picked, err := chooseCostModel(bound, profile, key, catalog)
-	if err != nil {
-		return errors.Join(runner.ErrChannelPolicyChanged, err)
-	}
-	if picked.Provider != bound.Provider || picked.Model != bound.Model || picked.Effort != bound.Effort {
+	if isLead(bound) && policy.LeadAt(bound.Provider+":"+bound.Model, leadEffort(bound, policy)) != bound.Effort {
 		return runner.ErrChannelPolicyChanged
 	}
-	if bound.Role == "consult" {
-		return p.usable(ctx, bound.Provider, bound, settings.ReservePct.For(bound.Provider))
+	if !isLead(bound) {
+		if err := check(policy, bound); err != nil {
+			return errors.Join(runner.ErrChannelPolicyChanged, err)
+		}
+	}
+	if bound.Role == "worker" {
+		return nil // a running worker carries on below the reserve
+	}
+	err = p.usable(bound, settings)
+	if err != nil && len(policy.Leads) > 1 {
+		return errors.Join(runner.ErrChannelPolicyChanged, err) // another model can lead meanwhile
+	}
+	return err
+}
+
+// usable reports whether opts' provider takes a new turn now.
+func (p *providerRuntime) usable(opts runner.SessionOptions, settings store.Settings) error {
+	provider := p.provider(opts.Provider)
+	if provider == nil || provider.cli == nil || !provider.cli.Available() {
+		return fmt.Errorf("%w: %s", runner.ErrProviderUnavailable, opts.Provider)
+	}
+	account, reserve := p.account(opts.Provider), settings.ReservePct[opts.Provider]
+	switch {
+	case opts.AvoidProvider == opts.Provider || account.fresh() && account.blocked:
+		return &runner.LimitError{Provider: opts.Provider, Reason: "reached its usage limit"}
+	case opts.Role == "worker" && account.atReserve(reserve):
+		return &runner.LimitError{Provider: opts.Provider, Reason: fmt.Sprintf("is at its %d%% reserve", reserve)}
 	}
 	return nil
 }
 
-func allowedModel(profile store.CostProfile, catalog []store.ProviderStatus, provider, id string) store.ProviderModel {
-	if !slices.Contains(profile.Models, provider+":"+id) {
-		return store.ProviderModel{}
+// leadEffort is the most effort for a Lead turn of this kind.
+func leadEffort(opts runner.SessionOptions, policy costprofile.Policy) string {
+	switch {
+	case opts.ReplyOnly && policy.Name == "budget":
+		return "low"
+	case opts.ReplyOnly || opts.Role == "intake":
+		return costprofile.Lower(policy.LeadEffort, "medium")
 	}
-	for _, status := range catalog {
-		if !status.Installed || status.Provider != provider {
+	return policy.LeadEffort
+}
+
+// chooseLead picks among the models that fit the Lead the one whose provider
+// has the most usage left. Where a provider's usage isn't known, the neutral
+// order decides.
+func (p *providerRuntime) chooseLead(opts runner.SessionOptions, policy costprofile.Policy, settings store.Settings) (runner.SessionOptions, error) {
+	var fit []runner.SessionOptions
+	problem := errors.New("No capable Lead model is available. Allow one in Settings, or try again when usage resets")
+	if !slices.ContainsFunc(p.providers, func(known *provider) bool { return p.account(known.name).status.SignInState != "signed_out" }) {
+		problem = errors.New("Sign in to Codex or Claude on this computer first, then send your message again")
+	}
+	for _, model := range policy.Leads {
+		next := on(opts, model, policy.LeadAt(model, leadEffort(opts, policy)))
+		if next.Effort == "" {
 			continue
 		}
-		for _, model := range status.Models {
-			if model.ID == id {
-				return model
-			}
+		err := p.usable(next, settings)
+		if err == nil {
+			fit = append(fit, next)
+		}
+		if limit := (*runner.LimitError)(nil); errors.As(err, &limit) {
+			problem = err
 		}
 	}
-	return store.ProviderModel{}
+	if len(fit) == 0 {
+		return opts, problem
+	}
+	if slices.ContainsFunc(fit, func(lead runner.SessionOptions) bool { return !p.account(lead.Provider).fresh() }) {
+		return fit[0], nil
+	}
+	return slices.MinFunc(fit, func(a, b runner.SessionOptions) int {
+		return cmp.Compare(p.account(a.Provider).used(), p.account(b.Provider).used())
+	}), nil
 }
 
-func supportedEffort(model store.ProviderModel, ceiling int) string {
-	for ; ceiling > 0; ceiling-- {
-		if slices.Contains(model.Efforts, effortLevels[ceiling-1]) {
-			return effortLevels[ceiling-1]
+// resetAt reads the usage again and says when a limited provider's usage
+// resets, or zero when that isn't known.
+func (p *providerRuntime) resetAt(ctx context.Context, name string) (time.Time, error) {
+	p.refresh(ctx)
+	settings, err := p.database.Settings(ctx)
+	account := p.account(name)
+	if err != nil || !account.fresh() {
+		return time.Time{}, err
+	}
+	full := float64(100 - settings.ReservePct[name])
+	if account.blocked {
+		full = 100
+	}
+	var until time.Time
+	for _, window := range account.windows {
+		if reset, err := time.Parse(time.RFC3339, window.ResetsAt); err == nil && window.UsedPct >= full && reset.After(until) {
+			until = reset
 		}
 	}
-	return ""
-}
-
-func chooseCostModel(opts runner.SessionOptions, profile store.CostProfile, key string, catalog []store.ProviderStatus) (runner.SessionOptions, error) {
-	switch opts.Role {
-	case "worker":
-		if opts.Image {
-			if opts.WritableRoot == "" || opts.NoTools || opts.ReplyOnly || opts.AvoidProvider == "codex" {
-				return opts, errors.New("image generation requires an available writable Codex worker")
-			}
-			opts.Provider, opts.Model, opts.Effort = "", "", ""
-			candidates := append([]string{profile.CheapModel}, profile.Models...)
-			for _, qualified := range candidates {
-				provider, model, ok := strings.Cut(qualified, ":")
-				if !ok || provider != "codex" {
-					continue
-				}
-				selected := allowedModel(profile, catalog, provider, model)
-				cap := effortRank(profile.MaxEffort)
-				for _, effort := range effortLevels[:cap] {
-					if slices.Contains(selected.Efforts, effort) {
-						opts.Provider, opts.Model, opts.Effort = provider, model, effort
-						break
-					}
-				}
-				if opts.Model != "" {
-					break
-				}
-			}
-			if opts.Model == "" {
-				return opts, fmt.Errorf("the %s profile has no available Codex model within its effort limit. Allow one in Settings to generate images", key)
-			}
-		} else if opts.Narrow {
-			opts.Provider, opts.Model, _ = strings.Cut(profile.CheapModel, ":")
-			opts.Effort = "low"
-		}
-	case "learning":
-		qualified := profile.CheapModel
-		if qualified == "" {
-			qualified = profile.LeadModel
-		}
-		opts.Provider, opts.Model, _ = strings.Cut(qualified, ":")
-		opts.Effort = "low"
-	case "consult":
-		if !opts.NoTools || opts.WritableRoot != "" || opts.MCPProxy != nil || opts.AllowWeb ||
-			opts.AllowWorkerNetwork || len(opts.ReadRoots) != 0 || len(opts.SkillPaths) != 0 ||
-			opts.UseHomeFolder || len(opts.WarmReadRoots) != 0 {
-			return opts, fmt.Errorf("consultation requires a tool-free channel without filesystem grants")
-		}
-		if opts.AvoidProvider == "" && opts.Effort != "low" {
-			return opts, fmt.Errorf("consultation requires low effort")
-		}
-		if opts.AvoidProvider != "" && (opts.Provider == opts.AvoidProvider || effortRank(opts.Effort) > effortRank(profile.LeadEffort)) {
-			return opts, fmt.Errorf("independent review requires another provider within the lead effort cap")
-		}
-	case "lead", "intake", "routing":
-		if opts.WritableRoot != "" {
-			return opts, fmt.Errorf("lead, intake and routing turns must be read-only")
-		}
-		opts.Provider, opts.Model, _ = strings.Cut(profile.LeadModel, ":")
-		opts.Effort = profile.LeadEffort
-		if opts.Role == "routing" {
-			if !opts.NoTools {
-				return opts, fmt.Errorf("correction routing requires a tool-free channel")
-			}
-			opts.Effort = "low"
-		} else if opts.ReplyOnly {
-			opts.Effort = "medium"
-			if key == "budget" {
-				opts.Effort = "low"
-			}
-		}
-	default:
-		return opts, fmt.Errorf("unknown cost profile role")
-	}
-	selected := allowedModel(profile, catalog, opts.Provider, opts.Model)
-	if selected.ID == "" {
-		return opts, fmt.Errorf("the %s profile has no available allowed model for this choice. Update the cost profile in Settings", key)
-	}
-	rank, cap := effortRank(opts.Effort), effortRank(profile.MaxEffort)
-	if opts.Role == "worker" || opts.Role == "learning" || opts.Role == "consult" {
-		if rank == 0 || rank > cap || !slices.Contains(selected.Efforts, opts.Effort) {
-			return opts, fmt.Errorf("effort %q is unsupported for %s:%s under the %s profile", opts.Effort, opts.Provider, opts.Model, key)
-		}
-		opts.EffortExplicit = true
-		return opts, nil
-	}
-	if opts.Role == "intake" {
-		rank = min(rank, effortRank("medium"))
-	}
-	if opts.Effort = supportedEffort(selected, min(rank, cap)); opts.Effort == "" {
-		return opts, fmt.Errorf("no supported effort for %s:%s under the %s profile", opts.Provider, opts.Model, key)
-	}
-	return opts, nil
+	return until, nil
 }

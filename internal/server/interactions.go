@@ -4,66 +4,70 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
 	"net/http"
-	"strconv"
 
+	"github.com/TKrisee/agent-chat/internal/costprofile"
 	"github.com/TKrisee/agent-chat/internal/store"
 )
 
-func (s *Server) answer(w http.ResponseWriter, r *http.Request) {
-	var input struct {
-		MessageID string `json:"messageId"`
-		ClientID  string `json:"clientId"`
-		Text      string `json:"text"`
-		OptionID  string `json:"optionId"`
-	}
-	if !decodeBody(w, r, &input) {
-		return
-	}
-	message, err := s.store.QueueAnswer(r.Context(), store.OperatorID, input.MessageID, input.ClientID, input.Text, input.OptionID)
-	s.queuedAction(w, r, message, err)
+type answerInput struct {
+	MessageID string `json:"messageId"`
+	ClientID  string `json:"clientId"`
+	Text      string `json:"text"`
+	OptionID  string `json:"optionId"`
 }
 
-func (s *Server) control(w http.ResponseWriter, r *http.Request) {
-	var input struct {
-		ProjectID string `json:"projectId"`
-		ClientID  string `json:"clientId"`
-		Action    string `json:"action"`
-	}
-	if !decodeBody(w, r, &input) {
-		return
-	}
-	message, err := s.store.QueueControl(r.Context(), store.OperatorID, input.ProjectID, input.ClientID, input.Action)
-	s.queuedAction(w, r, message, err)
+func (s *Server) answer(ctx context.Context, input answerInput) (any, error) {
+	return s.queued(ctx)(s.Store.QueueAnswer(ctx, input.MessageID, input.ClientID, input.Text, input.OptionID))
 }
 
-func (s *Server) queuedAction(w http.ResponseWriter, r *http.Request, message store.Message, err error) {
-	if err != nil {
-		s.writeStoreError(w, err)
-		return
+type controlInput struct {
+	ProjectID string `json:"projectId"`
+	ClientID  string `json:"clientId"`
+	Action    string `json:"action"`
+}
+
+func (s *Server) control(ctx context.Context, input controlInput) (any, error) {
+	return s.queued(ctx)(s.Store.QueueControl(ctx, input.ProjectID, input.ClientID, input.Action))
+}
+
+// queued wakes the project engine for a sent message, answer or control. It
+// is already committed, so a failed wake is left to startup recovery.
+func (s *Server) queued(ctx context.Context) func(store.Message, error) (any, error) {
+	return func(message store.Message, err error) (any, error) {
+		if err != nil {
+			return nil, err
+		}
+		s.wake(ctx, message)
+		return map[string]any{"ok": true, "message": message}, nil
 	}
-	if s.submitProjectInput != nil {
-		if err := s.submitProjectInput(context.WithoutCancel(r.Context()), message); err != nil {
-			s.logger.Error("could not wake project engine", "error", err)
+}
+
+func (s *Server) wake(ctx context.Context, message store.Message) {
+	if s.SubmitProjectInput != nil {
+		if err := s.SubmitProjectInput(context.WithoutCancel(ctx), message); err != nil {
+			s.Logger.Error("could not wake project engine", "error", err)
 		}
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "message": message})
 }
 
-func (s *Server) inbox(w http.ResponseWriter, r *http.Request) {
-	var input struct {
-		ID string `json:"id"`
-	}
-	if !decodeBody(w, r, &input) {
-		return
-	}
-	item, err := s.store.OpenInbox(r.Context(), store.OperatorID, input.ID)
-	if err != nil {
-		s.writeStoreError(w, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "item": item})
+type idInput struct {
+	ID string `json:"id"`
+}
+
+func (s *Server) inbox(ctx context.Context, input idInput) (any, error) {
+	item, err := s.Store.OpenInbox(ctx, input.ID)
+	return map[string]any{"ok": true, "item": item}, err
+}
+
+type readInput struct {
+	ChannelID string `json:"channelId"`
+	Seq       int64  `json:"seq"`
+}
+
+func (s *Server) read(ctx context.Context, input readInput) (any, error) {
+	channel, err := s.Store.MarkRead(ctx, input.ChannelID, input.Seq)
+	return map[string]any{"ok": true, "channel": channel}, err
 }
 
 func (s *Server) settings(w http.ResponseWriter, r *http.Request) {
@@ -72,21 +76,19 @@ func (s *Server) settings(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var providers []store.ProviderStatus
-	if len(input.Profiles) > 0 && s.runtimeView != nil {
-		providers = s.runtimeView(r.Context()).Providers
+	if len(input.Profiles) > 0 {
+		providers = s.RuntimeView(r.Context()).Providers
 	}
-	settings, err := s.store.UpdateSettingsWithCatalog(r.Context(), store.OperatorID, input, providers)
-	if errors.Is(err, store.ErrProfileLeadRemoved) {
-		writeError(w, http.StatusBadRequest, "Switch the Lead model before removing it from the profile.")
-		return
-	}
+	settings, err := s.Store.UpdateSettingsWithCatalog(r.Context(), input, func(settings *store.Settings) error {
+		return costprofile.Merge(settings, input.Profiles, providers)
+	})
 	if err != nil {
 		s.writeStoreError(w, err)
 		return
 	}
-	if s.settingsChanged != nil && (input.StartOnLogin != nil || input.KeepAwake != nil) {
-		if err := s.settingsChanged(r.Context(), input, settings); err != nil {
-			s.logger.Error("could not apply app preference", "error", err)
+	if s.SettingsChanged != nil && (input.StartOnLogin != nil || input.KeepAwake != nil) {
+		if err := s.SettingsChanged(r.Context(), input, settings); err != nil {
+			s.Logger.Error("could not apply app preference", "error", err)
 			writeError(w, http.StatusServiceUnavailable, "Preference saved. The system change could not be applied.")
 			return
 		}
@@ -100,6 +102,7 @@ func (s *Server) projectPreferences(w http.ResponseWriter, r *http.Request) {
 		ChecksOutsideSandbox *bool                     `json:"checksOutsideSandbox"`
 		UseHomeFolder        *bool                     `json:"useHomeFolder"`
 		ProjectID            string                    `json:"projectId"`
+		Push                 json.RawMessage           `json:"push"`
 		Profile              json.RawMessage           `json:"profile"`
 		MCPServers           map[string]store.MCPRoles `json:"mcpServers"`
 	}
@@ -117,7 +120,14 @@ func (s *Server) projectPreferences(w http.ResponseWriter, r *http.Request) {
 		}
 		profile = &selected
 	}
-	project, err := s.store.UpdateProjectWorkspaceSettings(r.Context(), store.OperatorID, input.ProjectID, profile, input.MCPServers, input.UseHomeFolder, input.ChecksOutsideSandbox)
+	var push *string
+	if len(input.Push) != 0 {
+		if err := json.Unmarshal(input.Push, &push); err != nil || push == nil {
+			s.writeStoreError(w, store.ErrInvalid)
+			return
+		}
+	}
+	project, err := s.Store.UpdateProjectSettings(r.Context(), input.ProjectID, profile, input.MCPServers, input.UseHomeFolder, input.ChecksOutsideSandbox, push)
 	if err != nil {
 		s.writeStoreError(w, err)
 		return
@@ -125,76 +135,63 @@ func (s *Server) projectPreferences(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "project": project})
 }
 
-func (s *Server) messageMenu(w http.ResponseWriter, r *http.Request) {
-	var input struct {
-		MessageID string `json:"messageId"`
-		Text      string `json:"text"`
-		Emoji     string `json:"emoji"`
-		On        *bool  `json:"on"`
-	}
-	if !decodeBody(w, r, &input) {
-		return
-	}
-	var message store.Message
-	var err error
-	switch r.URL.Path {
-	case "/api/edit":
-		message, err = s.store.EditMessage(r.Context(), store.OperatorID, input.MessageID, input.Text)
-	case "/api/delete":
-		message, err = s.store.DeleteMessage(r.Context(), store.OperatorID, input.MessageID)
-	case "/api/react", "/api/pin":
-		if input.On == nil {
-			s.writeStoreError(w, store.ErrInvalid)
-			return
-		}
-		if r.URL.Path == "/api/react" {
-			message, err = s.store.ReactMessage(r.Context(), store.OperatorID, input.MessageID, input.Emoji, *input.On)
-		} else {
-			message, err = s.store.PinMessage(r.Context(), store.OperatorID, input.MessageID, *input.On)
-		}
-	}
-	if err != nil {
-		s.writeStoreError(w, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "message": message})
+type messageMenuInput struct {
+	MessageID string `json:"messageId"`
+	Text      string `json:"text"`
+	Emoji     string `json:"emoji"`
+	On        *bool  `json:"on"`
 }
 
-func (s *Server) unread(w http.ResponseWriter, r *http.Request) {
-	var input struct {
-		MessageID string `json:"messageId"`
+// messageMenu answers the message menu's edit, delete, react and pin.
+func (s *Server) messageMenu(change func(context.Context, messageMenuInput) (store.Message, error)) http.HandlerFunc {
+	return jsonRoute(s, func(ctx context.Context, input messageMenuInput) (any, error) {
+		message, err := change(ctx, input)
+		return map[string]any{"ok": true, "message": message}, err
+	})
+}
+
+func (s *Server) editMessage(ctx context.Context, input messageMenuInput) (store.Message, error) {
+	return s.Store.EditMessage(ctx, input.MessageID, input.Text)
+}
+
+func (s *Server) deleteMessage(ctx context.Context, input messageMenuInput) (store.Message, error) {
+	return s.Store.DeleteMessage(ctx, input.MessageID)
+}
+
+func (s *Server) reactMessage(ctx context.Context, input messageMenuInput) (store.Message, error) {
+	if input.On == nil {
+		return store.Message{}, store.ErrInvalid
 	}
-	if !decodeBody(w, r, &input) {
-		return
+	return s.Store.ReactMessage(ctx, input.MessageID, store.Reaction{Emoji: input.Emoji}, *input.On)
+}
+
+func (s *Server) pinMessage(ctx context.Context, input messageMenuInput) (store.Message, error) {
+	if input.On == nil {
+		return store.Message{}, store.ErrInvalid
 	}
-	channel, err := s.store.MarkMessageUnread(r.Context(), store.OperatorID, input.MessageID)
-	if err != nil {
-		s.writeStoreError(w, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "channel": channel})
+	return s.Store.PinMessage(ctx, input.MessageID, *input.On)
+}
+
+type unreadInput struct {
+	MessageID string `json:"messageId"`
+}
+
+func (s *Server) unread(ctx context.Context, input unreadInput) (any, error) {
+	channel, err := s.Store.MarkMessageUnread(ctx, input.MessageID)
+	return map[string]any{"ok": true, "channel": channel}, err
 }
 
 func (s *Server) search(w http.ResponseWriter, r *http.Request) {
-	values := r.URL.Query()
-	before, ok := cursor(values.Get("before"))
+	before, limit, ok := page(r, 50)
 	if !ok {
 		s.writeStoreError(w, store.ErrInvalid)
 		return
 	}
-	limit := 50
-	if raw := values.Get("limit"); raw != "" {
-		var err error
-		limit, err = strconv.Atoi(raw)
-		if err != nil {
-			s.writeStoreError(w, store.ErrInvalid)
-			return
-		}
-	}
-	page, err := s.store.Search(r.Context(), store.OperatorID, values.Get("q"), values.Get("projectId"), before, limit)
+	values := r.URL.Query()
+	result, err := s.Store.Search(r.Context(), values.Get("q"), values.Get("projectId"), before, limit)
 	if err != nil {
 		s.writeStoreError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, page)
+	writeJSON(w, http.StatusOK, result)
 }

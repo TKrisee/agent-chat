@@ -1,38 +1,52 @@
 import { useEffect, useRef, useState } from 'preact/hooks';
-import type { Engine, Project, ProjectWorkspacePatch } from '../contract';
+import type { Engine, Project, ProjectPush } from '../contract';
+import { Select } from './Select';
+import { Switch } from './Switch';
 
-type Flag = keyof ProjectWorkspacePatch;
+type Flag = 'useHomeFolder' | 'checksOutsideSandbox';
 
 /** Project settings: the operator's two access approvals, and the folders the lead brings into each worker copy. */
-export function ProjectWorkspace({ engine, project }: { engine: Engine; project: Project }) {
+export function ProjectWorkspace({ engine, project, pushDefault }: { engine: Engine; project: Project; pushDefault: boolean }) {
   const [flags, setFlags] = useState({ useHomeFolder: Boolean(project.useHomeFolder), checksOutsideSandbox: Boolean(project.checksOutsideSandbox) });
   const [note, setNote] = useState('');
   const queue = useRef(Promise.resolve());
   useEffect(() => setFlags({ useHomeFolder: Boolean(project.useHomeFolder), checksOutsideSandbox: Boolean(project.checksOutsideSandbox) }),
     [project.id, project.useHomeFolder, project.checksOutsideSandbox]);
   const saved: Record<Flag, [string, string]> = {
-    useHomeFolder: ['Saved. New checks use your home folder.', 'Saved. Checks use a private home folder again.'],
-    checksOutsideSandbox: ['Saved. New checks run outside the sandbox.', 'Saved. Checks run in the sandbox again.'],
+    useHomeFolder: ['Saved. Agents and checks now use your home folder.', 'Saved. Agents and checks use a private home folder again.'],
+    checksOutsideSandbox: ['Saved. Agents and checks now run outside the sandbox.', 'Saved. Agents and checks run in the sandbox again.'],
   };
   const toggle = (flag: Flag) => {
     const v = !flags[flag];
     setFlags(f => ({ ...f, [flag]: v }));
     queue.current = queue.current.then(async () => {
-      try { await engine.setProjectWorkspace(project.id, { [flag]: v }); setNote(saved[flag][v ? 0 : 1]); }
+      try { await engine.updateProject(project.id, { [flag]: v }); setNote(saved[flag][v ? 0 : 1]); }
       catch (error) { setFlags(f => ({ ...f, [flag]: !v })); setNote(error instanceof Error ? error.message : 'Could not save'); }
     });
   };
-  const row = (flag: Flag, title: string, text: string) => <div class="ws-row"><div><b>{title}</b><p class="muted">{text}</p></div>
-    <button type="button" role="switch" aria-checked={flags[flag]} aria-label={title} class={`sw${flags[flag] ? '' : ' off'}`} onClick={() => toggle(flag)} /></div>;
+  const row = (flag: Flag, title: string, text: string) => <div class="ws-row"><b>{title}</b>
+    <Switch on={flags[flag]} label={title} set={() => toggle(flag)} /><p class="muted">{text}</p></div>;
+  const setPush = (v: ProjectPush) => {
+    queue.current = queue.current.then(async () => {
+      try {
+        await engine.updateProject(project.id, { push: v });
+        const allowed = v === 'inherit' ? pushDefault : v === 'allowed';
+        setNote(allowed ? 'Saved. Finished work is uploaded.' : 'Saved. Finished work stays on this computer.');
+      } catch (error) { setNote(error instanceof Error ? error.message : 'Could not save'); }
+    });
+  };
   const folders = project.warmFolders ?? [];
   return <div class="project-ws">
-    {row('useHomeFolder', 'Use my home folder', 'Checks and worker commands run with your real home folder, so tools such as Unity can find their licences and sign-ins. This project\'s code can then read your other sign-ins too. The lead asks you in the chat when a check needs it.')}
-    {row('checksOutsideSandbox', 'Run checks outside the sandbox', 'This project\'s checks run with normal access, as in your terminal. Use it for tools that write outside the project or need system services, such as Unity. The project\'s code can then change anything your account can. This switch is separate from the home folder switch.')}
+    <div class="ws-row"><b>Upload finished work</b>
+      <Select class="push-select" label="Upload finished work" value={project.push} onChange={v => setPush(v as ProjectPush)}
+        options={[{ value: 'inherit', label: `Default (${pushDefault ? 'allowed' : 'not allowed'})` }, { value: 'allowed', label: 'Allowed' }, { value: 'denied', label: 'Not allowed' }]} />
+      <p class="muted">{project.pushAllowed ? 'Finished milestones go online if the project is hosted, for example on GitHub. There the lead also merges them.' : 'Finished milestones stay on this computer.'}</p></div>
+    {row('useHomeFolder', 'Use my home folder', 'Lets tools find your licences and sign-ins. The project\'s code can read them too.')}
+    {row('checksOutsideSandbox', 'Run outside the sandbox', 'Needed for apps such as Unity (keep Unity Hub open). Agents can then read all your files, but still change only their copy of the project.')}
     <div class="ws-warm"><b>Worker copies start with</b>
-      <p class="muted">{folders.length ? 'Set up by the lead. Copied folders are private to each worker. Linked folders are shared and read-only.'
-        : 'Nothing yet. The lead adds large or slow-to-build ignored folders here when it sees a need.'}</p>
+      <p class="muted">{folders.length ? 'Folders the lead copies for each worker.' : 'Nothing yet. The lead adds folders here when they save time.'}</p>
       {folders.length > 0 && <ul class="warm-list">{folders.map(f => <li><code>{f.path}</code>
-        <span class={`pill ${f.mode === 'link' ? 'men' : 'ok'}`} title={f.mode === 'link' ? 'Shared with your project folder, read-only' : 'A private copy for each worker'}>{f.mode === 'link' ? 'linked' : 'copied'}</span></li>)}</ul>}
+        <span class="pill ok" title="A private copy for each worker">copied</span></li>)}</ul>}
     </div>
     {note && <p class="muted pop-note" role="status">{note}</p>}
   </div>;

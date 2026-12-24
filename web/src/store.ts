@@ -1,23 +1,23 @@
 import type { Snapshot, EngineEvent, Message } from './contract';
 
-export interface State extends Snapshot { activity: Record<string, string> }
-
 const upsert = <T extends { id: string }>(list: T[], x: T, front = false) => {
   const i = list.findIndex(y => y.id === x.id);
   if (i >= 0) { const c = list.slice(); c[i] = x; return c; }
   return front ? [x, ...list] : [...list, x];
 };
 
-export function reduce(s: State, seq: number, ev: EngineEvent): State {
+export function reduce(s: Snapshot, seq: number, ev: EngineEvent): Snapshot {
   if (ev.type === 'activity') {
-    const { channelId, text } = ev.data;
+    const { channelId, ...now } = ev.data;
     const activity = channelId ? { ...s.activity } : {};
-    if (channelId && text) activity[channelId] = text;
+    if (channelId && now.text) activity[channelId] = now;
     else if (channelId) delete activity[channelId];
     return { ...s, activity };
   }
-  if (seq <= s.seq && ev.type !== 'resync') return s; // duplicate
-  const n: State = { ...s, seq };
+  // Fresh usage readings replace the whole list, including an empty one; they carry no sequence.
+  if (ev.type === 'usage') return { ...s, usage: ev.data.usage };
+  if (seq <= s.seq) return s; // duplicate
+  const n: Snapshot = { ...s, seq };
   switch (ev.type) {
     case 'message.created': case 'message.updated': {
       const m: Message = ev.data;
@@ -30,7 +30,6 @@ export function reduce(s: State, seq: number, ev: EngineEvent): State {
     case 'milestone.updated': n.milestones = upsert(s.milestones, ev.data); return n;
     case 'member.updated': n.members = upsert(s.members, ev.data); return n;
     case 'inbox.updated': n.inbox = upsert(s.inbox, ev.data, true); return n;
-    case 'usage.updated': n.usage = s.usage.map(u => u.provider === ev.data.provider ? ev.data : u); return n;
     case 'settings.updated': n.settings = ev.data; return n;
     default: return n;
   }

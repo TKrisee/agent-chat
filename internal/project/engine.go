@@ -8,16 +8,15 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
-	"log/slog"
 	"os"
-	"path/filepath"
-	"regexp"
 	"slices"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/TKrisee/agent-chat/internal/checks"
+	"github.com/TKrisee/agent-chat/internal/costprofile"
+	"github.com/TKrisee/agent-chat/internal/githubpr"
 	"github.com/TKrisee/agent-chat/internal/mcpproxy"
 	"github.com/TKrisee/agent-chat/internal/runner"
 	"github.com/TKrisee/agent-chat/internal/skills"
@@ -27,10 +26,11 @@ import (
 
 type CheckExecutor interface {
 	Run(context.Context, checks.Request) (checks.Result, error)
-	Prepare(context.Context, checks.PrepareRequest) (checks.Result, error)
+	RunWorkerCommand(context.Context, checks.Request) (checks.Result, error)
 }
 
 type Config struct {
+	PullRequests            githubpr.Service
 	MCPProxy                *mcpproxy.Proxy
 	MCPProxyURL             string
 	Store                   *store.Store
@@ -40,160 +40,187 @@ type Config struct {
 	ProjectsDir, ContextDir string
 	Schemas, Prompts        fs.FS
 	WorkerLimit             int
-	SkillPaths              []string
-	Skills                  *skills.Manager
+	Skills                  *skills.Library
+	Programs                Programs
 	WorkActivity            func(bool)
 	AdmitWork               func(path string) error
-	CostPolicy              func(context.Context, string) (store.CostProfile, error)
-	CostCatalog             func() []store.ProviderStatus
+	CostPolicy              func(context.Context, string) (costprofile.Policy, error)
+	CostUsage               func(context.Context) []store.ProviderUsage
 }
 
 type Engine struct {
-	cfg            Config
-	schemas        map[string][]byte
-	prompts        map[string]string
-	wake           chan struct{}
-	slots          chan struct{}
-	leadMu         sync.Mutex
-	leads          map[string]runner.Channel
-	leadMCP        map[string]string
-	activeMu       sync.Mutex
-	active         map[string]context.CancelFunc
-	steerable      map[string]*runner.Turn
-	steerChatter   map[string]*workerChatter
-	recentProgress []progressNote
-	waveWake       map[string]chan struct{}
-	learningCancel context.CancelFunc
-	consults       *consultRegistry
+	cfg      Config
+	schemas  map[string][]byte
+	prompts  map[string]string
+	wake     chan struct{}
+	slots    chan struct{}
+	leadMu   sync.Mutex
+	leads    map[string]runner.Channel
+	leadMCP  map[string]string
+	activeMu sync.Mutex
+	active   map[string]func(command string) // passes a control to a project's running job
+	live     map[string]*liveTurn            // running turns by member
+	given    map[string]bool                 // waiting messages an agent has, by message
+	seats    map[string]bool                 // projects whose Lead is at work, by channel
+	handed   map[string][]stateChange        // changes for the job that writes the project's state, by channel
+	builds   map[string]chan struct{}        // running builds, by channel
+	tests    map[string]*testRun             // the Tester's runs since the app started, by project
+	reviews  map[string]int                  // parts the Reviewer looks at now, by project
 }
 
 type projectState struct {
-	Members                           []memberState                  `json:",omitempty"`
-	MultiDelivery                     *multiDeliveryIntent           `json:",omitempty"`
-	MultiScratch                      *workspace.Composite           `json:",omitempty"`
-	WorkerHostScratch                 map[string]workspace.Composite `json:",omitempty"`
-	MultiChecking                     bool                           `json:",omitempty"`
-	ActiveComposites                  map[string]workspace.Composite `json:",omitempty"`
-	CompositeCleanup                  []workspace.Composite          `json:",omitempty"`
-	RetainedComposites                []workspace.Composite          `json:",omitempty"`
-	ConsultClaims                     map[string]bool                `json:",omitempty"`
-	mu                                sync.Mutex
-	ProjectID, ChannelID, RequesterID string
-	Request                           string
-	Repository                        workspace.Project
-	Brief                             string
-	Requirements                      []requirement
-	Roadmap                           []milestone
-	Assumptions                       []string
-	Questions                         map[string]bool
-	Plan                              plan
-	Anchor                            string
-	Completed                         map[string]partReceipt
-	Attempts                          map[string]workspace.Worktree
-	PartSkills                        map[string][]skills.Selection
-	LearningEvidence                  []learningFailure
-	LearningCorrections               []string
-	Retained, Cleanup                 []workspace.Worktree
-	Advance                           *partReceipt
-	RevisionAdvance                   *revisionAdvance
-	WaveUpdate                        *waveUpdate
-	RestartedParts                    map[string]string  `json:",omitempty"`
-	RoutedResults                     []routedPartResult `json:",omitempty"`
-	Narrow                            *narrowCapture
-	NarrowEvidence                    *narrowCapture
-	Delivery                          *deliveryIntent
-	Turns, Allowance                  int
-	Done, Parked                      bool
-	RecheckRequested                  bool
-	AllowCheckedDelivery              bool `json:",omitempty"`
-	CorrectMilestone                  int  `json:",omitempty"`
-	Control, Hold                     string
-	CleanupNotice                     string
-	InFlight                          map[string]string
-	Quarantine                        string
-	WakeAt                            time.Time
-	StallRestarts                     int
-	MechanicalRepairs                 int
+	Wait                 *operatorWait                      `json:",omitempty"`
+	BranchMode           *milestoneBranchMode               `json:",omitempty"`
+	BranchHistory        map[string][]milestoneBranchRecord `json:",omitempty"`
+	Members              []memberState                      `json:",omitempty"`
+	mu                   sync.Mutex
+	copied               bool // read by a talk; only the project's own job saves
+	ProjectID, ChannelID string
+	Request              string
+	Repository           workspace.Project
+	Brief                string
+	Requirements         []requirement
+	Roadmap              []milestone
+	Assumptions          []string
+	Plan                 plan
+	Completed            map[string]partReceipt
+	Attempts             map[string]workspace.Worktree
+	LearningEvidence     []learningFailure
+	LearningCorrections  []string
+	Delivery             *deliveryIntent
+	Turns, Allowance     int
+	Starting             bool `json:",omitempty"` // the customer hasn't pressed Start yet
+	Done                 bool
+	Control              string // "stop" or "pause", as the customer pressed
+	ControlSeq           int64  // where in the chat they did
+	Repairs              int
+	limited              map[string]*modelOutcomeError // a part's usage limit, for its next attempt only
+	held                 []string                      // the parts that waited for an answer when this was loaded
+	allHeld              bool                          // all of them did
+}
+
+// operatorWait is the one thing a project waits for besides Stop and Pause:
+// a card the operator answers, or a pause the app put on. Payload holds only
+// what resuming needs. Lead questions and the operator-changes question are
+// read from their store cards, their one record.
+type operatorWait struct {
+	Kind    holdKind
+	CardID  string `json:",omitempty"`
+	Payload waitPayload
+}
+
+// holdKind is the one allow-list of waits.
+type holdKind string
+
+const (
+	waitAccess          holdKind = "access"           // a project setting the operator must allow
+	waitPersonalSkill   holdKind = "personal-skill"   // one of the operator's own skills, for the library
+	waitOperatorChanges holdKind = "operator-changes" // files the operator chose to leave where the delivery goes
+	waitPaused          holdKind = "paused"           // a failure, provider limit or full disk; Resume retries
+)
+
+type waitPayload struct {
+	// access and personal-skill: the card's grant and words, and the parts
+	// that wait while the rest run on.
+	Grant                store.PermissionRequest `json:",omitzero"`
+	Question, Assumption string                  `json:",omitempty"`
+	Parts                []string                `json:",omitempty"`
+	// When the wait ends by itself (paused, operator-changes), or for a card
+	// when the work it interrupted wakes again, such as at a provider reset.
+	Until time.Time `json:",omitzero"`
+	Why   string    `json:",omitempty"` // what paused the work, for the Lead
+}
+
+// asks reports whether the operator answers the wait on a card.
+func (w *operatorWait) asks() bool {
+	return w != nil && (w.Kind == waitAccess || w.Kind == waitPersonalSkill)
+}
+
+// showWait posts the open wait's card once.
+func (e *Engine) showWait(ctx context.Context, s *projectState) error {
+	w := s.Wait
+	if !w.asks() || w.CardID != "" {
+		return nil
+	}
+	return e.showPermissionQuestion(ctx, s, w)
+}
+
+// parked is derived: Stop or Pause, a wait no card answers or with a known
+// end, or open cards that hold all the work that is left.
+func (e *Engine) parked(ctx context.Context, s *projectState) bool {
+	return s.Control != "" || s.Wait != nil && (!s.Wait.asks() || !s.until().IsZero()) || e.hasOpenQuestion(ctx, s)
+}
+
+// paused reports a failure, a provider limit or a full disk.
+func (s *projectState) paused() bool { return s.Wait != nil && s.Wait.Kind == waitPaused }
+
+// goOn starts the work again because the customer asked for it. What they
+// wrote before they stopped it doesn't.
+func (s *projectState) goOn(asked store.Message) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.Control != "" && asked.Seq < s.ControlSeq {
+		return
+	}
+	s.Control = ""
+	s.Turns, s.Repairs = 0, 0
+	s.resume()
+}
+
+// until is when the project wakes by itself; zero when only the operator
+// ends its wait.
+func (s *projectState) until() time.Time {
+	if s.Wait == nil {
+		return time.Time{}
+	}
+	return s.Wait.Payload.Until
+}
+
+// pause holds the project until the operator resumes, or until a known
+// time. A card the operator is asked stays the wait: the whole project waits
+// for its answer then, or until the known time.
+func (s *projectState) pause(until time.Time, why string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !s.Wait.asks() {
+		s.Wait = &operatorWait{Kind: waitPaused, Payload: waitPayload{Until: until, Why: why}}
+	} else if s.Wait.Payload.Until = until; until.IsZero() {
+		s.Wait.Payload.Parts = nil
+	}
+}
+
+// resume ends a wait no card answers, a pause or files left in the way, and
+// an open card's wake time.
+func (s *projectState) resume() {
+	if !s.Wait.asks() {
+		s.Wait = nil
+	} else {
+		s.Wait.Payload.Until = time.Time{}
+	}
 }
 
 type partReceipt struct {
-	Inputs              []workspace.Worktree `json:",omitempty"`
-	ID, Summary         string
-	Provider, Model     string
-	WorkerName          string
-	AttemptHead         string
-	AttemptNumber       int
-	Attempt             workspace.Worktree
-	Integration         workspace.Integration
-	Check               checks.Result
-	NarrowWorkerCheck   *checks.Result
-	CombinedCheckSpec   *checkSpec `json:",omitempty"`
-	WorkerObservedProof bool       `json:",omitempty"`
+	ID, Summary     string
+	Provider, Model string
+	WorkerName      string
+	Attempt         workspace.Worktree
+	Integration     workspace.Integration
+	Check           checks.Result
+	Review          string // what came of the Reviewer's look
 }
-
-type deliveryIntent struct {
-	NoMergedCheck  bool           `json:",omitempty"`
-	WorkerProof    *checks.Result `json:",omitempty"`
-	NarrowVerified bool
-	Candidate      workspace.Delivery
-	Review         leadTurn
-	Check          checks.Result
-}
-
-type narrowCapture struct {
-	SingleTurn bool
-	Tree       workspace.Worktree
-	Commit     string
-	PartID     string
-}
-
-type provisioning struct {
-	ExtraAttachments []workspace.Project
-	Narrow           *narrowCapture
-	Intake           intake
-	Folder           string
-	Attached         *workspace.Project
-	DefaultFolder    string
-	ExplicitFolder   string
-	FolderAnswer     string
-	FolderQuestion   string
-}
-
-var slugPattern = regexp.MustCompile(`[^a-z0-9]+`)
 
 func New(cfg Config) (*Engine, error) {
-	if cfg.Store == nil || cfg.Runner == nil || cfg.Checks == nil || cfg.Workspaces == nil || cfg.Schemas == nil ||
-		!filepath.IsAbs(cfg.ProjectsDir) || !filepath.IsAbs(cfg.ContextDir) || cfg.WorkerLimit < 1 {
-		return nil, errors.New("project engine requires store, runner, checks, workspaces, schemas, owned directories and a worker limit")
-	}
-	for _, path := range []string{cfg.ProjectsDir, cfg.ContextDir} {
-		actual, err := filepath.EvalSymlinks(path)
-		if err != nil || actual != filepath.Clean(path) {
-			return nil, fmt.Errorf("project engine directory must exist at a canonical path: %s", path)
-		}
-	}
-	engine := &Engine{cfg: cfg, schemas: map[string][]byte{}, prompts: map[string]string{}, wake: make(chan struct{}, 1), slots: make(chan struct{}, cfg.WorkerLimit), leads: map[string]runner.Channel{}, leadMCP: map[string]string{}, active: map[string]context.CancelFunc{}, steerable: map[string]*runner.Turn{}, consults: newConsultRegistry()}
-	schemas := []string{"Intake", "LeadTurn", "WorkerReport", "LiveCorrection"}
-	if cfg.Skills != nil {
-		schemas = append(schemas, "Learning")
-	}
-	// Consultations are optional: an embedding without the schema simply
-	// offers no consult or review tools.
-	if schema, err := fs.ReadFile(cfg.Schemas, "Consult.json"); err == nil && json.Valid(schema) {
-		engine.schemas["Consult"] = schema
-	}
+	engine := newEngine(cfg)
+	schemas := []string{"Intake", "LeadTurn", "WorkerReport", "OperatorChanges", "Answer", "Tester", "Reviewer"}
 	for _, file := range schemas {
 		schema, err := fs.ReadFile(cfg.Schemas, file+".json")
 		if err != nil {
 			return nil, err
 		}
-		if !json.Valid(schema) {
-			return nil, fmt.Errorf("invalid schema %s", file)
-		}
 		engine.schemas[file] = schema
 	}
 	if cfg.Prompts != nil {
-		for _, role := range []string{"intake", "intake-named", "lead", "worker", "learn", "live-correction"} {
+		for _, role := range []string{"intake", "lead", "worker", "chat", "tester", "reviewer"} {
 			raw, err := fs.ReadFile(cfg.Prompts, role+".md")
 			if err != nil && !errors.Is(err, fs.ErrNotExist) {
 				return nil, err
@@ -202,6 +229,16 @@ func New(cfg Config) (*Engine, error) {
 		}
 	}
 	return engine, nil
+}
+
+func newEngine(cfg Config) *Engine {
+	return &Engine{
+		cfg: cfg, schemas: map[string][]byte{}, prompts: map[string]string{},
+		wake: make(chan struct{}, 1), slots: make(chan struct{}, cfg.WorkerLimit),
+		leads: map[string]runner.Channel{}, leadMCP: map[string]string{}, active: map[string]func(string){},
+		live: map[string]*liveTurn{}, given: map[string]bool{}, seats: map[string]bool{},
+		handed: map[string][]stateChange{}, builds: map[string]chan struct{}{}, reviews: map[string]int{},
+	}
 }
 
 func (e *Engine) signal() {
@@ -219,36 +256,20 @@ func (e *Engine) Submit(ctx context.Context, message store.Message) error {
 	if message.ID == "" || message.Author.Kind != "operator" {
 		return errors.New("project input must be a saved operator message")
 	}
-	if message.ChannelID != store.ShopID && stopsWork(messageControl(message)) {
-		// An idempotent HTTP retry may return a control message whose effect
-		// was already applied. It must not cancel a later, resumed run.
-		e.activeMu.Lock()
-		if cancel := e.active[message.ChannelID]; cancel != nil {
-			pending, err := e.cfg.Store.PendingProjectInputs(ctx)
-			if err != nil {
-				e.activeMu.Unlock()
-				e.signal()
-				return err
-			}
-			for _, input := range pending {
-				if input.ID == message.ID {
-					cancel()
-					break
-				}
-			}
-		}
-		e.activeMu.Unlock()
-	}
 	e.signal()
 	return nil
 }
 
 // Run executes at most one writer per project while other projects keep running.
-func (e *Engine) Run(ctx context.Context) (runErr error) {
-	ctx, cancel := context.WithCancel(ctx)
+func (e *Engine) Run(stop context.Context) (runErr error) {
+	ctx, cancel := context.WithCancel(stop)
 	var workers sync.WaitGroup
 	foreground := 0
 	defer func() {
+		// A stop is a clean stop, whatever step it interrupted.
+		if stop.Err() != nil && errors.Is(runErr, context.Canceled) {
+			runErr = nil
+		}
 		cancel()
 		workers.Wait()
 		if foreground > 0 && e.cfg.WorkActivity != nil {
@@ -259,21 +280,11 @@ func (e *Engine) Run(ctx context.Context) (runErr error) {
 		defer cancelCleanup()
 		runErr = errors.Join(runErr, e.reconcileCleanup(cleanup))
 	}()
-	if err := e.cfg.Store.ResetWorkerPresence(ctx, store.OperatorID); err != nil {
-		if ctx.Err() != nil {
-			return nil
-		}
+	if err := e.cfg.Store.ResetPresence(ctx); err != nil {
 		return err
 	}
 	if err := e.reconcileCleanup(ctx); err != nil {
 		return err
-	}
-	if e.cfg.Skills != nil {
-		workers.Add(1)
-		go func() {
-			defer workers.Done()
-			e.learningLoop(ctx)
-		}()
 	}
 	type done struct {
 		key, id    string
@@ -283,8 +294,9 @@ func (e *Engine) Run(ctx context.Context) (runErr error) {
 	finished := make(chan done)
 	busy := map[string]bool{}
 	failed := map[string]bool{}
-	announced := map[string]bool{}
-	quarantineReported := map[string]bool{}
+	resting := map[string]time.Time{} // when a Lead out of allowance can answer again, by channel
+	stackChecked := map[string]bool{}
+	talks := 0
 	start := func(key, id string, interruptible bool, job func(context.Context) error) {
 		busy[key] = true
 		if interruptible {
@@ -293,12 +305,16 @@ func (e *Engine) Run(ctx context.Context) (runErr error) {
 				e.cfg.WorkActivity(true)
 			}
 		}
-		jobCtx, jobCancel := context.WithCancel(ctx)
+		untilPause, pause := context.WithCancel(ctx)
+		jobCtx, jobCancel := context.WithCancel(context.WithValue(ctx, pausingKey{}, untilPause.Done()))
 		e.activeMu.Lock()
 		if interruptible {
-			e.active[key] = jobCancel
-			if e.learningCancel != nil {
-				e.learningCancel()
+			e.active[key] = func(command string) {
+				if command == "pause" {
+					pause()
+				} else {
+					jobCancel()
+				}
 			}
 		}
 		e.activeMu.Unlock()
@@ -307,6 +323,7 @@ func (e *Engine) Run(ctx context.Context) (runErr error) {
 			defer workers.Done()
 			err := job(jobCtx)
 			jobCancel()
+			pause()
 			e.activeMu.Lock()
 			delete(e.active, key)
 			e.activeMu.Unlock()
@@ -320,11 +337,17 @@ func (e *Engine) Run(ctx context.Context) (runErr error) {
 	wakeTimer := time.NewTimer(time.Hour)
 	wakeTimer.Stop()
 	defer wakeTimer.Stop()
+	checkIns := time.NewTicker(time.Minute)
+	defer checkIns.Stop()
 	for {
 		select {
 		case <-ctx.Done():
 			return nil
 		case <-wakeTimer.C:
+			e.signal()
+		case now := <-checkIns.C:
+			e.checkIn(ctx, now)
+		case <-e.cfg.Store.ProjectAccessChanges():
 			e.signal()
 		case result := <-finished:
 			delete(busy, result.key)
@@ -334,7 +357,9 @@ func (e *Engine) Run(ctx context.Context) (runErr error) {
 					e.cfg.WorkActivity(false)
 				}
 			}
-			if result.err != nil && !errors.Is(result.err, errInputPending) && !errors.Is(result.err, context.Canceled) {
+			if rest := (*leadRests)(nil); errors.As(result.err, &rest) {
+				resting[rest.channelID] = rest.until
+			} else if result.err != nil && !errors.Is(result.err, errInputPending) && !errors.Is(result.err, context.Canceled) {
 				failed[result.id] = true
 			}
 			e.signal()
@@ -344,15 +369,10 @@ func (e *Engine) Run(ctx context.Context) (runErr error) {
 				return err
 			}
 			for key, state := range states {
-				if !busy[key] && !quarantineReported[key] && unsafeOnRestart(state) {
-					state.Parked = true
-					if err := e.save(ctx, state, ""); err != nil {
+				if !busy[key] {
+					if err := e.reconcileManualAccessQuestions(ctx, state); err != nil {
 						return err
 					}
-					if err := e.progress(ctx, state, "blocked", "Provider worktree quarantined"); err != nil {
-						return err
-					}
-					quarantineReported[key] = true
 				}
 			}
 			inputs, err := e.cfg.Store.PendingProjectInputs(ctx)
@@ -360,51 +380,83 @@ func (e *Engine) Run(ctx context.Context) (runErr error) {
 				return err
 			}
 			controls := map[string]bool{}
+			removals := map[string]bool{}
+			for _, message := range inputs {
+				if !failed[message.ID] && messageControl(message) == "remove" {
+					removals[message.ChannelID] = true
+				}
+			}
 			for _, message := range inputs {
 				cmd := messageControl(message)
 				state := states[message.ChannelID]
-				if cmd == "" || failed[message.ID] || controls[message.ChannelID] {
+				if cmd == "" || failed[message.ID] || removals[message.ChannelID] && cmd != "remove" || state == nil && cmd != "remove" {
 					continue
 				}
-				if state == nil && message.ChannelID != store.ShopID {
-					continue
-				}
-				controls[message.ChannelID] = true
-				if busy[message.ChannelID] {
-					if stopsWork(cmd) && state != nil {
-						e.preempt(message.ChannelID)
+				if controls[message.ChannelID] {
+					if cmd == "stop" { // also while an earlier Pause waits
+						e.preempt(message.ChannelID, cmd)
 					}
 					continue
 				}
 				if state != nil && cmd == "resume" {
 					delete(failed, state.ProjectID)
+					delete(failed, leadID(state.ProjectID))
+					delete(resting, state.ChannelID)
 					for _, queued := range inputs {
 						if queued.ChannelID == message.ChannelID {
 							delete(failed, queued.ID)
 						}
 					}
 				}
+				if (cmd == "pause" || cmd == "resume") && e.toBuild(state, message, func(ctx context.Context, s *projectState) error {
+					return e.handleControl(ctx, s, message, cmd)
+				}) {
+					if cmd == "pause" {
+						e.preempt(message.ChannelID, cmd)
+					}
+					continue
+				}
+				controls[message.ChannelID] = true
+				testerEnds := (cmd == "stop" || cmd == "remove") && busy[testerKey(message.ChannelID)]
+				if testerEnds {
+					e.preempt(testerKey(message.ChannelID), "stop")
+				}
+				if busy[message.ChannelID] {
+					if slices.Contains([]string{"stop", "pause", "remove"}, cmd) && state != nil {
+						e.preempt(message.ChannelID, cmd)
+					}
+					continue
+				}
+				if testerEnds {
+					continue
+				}
+				if cmd == "remove" {
+					waits := busy[store.ShopID]
+					for key := range busy { // answers being written beside the work
+						if strings.HasSuffix(key, ":"+message.ChannelID) {
+							e.preempt(key, "stop")
+							waits = true
+						}
+					}
+					if waits {
+						continue
+					}
+				}
 				start(message.ChannelID, message.ID, false, func(jobCtx context.Context) error {
 					return e.handleControl(jobCtx, state, message, cmd)
 				})
 			}
+			waiting := map[string][]store.Message{}
 			for _, message := range inputs {
-				if isStatus(message) {
-					key := "status:" + message.ChannelID
-					if !busy[key] && !failed[message.ID] {
-						state := states[message.ChannelID]
-						start(key, message.ID, false, func(jobCtx context.Context) error {
-							return e.projectStatus(jobCtx, state, message)
-						})
-					}
+				if removals[message.ChannelID] || message.ChannelID == store.ShopID && len(removals) > 0 {
 					continue
 				}
-				if isPstackExplanation(message) {
-					key := "explain:" + message.ChannelID
+				if isNonWorkInput(message) && !e.workerAnswers(states[message.ChannelID], message) {
+					key := "reply:" + message.Skill + ":" + message.ChannelID
 					if !busy[key] && !failed[message.ID] {
 						state := states[message.ChannelID]
 						start(key, message.ID, false, func(jobCtx context.Context) error {
-							return e.pstackExplanation(jobCtx, state, message)
+							return e.answerOnce(jobCtx, state, message)
 						})
 					}
 					continue
@@ -413,50 +465,79 @@ func (e *Engine) Run(ctx context.Context) (runErr error) {
 					continue
 				}
 				state := states[message.ChannelID]
-				if state != nil && state.MultiDelivery != nil && ordinaryDeliveryInput(message) &&
-					(state.Hold == "input" || state.MultiDelivery.deferInput(message)) {
-					continue
-				}
-				if busy[message.ChannelID] {
-					e.wakeWave(message.ChannelID)
-					if state != nil && !announced[message.ID] && !isPstackCorrect(message) {
-						announced[message.ID] = true
-						if err := e.queueNotice(ctx, state, message); err != nil {
-							return err
-						}
+				switch {
+				case message.ChannelID == store.ShopID:
+					if busy[store.ShopID] {
+						continue
 					}
-					continue
-				}
-				if message.ChannelID == store.ShopID {
 					start(message.ChannelID, message.ID, true, func(jobCtx context.Context) error {
-						if isPstackCorrect(message) {
-							return e.inputError(jobCtx, message, errors.New("open a project chat and send /correct there"))
-						}
-						if isAnswer(message) {
-							return e.answerProjectFolder(jobCtx, message, states)
-						}
 						return e.intake(jobCtx, message, states)
 					})
-				} else if state != nil && isAnswer(message) {
-					start(message.ChannelID, message.ID, true, func(jobCtx context.Context) error { return e.runProjectMessage(jobCtx, state, message, e.answer) })
-				} else if state != nil && state.Control == "" && state.Quarantine == "" && !hasOpenQuestion(state) && state.WakeAt.IsZero() {
-					start(message.ChannelID, message.ID, true, func(jobCtx context.Context) error {
-						return e.runProjectMessage(jobCtx, state, message, e.routeProjectMessage)
-					})
+				case state == nil:
+				case isAnswer(message):
+					answer := func(ctx context.Context, s *projectState) error { return e.answerCard(ctx, s, message) }
+					if !e.toBuild(state, message, answer) && !busy[message.ChannelID] {
+						start(message.ChannelID, message.ID, true, func(jobCtx context.Context) error { return answer(jobCtx, state) })
+					}
+				default:
+					waiting[message.ChannelID] = append(waiting[message.ChannelID], message)
 				}
 			}
 			now := time.Now()
 			var nextWake time.Time
+			wakeAt := func(at time.Time) {
+				if nextWake.IsZero() || at.Before(nextWake) {
+					nextWake = at
+				}
+			}
 			for key, state := range states {
-				runnable := state.Control == "" && state.Quarantine == "" && (!state.Done && !state.Parked || len(state.Cleanup) > 0)
-				if !busy[key] && !failed[state.ProjectID] && state.Control == "" && state.Quarantine == "" && !hasOpenQuestion(state) && !state.WakeAt.IsZero() {
-					if !state.WakeAt.After(now) {
-						runnable = true
-					} else if nextWake.IsZero() || state.WakeAt.Before(nextWake) {
-						nextWake = state.WakeAt
+				talk, err := e.handOver(ctx, state, waiting[key])
+				if err != nil {
+					return err
+				}
+				rests := resting[key].After(now)
+				if talk && rests {
+					wakeAt(resting[key])
+				}
+				if talk && !rests && !failed[leadID(state.ProjectID)] {
+					if at := e.takeLead(state); at != nil {
+						talks++
+						start(fmt.Sprintf("talk%d:%s", talks, key), leadID(state.ProjectID), true, func(jobCtx context.Context) error { return e.talk(jobCtx, at) })
 					}
 				}
-				if !busy[key] && !failed[state.ProjectID] && runnable {
+				if controls[key] || removals[key] {
+					continue
+				}
+				if !busy[testerKey(key)] {
+					if run := e.newTest(ctx, state); run != nil {
+						start(testerKey(key), testerKey(key), true, func(jobCtx context.Context) error { return e.tryOut(jobCtx, run) })
+					}
+				}
+				if busy[key] {
+					continue
+				}
+				if e.hasHanded(key) {
+					delete(failed, state.ProjectID)
+					start(key, state.ProjectID, true, func(jobCtx context.Context) error { return e.applyHanded(jobCtx, state) })
+					continue
+				}
+				// Work starts once the Lead has answered what waits for it.
+				if e.inputQueued(ctx, state) != nil {
+					continue
+				}
+				w := state.Wait
+				unpostedQuestion := w.asks() && w.CardID == ""
+				stack := state.Done && !stackChecked[key] && state.unresolvedStack()
+				runnable := state.Control == "" && ((unpostedQuestion || !state.Done && !e.parked(ctx, state)) || stack)
+				if until := state.until(); !failed[state.ProjectID] && state.Control == "" && !until.IsZero() {
+					if !until.After(now) {
+						runnable = true
+					} else {
+						wakeAt(until)
+					}
+				}
+				if !failed[state.ProjectID] && runnable {
+					stackChecked[key] = stackChecked[key] || stack
 					start(key, state.ProjectID, true, func(jobCtx context.Context) error { return e.execute(jobCtx, state) })
 				}
 			}
@@ -475,36 +556,36 @@ func (e *Engine) load(ctx context.Context) (map[string]*projectState, error) {
 	}
 	states := map[string]*projectState{}
 	for _, raw := range rows {
-		var state projectState
-		if err := json.Unmarshal(raw, &state); err != nil {
+		state := &projectState{}
+		if err := json.Unmarshal(raw, state); err != nil {
 			return nil, fmt.Errorf("read durable project state: %w", err)
 		}
-		if state.ChannelID == "" || state.ProjectID == "" {
-			return nil, errors.New("invalid durable project state")
-		}
-		states[state.ChannelID] = &state
+		state.held, state.allHeld = e.heldParts(ctx, state)
+		states[state.ChannelID] = state
 	}
 	return states, nil
 }
 
-func (e *Engine) save(ctx context.Context, state *projectState, input string) error {
+// save keeps the state. The messages in inputs count as handled with it.
+func (e *Engine) save(ctx context.Context, state *projectState, inputs ...string) error {
 	state.mu.Lock()
 	defer state.mu.Unlock()
-	return e.saveLocked(ctx, state, input)
+	return e.saveLocked(ctx, state, inputs...)
 }
 
-func (e *Engine) saveLocked(ctx context.Context, state *projectState, input string) error {
+func (e *Engine) saveLocked(ctx context.Context, state *projectState, inputs ...string) error {
+	if state.copied {
+		return nil
+	}
 	data, err := json.Marshal(state)
 	if err != nil {
 		return err
 	}
+	var folders *[]store.WarmFolder
 	if state.Plan.Workspace != nil {
-		return e.cfg.Store.SaveProjectStateWithWorkspace(ctx, state.ProjectID, input, data, state.Plan.Workspace.Folders)
+		folders = &state.Plan.Workspace.Folders
 	}
-	if input != "" {
-		return e.cfg.Store.SaveProjectStateForInput(ctx, state.ProjectID, input, data)
-	}
-	return e.cfg.Store.SaveProjectState(ctx, state.ProjectID, data)
+	return e.cfg.Store.SaveProjectState(ctx, state.ProjectID, inputs, data, folders)
 }
 
 func safeID(id string) string {
@@ -512,389 +593,35 @@ func safeID(id string) string {
 	return hex.EncodeToString(digest[:])
 }
 
-func (e *Engine) intake(ctx context.Context, message store.Message, states map[string]*projectState) error {
-	picks, operatorInput, invocationErr := e.invocation(ctx, message)
-	if invocationErr != nil {
-		return e.rejectSkillCommand(ctx, message, invocationErr)
-	}
-	started := time.Now()
-	defer func() { slog.Info("Shop intake finished", "duration_ms", time.Since(started).Milliseconds()) }()
-	ctx, clear := e.activity(ctx, "Shop", "Shop is reading your request", message.ChannelID)
-	defer clear()
-	pending := filepath.Join(e.cfg.ContextDir, "intake-"+safeID(message.ID)+".json")
-	known := map[string]bool{}
-	byID := map[string]*projectState{}
-	catalog := []string{}
-	for _, state := range states {
-		known[state.ProjectID] = true
-		byID[state.ProjectID] = state
-		catalog = append(catalog, state.ProjectID+" "+filepath.Base(state.Repository.Folder)+" ("+state.Repository.Folder+")")
-	}
-	explicit := explicitNewProjectFolder(message.Text)
-	var repos []namedRepository
-	var err error
-	if explicit == "" {
-		repos, err = e.inspectNamed(ctx, message.Text)
-		if err != nil {
-			return e.inputError(ctx, message, err)
-		}
-	}
-
-	validate := func(in intake) error {
-		if err := validateIntake(in, known); err != nil {
-			return err
-		}
-		if explicit != "" {
-			if in.Route != "new" || in.UseDefaultFolder || (in.Folder != nil && *in.Folder != explicit) {
-				return errors.New("use the exact requested fresh project folder")
-			}
-			return nil
-		}
-		if in.Route == "image" && len(repos) == 0 && message.Skill == "" {
-			return nil
-		}
-		if in.Route == "image" {
-			return errors.New("use the normal project route for work targeting a named repository or skill")
-		}
-		if err := validateIntakeTarget(in, byID, repos, message.Text); err != nil {
-			return err
-		}
-		if in.Route == "new" && len(repos) > 1 {
-			var members projectState
-			names := map[string]bool{}
-			for _, named := range repos {
-				name := intakeMemberName(named.repo.Folder, names)
-				members.Members = append(members.Members, memberState{ID: name, Name: name, Repository: named.repo})
-			}
-			return members.validateMemberPlan(in.Plan)
-		}
-		return nil
-	}
-	var staged provisioning
-	raw, err := os.ReadFile(pending)
-	if err == nil {
-		if err := json.Unmarshal(raw, &staged); err != nil {
-			return err
-		}
-		if staged.ExplicitFolder != "" {
-			paths := namedPaths(message.Text)
-			if len(paths) != 1 || paths[0] != staged.ExplicitFolder || staged.Folder != staged.ExplicitFolder {
-				return e.inputError(ctx, message, errors.New("saved explicit folder does not match the operator request"))
-			}
-			explicit = staged.ExplicitFolder
-		}
-		if err := validate(staged.Intake); err != nil || staged.Intake.Route != "new" {
-			return e.inputError(ctx, message, errors.New("saved project provisioning intent is invalid"))
-		}
-		if staged.Intake.Folder == nil {
-			explicitDefault := staged.Intake.UseDefaultFolder && staged.Folder != "" && staged.Folder == staged.DefaultFolder
-			if staged.Attached != nil || (staged.Intake.UseDefaultFolder && !explicitDefault) ||
-				(staged.Folder != "" && staged.FolderAnswer == "" && !explicitDefault && staged.Folder != explicit && staged.Folder != e.projectFolder(*staged.Intake.Name, message.ID)) {
-				return e.inputError(ctx, message, errors.New("saved new-project path is invalid"))
-			}
-		} else {
-			named, err := namedTarget(repos, *staged.Intake.Folder)
-			if err != nil || !matchesAttachment(staged.Attached, named, message.ID) || staged.Folder != named.Folder {
-				return e.inputError(ctx, message, errors.New("named repository changed after intake; work is pending"))
-			}
-			if len(staged.ExtraAttachments) != len(repos)-1 {
-				return e.inputError(ctx, message, errors.New("the named repository membership changed after intake"))
-			}
-			for _, extra := range staged.ExtraAttachments {
-				if !slices.ContainsFunc(repos, func(named namedRepository) bool {
-					return named.repo.Folder != staged.Folder && named.repo.Folder == extra.Folder && named.repo.CommonDir == extra.CommonDir &&
-						named.repo.FolderIdentity == extra.FolderIdentity && named.repo.CommonIdentity == extra.CommonIdentity &&
-						extra.AttachmentID == safeID(message.ID+"\n"+extra.Folder)
-				}) {
-					return e.inputError(ctx, message, errors.New("an extra repository changed after intake; work is pending"))
-				}
-			}
-		}
-	} else if !errors.Is(err, os.ErrNotExist) {
-		return err
-	} else {
-		if _, err := os.Lstat(pending + ".worktree"); err == nil {
-			return e.inputError(ctx, message, errors.New("a legacy intake checkout has an unconfirmed outcome and was preserved"))
-		} else if !errors.Is(err, os.ErrNotExist) {
-			return err
-		}
-		dir, err := os.MkdirTemp(e.cfg.ContextDir, "intake-turn-")
-		if err != nil {
-			return err
-		}
-		defer os.Remove(dir)
-		role, query, prompt := e.intakePrompt(message, operatorInput, repos, states, catalog)
-		if len(repos) == 1 {
-			if folders := e.cfg.Workspaces.WarmDirectoryCandidates(ctx, repos[0].repo); len(folders) > 0 {
-				data, _ := json.Marshal(folders)
-				prompt += "\nGit-ignored warm folder candidates (names only): " + string(data)
-			}
-		}
-		channel, err := e.open(ctx, dir, role, "high", "", false, turnScope{SkillQuery: query, Picks: picks})
-		if err != nil {
-			return e.inputError(ctx, message, err)
-		}
-		defer closeChannel(channel)
-		policy, err := e.costFor(ctx, "")
-		if err != nil {
-			return e.inputError(ctx, message, err)
-		}
-		setActivity(ctx, "Shop is planning your request")
-		if err := e.askValid(ctx, channel, nil, "Intake", prompt+costGuidance(policy, e.costCatalog()), &staged.Intake, func() error {
-			if err := validate(staged.Intake); err != nil {
-				return err
-			}
-			return validatePlanCost(staged.Intake.Plan, policy, e.costCatalog())
-		}); err != nil {
-			return e.inputError(ctx, message, err)
-		}
-		if staged.Intake.Route == "image" {
-			return e.operatorImage(ctx, nil, message, *staged.Intake.Image)
-		}
-		if staged.Intake.Route == "existing" {
-			return e.forwardIntake(ctx, message, byID[*staged.Intake.ProjectID], *staged.Intake.ForwardText)
-		}
-		if explicit != "" {
-			if err := prepareFolderParent(explicit, false); err != nil {
-				return e.inputError(ctx, message, err)
-			}
-			staged.ExplicitFolder, staged.Folder, staged.Intake.Folder = explicit, explicit, nil
-		} else if staged.Intake.Folder != nil {
-			named, err := namedTarget(repos, *staged.Intake.Folder)
-			if err != nil {
-				return e.inputError(ctx, message, err)
-			}
-			previous, err := e.sameRepository(states, named, message.Author.ID)
-			if err != nil {
-				return e.inputError(ctx, message, err)
-			}
-			if previous != nil {
-				for _, target := range repos {
-					if !sameMemberRepository(previous.Repository, target.repo) && !slices.ContainsFunc(previous.Members, func(member memberState) bool { return sameMemberRepository(member.Repository, target.repo) }) {
-						return e.inputError(ctx, message, errors.New("one repository already belongs to this project; add the other folders in Project settings while idle"))
-					}
-				}
-				return e.forwardIntake(ctx, message, previous, message.Text)
-			}
-			if len(repos) > 1 {
-				paths := make([]string, 0, len(repos))
-				common := map[string]bool{}
-				for _, candidate := range repos {
-					if common[candidate.repo.CommonDir] {
-						return e.inputError(ctx, message, errors.New("the named folders include two checkout aliases of one Git repository"))
-					}
-					common[candidate.repo.CommonDir] = true
-					paths = append(paths, candidate.repo.Folder)
-				}
-				if _, err := workspace.CompositeLayout(paths); err != nil {
-					return e.inputError(ctx, message, err)
-				}
-			}
-			var planned workspace.Project
-			if staged.Narrow != nil {
-				planned = staged.Narrow.Tree.Project
-			} else {
-				planned, err = e.cfg.Workspaces.PlanAttachment(ctx, *staged.Intake.Folder, safeID(message.ID))
-			}
-			if err != nil {
-				return e.inputError(ctx, message, err)
-			}
-			if !matchesAttachment(&planned, named, message.ID) {
-				return e.inputError(ctx, message, workspace.ErrStale)
-			}
-			for _, extra := range repos {
-				if extra.repo.Folder == planned.Folder || extra.mentioned {
-					continue
-				}
-				if existing, err := e.sameRepository(states, extra.repo, message.Author.ID); err != nil || existing != nil {
-					return e.inputError(ctx, message, errors.New("an extra repository already belongs to a managed project"))
-				}
-				bind, err := e.cfg.Workspaces.PlanAttachment(ctx, extra.repo.Folder, safeID(message.ID+"\n"+extra.repo.Folder))
-				if err != nil {
-					return e.inputError(ctx, message, err)
-				}
-				staged.ExtraAttachments = append(staged.ExtraAttachments, bind)
-			}
-			staged.Attached = &planned
-			staged.Folder = planned.Folder
-		} else if err := e.chooseIntakeDefault(ctx, message.Author.ID, &staged); err != nil {
-			return e.inputError(ctx, message, err)
-		}
-		data, err := json.Marshal(staged)
-		if err != nil {
-			return err
-		}
-		if err := writeStateFile(pending, data); err != nil {
-			return err
-		}
-	}
-
-	if staged.Folder == "" {
-		return e.askProjectFolder(ctx, message, pending, staged)
-	}
-	return e.provisionIntake(ctx, message, states, pending, staged)
-}
-
-func (e *Engine) intakePrompt(message store.Message, input string, repos []namedRepository, states map[string]*projectState, catalog []string) (role, query, prompt string) {
-	prompt = "Operator request:\n" + input
-	if e.prompts["intake-named"] != "" && len(repos) == 1 && message.Skill == "" && message.ReplyTo == nil && len(message.Attachments) == 0 {
-		named := repos[0]
-		prompt += "\nVerified Git target: " + named.path
-		for _, state := range states {
-			if state.RequesterID == message.Author.ID && state.Repository.CommonDir == named.repo.CommonDir &&
-				state.Repository.CommonIdentity != "" && state.Repository.CommonIdentity == named.repo.CommonIdentity {
-				return "intake-named", "", prompt + "\nMatching managed project ID: " + state.ProjectID
-			}
-		}
-		return "intake-named", "", prompt + "\nNo verified matching managed project."
-	}
-	return "intake", message.Text, prompt + "\nAlready managed projects (IDs, labels and folders):\n" + strings.Join(catalog, "\n") +
-		"\nUse route=existing with a managed project ID for follow-ups. For a new project chat over a named Git repository, use route=new with the exact operator-specified folder. For a fresh project without a named folder set folder=null. Begin at revision 1, every new part in changes.add."
-}
-
-func (e *Engine) provisionIntake(ctx context.Context, message store.Message, states map[string]*projectState, pending string, staged provisioning) error {
-	setActivity(ctx, "Shop is setting up the project")
-	var repo workspace.Project
-	if err := e.admitWork(staged.Folder); err != nil {
-		return e.inputError(ctx, message, err)
-	}
-	if staged.Attached != nil {
-		repo = *staged.Attached
-		previous, err := e.sameRepository(states, repo, message.Author.ID)
-		if err != nil {
-			return e.inputError(ctx, message, err)
-		}
-		if previous != nil {
-			if err := e.forwardIntake(ctx, message, previous, message.Text); err != nil {
-				return err
-			}
-			_ = os.Remove(pending)
-			return nil
-		}
-		if err := e.cfg.Workspaces.AttachExisting(ctx, repo); err != nil {
-			if staged.Narrow != nil {
-				err = fmt.Errorf("%w; captured edits retained in %s for this pending intake", err, staged.Narrow.Tree.Path)
-			}
-			return e.inputError(ctx, message, err)
-		}
-	} else if _, err := os.Lstat(staged.Folder); errors.Is(err, os.ErrNotExist) {
-		repo, err = e.cfg.Workspaces.Create(ctx, staged.Folder)
-		if err != nil {
-			return e.inputError(ctx, message, err)
-		}
-	} else if err == nil {
-		repo, err = e.cfg.Workspaces.Reopen(ctx, staged.Folder, "")
-		if err != nil {
-			return e.inputError(ctx, message, err)
-		}
-	} else {
-		return err
-	}
-	if err := e.verifyPlanWarmFolders(ctx, repo, staged.Intake.Plan); err != nil {
-		return e.inputError(ctx, message, err)
-	}
-	project, channel, err := e.cfg.Store.CreateProjectForInput(ctx, message.Author.ID, message.ID, store.ProjectInput{
-		Name: *staged.Intake.Name, Folder: repo.Folder})
-	if err != nil {
-		return err
-	}
-	members, err := e.provisionMembers(ctx, project, repo, staged.ExtraAttachments, message.ID)
-	if err != nil {
-		return e.inputError(ctx, message, err)
-	}
-
-	p := staged.Intake.Plan
-	state := &projectState{
-		ProjectID: project.ID, ChannelID: channel.ID, RequesterID: message.Author.ID, Request: message.Text,
-		Repository: repo, Members: members, Brief: *staged.Intake.Brief, Requirements: staged.Intake.Requirements, Roadmap: staged.Intake.Milestones,
-		Assumptions: staged.Intake.Assumptions, Plan: *p, Anchor: repo.InitialTip,
-		AllowCheckedDelivery: staged.Attached != nil && staged.Intake.AllowCheckedDelivery,
-		Completed:            map[string]partReceipt{}, Attempts: map[string]workspace.Worktree{},
-		Narrow: staged.Narrow, NarrowEvidence: staged.Narrow, Allowance: 3*len(p.Parts) + 6,
-	}
-	if err := state.validateMemberPlan(&state.Plan); err != nil {
-		return e.inputError(ctx, message, err)
-	}
-
-	if err := e.saveQuestions(ctx, state, staged.Intake.Questions, "intake:"+message.ID); err != nil {
-		return err
-	}
-	handled := message.ID
-	if staged.FolderAnswer != "" {
-		handled = staged.FolderAnswer
-	}
-	if err := e.save(ctx, state, handled); err != nil {
-		return err
-	}
-	_ = os.Remove(pending)
-	if staged.FolderQuestion != "" {
-		_ = os.Remove(e.folderQuestionPath(staged.FolderQuestion))
-	}
-	_ = os.Remove(pending + ".worktree")
-	if err := e.projectPlan(ctx, state); err != nil {
-		return err
-	}
-	label := "Set up "
-	if staged.Attached != nil {
-		label = "Connected "
-	}
-	if err := e.post(ctx, state, label+project.Name+"."); err != nil {
-		return err
-	}
-
-	return nil
-}
-
-func (e *Engine) projectFolder(name, messageID string) string {
-	slug := strings.Trim(slugPattern.ReplaceAllString(strings.ToLower(name), "-"), "-")
-	if slug == "" {
-		slug = "project"
-	}
-	if len(slug) > 48 {
-		slug = slug[:48]
-	}
-	return filepath.Join(e.cfg.ProjectsDir, slug+"-"+safeID(messageID)[:10])
-}
-
+// writeStateFile replaces a file in one step, so an agent never reads half.
 func writeStateFile(path string, data []byte) error {
-	temp, err := os.CreateTemp(filepath.Dir(path), ".state-")
-	if err != nil {
+	temp := path + ".new"
+	if err := os.WriteFile(temp, data, 0600); err != nil {
 		return err
 	}
-	defer os.Remove(temp.Name())
-	_, err = temp.Write(data)
-	if err == nil {
-		err = temp.Sync()
-	}
-	err = errors.Join(err, temp.Close())
-	if err != nil {
-		return err
-	}
-	if err := os.Rename(temp.Name(), path); err != nil {
-		return err
-	}
-	dir, err := os.Open(filepath.Dir(path))
-	if err != nil {
-		return err
-	}
-	return errors.Join(dir.Sync(), dir.Close())
+	return os.Rename(temp, path)
 }
 
+// inputError says in the Shop that a request couldn't be read, and why.
 func (e *Engine) inputError(ctx context.Context, message store.Message, cause error) error {
 	if ctx.Err() != nil {
 		return ctx.Err()
 	}
-	_, err := e.cfg.Store.SendAppMessage(ctx, message.Author.ID, store.AppMessageInput{
-		ChannelID: message.ChannelID, RequesterID: message.Author.ID, Text: "Your request needs attention before work can continue.", Detail: learningTail(cause.Error()), MentionOperator: true})
-	return errors.Join(cause, err)
+	if errors.Is(cause, errInputPending) {
+		return cause // the message waits for Resume
+	}
+	if _, err := e.cfg.Store.SendAppMessage(ctx, store.AppMessageInput{
+		ChannelID: store.ShopID, ClientID: "shop-attention:" + message.ID, ReplyTo: message.ID,
+		Text: shopAttentionText, Detail: learningTail(cause.Error()), MentionOperator: true}); err != nil {
+		return errors.Join(cause, err)
+	}
+	return errors.Join(cause, e.cfg.Store.MarkProjectInput(ctx, message.ID))
 }
+
+const shopAttentionText = "Your request needs attention before work can continue."
 
 func (e *Engine) post(ctx context.Context, state *projectState, text string) error {
-	_, err := e.cfg.Store.SendAppMessage(ctx, state.RequesterID, store.AppMessageInput{
-		ChannelID: state.ChannelID, RequesterID: state.RequesterID, Text: text})
+	_, err := e.cfg.Store.SendAppMessage(ctx, store.AppMessageInput{
+		ChannelID: state.ChannelID, Text: text})
 	return err
-}
-
-func isNonWorkInput(message store.Message) bool {
-	return isStatus(message) || isPstackExplanation(message)
 }

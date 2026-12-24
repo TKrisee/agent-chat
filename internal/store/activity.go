@@ -2,144 +2,133 @@ package store
 
 import (
 	"context"
-	"fmt"
-	"strings"
+	"slices"
 	"sync"
 	"time"
-	"unicode/utf8"
 )
+
+// Activity is the line under a chat: what is being done there and since when.
+// Others is how many more are at work.
+type Activity struct {
+	Text   string    `json:"text"`
+	Since  time.Time `json:"since,omitzero"`
+	Others int       `json:"others,omitempty"`
+}
 
 type liveActivity struct {
 	mu       sync.Mutex
-	next     uint64
 	channels map[string]*activityChannel
 	changed  chan struct{}
 }
 
 type activityChannel struct {
-	work  map[uint64]string
-	text  string
+	work  map[*ActivityHandle]bool
+	shown Activity
 	at    time.Time
 	timer *time.Timer
 }
 
-// ActivityHandle identifies a single active operation. Its updates become
-// no-ops after Clear, including completions arriving from an older operation.
+// ActivityHandle is one agent, or the app, at work in the chats that show it.
+// What it does after Clear no longer counts.
 type ActivityHandle struct {
-	live    *liveActivity
-	channel string
-	id      uint64
+	live     *liveActivity
+	channels []string
+	base     Activity
+	steps    []*Activity // that run now, by their start
 }
 
-func (s *Store) BeginActivity(channelID, text string) ActivityHandle {
-	if strings.TrimSpace(text) == "" || channelID == "" {
-		return ActivityHandle{}
-	}
-	a := &s.activity
+func (s *Store) BeginActivity(text string, channels ...string) *ActivityHandle {
+	h := &ActivityHandle{live: &s.activity, channels: channels, base: Activity{Text: excerpt(text, 179), Since: time.Now()}}
+	a := h.live
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	if a.channels == nil {
 		a.channels = map[string]*activityChannel{}
 	}
-	c := a.channels[channelID]
-	if c == nil {
-		c = &activityChannel{work: map[uint64]string{}}
-		a.channels[channelID] = c
+	for _, id := range channels {
+		c := a.channels[id]
+		if c == nil {
+			c = &activityChannel{work: map[*ActivityHandle]bool{}}
+			a.channels[id] = c
+		}
+		c.work[h] = true
+		a.publish(id, c, true)
 	}
-	a.next++
-	c.work[a.next] = activityText(text)
-	a.publish(channelID, c, true)
-	return ActivityHandle{live: a, channel: channelID, id: a.next}
+	return h
 }
 
-func (h ActivityHandle) Update(text string) {
-	if h.live == nil {
-		return
-	}
-	text = activityText(text)
-	if text == "" {
-		h.Clear()
-		return
-	}
+// change updates the handle and the lines that show it.
+func (h *ActivityHandle) change(update func()) {
 	a := h.live
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	c := a.channels[h.channel]
-	if c == nil {
-		return
+	update()
+	for _, id := range h.channels {
+		if c := a.channels[id]; c != nil && c.work[h] {
+			a.publish(id, c, false)
+		}
 	}
-	if _, ok := c.work[h.id]; !ok {
-		return
-	}
-	c.work[h.id] = text
-	a.publish(h.channel, c, false)
 }
 
-func (h ActivityHandle) Clear() {
-	if h.live == nil {
-		return
+// Update says what the work is while no step of it runs.
+func (h *ActivityHandle) Update(text string) {
+	h.change(func() { h.base = Activity{Text: excerpt(text, 179), Since: time.Now()} })
+}
+
+// Step shows a step of the work until the returned function is called. Of
+// several, the one that has run longest shows.
+func (h *ActivityHandle) Step(text string) (done func()) {
+	step := &Activity{Text: excerpt(text, 179), Since: time.Now()}
+	h.change(func() { h.steps = append(h.steps, step) })
+	return func() {
+		h.change(func() {
+			h.steps = slices.DeleteFunc(h.steps, func(other *Activity) bool { return other == step })
+			h.base.Since = time.Now()
+		})
 	}
+}
+
+func (h *ActivityHandle) Clear() {
 	a := h.live
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	c := a.channels[h.channel]
-	if c == nil {
-		return
+	for _, id := range h.channels {
+		if c := a.channels[id]; c != nil && c.work[h] {
+			delete(c.work, h)
+			a.publish(id, c, true)
+		}
 	}
-	if _, ok := c.work[h.id]; !ok {
-		return
-	}
-	delete(c.work, h.id)
-	a.publish(h.channel, c, true)
 }
 
-func activityText(text string) string {
-	text = strings.Join(strings.Fields(text), " ")
-	if utf8.RuneCountInString(text) > 180 {
-		text = string([]rune(text)[:179]) + "…"
+// line is that of the one who has been at the same step the longest.
+func (c *activityChannel) line() Activity {
+	var longest Activity
+	for h := range c.work {
+		if line := h.line(); longest.Text == "" || line.Since.Before(longest.Since) {
+			longest = line
+		}
 	}
-	return text
+	longest.Others = max(0, len(c.work)-1)
+	return longest
 }
 
-func (c *activityChannel) summary() string {
-	var single string
-	var workers, leads int
-	for _, text := range c.work {
-		single = text
-		if strings.HasPrefix(text, "Worker ") {
-			workers++
-		}
-		if strings.HasPrefix(text, "Lead ") {
-			leads++
-		}
+func (h *ActivityHandle) line() Activity {
+	if len(h.steps) != 0 {
+		return *h.steps[0]
 	}
-	if len(c.work) <= 1 {
-		return single
-	}
-	if workers+leads == len(c.work) && workers > 0 {
-		if leads == 1 && workers == 1 {
-			return "Lead and a worker are working"
-		}
-		if leads == 1 {
-			return fmt.Sprintf("Lead and %d workers are working", workers)
-		}
-		if leads == 0 {
-			return fmt.Sprintf("%d workers are working", workers)
-		}
-	}
-	return fmt.Sprintf("%d operations are running", len(c.work))
+	return h.base
 }
 
-// Caller holds mu. Operation start and completion bypass the
-// throttle. A scheduled update computes the current state, never stale text.
+// Caller holds mu. Work that begins or ends bypasses the throttle. A
+// scheduled update computes the current state, never stale text.
 func (a *liveActivity) publish(id string, c *activityChannel, immediate bool) {
-	desired := c.summary()
+	desired := c.line()
 	idle := len(c.work) == 0
-	if desired == c.text && !idle {
+	if desired == c.shown && !idle {
 		return
 	}
 	now := time.Now()
-	if !immediate && !idle && c.text != "" && now.Sub(c.at) < time.Second {
+	if !immediate && !idle && c.shown.Text != "" && now.Sub(c.at) < time.Second {
 		if c.timer == nil {
 			c.timer = time.AfterFunc(time.Second-now.Sub(c.at), func() {
 				a.mu.Lock()
@@ -160,19 +149,19 @@ func (a *liveActivity) publish(id string, c *activityChannel, immediate bool) {
 	if idle {
 		delete(a.channels, id)
 	}
-	c.at, c.text = now, desired
+	c.at, c.shown = now, desired
 	if a.changed != nil {
 		close(a.changed)
 	}
 	a.changed = make(chan struct{})
 }
 
-func (a *liveActivity) view() (map[string]string, <-chan struct{}) {
+func (a *liveActivity) view() (map[string]Activity, <-chan struct{}) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	published := make(map[string]string, len(a.channels))
+	published := make(map[string]Activity, len(a.channels))
 	for id, c := range a.channels {
-		published[id] = c.text
+		published[id] = c.shown
 	}
 	if a.changed == nil {
 		a.changed = make(chan struct{})
@@ -180,10 +169,10 @@ func (a *liveActivity) view() (map[string]string, <-chan struct{}) {
 	return published, a.changed
 }
 
-func (s *Store) VisibleActivity(ctx context.Context, principal string) (map[string]string, <-chan struct{}, error) {
+func (s *Store) VisibleActivity(ctx context.Context) (map[string]Activity, <-chan struct{}, error) {
 	items, changed := s.activity.view()
 	for id := range items {
-		if _, err := lookupChannel(ctx, s.db, principal, id); err != nil {
+		if _, err := lookupChannel(ctx, s.db, id); err != nil {
 			if err != ErrNotFound {
 				return nil, nil, err
 			}

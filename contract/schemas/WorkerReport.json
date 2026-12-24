@@ -4,7 +4,7 @@
   "required": [
     "status",
     "summary",
-    "prepare",
+    "message",
     "attachments",
     "blocker"
   ],
@@ -12,36 +12,20 @@
     "status": {
       "enum": [
         "done",
-        "needs_prepare",
         "blocked"
       ]
-    },
-    "prepare": {
-      "type": [
-        "string",
-        "null"
-      ],
-      "enum": [
-        "npm-ci",
-        "npm-install",
-        "pnpm-install-frozen",
-        "yarn-install-immutable",
-        "uv-sync",
-        "pip-install-require-hashes",
-        "go-mod-download",
-        "cargo-fetch",
-        "bundle-install-frozen",
-        null
-      ],
-      "description": "Recipe id the app must run: with needs_prepare (then the same session resumes), or with done (run before the check)"
     },
     "summary": {
       "type": "string",
       "description": "What changed and why, 1-5 sentences; shown in the part thread. Include non-obvious approaches that failed and the next action, so a fresh attempt can continue"
     },
+    "message": {
+      "type": ["string", "null"],
+      "description": "Posted for the customer in the project chat, in plain words: what they can do now, or what stopped you and what it means for them."
+    },
     "attachments": {
       "type": "array",
-      "description": "Output files to show the operator (empty by default). The app copies them into the project's files before cleanup",
+      "description": "Only for an attachment-only image task: the images to post. Otherwise empty; post_message attaches files to a message.",
       "items": {
         "type": "object",
         "additionalProperties": false,
@@ -52,7 +36,7 @@
         "properties": {
           "relative_path": {
             "type": "string",
-            "description": "A regular file inside the worktree, relative to its root"
+            "description": "The image, relative to the working folder"
           },
           "display_name": {
             "type": "string"
@@ -66,20 +50,21 @@
           "type": "object",
           "additionalProperties": false,
           "required": [
-            "kind",
-            "detail"
+            "detail",
+            "access",
+            "what"
           ],
           "properties": {
-            "kind": {
-              "enum": [
-                "plan_wrong",
-                "missing_dependency",
-                "needs_access",
-                "impossible"
-              ]
-            },
             "detail": {
               "type": "string"
+            },
+            "access": {
+              "enum": ["home_folder", "outside_sandbox", null],
+              "description": "Set only for a concrete blocker due to this project setting. Use null for all other blockers."
+            },
+            "what": {
+              "type": ["string", "null"],
+              "description": "With access: what the customer allows, in plain words that complete \"This project needs …\", such as \"Unity on your computer\""
             }
           }
         },

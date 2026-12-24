@@ -1,253 +1,128 @@
+// Package credential keeps MCP secrets and sign-ins in the system's
+// credential store, each under a fixed name.
 package credential
 
 import (
 	"bytes"
 	"context"
-	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
 	"errors"
-	"fmt"
+	"slices"
 	"strconv"
-	"strings"
-	"time"
+	"sync"
 )
 
 var (
-	ErrNotFound     = errors.New("credential not found")
-	ErrUnavailable  = errors.New("system credential store is unavailable")
-	errPayloadLimit = errors.New("credential exceeds the size limit")
+	ErrNotFound    = errors.New("credential not found")
+	ErrUnavailable = errors.New("system credential store is unavailable")
 )
 
+// Backend is a credential store: the system's (NewSystem), or a test's. It
+// fails with ErrNotFound, ErrUnavailable or the context's error.
 type Backend interface {
 	Get(ctx context.Context, account string) ([]byte, error)
 	Put(ctx context.Context, account string, data []byte) error
 	Delete(ctx context.Context, account string) error
 }
 
-type System = Backend
+// pieceSize is within every system store's limit for one value (Windows
+// allows 2,560 bytes).
+const pieceSize = 2048
 
-const (
-	chunkSize = 1536 // Unpadded base64 of 1,536 bytes fits a 2,048-byte backend value.
-	maxSize   = 4 << 20
-	refSize   = 24
-)
-
+// Vault stores each value as base64 in numbered pieces, under accounts
+// scoped to one app data directory.
 type Vault struct {
 	backend Backend
 	scope   string
+	mu      sync.Mutex
+	// cache holds what this session saved or loaded, so the store is asked
+	// once per value.
+	cache map[string][]byte
 }
 
 // New scopes credential accounts to the canonical app data directory.
 func New(backend Backend, profile string) *Vault {
 	sum := sha256.Sum256([]byte(profile))
-	return &Vault{backend: backend, scope: hex.EncodeToString(sum[:])}
+	return &Vault{backend: backend, scope: hex.EncodeToString(sum[:]), cache: map[string][]byte{}}
 }
 
-func (v *Vault) Save(ctx context.Context, data []byte) (string, error) {
-	return v.SaveStaged(ctx, data, nil)
+// Save overwrites the value under name.
+func (v *Vault) Save(ctx context.Context, name string, data []byte) error {
+	if v == nil {
+		return ErrUnavailable
+	}
+	n := 0
+	for piece := range slices.Chunk(base64.RawStdEncoding.AppendEncode(nil, data), pieceSize) {
+		if err := v.backend.Put(ctx, v.account(name, n), piece); err != nil {
+			return err
+		}
+		n++
+	}
+	if err := v.removeFrom(ctx, name, n); err != nil { // of a longer value before
+		return err
+	}
+	v.remember(name, data)
+	return nil
 }
 
-// SaveStaged records the new reference before writing any backend items. A
-// caller can retain that reference for cleanup until its metadata commit.
-func (v *Vault) SaveStaged(ctx context.Context, data []byte, stage func(string) error) (string, error) {
-	if v == nil || v.backend == nil {
-		return "", ErrUnavailable
-	}
-	if len(data) > maxSize {
-		return "", errPayloadLimit
-	}
-	if err := ctx.Err(); err != nil {
-		return "", err
-	}
-	var id [refSize]byte
-	if _, err := rand.Read(id[:]); err != nil {
-		return "", ErrUnavailable
-	}
-	ref := base64.RawURLEncoding.EncodeToString(id[:])
-	if stage != nil {
-		if err := stage(ref); err != nil {
-			return "", err
-		}
-	}
-	sum := sha256.Sum256(data)
-	manifest := v.account(ref, "manifest")
-	record := fmt.Appendf(nil, "%d:%x", len(data), sum)
-	capacity, wide := v.backend.(interface{ CredentialValueLimit() int })
-	inline := wide && len(record)+1+base64.RawStdEncoding.EncodedLen(len(data)) <= capacity.CredentialValueLimit()
-	if inline {
-		record = base64.RawStdEncoding.AppendEncode(append(record, ':'), data)
-	}
-	wroteManifest, committed := false, false
-	attemptedSize := 0
-	defer func() {
-		if committed {
-			return
-		}
-		cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
-		defer cancel()
-		if wroteManifest {
-			_ = v.remove(cleanup, ref, attemptedSize, inline)
-		} else {
-			_ = v.backend.Delete(cleanup, manifest)
-		}
-	}()
-	// Write the manifest first so cleanup can identify every possible
-	// chunk even when the process stopped partway through a save.
-	if err := v.backend.Put(ctx, manifest, record); err != nil {
-		return "", writeError(ctx, err)
-	}
-	wroteManifest = true
-	if !inline {
-		for i, start := 0, 0; start < len(data); i, start = i+1, start+chunkSize {
-			account := v.account(ref, strconv.Itoa(i))
-			attemptedSize = min(start+chunkSize, len(data))
-			encoded := base64.RawStdEncoding.EncodeToString(data[start:attemptedSize])
-			if err := v.backend.Put(ctx, account, []byte(encoded)); err != nil {
-				return "", writeError(ctx, err)
-			}
-		}
-	}
-	saved, err := v.Load(ctx, ref)
-	if err != nil {
-		if errors.Is(err, ErrNotFound) {
-			return "", ErrUnavailable
-		}
-		return "", err
-	}
-	if !bytes.Equal(saved, data) {
-		return "", ErrUnavailable
-	}
-	committed = true
-	return ref, nil
-}
-
-func (v *Vault) Load(ctx context.Context, ref string) ([]byte, error) {
-	record, err := v.manifest(ctx, ref)
-	if err != nil {
-		return nil, err
-	}
-	if record.inline {
-		data, err := base64.RawStdEncoding.DecodeString(record.encoded)
-		if err != nil || len(data) != record.size || !record.matches(data) {
-			return nil, ErrUnavailable
-		}
-		return data, nil
-	}
-	size := record.size
-	data := make([]byte, 0, size)
-	for i, length := 0, 0; length < size; i, length = i+1, length+chunkSize {
-		account := v.account(ref, strconv.Itoa(i))
-		raw, err := v.backend.Get(ctx, account)
-		if err != nil {
-			if errors.Is(err, ErrNotFound) {
-				return nil, ErrUnavailable
-			}
-			return nil, sanitize(ctx, err)
-		}
-		want := min(chunkSize, size-length)
-		if len(raw) != base64.RawStdEncoding.EncodedLen(want) {
-			return nil, ErrUnavailable
-		}
-		data, err = base64.RawStdEncoding.AppendDecode(data, raw)
-		if err != nil || len(data) != length+want {
-			return nil, ErrUnavailable
-		}
-	}
-	if !record.matches(data) {
+func (v *Vault) Load(ctx context.Context, name string) ([]byte, error) {
+	if v == nil {
 		return nil, ErrUnavailable
 	}
+	v.mu.Lock()
+	cached, ok := v.cache[name]
+	v.mu.Unlock()
+	if ok {
+		return bytes.Clone(cached), nil
+	}
+	var text []byte
+	for n := 0; ; n++ {
+		piece, err := v.backend.Get(ctx, v.account(name, n))
+		if errors.Is(err, ErrNotFound) && n > 0 {
+			break
+		}
+		if err != nil {
+			return nil, err
+		}
+		text = append(text, piece...)
+	}
+	data, err := base64.RawStdEncoding.AppendDecode(nil, text)
+	if err != nil {
+		return nil, ErrUnavailable
+	}
+	v.remember(name, data)
 	return data, nil
 }
 
-// Remove leaves its manifest in place if a chunk cannot be removed so callers
-// can retry deletion without losing the list of credential accounts.
-func (v *Vault) Remove(ctx context.Context, ref string) error {
-	record, err := v.manifest(ctx, ref)
-	if errors.Is(err, ErrNotFound) {
-		return nil
+// Remove deletes the value under name, if there is one.
+func (v *Vault) Remove(ctx context.Context, name string) error {
+	if v == nil {
+		return ErrUnavailable
 	}
-	if err != nil {
-		return err
-	}
-	return v.remove(ctx, ref, record.size, record.inline)
+	v.mu.Lock()
+	delete(v.cache, name)
+	v.mu.Unlock()
+	return v.removeFrom(ctx, name, 0)
 }
 
-func (v *Vault) remove(ctx context.Context, ref string, size int, inline bool) error {
-	for i, length := 0, 0; !inline && length < size; i, length = i+1, length+chunkSize {
-		if err := v.backend.Delete(ctx, v.account(ref, strconv.Itoa(i))); err != nil && !errors.Is(err, ErrNotFound) {
-			return sanitize(ctx, err)
+func (v *Vault) removeFrom(ctx context.Context, name string, n int) error {
+	for ; ; n++ {
+		if err := v.backend.Delete(ctx, v.account(name, n)); errors.Is(err, ErrNotFound) {
+			return nil
+		} else if err != nil {
+			return err
 		}
 	}
-	err := v.backend.Delete(ctx, v.account(ref, "manifest"))
-	if errors.Is(err, ErrNotFound) {
-		return nil
-	}
-	return sanitize(ctx, err)
 }
 
-type manifestRecord struct {
-	size     int
-	checksum []byte
-	inline   bool
-	encoded  string
+func (v *Vault) remember(name string, data []byte) {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	v.cache[name] = bytes.Clone(data)
 }
 
-func (r manifestRecord) matches(data []byte) bool {
-	sum := sha256.Sum256(data)
-	return bytes.Equal(sum[:], r.checksum)
-}
-
-func (v *Vault) manifest(ctx context.Context, ref string) (record manifestRecord, err error) {
-	if v == nil || v.backend == nil {
-		return record, ErrUnavailable
-	}
-	if len(ref) != base64.RawURLEncoding.EncodedLen(refSize) {
-		return record, ErrNotFound
-	}
-	if _, err := base64.RawURLEncoding.Strict().DecodeString(ref); err != nil {
-		return record, ErrNotFound
-	}
-	if err := ctx.Err(); err != nil {
-		return record, err
-	}
-	data, err := v.backend.Get(ctx, v.account(ref, "manifest"))
-	if err != nil {
-		return record, sanitize(ctx, err)
-	}
-	sizeRaw, rest, ok := strings.Cut(string(data), ":")
-	size, err := strconv.Atoi(sizeRaw)
-	checksum, encoded, inline := strings.Cut(rest, ":")
-	if !ok || err != nil || size < 0 || size > maxSize || len(checksum) != sha256.Size*2 ||
-		(inline && len(encoded) != base64.RawStdEncoding.EncodedLen(size)) {
-		return record, ErrUnavailable
-	}
-	expected, err := hex.DecodeString(checksum)
-	if err != nil {
-		return record, ErrUnavailable
-	}
-	return manifestRecord{size: size, checksum: expected, inline: inline, encoded: encoded}, nil
-}
-
-func writeError(ctx context.Context, err error) error {
-	if errors.Is(err, ErrNotFound) {
-		return ErrUnavailable
-	}
-	return sanitize(ctx, err)
-}
-
-func (v *Vault) account(ref, scope string) string { return v.scope + "." + ref + "." + scope }
-
-func sanitize(ctx context.Context, err error) error {
-	switch {
-	case err == nil:
-		return nil
-	case ctx.Err() != nil:
-		return ctx.Err()
-	case errors.Is(err, ErrNotFound):
-		return ErrNotFound
-	default:
-		return ErrUnavailable
-	}
+func (v *Vault) account(name string, n int) string {
+	return v.scope + "." + name + "." + strconv.Itoa(n)
 }

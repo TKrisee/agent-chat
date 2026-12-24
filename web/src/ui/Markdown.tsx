@@ -4,7 +4,7 @@
 import type { JSX } from 'preact';
 import { Lexer, type Token, type Tokens } from 'marked';
 
-export interface MdOptions {
+interface MdOptions {
   /** Makes #channel words clickable (chat only). */
   onChannel?: (slug: string) => void;
   /** Chat style: @mentions and #channels are highlighted, single newlines are line breaks. */
@@ -113,11 +113,6 @@ function listItem(it: Tokens.ListItem, o: MdOptions): Node[] {
 
 const lexOptions = (o: MdOptions) => ({ gfm: true, breaks: Boolean(o.chat) });
 
-/** Inline Markdown only (no blocks); newlines stay as text. */
-export function inline(text: string, o: MdOptions = {}): Node[] {
-  return inlineTokens(Lexer.lexInline(text, { gfm: true, breaks: false }), o);
-}
-
 /** Inline Markdown where newlines are line breaks (chat). */
 export function inlineLines(text: string, o: MdOptions = {}): Node[] {
   return inlineTokens(Lexer.lexInline(text, lexOptions({ ...o, chat: true })), o);
@@ -144,19 +139,13 @@ export function plain(text: string): string {
   return flat(Lexer.lex(text, { gfm: true })).replace(/\s+/g, ' ').trim();
 }
 
-export function Markdown({ text, onChannel, chat, class: className }: { text: string; class?: string } & MdOptions) {
+export function Markdown({ text, onChannel, chat }: { text: string } & MdOptions) {
   const o: MdOptions = { onChannel, chat };
   let body = text.replace(/\r\n/g, '\n');
-  const front: JSX.Element[] = [];
+  let header = ''; // a file's YAML header, shown as it is written
   if (!chat && body.startsWith('---\n')) {
     const end = body.indexOf('\n---', 4);
-    if (end > 0) {
-      front.push(<div class="md-front">{body.slice(4, end).split('\n').filter(l => l.includes(':')).map(l => {
-        const k = l.slice(0, l.indexOf(':')).trim(), v = l.slice(l.indexOf(':') + 1).trim().replace(/^"(.*)"$/, '$1');
-        return <><span class="k">{k}</span><span>{v}</span></>;
-      })}</div>);
-      body = body.slice(end + 4);
-    }
+    if (end > 0) [header, body] = [body.slice(4, end), body.slice(end + 4)];
   }
-  return <div class={`md${chat ? ' md-chat' : ''}${className ? ' ' + className : ''}`}>{front}{blockTokens(Lexer.lex(body, lexOptions(o)), o)}</div>;
+  return <div class={`md${chat ? ' md-chat' : ''}`}>{header && <pre class="md-code">{header}</pre>}{blockTokens(Lexer.lex(body, lexOptions(o)), o)}</div>;
 }

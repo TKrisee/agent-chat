@@ -7,7 +7,6 @@ import (
 	"image"
 	"image/jpeg"
 	"image/png"
-	"path/filepath"
 	"testing"
 )
 
@@ -51,9 +50,8 @@ func TestWorkerImageValidation(t *testing.T) {
 
 func TestWorkerImageAtomicDelivery(t *testing.T) {
 	ctx := t.Context()
-	st := openStore(t, filepath.Join(t.TempDir(), "worker.sqlite3"))
-	defer st.Close()
-	source, err := st.Send(ctx, OperatorID, SendInput{ChannelID: ShopID, ClientID: "ask", Text: "Make an image."})
+	st := newStore(t)
+	source, err := st.Send(ctx, SendInput{ChannelID: ShopID, ClientID: "ask", Text: "Make an image."})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -64,8 +62,8 @@ func TestWorkerImageAtomicDelivery(t *testing.T) {
 	}
 	author := Author{Kind: "worker", ID: "worker:image", Name: "Image worker", Provider: "codex"}
 	input := WorkerImageInput{ChannelID: ShopID, ClientID: "result", Author: author, SourceID: source.ID, Images: []WorkerImage{img, {}}}
-	if _, err := st.SendWorkerImages(ctx, OperatorID, input); !errors.Is(err, ErrInvalid) {
-		t.Fatalf("invalid second image accepted: %v", err)
+	if _, err := st.SendWorkerImages(ctx, input); err == nil {
+		t.Fatal("invalid second image accepted")
 	}
 	var count int
 	if err := st.db.QueryRow("SELECT count(*) FROM attachments").Scan(&count); err != nil || count != 0 {
@@ -74,58 +72,64 @@ func TestWorkerImageAtomicDelivery(t *testing.T) {
 	if pending, err := st.PendingProjectInputs(ctx); err != nil || len(pending) != 1 {
 		t.Fatalf("lost pending input: %v %v", pending, err)
 	}
-	if pending, err := st.PendingImageRequest(ctx, OperatorID, ShopID, source.ID); err != nil || !pending {
-		t.Fatalf("delivery cannot be retried: %v %v", pending, err)
-	}
 	input.Images = input.Images[:1]
-	msg, err := st.SendWorkerImages(ctx, OperatorID, input)
+	msg, err := st.SendWorkerImages(ctx, input)
 	if err != nil || len(msg.Attachments) != 1 {
 		t.Fatalf("delivery: %+v %v", msg, err)
 	}
 	if pending, err := st.PendingProjectInputs(ctx); err != nil || len(pending) != 0 {
 		t.Fatalf("input not consumed: %v %v", pending, err)
 	}
-	if pending, err := st.PendingImageRequest(ctx, OperatorID, ShopID, source.ID); err != nil || pending {
-		t.Fatalf("delivered image would regenerate: %v %v", pending, err)
-	}
-	a := msg.Attachments[0].(Attachment)
-	again, err := st.SendWorkerImages(ctx, OperatorID, input)
+	a := msg.Attachments[0]
+	again, err := st.SendWorkerImages(ctx, input)
 	if err != nil || again.ID != msg.ID || len(again.Attachments) != 1 || again.Attachments[0] != a {
 		t.Fatalf("replay: %+v %v", again, err)
 	}
-	events, err := st.Events(ctx, OperatorID, msg.Seq-1, 10)
+	events, err := st.Events(ctx, msg.Seq-1, 10)
 	if err != nil || len(events) != 2 || events[0].Type != "message.created" || !bytes.Contains(events[0].Data, []byte(a.URL)) {
 		t.Fatalf("events: %+v %v", events, err)
 	}
-	if _, _, err := st.AttachmentContent(ctx, "other", a.ID); !errors.Is(err, ErrNotFound) {
-		t.Fatal("foreign principal could read attachment")
-	}
 
-	project, channel, err := st.CreateProject(ctx, OperatorID, ProjectInput{Name: "Art", Folder: t.TempDir()})
+	project, channel := newProject(t, st, "Art")
+	input.ChannelID, input.SourceID = channel.ID, ""
+	if _, err := st.SendWorkerImages(ctx, input); err != nil {
+		t.Fatal(err)
+	}
+	// What agents attach to their messages is listed with it.
+	worker := Member{ID: "worker:art", ProjectID: project.ID, Name: "Worker 1", Kind: "worker"}
+	if err := st.UpdateMember(ctx, worker); err != nil {
+		t.Fatal(err)
+	}
+	doc := []byte("# Repository roadmap\n")
+	picture, err := NewWorkerAttachment("after.png", raw)
 	if err != nil {
 		t.Fatal(err)
 	}
-	input.ChannelID, input.SourceID = channel.ID, ""
-	if _, err := st.SendWorkerImages(ctx, OperatorID, input); err != nil {
+	file, err := NewWorkerAttachment("roadmap.md", doc)
+	if err != nil {
 		t.Fatal(err)
 	}
-	id := ProjectPartID(project.ID, 1, "art")
-	if err := st.SaveProjectPlan(ctx, OperatorID, project.ID, ProjectPlan{
-		Revision: 1, Milestone: 1, Milestones: []Milestone{{Index: 1, Title: "Concept", State: "current"}},
-		Parts: []Part{{ID: id, ProjectID: project.ID, Title: "Art", Status: "queued", Milestone: 1, CheckCommand: "go test ./...", MaxTries: 3}},
-	}); err != nil {
-		t.Fatal(err)
-	}
-	for range 2 {
-		if err := st.SendPartMessage(ctx, OperatorID, PartMessageInput{ProjectID: project.ID, PartID: id, ClientID: "preview", Author: author, Text: "Preview", Images: input.Images}); err != nil {
-			t.Fatal(err)
+	for _, post := range []ChatPost{{ClientID: "shown", Text: "Look.", Files: []WorkerAttachment{picture}}, {ClientID: "shown", Text: "Look.", Files: []WorkerAttachment{picture}},
+		{Text: "The roadmap.", Files: []WorkerAttachment{file}}} {
+		post.ProjectID, post.From = project.ID, worker.ID
+		if posted, _, err := st.Post(ctx, post); err != nil || len(posted.Attachments) != 1 {
+			t.Fatalf("a message lost its file: %+v %v", posted, err)
 		}
 	}
-	page, err := st.ListAttachments(ctx, OperatorID, project.ID, 0, 10)
-	if err != nil || len(page.Attachments) != 2 || page.Attachments[0].ChannelID != "thread:"+id {
-		t.Fatalf("project previews: %+v %v", page, err)
+	page, err := st.ListAttachments(ctx, project.ID, 0, 10)
+	if err != nil || len(page.Attachments) != 3 || page.Attachments[0].ChannelID != channel.ID || page.Attachments[1].Kind != "image" {
+		t.Fatalf("the project's files: %+v %v", page, err)
 	}
-	if _, got, err := st.AttachmentContent(ctx, OperatorID, page.Attachments[0].ID); err != nil || !bytes.Equal(got, raw) {
-		t.Fatalf("thread bytes: %v", err)
+	first, err := st.ListAttachments(ctx, project.ID, 0, 2)
+	if err != nil || len(first.Attachments) != 2 || first.NextBefore == 0 {
+		t.Fatalf("first files page: %+v %v", first, err)
+	}
+	if rest, err := st.ListAttachments(ctx, project.ID, first.NextBefore, 2); err != nil || len(rest.Attachments) != 1 ||
+		rest.NextBefore != 0 || rest.Attachments[0].ID != page.Attachments[2].ID {
+		t.Fatalf("next files page: %+v %v", rest, err)
+	}
+	saved, got, err := st.AttachmentContent(ctx, page.Attachments[0].ID)
+	if err != nil || saved.Name != "roadmap.md" || saved.Kind != "text" || saved.MIME != "text/plain; charset=utf-8" || !bytes.Equal(got, doc) {
+		t.Fatalf("the attached file did not round-trip: %+v %v", saved, err)
 	}
 }

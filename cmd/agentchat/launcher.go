@@ -3,21 +3,23 @@ package main
 import (
 	"bufio"
 	"context"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
 	"net"
-	"net/url"
 	"os"
 	"path/filepath"
-	"strconv"
 	"strings"
-	"syscall"
 	"time"
 )
 
-const launcherName = ".launcher.sock"
+const (
+	launcherName = ".launcher.sock"
+	// A second start leaves this file before it connects. Only a program that
+	// may write in the data folder can, so not a worker's command behind the
+	// write fence: that could read the link from the browser's arguments.
+	openRequestName = ".open-request"
+)
 
 func privateDataDirectory(directory string) (string, error) {
 	if err := os.MkdirAll(directory, 0700); err != nil {
@@ -27,19 +29,7 @@ func privateDataDirectory(directory string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	directory, err = filepath.EvalSymlinks(directory)
-	if err != nil {
-		return "", err
-	}
-	info, err := os.Stat(directory)
-	if err != nil {
-		return "", err
-	}
-	owner, ok := info.Sys().(*syscall.Stat_t)
-	if !ok || owner.Uid != uint32(os.Getuid()) || !info.IsDir() || info.Mode().Perm()&0077 != 0 {
-		return "", errors.New("Agent Chat data directory must be owned by this user and private (0700)")
-	}
-	return directory, nil
+	return filepath.EvalSymlinks(directory)
 }
 
 func listenLauncher(directory string) (*net.UnixListener, error) {
@@ -67,23 +57,37 @@ func listenLauncher(directory string) (*net.UnixListener, error) {
 	return listener, nil
 }
 
-func serveLauncher(listener *net.UnixListener, launchURL func() (string, error)) {
+// serveLauncher opens the app for each second start that asks. The reply is an
+// empty line, or the error. It never holds the sign-in link: any program of
+// the operator can connect.
+func serveLauncher(listener *net.UnixListener, directory string, open func() error) {
 	for {
 		connection, err := listener.AcceptUnix()
 		if err != nil {
 			return
 		}
-		_ = connection.SetWriteDeadline(time.Now().Add(time.Second))
-		if address, err := launchURL(); err == nil {
-			_, _ = fmt.Fprintln(connection, address)
+		reply := ""
+		if os.Remove(filepath.Join(directory, openRequestName)) != nil {
+			reply = "only a second start of Agent Chat can ask this"
+		} else if err := open(); err != nil {
+			reply = err.Error()
 		}
+		_ = connection.SetWriteDeadline(time.Now().Add(time.Second))
+		_, _ = fmt.Fprintln(connection, reply)
 		_ = connection.Close()
 	}
 }
 
-func requestLaunchURL(ctx context.Context, directory string) (string, error) {
-	ctx, cancel := context.WithTimeout(ctx, 4*time.Second)
+// requestOpen asks the running app to open itself in the browser. It waits
+// for an app that is still starting, and longer than openBrowser may take.
+func requestOpen(ctx context.Context, directory string) error {
+	ctx, cancel := context.WithTimeout(ctx, 2*openTimeout)
 	defer cancel()
+	request := filepath.Join(directory, openRequestName)
+	if err := os.WriteFile(request, nil, 0600); err != nil {
+		return err
+	}
+	defer os.Remove(request)
 	path := filepath.Join(directory, launcherName)
 	dialer := net.Dialer{}
 	for {
@@ -92,38 +96,19 @@ func requestLaunchURL(ctx context.Context, directory string) (string, error) {
 			defer connection.Close()
 			deadline, _ := ctx.Deadline()
 			_ = connection.SetReadDeadline(deadline)
-			line, err := bufio.NewReader(io.LimitReader(connection, 256)).ReadString('\n')
+			reply, err := bufio.NewReader(io.LimitReader(connection, 1024)).ReadString('\n')
 			if err != nil {
-				return "", fmt.Errorf("read existing instance launch URL: %w", err)
+				return fmt.Errorf("read the running app's reply: %w", err)
 			}
-			address := strings.TrimSuffix(line, "\n")
-			if !validLaunchURL(address) {
-				return "", errors.New("existing instance returned an invalid local launch URL")
+			if reply = strings.TrimSuffix(reply, "\n"); reply != "" {
+				return errors.New(reply)
 			}
-			return address, nil
+			return nil
 		}
 		select {
 		case <-ctx.Done():
-			return "", ctx.Err()
+			return ctx.Err()
 		case <-time.After(50 * time.Millisecond):
 		}
 	}
-}
-
-func validLaunchURL(address string) bool {
-	u, err := url.Parse(address)
-	if err != nil || u.Scheme != "http" || u.User != nil || u.Hostname() != "127.0.0.1" ||
-		u.Path != "/" || u.RawQuery != "" {
-		return false
-	}
-	port, err := strconv.ParseUint(u.Port(), 10, 16)
-	if err != nil || port == 0 {
-		return false
-	}
-	token, ok := strings.CutPrefix(u.Fragment, "t=")
-	if !ok || len(token) != 64 {
-		return false
-	}
-	_, err = hex.DecodeString(token)
-	return err == nil
 }

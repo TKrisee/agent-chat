@@ -7,7 +7,7 @@
 - Taken: the eight skills that agent turns use, plus `unslop`, `principle-test-behavior-not-implementation`, `principle-attack-the-premise`, `tdd`, `bro`, `principle-experience-first`, and `ketchup`. The later seven were added on 2026-12-20 from the same commit. You can also send any library skill from the chat as a `/skill` command.
 - Only each skill's `SKILL.md` is taken. Each one is copied byte for byte, without changes.
 - Not taken: every other pstack skill, and each skill's `agents/openai.yaml`. That file is a generated Codex invocation policy, which the app doesn't need because it passes paths.
-- Where the app's rules differ from a skill, the turn instructions in `prompts/` take precedence. For example, agents make no commits or pull requests. Intake uses only the disambiguation step of `reframe`, with no citations and no web lookups. The skill files stay unedited.
+- Where the app's rules differ from a skill, the turn instructions in `prompts/` take precedence. For example, agents make no commits or pull requests. When a request is unclear, the Lead uses only the first step of `reframe`, with no citations and no web lookups. The skill files stay unedited.
 
 | skill | file | sha256 |
 |---|---|---|
@@ -57,7 +57,7 @@ These 21 skills and one supporting file come from the same commit, byte for byte
 | principle-encode-lessons-in-structure | principle-encode-lessons-in-structure/SKILL.md | `228963799189f481827d6f28065f278bc2008ffa37030b1234cbd5814d36b9e9` |
 
 ## House skills (first-party, written for Agent Chat)
-`milestones`, `check-commands`, `review`, `report`, `merge-conflicts`, `skill-writing`, and `status` were written for Agent Chat. They contain no third-party text.
+`milestones`, `check-commands`, `review`, `report`, `merge-conflicts`, `skill-writing`, `learn`, `status`, `web-pictures`, and `inventory-first` were written for Agent Chat. They contain no third-party text.
 
 ## Redistribution check
 - Everything here can be redistributed. Third-party skills are under MIT with the notice kept, and the rest is first-party.

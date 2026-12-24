@@ -17,11 +17,3 @@ it('leaves app commands, unknown names and ordinary text alone', () => {
   assert.equal(parseSkillCommand('please /bro', skills), null);
   assert.equal(parseSkillCommand('/bro/x', skills), null);
 });
-
-it('lists only operator skills in the / menu unless the engine says otherwise', async () => {
-  const { isOperatorSkill } = await import('../ui/skillCommand.ts');
-  assert.equal(isOperatorSkill({ name: 'bro' }), true);
-  assert.equal(isOperatorSkill({ name: 'check-commands' }), false);
-  assert.equal(isOperatorSkill({ name: 'check-commands', command: true }), true);
-  assert.equal(isOperatorSkill({ name: 'bro', command: false }), false);
-});

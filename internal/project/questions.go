@@ -14,7 +14,7 @@ func isAnswer(message store.Message) bool {
 	return message.Action != nil && message.Action.Kind == "answer"
 }
 
-func validateQuestions(questions []question) error {
+func validateQuestions(questions []question, current plan) error {
 	seen := make(map[string]bool, len(questions))
 	for i, question := range questions {
 		text := strings.TrimSpace(question.Text)
@@ -24,18 +24,56 @@ func validateQuestions(questions []question) error {
 		if !question.Blocking && absent(question.Assumption) {
 			return fmt.Errorf("questions[%d].assumption must state how work continues while awaiting an answer", i)
 		}
+		for _, id := range question.Parts {
+			if !slices.ContainsFunc(current.Parts, func(part partSpec) bool { return part.ID == id }) {
+				return fmt.Errorf("questions[%d].parts names %q, which isn't a part of the plan", i, id)
+			}
+		}
 		seen[text] = true
 	}
 	return nil
 }
 
-func hasOpenQuestion(s *projectState) bool {
-	for _, blocking := range s.Questions {
-		if blocking {
-			return true
+// hasOpenQuestion reports whether open cards in the project's chat hold up
+// all the work that is left. One that names the parts it is about holds only
+// those. An unreadable store counts as waiting.
+func (e *Engine) hasOpenQuestion(ctx context.Context, s *projectState) bool {
+	held, all := e.heldParts(ctx, s)
+	if all || len(held) == 0 {
+		return all
+	}
+	return !slices.ContainsFunc(readyParts(s.Plan, s.Completed), func(part partSpec) bool { return !slices.Contains(held, part.ID) })
+}
+
+// heldParts lists the unfinished parts that wait for the answer to an open
+// question or access card. all means that one holds the whole project.
+// Questions are read from the store, their only record; an access card holds
+// something only while it is the project's wait.
+func (e *Engine) heldParts(ctx context.Context, s *projectState) (held []string, all bool) {
+	cards, err := e.cfg.Store.OpenQuestions(ctx, s.ChannelID)
+	if err != nil {
+		return nil, true
+	}
+	var waiting [][]string
+	if s.Wait.asks() {
+		waiting = append(waiting, s.Wait.Payload.Parts)
+	}
+	for _, card := range cards {
+		if card.Card.Blocking && card.Card.Answered == "" && card.Card.Permission == nil {
+			waiting = append(waiting, card.Card.WaitingParts)
 		}
 	}
-	return false
+	for _, parts := range waiting {
+		if len(parts) == 0 {
+			return nil, true
+		}
+		for _, part := range s.Plan.Parts {
+			if _, done := s.Completed[part.ID]; !done && slices.Contains(parts, part.ID) {
+				held = append(held, part.ID)
+			}
+		}
+	}
+	return held, false
 }
 
 func (e *Engine) saveQuestions(ctx context.Context, s *projectState, questions []question, source string) error {
@@ -47,71 +85,98 @@ func (e *Engine) saveQuestions(ctx context.Context, s *projectState, questions [
 		}
 		continuing := "Work can continue while we wait."
 		if question.Blocking {
-			continuing = "Work will continue when this is answered."
-		}
-		if assumption != "" && !question.Blocking && !slices.Contains(s.Assumptions, assumption) {
-			s.Assumptions = append(s.Assumptions, assumption)
-		}
-		var ticket string
-		var options []store.QuestionOption
-		if question.RequestHome && strings.HasPrefix(source, "mechanical:") {
-			var err error
-			ticket, err = e.cfg.Store.HomeCheckFailure(ctx, s.RequesterID, s.ProjectID, s.Plan.Revision)
-			if err != nil {
-				return err
+			continuing = "The work waits for this."
+			if len(question.Parts) != 0 {
+				continuing = "Only the work that depends on this waits."
 			}
-			key = "home-" + ticket
-			question.Text = "Allow this project's checks and workers to use your home folder? Project code can read your files and other CLI sign-ins. " + question.Text
-			question.Blocking = true
-			options = []store.QuestionOption{{ID: "allow_project_home", Label: "Allow home access"}, {ID: "keep_private_home", Label: "Keep private home"}}
 		}
-		card, err := e.cfg.Store.SaveQuestion(ctx, s.RequesterID, store.QuestionInput{
-			HomePermissionTicket: ticket, Options: options,
-			ChannelID: s.ChannelID, RequesterID: s.RequesterID, ClientID: key,
+		if assumption != "" && !question.Blocking {
+			s.assume(assumption)
+		}
+		_, err := e.cfg.Store.SaveQuestion(ctx, store.QuestionInput{
+			ChannelID: s.ChannelID, ClientID: key,
 			Question: question.Text, Assumption: assumption, Continuing: continuing, Blocking: question.Blocking,
+			Setup: question.Setup, Options: questionOptions(question.Options), WaitingParts: question.Parts, Replaces: s.Starting,
 		})
 		if err != nil {
 			return err
 		}
-		if card.Card != nil && card.Card.QuestionCard != nil && card.Card.QuestionCard.AnswerMessageID == "" {
-			if s.Questions == nil {
-				s.Questions = make(map[string]bool)
+	}
+	if e.hasOpenQuestion(ctx, s) {
+		return e.showQuestion(ctx, s)
+	}
+	return nil
+}
+
+// showQuestion shows that the project waits for the customer's answer, or for
+// their Start.
+func (e *Engine) showQuestion(ctx context.Context, s *projectState) error {
+	cards, err := e.cfg.Store.OpenQuestions(ctx, s.ChannelID)
+	text := "Waiting for your answer"
+	if slices.ContainsFunc(cards, func(card store.Message) bool { return card.Card.Start != nil }) {
+		text = "Ready to start"
+	}
+	return errors.Join(err, e.progress(ctx, s, "waiting", text))
+}
+
+// answers are the Lead's questions the operator answered so far.
+func (e *Engine) answers(ctx context.Context, s *projectState) ([]string, error) {
+	cards, err := e.cfg.Store.Answers(ctx, s.ProjectID)
+	out := make([]string, len(cards))
+	for i, card := range cards {
+		out[i] = fmt.Sprintf("Answer to %q: %s", card.Question, card.Answered)
+		for _, option := range card.Options {
+			if option.Label == card.Answered {
+				out[i] += " (" + option.Detail + ")"
 			}
-			s.Questions[card.ID] = question.Blocking
 		}
 	}
-	if hasOpenQuestion(s) {
-		s.Parked = true
-		return e.progress(ctx, s, "waiting", "Waiting for your answer")
-	}
-	return nil
+	return out, err
 }
 
-func (e *Engine) reconcileQuestions(ctx context.Context, s *projectState) error {
-	cards, err := e.cfg.Store.OpenQuestions(ctx, s.RequesterID, s.ChannelID)
-	if err != nil {
-		return err
+// assume adds to what the project takes as settled.
+func (s *projectState) assume(text string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !slices.Contains(s.Assumptions, text) {
+		s.Assumptions = append(s.Assumptions, text)
 	}
-	for _, card := range cards {
-		question := card.Card.QuestionCard
-		if s.Questions == nil {
-			s.Questions = make(map[string]bool)
-		}
-		s.Questions[card.ID] = question.Blocking
-		if question.Assumption != "" && !question.Blocking && !slices.Contains(s.Assumptions, question.Assumption) {
-			s.Assumptions = append(s.Assumptions, question.Assumption)
-		}
-	}
-	return nil
 }
 
-func (e *Engine) answer(ctx context.Context, s *projectState, message store.Message) error {
-	if err := e.reconcileQuestions(ctx, s); err != nil {
+// answerCard applies the answer to a card of the app: the start card, a project
+// setting, or files the operator left uncommitted. The Lead's own questions
+// are answered in the chat.
+func (e *Engine) answerCard(ctx context.Context, s *projectState, message store.Message) error {
+	cause := e.applyAnswer(ctx, s, message)
+	if cause == nil || ctx.Err() != nil {
+		return cause
+	}
+	switch wait, err := e.waitOn(ctx, s, cause); {
+	case wait == waitPaused && s.until().IsZero():
+		// A provider wait with no known reset holds the answer until Resume.
+		return errors.Join(cause, err)
+	case wait != "":
 		return err
 	}
-	card, err := e.cfg.Store.ResolveQuestion(ctx, message.Author.ID, message.Action.SourceMessageID, message.ID)
+	return cause
+}
+
+func (e *Engine) applyAnswer(ctx context.Context, s *projectState, message store.Message) error {
+	if err := e.showWait(ctx, s); err != nil {
+		return err
+	}
+	if s.Wait.asks() && message.Action.SourceMessageID == s.Wait.CardID {
+		return e.answerPermissionQuestion(ctx, s, message, s.Wait)
+	}
+	card, err := e.cfg.Store.Message(ctx, message.Action.SourceMessageID)
+	if err == nil && s.Starting && card.Card.Start != nil && (card.Card.Answered == "" || card.Card.AnswerMessageID == message.ID) {
+		return e.answerStart(ctx, s, message)
+	}
+	if err == nil {
+		card, err = e.cfg.Store.ResolveQuestion(ctx, card.ID, message.ID)
+	}
 	if errors.Is(err, store.ErrInvalid) || errors.Is(err, store.ErrNotFound) {
-		if err := e.post(ctx, s, "That answer could not be applied. Send any correction in the project chat."); err != nil {
+		if err := e.post(ctx, s, "That card has changed since. Please look at the newest one, or write in the chat."); err != nil {
 			return err
 		}
 		return e.save(ctx, s, message.ID)
@@ -119,45 +184,9 @@ func (e *Engine) answer(ctx context.Context, s *projectState, message store.Mess
 	if err != nil {
 		return err
 	}
-	question := card.Card.QuestionCard
-	if question.HomePermissionTicket != "" && question.Answered != "Allow home access" {
-		delete(s.Questions, card.ID)
-		s.Parked = true
-		if !hasOpenQuestion(s) && s.Control == "" && s.Quarantine == "" {
-			if err := e.progress(ctx, s, "paused", "Home access was not granted. Resume when ready."); err != nil {
-				return err
-			}
-		}
-		return e.save(ctx, s, message.ID)
+	if strings.HasPrefix(card.ClientID, operatorChangesPrefix) {
+		return e.acceptOperatorChangesAnswer(ctx, s, card, message)
 	}
-
-	answer := strings.TrimSpace(message.Text)
-	for _, option := range question.Options {
-		if option.ID == message.Action.OptionID {
-			answer = option.Label + ". " + option.Detail
-			break
-		}
-	}
-	message.Text = fmt.Sprintf("Answer to %q: %s", question.Question, answer)
-	if _, known := s.Questions[card.ID]; known {
-		delete(s.Questions, card.ID)
-		s.Assumptions = append(s.Assumptions, message.Text)
-		if question.Blocking && !hasOpenQuestion(s) && s.Control == "" && s.Quarantine == "" && s.Hold != "target" {
-			s.Parked = false
-			if s.Delivery != nil {
-				s.Hold = "input"
-				s.Parked = true
-			}
-		}
-		if err := e.save(ctx, s, ""); err != nil {
-			return err
-		}
-	}
-	if hasOpenQuestion(s) || s.Control != "" || s.Quarantine != "" {
-		return e.save(ctx, s, message.ID)
-	}
-	if question.HomePermissionTicket != "" && question.Answered == "Allow home access" {
-		return e.save(ctx, s, message.ID)
-	}
-	return e.followUp(ctx, s, message)
+	// An access card from an earlier wait: the store applied the answer.
+	return e.save(ctx, s, message.ID)
 }

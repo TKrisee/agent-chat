@@ -44,8 +44,10 @@ func TestSameOrNewerRunningVersionIsCurrent(t *testing.T) {
 }
 
 func TestDevelopmentBuildShowsLatestWithoutOffering(t *testing.T) {
-	if got := checker(t, "", 200, releaseJSON).Check(context.Background()); got.State != "development" || got.Latest != "v1.2.0" {
-		t.Fatalf("status = %+v", got)
+	for _, current := range []string{"", "v1.2.0-beta"} {
+		if got := checker(t, current, 200, releaseJSON).Check(context.Background()); got.State != "development" || got.Latest != "v1.2.0" {
+			t.Fatalf("%q: status = %+v", current, got)
+		}
 	}
 }
 
@@ -62,7 +64,6 @@ func TestUnusableAnswersFail(t *testing.T) {
 		"other tag":  {200, strings.ReplaceAll(releaseJSON, "/tag/v1.2.0", "/tag/v9.0.0")},
 		"beta tag":   {200, strings.ReplaceAll(releaseJSON, "v1.2.0", "v1.2.0-beta")},
 		"other url":  {200, `{"tag_name":"v9.0.0","html_url":"https://example.com/v9"}`},
-		"prerelease": {200, `{"tag_name":"v9.0.0","html_url":"https://github.com/x","prerelease":true}`},
 	}
 	for name, tc := range cases {
 		got := checker(t, "v1.1.0", tc.status, tc.body).Check(context.Background())
@@ -107,12 +108,8 @@ func TestUpdateNeverFollowsRedirect(t *testing.T) {
 	}
 }
 
-func TestUpdateStableVersionAndManualCheckWithScheduleOff(t *testing.T) {
-	c := checker(t, "v1.2.0-beta", http.StatusOK, releaseJSON)
-	if got := c.Check(t.Context()); got.State != "development" {
-		t.Fatalf("nonstable build evaluated as release: %s", got.State)
-	}
-	c.Current = "v1.1.0"
+func TestUpdateManualCheckWithScheduleOff(t *testing.T) {
+	c := checker(t, "v1.1.0", http.StatusOK, releaseJSON)
 	if got := c.check(t.Context(), false); got.State != "available" {
 		t.Fatalf("automatic check returned %s", got.State)
 	}

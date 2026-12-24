@@ -5,17 +5,13 @@ import (
 	"crypto/sha256"
 	"errors"
 	"fmt"
-	"io"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
-	"syscall"
-	"unicode"
-	"unicode/utf8"
 
 	"github.com/TKrisee/agent-chat/internal/store"
-	"github.com/TKrisee/agent-chat/internal/workspace"
 )
 
 type workerAttachment struct {
@@ -25,182 +21,150 @@ type workerAttachment struct {
 
 type generatedImageKey struct{}
 
-type generatedImageCapture struct {
-	paths   *[]string
-	digests map[string][32]byte
-}
-
-func withGeneratedImages(ctx context.Context, paths *[]string, digests map[string][32]byte) context.Context {
-	return context.WithValue(ctx, generatedImageKey{}, generatedImageCapture{paths, digests})
-}
-
+// recordGeneratedImages collects the images the runner confirms a turn
+// generated, by worktree-relative path and content digest.
 func recordGeneratedImages(ctx context.Context, paths []string, digests map[string][32]byte) {
-	capture, ok := ctx.Value(generatedImageKey{}).(generatedImageCapture)
+	capture, ok := ctx.Value(generatedImageKey{}).(map[string][32]byte)
 	if !ok {
 		return
 	}
 	for _, path := range paths {
-		if digest, exists := digests[path]; exists && !slices.Contains(*capture.paths, path) {
-			*capture.paths = append(*capture.paths, path)
-			capture.digests[path] = digest
+		if digest, exists := digests[path]; exists {
+			capture[path] = digest
 		}
 	}
 }
 
 var errWorkerImage = errors.New("worker image is missing, unsafe or invalid")
 
-func workerDirectoryID(info os.FileInfo) string {
-	st := info.Sys().(*syscall.Stat_t)
-	return fmt.Sprintf("%d:%d", st.Dev, st.Ino)
+// filesArgument is how an agent attaches files with an app tool.
+var filesArgument = map[string]any{
+	"type": "array", "maxItems": store.MaxAttachments, "items": map[string]any{"type": "string"},
+	"description": "Files to attach, by their paths in your folder or $TMPDIR. A picture shows in the chat; any other file can be opened there.",
 }
 
-func workerAttachmentRoot(path string) (workspace.Worktree, error) {
-	info, err := os.Lstat(path)
-	if err != nil || !filepath.IsAbs(path) || !info.IsDir() {
-		return workspace.Worktree{}, errWorkerImage
+// read adds the files an agent attaches to the ones its message has, all or
+// none, within the attachment limits. Each must be a regular file in a folder
+// the agent works in, and hidden ones stay out: they hold settings and
+// passwords.
+func (w workplace) read(paths []string, files ...store.WorkerAttachment) ([]store.WorkerAttachment, error) {
+	if len(files)+len(paths) > store.MaxAttachments {
+		return nil, fmt.Errorf("one message can have %d files, and this one has %d already", store.MaxAttachments, len(files))
 	}
-	return workspace.Worktree{Path: path, Identity: workerDirectoryID(info)}, nil
-}
-
-// allowed is derived independently from runner output or the verified project
-// change set, never from the report. Digests permit an exact generated file
-// to move to its final project path without trusting its new name.
-func loadWorkerAttachments(ctx context.Context, tree workspace.Worktree, items []workerAttachment, allowed []string, generated ...map[string][32]byte) ([]store.WorkerImage, error) {
-	if len(items) == 0 {
-		return nil, nil
-	}
-	pinned, err := workerAttachmentRoot(tree.Path)
-	if err != nil || pinned.Identity != tree.Identity || len(items) > store.MaxAttachments {
-		return nil, errWorkerImage
-	}
-	root, err := os.OpenRoot(tree.Path)
-	if err != nil {
-		return nil, errWorkerImage
-	}
-	defer root.Close()
-	info, err := root.Stat(".")
-	if err != nil {
-		return nil, errWorkerImage
-	}
-	if workerDirectoryID(info) != tree.Identity {
-		return nil, errWorkerImage
-	}
-	st := info.Sys().(*syscall.Stat_t)
-	var images []store.WorkerImage
-	seen := map[uint64]bool{}
 	remaining := store.MaxAttachmentBytes
-	for _, item := range items {
-		if err := ctx.Err(); err != nil {
-			return nil, err
-		}
-		path := item.RelativePath
-		if len(path) > 4096 || strings.Count(path, "/") > 64 || !slices.Contains(allowed, path) || !filepath.IsLocal(path) || filepath.Clean(path) != path ||
-			strings.Contains(path, "\\") || strings.IndexFunc(path, unicode.IsControl) >= 0 {
-			return nil, errWorkerImage
-		}
-		ext := filepath.Ext(path)
-		switch strings.ToLower(ext) {
-		case ".png", ".jpg", ".jpeg", ".webp":
-		default:
-			return nil, errWorkerImage
-		}
-		data, inode, err := readWorkerImage(root, path, remaining, st)
-		if err != nil || seen[inode] {
-			return nil, errWorkerImage
-		}
-		seen[inode] = true
-		remaining -= len(data)
-		native := false
-		if len(generated) != 0 {
-			sum := sha256.Sum256(data)
-			digest, exists := generated[0][path]
-			if exists && digest != sum {
-				return nil, errWorkerImage
-			}
-			native = exists
-			if !native {
-				matched := false
-				for _, digest := range generated[0] {
-					if sum == digest {
-						matched = true
-						break
-					}
-				}
-				if !matched {
-					return nil, errWorkerImage
-				}
-			}
-		}
-		name := strings.TrimSpace(item.DisplayName)
-		if name != "" && filepath.Ext(name) == "" {
-			name += ext
-		}
-		// A display label may be prose ("Lantern v1.2"). Only an exact
-		// runner-provided path and digest can supply a replacement filename.
-		if name == "" || native && (!strings.EqualFold(filepath.Ext(name), ext) || strings.ContainsAny(name, "/\\") ||
-			strings.HasPrefix(name, ".") || len(name) > 240 || !utf8.ValidString(name) || strings.IndexFunc(name, unicode.IsControl) >= 0) {
-			name = filepath.Base(path)
-		} else if !strings.EqualFold(filepath.Ext(name), ext) {
-			return nil, errWorkerImage
-		}
-		img, err := store.NewWorkerImage(name, data)
-		if err != nil {
-			return nil, errWorkerImage
-		}
-		images = append(images, img)
+	for _, file := range files {
+		remaining -= file.Size()
 	}
-	return images, nil
+	for _, path := range paths {
+		data, err := w.readFile(path, remaining)
+		if err != nil {
+			return nil, fmt.Errorf("%s can't be attached: %w", path, err)
+		}
+		file, err := store.NewWorkerAttachment(filepath.Base(path), data)
+		if err != nil {
+			return nil, fmt.Errorf("%s can't be attached: give it a plain name", path)
+		}
+		remaining -= len(data)
+		files = append(files, file)
+	}
+	return files, nil
 }
 
-// Pin each directory separately, so a concurrent rename cannot redirect the
-// next lookup. Reject links and special files before opening the final entry.
-func readWorkerImage(root *os.Root, path string, limit int, base *syscall.Stat_t) ([]byte, uint64, error) {
-	parts := strings.Split(path, "/")
-	for i, part := range parts {
-		if part == "" || strings.HasPrefix(part, ".") {
-			return nil, 0, errWorkerImage
+func (w workplace) readFile(path string, limit int) ([]byte, error) {
+	path = filepath.Clean(strings.Replace(path, "$TMPDIR", w.temp, 1)) // no shell has expanded it
+	for _, folder := range append(slices.Clone(w.folders), w.temp) {
+		inside := path
+		if filepath.IsAbs(path) {
+			inside, _ = filepath.Rel(folder, path)
 		}
-		entry, err := root.Lstat(part)
-		if err != nil || entry.Sys().(*syscall.Stat_t).Dev != base.Dev {
-			return nil, 0, errWorkerImage
-		}
-		if i < len(parts)-1 {
-			if !entry.IsDir() {
-				return nil, 0, errWorkerImage
-			}
-			next, err := root.OpenRoot(part)
-			if err != nil {
-				return nil, 0, errWorkerImage
-			}
-			defer next.Close()
-			opened, err := next.Stat(".")
-			if err != nil || !os.SameFile(entry, opened) {
-				return nil, 0, errWorkerImage
-			}
-			root = next
+		if folder == "" || !filepath.IsLocal(inside) || strings.HasPrefix(inside, ".") || strings.Contains(filepath.ToSlash(inside), "/.") {
 			continue
 		}
-		if !entry.Mode().IsRegular() || entry.Sys().(*syscall.Stat_t).Nlink != 1 || entry.Size() <= 0 || entry.Size() > int64(limit) {
-			return nil, 0, errWorkerImage
-		}
-		f, err := root.OpenFile(part, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+		root, err := os.OpenRoot(folder)
 		if err != nil {
-			return nil, 0, errWorkerImage
+			continue
 		}
-		defer f.Close()
-		file, err := f.Stat()
-		if err != nil || !os.SameFile(entry, file) || file.Sys().(*syscall.Stat_t).Nlink != 1 {
-			return nil, 0, errWorkerImage
+		defer root.Close()
+		switch info, err := root.Lstat(inside); {
+		case err != nil:
+			continue
+		case !info.Mode().IsRegular():
+			return nil, errors.New("it is not a file")
+		case info.Size() > int64(limit):
+			return nil, fmt.Errorf("the files of one message can have %d MB together", store.MaxAttachmentBytes/1_000_000)
 		}
-		data, err := io.ReadAll(io.LimitReader(f, entry.Size()+1))
-		if err != nil || int64(len(data)) != entry.Size() {
-			return nil, 0, errWorkerImage
-		}
-		final, err := f.Stat()
-		if err != nil || !entry.ModTime().Equal(final.ModTime()) || final.Sys().(*syscall.Stat_t).Nlink != 1 {
-			return nil, 0, errWorkerImage
-		}
-		return data, final.Sys().(*syscall.Stat_t).Ino, nil
+		return root.ReadFile(inside)
 	}
-	return nil, 0, errWorkerImage
+	return nil, errors.New("there is no such file in your folder or $TMPDIR")
+}
+
+// attachedTo tells an agent which files came with a message and, for one of a
+// project, where keepFiles has written them down for its agents.
+func (e *Engine) attachedTo(projectID string, files []store.Attachment) string {
+	text := ""
+	for _, file := range files {
+		name := file.Name
+		if projectID != "" {
+			name = e.keptFile(projectID, file)
+		}
+		text += " [attached: " + name + "]"
+	}
+	return text
+}
+
+func (e *Engine) keptFile(projectID string, file store.Attachment) string {
+	dir, _ := e.contextDir(projectID)
+	return filepath.Join(dir, "files", file.ID, file.Name)
+}
+
+func (e *Engine) keepFiles(ctx context.Context, projectID string, files []store.Attachment) {
+	for _, file := range files {
+		path := e.keptFile(projectID, file)
+		if _, err := os.Stat(path); err == nil {
+			continue
+		}
+		_, data, err := e.cfg.Store.AttachmentContent(ctx, file.ID)
+		if err == nil {
+			err = errors.Join(os.MkdirAll(filepath.Dir(path), 0o700), writeStateFile(path, data))
+		}
+		if err != nil {
+			slog.Warn("Agents can't open a file from the chat", "file", file.Name, "error", err)
+		}
+	}
+}
+
+// attachmentName uses the worker's display name when it keeps the file's
+// extension, and the file's own name otherwise.
+func attachmentName(item workerAttachment) string {
+	name, ext := strings.TrimSpace(item.DisplayName), filepath.Ext(item.RelativePath)
+	if name != "" && filepath.Ext(name) == "" {
+		name += ext
+	}
+	if name == "" || !strings.EqualFold(filepath.Ext(name), ext) || strings.ContainsAny(name, "/\\") {
+		return filepath.Base(item.RelativePath)
+	}
+	return name
+}
+
+// loadGeneratedImages reads the images a report lists, all or none. Each must
+// be a file the runner confirmed, with the same content.
+func loadGeneratedImages(dir string, items []workerAttachment, generated map[string][32]byte) ([]store.WorkerImage, error) {
+	if len(items) > store.MaxAttachments {
+		return nil, errWorkerImage
+	}
+	var images []store.WorkerImage
+	remaining := store.MaxAttachmentBytes
+	for _, item := range items {
+		data, err := workplace{folders: []string{dir}}.readFile(item.RelativePath, remaining)
+		if digest, confirmed := generated[item.RelativePath]; err != nil || !confirmed || digest != sha256.Sum256(data) {
+			return nil, errWorkerImage
+		}
+		image, err := store.NewWorkerImage(attachmentName(item), data)
+		if err != nil {
+			return nil, errWorkerImage
+		}
+		remaining -= len(data)
+		images = append(images, image)
+	}
+	return images, nil
 }

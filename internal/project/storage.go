@@ -3,34 +3,30 @@ package project
 import (
 	"context"
 	"fmt"
+	"time"
 
+	"github.com/TKrisee/agent-chat/internal/platform"
 	"github.com/TKrisee/agent-chat/internal/store"
 )
 
-type storageHold struct{ cause error }
-
-func (e *storageHold) Error() string { return e.cause.Error() }
-func (e *storageHold) Unwrap() error { return e.cause }
-
 func (e *Engine) admitWork(path string) error {
-	if e.cfg.AdmitWork != nil {
-		if err := e.cfg.AdmitWork(path); err != nil {
-			return &storageHold{cause: err}
-		}
+	if e.cfg.AdmitWork == nil {
+		return nil
 	}
-	return nil
+	return e.cfg.AdmitWork(path)
 }
 
-func (e *Engine) waitForStorage(ctx context.Context, s *projectState, disk *storageHold) error {
-	if err := e.save(ctx, s, ""); err != nil {
+func (e *Engine) waitForStorage(ctx context.Context, s *projectState, disk *platform.LowDiskError) error {
+	s.pause(time.Time{}, "not enough free disk space")
+	if err := e.save(ctx, s); err != nil {
 		return err
 	}
 	if err := e.progress(ctx, s, "paused", "Waiting for free disk space"); err != nil {
 		return err
 	}
-	_, err := e.cfg.Store.SaveAttention(ctx, s.RequesterID, store.AttentionInput{
-		ChannelID: s.ChannelID, RequesterID: s.RequesterID, ClientID: fmt.Sprintf("disk:%d", s.Plan.Revision),
-		Kind: "low_disk", Title: "Waiting for free disk space", Body: disk.Error(), NeedsReply: true,
+	_, err := e.cfg.Store.SendAppMessage(ctx, store.AppMessageInput{
+		ChannelID: s.ChannelID, ClientID: fmt.Sprintf("disk:%d", s.Plan.Revision),
+		Title: "Waiting for free disk space", Text: "Waiting for free disk space. Now: " + disk.Error() + ". Press Resume once there is room.", MentionOperator: true,
 	})
 	return err
 }

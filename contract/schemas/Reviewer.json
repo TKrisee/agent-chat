@@ -1,0 +1,37 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "tried",
+    "message",
+    "detail",
+    "files"
+  ],
+  "properties": {
+    "tried": {
+      "type": "string",
+      "description": "For the Lead, in at most three sentences: what you did with the part and what happened, and what you could not try. Only what you really did in this turn."
+    },
+    "message": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "description": "Posted in the project chat for the worker, and the customer reads along: what happens when you use the part, and what should happen instead, in one to three short sentences of plain words. Null when nothing is left to fix."
+    },
+    "detail": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "description": "With message, only for the worker: how to see each thing happen, exact names, input, files and errors. The chat shows it folded away."
+    },
+    "files": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "description": "With message: files that show it, by their paths in this folder, such as a screenshot you saved here. A file in $TMPDIR is gone when you answer. Empty when there are none."
+    }
+  }
+}

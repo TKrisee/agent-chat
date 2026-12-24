@@ -1,92 +1,47 @@
 package project
 
 import (
-	"encoding/json"
+	"slices"
 	"testing"
 
 	"github.com/TKrisee/agent-chat/internal/checks"
 	"github.com/TKrisee/agent-chat/internal/store"
-	"github.com/TKrisee/agent-chat/internal/workspace"
 )
 
-func TestOptionalMergedCheckContract(t *testing.T) {
-	p, target := initialPlan()
-	p.Check = checkSpec{}
-	p.MergedCheckSkipped = true
-	if err := validatePlan(p, nil, target); err != nil {
-		t.Fatalf("optional check rejected: %v", err)
+// The one sink part's own run is the delivery's proof; several sinks leave
+// the delivery without a combined check.
+func TestDeliveryProofIsTheIntegrationPartsCheck(t *testing.T) {
+	t.Parallel()
+	engine, state, _ := checkedDelivery(t)
+	receipt := func(id string) partReceipt {
+		return partReceipt{ID: id, Check: checks.Result{Command: "check " + id, Passed: true}}
 	}
-	data, err := json.Marshal(p)
-	if err != nil {
-		t.Fatal(err)
+	state.Completed = map[string]partReceipt{"p-main": receipt("p-main"), "p-tests": receipt("p-tests")}
+	if err := engine.prepareDelivery(t.Context(), state); err != nil || state.Delivery.Check != nil {
+		t.Fatalf("several sinks claimed a combined check: %+v %v", state.Delivery.Check, err)
 	}
-	var roundtrip plan
-	if err := json.Unmarshal(data, &roundtrip); err != nil || !roundtrip.MergedCheckSkipped || roundtrip.Check != (checkSpec{}) {
-		t.Fatalf("null check roundtrip: %+v %v", roundtrip.Check, err)
-	}
-	var legacy plan
-	if err := json.Unmarshal([]byte(`{"revision":1}`), &legacy); err != nil || legacy.MergedCheckSkipped {
-		t.Fatal("omitted legacy choice treated as skip")
-	}
-	legacyJSON, err := json.Marshal(legacy)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var fields map[string]json.RawMessage
-	if err := json.Unmarshal(legacyJSON, &fields); err != nil {
-		t.Fatal(err)
-	}
-	if _, present := fields["milestone_check"]; present {
-		t.Fatal("missing legacy choice serialized as explicit skip")
-	}
-	p.MergedCheckSkipped = false
-	p.Check = checkSpec{Command: " ", Timeout: 30}
-	if err := validatePlan(p, nil, target); err == nil {
-		t.Fatal("invalid non-null check accepted")
+	state.Plan.Parts[1].Dependencies = []string{"p-main"}
+	if err := engine.prepareDelivery(t.Context(), state); err != nil || state.Delivery.Check == nil || state.Delivery.Check.Command != "check p-tests" {
+		t.Fatalf("the integration part's check is not the proof: %+v %v", state.Delivery.Check, err)
 	}
 }
 
-func TestNoMergedCheckCannotAcceptMissingWorkerProof(t *testing.T) {
+func TestDeliveryWithoutIntegrationPartSaysMergedCheckSkipped(t *testing.T) {
+	t.Parallel()
 	engine, state, _ := checkedDelivery(t)
-	part := state.Plan.Parts[0]
-	other := part
-	other.ID = "p-other"
-	state.Plan.Parts = []partSpec{part, other}
-	state.Plan.Check = checkSpec{}
-	state.Plan.MergedCheckSkipped = true
-	state.Completed = map[string]partReceipt{}
-	state.Delivery.NoMergedCheck = true
-	state.Delivery.WorkerProof = nil
-	if err := engine.publish(t.Context(), state); err == nil {
-		t.Fatal("accepted missing worker proof")
-	}
-	if receipt := deliveryReceipt(engine, state.Delivery); receipt != nil {
-		t.Fatal("fabricated merged check")
-	}
-}
-
-func TestNoMergedCheckPublishesWithAllWorkerProofAndManualLaunch(t *testing.T) {
-	engine, state, _ := checkedDelivery(t)
-	part := state.Plan.Parts[0]
-	other := part
-	other.ID = "p-other"
-	state.Plan.Parts = []partSpec{part, other}
-	state.Plan.Check = checkSpec{}
-	state.Plan.MergedCheckSkipped = true
-	candidate := state.Delivery.Candidate
-	exit := 0
-	receipt := partReceipt{AttemptHead: candidate.Tip, WorkerObservedProof: true,
-		Integration: workspace.Integration{Commit: candidate.Tip},
-		Check:       checks.Result{TreeID: candidate.Tip, Command: part.Check.Command, Passed: true, ExitCode: &exit}}
-	state.Completed = map[string]partReceipt{part.ID: receipt, other.ID: receipt}
-	state.Delivery.NoMergedCheck = true
-	state.Delivery.Check = checks.Result{}
+	state.Delivery.Check = nil
 	state.Delivery.Review.Review.Launch = &store.LaunchSpec{Kind: "open", Path: "index.html"}
-	if err := engine.publish(t.Context(), state); err != nil {
+	if err := engine.deliver(t.Context(), state); err != nil {
 		t.Fatal(err)
 	}
-	target, err := engine.cfg.Store.ProjectLaunchTarget(t.Context(), state.RequesterID, state.ProjectID)
-	if err != nil || !target.MergedCheckSkipped || target.Spec == nil || target.Commit != candidate.Candidate {
+	target, err := engine.cfg.Store.ProjectLaunchTarget(t.Context(), state.ProjectID)
+	if err != nil || !target.MergedCheckSkipped || target.Spec == nil {
 		t.Fatalf("manual launch projection: %+v %v", target, err)
+	}
+	messages, err := engine.cfg.Store.FilterMessages(t.Context(), state.ChannelID, "", false, 0, 10)
+	if err != nil || !slices.ContainsFunc(messages, func(m store.Message) bool {
+		return m.Card != nil && m.Card.DeliveryCard != nil && m.Card.DeliveryCard.Check == nil
+	}) {
+		t.Fatalf("the delivery claimed a check: %v", err)
 	}
 }

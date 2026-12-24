@@ -9,10 +9,11 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
+
+	"golang.org/x/mod/semver"
 )
 
 // LatestRelease is the GitHub endpoint for the newest published, non-draft,
@@ -140,8 +141,6 @@ type release struct {
 	HTMLURL     string `json:"html_url"`
 	Body        string `json:"body"`
 	PublishedAt string `json:"published_at"`
-	Draft       bool   `json:"draft"`
-	Prerelease  bool   `json:"prerelease"`
 }
 
 func (c *Checker) fetch(ctx context.Context) Status {
@@ -169,16 +168,14 @@ func (c *Checker) fetch(ctx context.Context) Status {
 	if err := json.NewDecoder(io.LimitReader(response.Body, maxBody)).Decode(&latest); err != nil {
 		return failed("GitHub's answer could not be read.")
 	}
-	next, ok := parseVersion(latest.TagName)
-	if !ok || latest.Draft || latest.Prerelease || latest.HTMLURL != releaseTagURL+latest.TagName {
+	if !Stable(latest.TagName) || latest.HTMLURL != releaseTagURL+latest.TagName {
 		return failed("The latest release has no usable version.")
 	}
 	status := Status{Latest: latest.TagName, URL: latest.HTMLURL, PublishedAt: latest.PublishedAt, Notes: truncate(latest.Body, maxNotes)}
-	running, ok := parseVersion(c.Current)
 	switch {
-	case !ok:
+	case !Stable(c.Current):
 		status.State = "development"
-	case less(running, next):
+	case semver.Compare(c.Current, latest.TagName) < 0:
 		status.State = "available"
 	default:
 		status.State = "current"
@@ -186,44 +183,16 @@ func (c *Checker) fetch(ctx context.Context) Status {
 	return status
 }
 
-// parseVersion accepts the same canonical stable tag syntax as release builds.
-func parseVersion(tag string) ([3]int, bool) {
-	var version [3]int
-	if !strings.HasPrefix(tag, "v") {
-		return version, false
-	}
-	parts := strings.Split(tag[1:], ".")
-	if len(parts) != len(version) {
-		return version, false
-	}
-	for i, part := range parts {
-		if len(part) == 0 || len(part) > 9 || (len(part) > 1 && part[0] == '0') ||
-			strings.ContainsFunc(part, func(r rune) bool { return r < '0' || r > '9' }) {
-			return version, false
-		}
-		version[i], _ = strconv.Atoi(part)
-	}
-	return version, true
+// Stable reports a release tag: canonical vMAJOR.MINOR.PATCH with no
+// pre-release or build suffix.
+func Stable(tag string) bool {
+	return semver.Canonical(tag) == tag && semver.Prerelease(tag) == "" && tag != ""
 }
 
-func less(a, b [3]int) bool {
-	for i := range a {
-		if a[i] != b[i] {
-			return a[i] < b[i]
-		}
-	}
-	return false
-}
-
+// truncate cuts text to limit bytes without splitting a character.
 func truncate(text string, limit int) string {
 	if len(text) <= limit {
 		return text
 	}
-	cut := limit
-	for cut > 0 && !utf8Start(text[cut]) {
-		cut--
-	}
-	return text[:cut] + "\n\n…"
+	return strings.ToValidUTF8(text[:limit], "") + "\n\n…"
 }
-
-func utf8Start(b byte) bool { return b&0xC0 != 0x80 }

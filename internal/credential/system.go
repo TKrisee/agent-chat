@@ -1,29 +1,58 @@
 package credential
 
-import "context"
+import (
+	"context"
+	"errors"
 
-const systemService = "Agent Chat"
+	"github.com/zalando/go-keyring"
+)
 
-func validSystemInput(ctx context.Context, account string, data []byte) error {
-	return validSystemInputLimit(ctx, account, data, 2048)
+// NewSystem is the system's credential store: the macOS Keychain, the
+// Secret Service on Linux or the Windows Credential Manager. Where none is
+// available every call fails, so the app refuses to save secrets.
+func NewSystem() Backend { return system{} }
+
+const service = "Agent Chat"
+
+type system struct{}
+
+func (system) Get(ctx context.Context, account string) ([]byte, error) {
+	value, err := call(ctx, func() (string, error) { return keyring.Get(service, account) })
+	return []byte(value), err
 }
 
-func validSystemInputLimit(ctx context.Context, account string, data []byte, valueLimit int) error {
-	if err := ctx.Err(); err != nil {
-		return err
+func (system) Put(ctx context.Context, account string, data []byte) error {
+	_, err := call(ctx, func() (string, error) { return "", keyring.Set(service, account, string(data)) })
+	return err
+}
+
+func (system) Delete(ctx context.Context, account string) error {
+	_, err := call(ctx, func() (string, error) { return "", keyring.Delete(service, account) })
+	return err
+}
+
+// call stops waiting when ctx ends, because a system prompt can hold the
+// store's answer open.
+func call(ctx context.Context, op func() (string, error)) (string, error) {
+	type answer struct {
+		value string
+		err   error
 	}
-	if len(account) == 0 || len(account) > 160 || len(data) > valueLimit {
-		return ErrUnavailable
-	}
-	for i := range len(account) {
-		if account[i] < '!' || account[i] > '~' {
-			return ErrUnavailable
+	done := make(chan answer, 1)
+	go func() {
+		value, err := op()
+		done <- answer{value, err}
+	}()
+	select {
+	case got := <-done:
+		switch {
+		case errors.Is(got.err, keyring.ErrNotFound):
+			return "", ErrNotFound
+		case got.err != nil:
+			return "", ErrUnavailable
 		}
+		return got.value, nil
+	case <-ctx.Done():
+		return "", ctx.Err()
 	}
-	for _, b := range data {
-		if b < ' ' || b > '~' {
-			return ErrUnavailable
-		}
-	}
-	return nil
 }

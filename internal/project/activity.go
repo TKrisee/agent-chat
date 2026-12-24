@@ -1,82 +1,57 @@
 package project
 
 import (
+	"cmp"
 	"context"
 
 	"github.com/TKrisee/agent-chat/internal/runner"
+	"github.com/TKrisee/agent-chat/internal/store"
 )
 
 type activityKey struct{}
 
+// activityScope is the line that shows an agent, or the app, at work.
 type activityScope struct {
-	update func(string)
-	base   string
-	actor  string
+	*store.ActivityHandle
+	actor string
 }
 
 func (e *Engine) activity(ctx context.Context, actor, base string, channels ...string) (context.Context, func()) {
-	handle := e.cfg.Store.BeginActivity(channels[0], base)
-	update, clear := handle.Update, handle.Clear
-	if len(channels) == 2 {
-		thread := e.cfg.Store.BeginActivity(channels[1], base)
-		update = func(text string) { handle.Update(text); thread.Update(text) }
-		clear = func() { handle.Clear(); thread.Clear() }
-	}
-	return context.WithValue(ctx, activityKey{}, &activityScope{update: update, base: base, actor: actor}), clear
+	scope := &activityScope{e.cfg.Store.BeginActivity(base, channels...), actor}
+	return context.WithValue(ctx, activityKey{}, scope), scope.Clear
 }
 
-func setActivity(ctx context.Context, text string) {
+// setActor says who is on the activity line and what they do.
+func setActor(ctx context.Context, actor, doing string) {
 	if scope, ok := ctx.Value(activityKey{}).(*activityScope); ok {
-		scope.base = text
-		scope.update(text)
+		scope.actor = actor
+		scope.Update(actor + " " + doing)
 	}
 }
 
-func activityText(actor, kind string) string {
-	if actor == "Shop" {
-		actor = "Shop is"
+// step shows a step of the member's work until the returned function is called.
+func step(ctx context.Context, doing string) func() {
+	if scope, ok := ctx.Value(activityKey{}).(*activityScope); ok && doing != "" {
+		return scope.Step(scope.actor + doing)
 	}
-	switch kind {
-	case "testing":
-		return actor + " running tests"
-	case "command":
-		return actor + " running a command"
-	case "editing":
-		return actor + " editing files"
-	case "reading":
-		return actor + " reading files"
-	case "web", "web-search", "web-read":
-		return actor + " looking up public documentation"
-	case "working":
-		return actor + " working"
-	default:
-		return ""
-	}
+	return func() {}
 }
 
-func updateTurnActivity(scope *activityScope, items map[string]string, event runner.Event) {
-	if event.Activity == nil {
-		return
+var stepWords = map[string]string{
+	"command": " is running a command",
+	"editing": " is editing files",
+	"reading": " is reading files",
+	"web":     " is looking something up on the web",
+}
+
+// showStep shows a step that the provider reports. steps are those that run.
+func showStep(ctx context.Context, steps map[string]func(), event runner.Event) {
+	id := cmp.Or(event.ItemID, event.Activity.Kind)
+	if done := steps[id]; done != nil {
+		done()
 	}
-	text := activityText(scope.actor, event.Activity.Kind)
-	if text == "" {
-		return
-	}
-	id := event.ItemID
-	if id == "" {
-		id = event.Activity.Kind
-	}
+	delete(steps, id)
 	if event.Activity.Active {
-		items[id] = text
-		scope.update(text)
-		return
+		steps[id] = step(ctx, stepWords[event.Activity.Kind])
 	}
-	delete(items, id)
-	for id, remaining := range items {
-		if id != "model" {
-			scope.update(remaining)
-			return
-		}
-	}
-	scope.update(scope.base)
 }

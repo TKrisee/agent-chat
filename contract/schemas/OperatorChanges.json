@@ -1,0 +1,11 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["commit", "ask", "commit_message", "question"],
+  "properties": {
+    "commit": { "type": "array", "items": { "type": "string" }, "description": "Paths of the operator's real work that the agents need: committed now, with commit_message. Never a withheld file." },
+    "ask": { "type": "array", "items": { "type": "string" }, "description": "Paths of files you can't judge. The operator chooses once for all of them: commit, put aside, throw away or leave." },
+    "commit_message": { "type": "string", "description": "A short commit message in the project's style, used for commit and for the operator's Commit choice. Empty when both lists are empty." },
+    "question": { "type": ["string", "null"], "description": "One plain question about the ask files, for a non-technical operator. Null when ask is empty." }
+  }
+}

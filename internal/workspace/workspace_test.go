@@ -1,12 +1,15 @@
 package workspace
 
 import (
-	"context"
 	"errors"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
+
+	"github.com/TKrisee/agent-chat/internal/gittest"
 )
 
 func testManager(t *testing.T) (*Manager, string) {
@@ -16,19 +19,27 @@ func testManager(t *testing.T) (*Manager, string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() {
-		if err := manager.Close(); err != nil {
-			t.Error(err)
-		}
-	})
 	return manager, root
 }
 
-func writeFile(t *testing.T, dir, file, value string) {
+// attach attaches an existing operator folder.
+func attach(t *testing.T, m *Manager, folder string) Project {
 	t.Helper()
-	if err := os.WriteFile(filepath.Join(dir, file), []byte(value), 0600); err != nil {
+	p, err := m.Attach(t.Context(), folder, strings.Repeat("a", 64))
+	if err != nil {
 		t.Fatal(err)
 	}
+	return p
+}
+
+// submoduleProject attaches a folder whose children are submodules and
+// returns the children's commits too.
+func submoduleProject(t *testing.T, children ...string) (*Manager, Project, map[string]string) {
+	t.Helper()
+	m, root := testManager(t)
+	parent := filepath.Join(root, "parent")
+	pins := gittest.SubmoduleParent(t, parent, children...)
+	return m, attach(t, m, parent), pins
 }
 
 func expectFile(t *testing.T, dir, file, want string) {
@@ -39,36 +50,51 @@ func expectFile(t *testing.T, dir, file, want string) {
 	}
 }
 
-func runGit(t *testing.T, m *Manager, dir string, args ...string) string {
+// prepare sets up a worker's folder.
+func prepare(t *testing.T, m *Manager, p Project, base string, submodules ...string) Worktree {
 	t.Helper()
-	out, err := m.line(t.Context(), dir, args...)
-	if err != nil {
-		t.Fatal(err)
+	if base == "" {
+		var err error
+		if base, err = m.InternalTip(t.Context(), p); err != nil {
+			t.Fatal(err)
+		}
 	}
-	return out
-}
-
-func prepare(t *testing.T, m *Manager, p Project, base string) Worktree {
-	t.Helper()
-	tree, err := m.Prepare(t.Context(), p, base)
+	tree, err := m.PrepareWork(t.Context(), []Checkout{{Project: p, Commit: base, Submodules: submodules}})
 	if err != nil {
 		t.Fatal(err)
 	}
 	return tree
 }
 
-func capture(t *testing.T, m *Manager, tree Worktree, paths ...string) string {
+// capture commits a worker's changes, which are in the files.
+func capture(t *testing.T, m *Manager, tree Worktree, files ...string) string {
 	t.Helper()
-	commit, err := m.Capture(t.Context(), tree, paths, "Part changes")
+	commit, err := m.Commit(t.Context(), tree, "Part changes")
 	if err != nil {
 		t.Fatal(err)
+	}
+	changed, err := m.ChangedFiles(t.Context(), tree.Project, tree.Base, commit)
+	for _, file := range files {
+		if err != nil || !slices.Contains(changed, file) {
+			t.Fatalf("%s isn't among the committed files %v: %v", file, changed, err)
+		}
 	}
 	return commit
 }
 
+// combine puts a worker's one commit onto the project's private tip.
+func combine(t *testing.T, m *Manager, p Project, commit string) (Integration, error) {
+	t.Helper()
+	tip, err := m.InternalTip(t.Context(), p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return m.Combine(t.Context(), p, tip, gittest.Git(t, p.Folder, "rev-parse", commit+"^"), commit, "Part")
+}
+
 func integrate(t *testing.T, m *Manager, p Project, commit string) Integration {
 	t.Helper()
-	result, err := m.Combine(t.Context(), p, commit)
+	result, err := combine(t, m, p, commit)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -78,7 +104,71 @@ func integrate(t *testing.T, m *Manager, p Project, commit string) Integration {
 	return result
 }
 
+// integratePart is one worker's work: files written in a copy and combined
+// onto the project's private tip. It returns the combined commit.
+func integratePart(t *testing.T, m *Manager, p Project, files gittest.Files, submodules ...string) string {
+	t.Helper()
+	tree := prepare(t, m, p, "", submodules...)
+	for name, body := range files {
+		gittest.Write(t, tree.Path, name, body)
+	}
+	return integrate(t, m, p, capture(t, m, tree, slices.Sorted(maps.Keys(files))...)).Commit
+}
+
+// prepareDelivery prepares the delivery of the work from anchor to tip.
+func prepareDelivery(t *testing.T, m *Manager, p Project, anchor, tip string) Delivery {
+	t.Helper()
+	d, err := m.PrepareDelivery(t.Context(), p, anchor, tip, "Milestone", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return d
+}
+
+// expectIn checks a file in a commit.
+func expectIn(t *testing.T, folder, commit, file, want string) {
+	t.Helper()
+	if got := gittest.Git(t, folder, "show", commit+":"+file); got != want {
+		t.Fatalf("%s in %s = %q, want %q", file, commit, got, want)
+	}
+}
+
+// catchUp brings d up to date with the operator's branches.
+func catchUp(t *testing.T, m *Manager, p Project, d Delivery) Delivery {
+	t.Helper()
+	again, err := m.CatchUp(t.Context(), p, d, "Milestone")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return again
+}
+
+// clean removes all of the app's folders of p.
+func clean(t *testing.T, m *Manager, p Project) {
+	t.Helper()
+	if err := m.CleanCopies(t.Context(), []Project{p}, "project-1", nil); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// deliver runs Git's dry run and delivers d, then checks that Git shows it
+// delivered.
+func deliver(t *testing.T, m *Manager, p Project, d Delivery) {
+	t.Helper()
+	ctx := t.Context()
+	if err := m.CheckDelivery(ctx, p, d); err != nil {
+		t.Fatalf("dry run: %v", err)
+	}
+	if err := m.Deliver(ctx, p, d); err != nil {
+		t.Fatalf("deliver: %v", err)
+	}
+	if state, err := m.DeliveryState(ctx, p, d); err != nil || state != Delivered {
+		t.Fatalf("delivery state = %q, %v", state, err)
+	}
+}
+
 func TestDeliveryFromParallelPartsAndCrashRecovery(t *testing.T) {
+	t.Parallel()
 	m, root := testManager(t)
 	ctx := t.Context()
 	p, err := m.Create(ctx, filepath.Join(root, "project"))
@@ -90,45 +180,49 @@ func TestDeliveryFromParallelPartsAndCrashRecovery(t *testing.T) {
 	if a.Path == b.Path || a.Base != p.InitialTip || b.Base != p.InitialTip {
 		t.Fatalf("unexpected worker worktree bases: %+v %+v", a, b)
 	}
-	writeFile(t, a.Path, "a.txt", "a\n")
-	writeFile(t, b.Path, "b.txt", "b\n")
+	gittest.Write(t, a.Path, "a.txt", "a\n")
+	gittest.Write(t, b.Path, "b.txt", "b\n")
 	first := integrate(t, m, p, capture(t, m, a, "a.txt"))
 	second := integrate(t, m, p, capture(t, m, b, "b.txt"))
-	if got := runGit(t, m, p.Folder, "rev-parse", "HEAD"); got != p.InitialTip {
+	if got := gittest.Git(t, p.Folder, "rev-parse", "HEAD"); got != p.InitialTip {
 		t.Fatal("combining parts moved target")
 	}
 	if err := m.Advance(ctx, p, first.Worktree.Base, first.Commit); !errors.Is(err, ErrStale) {
 		t.Fatalf("stale internal update: %v", err)
 	}
-	delivery, err := m.PrepareDelivery(ctx, p, p.InitialTip, second.Commit, "Milestone one")
-	if err != nil {
-		t.Fatal(err)
-	}
-	expectFile(t, delivery.Worktree.Path, "a.txt", "a\n")
-	expectFile(t, delivery.Worktree.Path, "b.txt", "b\n")
-	if got := runGit(t, m, delivery.Worktree.Path, "rev-list", "--parents", "-1", "HEAD"); got != delivery.Candidate+" "+p.InitialTip {
+	delivery := prepareDelivery(t, m, p, p.InitialTip, second.Commit)
+	expectIn(t, p.Folder, delivery.Candidate, "a.txt", "a")
+	expectIn(t, p.Folder, delivery.Candidate, "b.txt", "b")
+	if got := gittest.Git(t, p.Folder, "rev-list", "--parents", "-1", delivery.Candidate); got != delivery.Candidate+" "+p.InitialTip {
 		t.Fatalf("unexpected single-parent delivery: %s", got)
 	}
-	writeFile(t, p.Folder, "untouched", "operator draft\n")
-	if out, err := m.Publish(ctx, p, delivery); err != nil || out.Status != Pending {
-		t.Fatalf("dirty publish: %+v %v", out, err)
+	// An operator file the delivery would replace holds it; one the
+	// delivery doesn't touch stays as it is and doesn't block.
+	gittest.Write(t, p.Folder, "b.txt", "operator draft\n")
+	var refused *DeliveryRefusedError
+	if err := m.CheckDelivery(ctx, p, delivery); !errors.As(err, &refused) {
+		t.Fatalf("overlapping delivery: %v", err)
 	}
+	if err := m.Deliver(ctx, p, delivery); !errors.As(err, &refused) {
+		t.Fatalf("overlapping delivery: %v", err)
+	}
+	expectFile(t, p.Folder, "b.txt", "operator draft\n")
+	if err := os.Remove(filepath.Join(p.Folder, "b.txt")); err != nil {
+		t.Fatal(err)
+	}
+	gittest.Write(t, p.Folder, "untouched", "operator draft\n")
+	deliver(t, m, p, delivery)
 	expectFile(t, p.Folder, "untouched", "operator draft\n")
 	if err := os.Remove(filepath.Join(p.Folder, "untouched")); err != nil {
 		t.Fatal(err)
 	}
-	if out, err := m.Publish(ctx, p, delivery); err != nil || out.Status != Published {
-		t.Fatalf("publish: %+v %v", out, err)
-	}
 	expectFile(t, p.Folder, "a.txt", "a\n")
 	expectFile(t, p.Folder, "b.txt", "b\n")
-	if got := runGit(t, m, p.Folder, "rev-list", "--count", p.InitialTip+"..HEAD"); got != "1" {
+	if got := gittest.Git(t, p.Folder, "rev-list", "--count", p.InitialTip+"..HEAD"); got != "1" {
 		t.Fatalf("delivery moved %s commits", got)
 	}
 
-	writeFile(t, p.Folder, "operator.txt", "operator change\n")
-	runGit(t, m, p.Folder, "add", "--", "operator.txt")
-	runGit(t, m, p.Folder, "commit", "-m", "Intervening operator commit")
+	gittest.Commit(t, p.Folder, gittest.Files{"operator.txt": "operator change\n"})
 
 	// Recovery must work with a fresh manager and durable delivery coordinates,
 	// even when the target has advanced since publication.
@@ -136,32 +230,23 @@ func TestDeliveryFromParallelPartsAndCrashRecovery(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer fresh.Close()
-	if out, err := fresh.Recover(ctx, p, delivery); err != nil || out.Status != Published {
-		t.Fatalf("recover: %+v %v", out, err)
+	if state, err := fresh.DeliveryState(ctx, p, delivery); err != nil || state != Delivered {
+		t.Fatalf("delivered: %q %v", state, err)
 	}
 
 	third := prepare(t, m, p, "")
-	writeFile(t, third.Path, "a.txt", "later change\n")
+	gittest.Write(t, third.Path, "a.txt", "later change\n")
 	last := integrate(t, m, p, capture(t, m, third, "a.txt"))
-	followUp, err := m.PrepareDelivery(ctx, p, second.Commit, last.Commit, "Milestone two")
-	if err != nil {
-		t.Fatal(err)
-	}
-	expectFile(t, followUp.Worktree.Path, "operator.txt", "operator change\n")
-	if out, err := m.Publish(ctx, p, followUp); err != nil || out.Status != Published {
-		t.Fatalf("follow-up publish: %+v %v", out, err)
-	}
+	followUp := catchUp(t, m, p, prepareDelivery(t, m, p, second.Commit, last.Commit))
+	deliver(t, m, p, followUp)
 	expectFile(t, p.Folder, "a.txt", "later change\n")
 	expectFile(t, p.Folder, "operator.txt", "operator change\n")
-	for _, tree := range []Worktree{a, b, first.Worktree, second.Worktree, delivery.Worktree, third, last.Worktree, followUp.Worktree} {
-		if err := m.Remove(ctx, tree); err != nil {
-			t.Fatal(err)
-		}
-	}
+	clean(t, m, p)
+	expectNoCopies(t, m, p)
 }
 
-func TestConflictsAndExplicitScratchOwnership(t *testing.T) {
+func TestAWorkerResolvesAConflictInAFolderOfItsOwn(t *testing.T) {
+	t.Parallel()
 	m, root := testManager(t)
 	ctx := t.Context()
 	p, err := m.Create(ctx, filepath.Join(root, "project"))
@@ -169,20 +254,25 @@ func TestConflictsAndExplicitScratchOwnership(t *testing.T) {
 		t.Fatal(err)
 	}
 	a, b := prepare(t, m, p, ""), prepare(t, m, p, "")
-	writeFile(t, a.Path, "same.txt", "first\n")
-	writeFile(t, b.Path, "same.txt", "second\n")
+	gittest.Write(t, a.Path, "same.txt", "first\n")
+	gittest.Write(t, b.Path, "same.txt", "second\n")
 	first := integrate(t, m, p, capture(t, m, a, "same.txt"))
-	second, err := m.Combine(ctx, p, capture(t, m, b, "same.txt"))
-	if !errors.Is(err, ErrConflict) || len(second.Conflicts) != 1 || second.Conflicts[0] != "same.txt" {
-		t.Fatalf("expected scratch-only conflict: %+v %v", second, err)
+	_, err = combine(t, m, p, capture(t, m, b, "same.txt"))
+	var conflict *ConflictError
+	if !errors.As(err, &conflict) || !errors.Is(err, ErrConflict) || !slices.Equal(conflict.Paths, []string{"same.txt"}) || conflict.Onto != first.Commit {
+		t.Fatalf("expected a conflict: %+v", err)
+	}
+	second, err := m.PrepareConflict(ctx, p, conflict)
+	if err != nil || !slices.Equal(second.Conflicts, conflict.Paths) {
+		t.Fatalf("conflict folder: %+v %v", second, err)
+	}
+	if marked, _ := os.ReadFile(filepath.Join(second.Worktree.Path, "same.txt")); !strings.Contains(string(marked), "<<<<<<<") || !strings.Contains(string(marked), "second") {
+		t.Fatalf("the worker doesn't see both sides: %q", marked)
 	}
 	if current, err := m.InternalTip(ctx, p); err != nil || current != first.Commit {
 		t.Fatalf("conflict changed integration ref: %s %v", current, err)
 	}
-	if err := m.Remove(ctx, second.Worktree); !errors.Is(err, ErrPending) {
-		t.Fatalf("unresolved worktree was removed: %v", err)
-	}
-	writeFile(t, second.Worktree.Path, "same.txt", "first\nsecond\n")
+	gittest.Write(t, second.Worktree.Path, "same.txt", "first\nsecond\n")
 	second, err = m.Resolve(ctx, second, "Resolve part")
 	if err != nil || second.Commit == "" {
 		t.Fatalf("resolve: %+v %v", second, err)
@@ -190,234 +280,43 @@ func TestConflictsAndExplicitScratchOwnership(t *testing.T) {
 	if err := m.Advance(ctx, p, second.Worktree.Base, second.Commit); err != nil {
 		t.Fatal(err)
 	}
-	if err := m.Remove(ctx, Worktree{Path: p.Folder, Base: p.InitialTip, Project: p}); !errors.Is(err, ErrUnsafe) {
-		t.Fatalf("operator checkout was accepted for cleanup: %v", err)
+	expectIn(t, p.Folder, second.Commit, "same.txt", "first\nsecond")
+	clean(t, m, p)
+	if _, err := os.Stat(filepath.Join(p.Folder, ".git")); err != nil {
+		t.Fatalf("cleanup touched the operator's folder: %v", err)
 	}
-	delivery, err := m.PrepareDelivery(ctx, p, p.InitialTip, second.Commit, "Pending")
-	if err != nil {
-		t.Fatal(err)
+	delivery := prepareDelivery(t, m, p, p.InitialTip, second.Commit)
+	gittest.Git(t, p.Folder, "commit", "--allow-empty", "-m", "Operator advanced target")
+	if state, err := m.DeliveryState(ctx, p, delivery); err != nil || state != Moved {
+		t.Fatalf("stale delivery: %q %v", state, err)
 	}
-	runGit(t, m, p.Folder, "commit", "--allow-empty", "-m", "Operator advanced target")
-	if out, err := m.Publish(ctx, p, delivery); err != nil || out.Status != Pending {
-		t.Fatalf("stale publish: %+v %v", out, err)
+	if err := m.Deliver(ctx, p, delivery); !errors.Is(err, ErrStale) {
+		t.Fatalf("stale delivery: %v", err)
 	}
 	if _, err := os.Stat(filepath.Join(p.Folder, "same.txt")); !os.IsNotExist(err) {
 		t.Fatalf("stale publish modified operator checkout: %v", err)
 	}
 }
 
-func TestExistingUnbornRepoDoesNotCaptureFiles(t *testing.T) {
-	m, root := testManager(t)
-	folder := filepath.Join(root, "operator")
-	if err := os.Mkdir(folder, 0700); err != nil {
-		t.Fatal(err)
-	}
-	runGit(t, m, folder, "init", "--initial-branch=starting", "--template=")
-	writeFile(t, folder, "draft.txt", "uncommitted draft\n")
-	p, err := m.Attach(t.Context(), folder)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if p.TargetRef != "refs/heads/starting" || p.InitialTip == "" {
-		t.Fatalf("unexpected attached project: %+v", p)
-	}
-	if got := runGit(t, m, folder, "ls-tree", "--name-only", p.InitialTip); got != "" {
-		t.Fatalf("private bootstrap captured operator files: %q", got)
-	}
-	if _, err := m.targetTip(t.Context(), p); !errors.Is(err, ErrPending) {
-		t.Fatalf("unborn checkout became a delivery target: %v", err)
-	}
-	expectFile(t, folder, "draft.txt", "uncommitted draft\n")
-	if _, err := m.Attach(context.Background(), folder); !errors.Is(err, ErrUnsafe) {
-		t.Fatalf("existing private integration ref was not protected: %v", err)
-	}
-}
-
-func TestRejectedCredentialLeavesUsableScratchAndNoCommit(t *testing.T) {
-	m, root := testManager(t)
-	project, err := m.Create(t.Context(), filepath.Join(root, "project"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	tree := prepare(t, m, project, "")
-	writeFile(t, tree.Path, "candidate.txt", "-----BEGIN PRIVATE KEY-----\nsynthetic only\n")
-	if _, err := m.Capture(t.Context(), tree, []string{"candidate.txt"}, "Reject"); !errors.Is(err, ErrUnsafe) {
-		t.Fatalf("credential-like contents were accepted: %v", err)
-	}
-	expectFile(t, tree.Path, "candidate.txt", "-----BEGIN PRIVATE KEY-----\nsynthetic only\n")
-	if head := runGit(t, m, tree.Path, "rev-parse", "HEAD"); head != tree.Base {
-		t.Fatal("rejected capture created a commit")
-	}
-	writeFile(t, tree.Path, "candidate.txt", "approved content\n")
-	commit := capture(t, m, tree, "candidate.txt")
-	if commit == tree.Base {
-		t.Fatal("corrected capture did not create a commit")
-	}
-}
-
-func TestAppScratchCannotEnterPartCommits(t *testing.T) {
-	m, root := testManager(t)
-	project, err := m.Create(t.Context(), filepath.Join(root, "project"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	tree := prepare(t, m, project, "")
-	writeFile(t, tree.Path, "project.txt", "keep me\n")
-	for _, name := range []string{".agentchat-worker-one", ".agentchat-prepare-two", ".agentchat-check-three"} {
-		if err := os.Mkdir(filepath.Join(tree.Path, name), 0700); err != nil {
-			t.Fatal(err)
-		}
-		writeFile(t, filepath.Join(tree.Path, name), "runtime", "transient\n")
-		if _, err := m.Capture(t.Context(), tree, []string{filepath.Join(name, "runtime")}, "Invalid capture"); !errors.Is(err, ErrUnsafe) {
-			t.Fatalf("allowed app scratch %q in explicit capture: %v", name, err)
-		}
-	}
-	paths, err := m.ChangedPaths(t.Context(), tree)
-	if err != nil || len(paths) != 1 || paths[0] != "project.txt" {
-		t.Fatalf("changed paths included app scratch: %v %v", paths, err)
-	}
-	if found, err := m.HasRuntimeScratch(t.Context(), tree); err != nil || !found {
-		t.Fatalf("leftover scratch was hidden from ownership check: %v %v", found, err)
-	}
-	commit := capture(t, m, tree, paths...)
-	if got := runGit(t, m, tree.Path, "ls-tree", "-r", "--name-only", commit); got != "project.txt" {
-		t.Fatalf("unexpected committed paths: %s", got)
-	}
-}
-
-func TestSettledCleanupOnlyRemovesRecordedUnchangedWorktree(t *testing.T) {
-	m, root := testManager(t)
-	ctx := t.Context()
-	p, err := m.Create(ctx, filepath.Join(root, "project"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	clean := prepare(t, m, p, "")
-	clean.SettledHead = clean.Base
-	if err := m.RemoveSettled(ctx, clean); err != nil {
-		t.Fatal(err)
-	}
-	if err := m.RemoveSettled(ctx, clean); err != nil {
-		t.Fatalf("cleanup retry: %v", err)
-	}
-	changed := prepare(t, m, p, "")
-	changed.SettledHead = changed.Base
-	runGit(t, m, changed.Path, "commit", "--allow-empty", "-m", "Changed after settlement")
-	if err := m.RemoveSettled(ctx, changed); !errors.Is(err, ErrStale) {
-		t.Fatalf("removed changed HEAD: %v", err)
-	}
-	expect := prepare(t, m, p, "")
-	expect.SettledHead = expect.Base
-	expect.Identity = "not-the-original-directory"
-	if err := m.RemoveSettled(ctx, expect); !errors.Is(err, ErrUnsafe) {
-		t.Fatalf("accepted replacement scratch identity: %v", err)
-	}
-	ignored := prepare(t, m, p, "")
-	writeFile(t, ignored.Path, ".gitignore", "scratch.bin\n")
-	ignored.SettledHead = capture(t, m, ignored, ".gitignore")
-	writeFile(t, ignored.Path, "scratch.bin", "unknown contents\n")
-	if err := m.RemoveSettled(ctx, ignored); !errors.Is(err, ErrPending) {
-		t.Fatalf("removed changed ignored content: %v", err)
-	}
-	expectFile(t, ignored.Path, "scratch.bin", "unknown contents\n")
-	if ok, err := m.HasIgnoredOutputs(ctx, ignored); err != nil || !ok {
-		t.Fatalf("ignored worker output was not recognized: %t, %v", ok, err)
-	}
-	writeFile(t, ignored.Path, "unexpected.txt", "nonignored output\n")
-	if ok, err := m.HasIgnoredOutputs(ctx, ignored); err != nil || ok {
-		t.Fatalf("unexpected output was classified as ignored only: %t, %v", ok, err)
-	}
-	if err := m.RemoveSettled(ctx, ignored); !errors.Is(err, ErrPending) {
-		t.Fatalf("removed unexpected output: %v", err)
-	}
-
-	empty := prepare(t, m, p, "")
-	writeFile(t, empty.Path, ".gitignore", "provider/cache/\n")
-	empty.SettledHead = capture(t, m, empty, ".gitignore")
-	if err := os.MkdirAll(filepath.Join(empty.Path, "provider", "cache"), 0700); err != nil {
-		t.Fatal(err)
-	}
-	if keep, err := m.HasIgnoredOutputs(ctx, empty); err != nil || keep {
-		t.Fatalf("empty ignored directory would retain the whole worker checkout: %t, %v", keep, err)
-	}
-	if err := m.RemoveSettled(ctx, empty); err != nil {
-		t.Fatalf("old queued settlement could not remove empty ignored directories: %v", err)
-	}
-	if _, err := os.Stat(empty.Path); !os.IsNotExist(err) {
-		t.Fatalf("old settled checkout still exists: %v", err)
-	}
-
-	missing := prepare(t, m, p, "")
-	missing.SettledHead = missing.Base
-	if err := os.RemoveAll(missing.Path); err != nil {
-		t.Fatal(err)
-	} // synthetic fixture only
-	if err := m.RemoveSettled(ctx, missing); err != nil {
-		t.Fatal(err)
-	}
-	list := runGit(t, m, p.Folder, "worktree", "list", "--porcelain")
-	if strings.Contains(list, "worktree "+missing.Path) || !strings.Contains(list, "worktree "+changed.Path) {
-		t.Fatalf("wrong Git registration removed: %q", list)
-	}
-}
-
-func TestManagerKnowsWhichHooksDirectoryToClose(t *testing.T) {
-	manager, root := testManager(t)
-	neighbor := filepath.Join(root, "scratch", "hooks-unowned")
-	if err := os.Mkdir(neighbor, 0700); err != nil {
-		t.Fatal(err)
-	}
-	if err := manager.Close(); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := os.Stat(neighbor); err != nil {
-		t.Fatalf("deleted neighboring hook directory: %v", err)
-	}
-	if _, err := os.Stat(manager.hooks); !os.IsNotExist(err) {
-		t.Fatalf("manager's own hook directory remains: %v", err)
-	}
-}
-
 func TestAuthorizedExistingCheckoutDeliveryAndRefRecovery(t *testing.T) {
+	t.Parallel()
 	m, root := testManager(t)
 	ctx := t.Context()
 	folder := filepath.Join(root, "named-existing")
-	if err := os.Mkdir(folder, 0700); err != nil {
-		t.Fatal(err)
-	}
-	runGit(t, m, folder, "init", "--initial-branch=operator", "--template=")
-	writeFile(t, folder, "owned.txt", "keep this\n")
-	runGit(t, m, folder, "add", "--", "owned.txt")
-	runGit(t, m, folder, "commit", "-m", "Operator starting point")
-	before := runGit(t, m, folder, "rev-parse", "HEAD")
+	gittest.Repo(t, folder, gittest.Files{"readme.txt": "start\n"})
+	gittest.Git(t, folder, "switch", "--quiet", "-c", "operator")
+	before := gittest.Commit(t, folder, gittest.Files{"owned.txt": "keep this\n"})
 	internalAbs := filepath.Join(folder, ".git", "hooks")
 	if err := os.MkdirAll(internalAbs, 0700); err != nil {
 		t.Fatal(err)
 	}
 	hook := filepath.Join(internalAbs, "post-merge")
-	if err := os.WriteFile(hook, []byte("#!/bin/sh\ntouch would-run-hook\n"), 0700); err != nil {
+	if err := os.WriteFile(hook, []byte("#!/bin/sh\ntouch hook-ran\n"), 0700); err != nil {
 		t.Fatal(err)
 	}
-	named, err := m.PlanAttachment(ctx, folder, strings.Repeat("a", 64))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if named.AppCreated || named.InitialTip != before || named.TargetRef != "refs/heads/operator" || named.CommonIdentity == "" {
+	named := attach(t, m, folder)
+	if named.AppCreated || named.InitialTip != before || named.TargetRef != "refs/heads/operator" {
 		t.Fatalf("unexpected existing repository record: %+v", named)
-	}
-	if _, err := m.InternalTip(ctx, named); err == nil {
-		t.Fatal("read-only plan created its private ref")
-	}
-	if err := m.AttachExisting(ctx, named); err != nil {
-		t.Fatal(err)
-	}
-	if err := m.AttachExisting(ctx, named); err != nil {
-		t.Fatalf("logged attachment replay failed: %v", err)
-	}
-	unowned := named
-	unowned.AttachmentID = strings.Repeat("b", 64)
-	if err := m.AttachExisting(ctx, unowned); !errors.Is(err, ErrUnsafe) {
-		t.Fatalf("adopted someone else's private ref: %v", err)
 	}
 
 	aliasPath := filepath.Join(root, "named-alias")
@@ -425,56 +324,72 @@ func TestAuthorizedExistingCheckoutDeliveryAndRefRecovery(t *testing.T) {
 		t.Fatal(err)
 	}
 	alias, err := m.InspectExisting(ctx, aliasPath)
-	if err != nil || alias.Folder != named.Folder || alias.CommonIdentity != named.CommonIdentity {
+	if err != nil || alias.Folder != named.Folder || alias.CommonDir != named.CommonDir {
 		t.Fatalf("filesystem alias changed identity: %+v %v", alias, err)
 	}
 	linkedPath := filepath.Join(root, "another-linked-checkout")
-	runGit(t, m, folder, "worktree", "add", "--detach", linkedPath, before)
+	gittest.Git(t, folder, "worktree", "add", "--detach", linkedPath, before)
 	linked, err := m.InspectExisting(ctx, linkedPath)
-	if err != nil || linked.Folder == named.Folder || linked.CommonDir != named.CommonDir || linked.CommonIdentity != named.CommonIdentity {
+	if err != nil || linked.Folder == named.Folder || linked.CommonDir != named.CommonDir {
 		t.Fatalf("linked alias did not preserve common identity: %+v %v", linked, err)
 	}
 
-	worker := prepare(t, m, named, "")
-	writeFile(t, worker.Path, "addition.txt", "checked new contents\n")
-	part := integrate(t, m, named, capture(t, m, worker, "addition.txt"))
-	candidate, err := m.PrepareDelivery(ctx, named, before, part.Commit, "Add verified file")
-	if err != nil {
-		t.Fatal(err)
+	part := integratePart(t, m, named, gittest.Files{"addition.txt": "checked new contents\n"})
+	candidate := prepareDelivery(t, m, named, before, part)
+	gittest.Git(t, folder, "switch", "-c", "not-the-target")
+	if err := m.Deliver(ctx, named, candidate); !errors.Is(err, ErrPending) {
+		t.Fatalf("changed checkout branch delivered: %v", err)
 	}
-	runGit(t, m, folder, "switch", "-c", "not-the-target")
-	if out, err := m.Publish(ctx, named, candidate); err != nil || out.Status != Pending {
-		t.Fatalf("changed checkout branch published: %+v %v", out, err)
-	}
-	if got := runGit(t, m, folder, "rev-parse", "HEAD"); got != before {
+	if got := gittest.Git(t, folder, "rev-parse", "HEAD"); got != before {
 		t.Fatal("wrong checkout was modified")
 	}
-	runGit(t, m, folder, "switch", "operator")
-	runGit(t, m, folder, "update-index", "--assume-unchanged", "--", "owned.txt")
-	if out, err := m.Publish(ctx, named, candidate); err != nil || out.Status != Pending {
-		t.Fatalf("masked operator index was accepted: %+v %v", out, err)
+	gittest.Git(t, folder, "switch", "operator")
+	gittest.Write(t, folder, "addition.txt", "preserve me\n")
+	var refused *DeliveryRefusedError
+	if err := m.CheckDelivery(ctx, named, candidate); !errors.As(err, &refused) {
+		t.Fatalf("overlapping checkout was accepted: %v", err)
 	}
-	runGit(t, m, folder, "update-index", "--no-assume-unchanged", "--", "owned.txt")
-	writeFile(t, folder, "operator-draft", "preserve me\n")
-	if out, err := m.Publish(ctx, named, candidate); err != nil || out.Status != Pending {
-		t.Fatalf("dirty checkout was accepted: %+v %v", out, err)
-	}
-	expectFile(t, folder, "operator-draft", "preserve me\n")
-	if err := os.Remove(filepath.Join(folder, "operator-draft")); err != nil {
+	expectFile(t, folder, "addition.txt", "preserve me\n")
+	if err := os.Remove(filepath.Join(folder, "addition.txt")); err != nil {
 		t.Fatal(err)
 	} // synthetic fixture only
-	if out, err := m.Publish(ctx, named, candidate); err != nil || out.Status != Published {
-		t.Fatalf("authorized clean operator checkout not delivered: %+v %v", out, err)
-	}
-	if got := runGit(t, m, folder, "rev-list", "--parents", "-1", "HEAD"); got != candidate.Candidate+" "+before {
+	deliver(t, m, named, candidate)
+	if got := gittest.Git(t, folder, "rev-list", "--parents", "-1", "HEAD"); got != candidate.Candidate+" "+before {
 		t.Fatalf("existing delivery did not preserve original parent: %s", got)
 	}
 	expectFile(t, folder, "owned.txt", "keep this\n")
 	expectFile(t, folder, "addition.txt", "checked new contents\n")
-	if _, err := os.Stat(filepath.Join(folder, "would-run-hook")); !os.IsNotExist(err) {
-		t.Fatalf("operator hook executed: %v", err)
+	// Delivery is the operator's own Git: their post-merge hook runs.
+	if _, err := os.Stat(filepath.Join(folder, "hook-ran")); err != nil {
+		t.Fatalf("operator hook did not run: %v", err)
 	}
-	if got := runGit(t, m, linkedPath, "rev-parse", "HEAD"); got != before {
+	if got := gittest.Git(t, linkedPath, "rev-parse", "HEAD"); got != before {
 		t.Fatal("unrelated linked checkout moved")
+	}
+}
+
+func TestAppCommitsSkipTheOperatorsCommitHooks(t *testing.T) {
+	t.Parallel()
+	m, p, _ := checkedMilestone(t, "milestone.txt")
+	ctx := t.Context()
+	hooks := filepath.Join(p.CommonDir, "hooks")
+	if err := os.MkdirAll(hooks, 0700); err != nil {
+		t.Fatal(err)
+	}
+	hook := "#!/bin/sh\ngrep -qE '^PROJ-[0-9]+' \"$1\" || { echo 'commit message needs a ticket' >&2; exit 1; }\n"
+	if err := os.WriteFile(filepath.Join(hooks, "commit-msg"), []byte(hook), 0700); err != nil {
+		t.Fatal(err)
+	}
+	gittest.Git(t, p.Folder, "config", "core.hooksPath", hooks)
+	if _, err := m.line(ctx, p.Folder, "commit", "--allow-empty", "-m", "No ticket"); err == nil {
+		t.Fatal("the operator's hook does not run in their folder")
+	}
+	tip, err := m.InternalTip(ctx, p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	part := integratePart(t, m, p, gittest.Files{"part.txt": "part\n"})
+	if _, err := m.PrepareDelivery(ctx, p, tip, part, "Checked milestone", nil); err != nil {
+		t.Fatalf("the app's delivery commit ran the operator's hook: %v", err)
 	}
 }

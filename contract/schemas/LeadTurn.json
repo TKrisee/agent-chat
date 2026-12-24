@@ -6,11 +6,20 @@
     "questions",
     "assumptions_changed",
     "review",
+    "start",
     "plan",
+    "roadmap",
     "done",
-    "image"
+    "go_on",
+    "image",
+    "answered"
   ],
   "properties": {
+    "answered": {
+      "type": "array",
+      "description": "IDs of open questions to the customer that the chat messages answered. Empty otherwise.",
+      "items": {"type": "string"}
+    },
     "image": {
       "anyOf": [
         {"type": "null"},
@@ -25,30 +34,25 @@
     },
     "replies": {
       "type": "array",
+      "description": "Messages the app posts in the project chat from you",
       "items": {
         "type": "object",
         "additionalProperties": false,
-        "required": [
-          "to_message_id",
-          "text",
-          "attachment_ids"
-        ],
+        "required": ["to", "text", "detail", "on"],
         "properties": {
-          "to_message_id": {
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "text": {
-            "type": "string"
-          },
-          "attachment_ids": {
+          "to": {
             "type": "array",
-            "items": {
-              "type": "string"
-            },
-            "description": "Ids of attachments already saved in the project; empty by default"
+            "items": {"type": "string"},
+            "description": "Empty for the customer, or the names of the workers this message is for, such as Worker 1"
+          },
+          "text": {"type": "string"},
+          "detail": {
+            "type": ["string", "null"],
+            "description": "Only to a worker: exact names, files, formats or errors it needs. The customer sees it folded away"
+          },
+          "on": {
+            "type": ["integer", "null"],
+            "description": "Only for a reaction: the number of a message in the chat. The text is then one emoji, which shows on that message"
           }
         }
       }
@@ -58,25 +62,44 @@
       "items": {
         "type": "object",
         "additionalProperties": false,
-        "required": [
-          "text",
-          "assumption",
-          "blocking",
-          "request_home_folder"
-        ],
+        "required": ["text", "setup", "options", "assumption", "blocking", "parts"],
         "properties": {
-          "text": {
-            "type": "string"
+          "text": {"type": "string"},
+          "setup": {
+            "type": "array",
+            "description": "When the customer has to set something up: what they do, in order, one action each. Otherwise empty",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["text", "server"],
+              "properties": {
+                "text": {"type": "string"},
+                "server": {"type": ["string", "null"], "description": "The MCP server this step helps to set up, by its name in Settings. The app ticks the step off once the project can use it. Null for anything else"}
+              }
+            }
+          },
+          "options": {
+            "type": "array",
+            "description": "When the request could mean different things: the two or three meanings that fit best. With setup: going on without it. Otherwise empty",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["label", "detail"],
+              "properties": {
+                "label": {"type": "string", "description": "The word or name for it, a few words"},
+                "detail": {"type": "string", "description": "How to tell it apart, in one plain sentence"}
+              }
+            }
           },
           "assumption": {
-            "type": [
-              "string",
-              "null"
-            ]
+            "type": ["string", "null"],
+            "description": "What you go on with while a question that isn't blocking is open"
           },
-          "request_home_folder": {"type":"boolean"},
-          "blocking": {
-            "type": "boolean"
+          "blocking": {"type": "boolean", "description": "Work waits for the answer"},
+          "parts": {
+            "type": "array",
+            "description": "Blocking: the ids of the plan's parts that wait. Empty when everything waits",
+            "items": {"type": "string"}
           }
         }
       }
@@ -97,6 +120,8 @@
             "revision",
             "verdict",
             "summary_md",
+            "branch_name",
+            "push",
             "launch"
           ],
           "properties": {
@@ -115,6 +140,14 @@
             },
             "summary_md": {
               "type": "string"
+            },
+            "branch_name": {
+              "type": ["string", "null"],
+              "description": "On branch-mode acceptance, the proposed milestone branch name; otherwise null."
+            },
+            "push": {
+              "type": ["boolean", "null"],
+              "description": "On accepted branch work, true requests pushing the checked milestone branch, false keeps it local. Otherwise null."
             },
             "launch": {
               "description": "Checked delivery launch, or null when the operator has no single local artifact or server to launch.",
@@ -163,7 +196,8 @@
                       }
                     },
                     "url": {
-                      "type": "string"
+                      "type": ["string", "null"],
+                      "description": "The local address it serves, or null for a program with a window of its own"
                     },
                     "ready": {
                       "type": [
@@ -185,6 +219,125 @@
         }
       ]
     },
+    "roadmap": {
+      "description": "Only when the customer changed what the project should become, or a finished project gets new work. It comes with a plan. Null otherwise",
+      "anyOf": [
+        {"type": "null"},
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["requirements", "milestones"],
+          "properties": {
+            "requirements": {
+              "type": "array",
+              "description": "The new requirements, with the next free ids, and those that read differently now",
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["id", "text", "check_hint"],
+                "properties": {
+                  "id": {"type": "string"},
+                  "text": {"type": "string"},
+                  "check_hint": {"type": "string"}
+                }
+              }
+            },
+            "milestones": {
+              "type": "array",
+              "description": "Every milestone that isn't delivered yet, the current one included. One you leave out is dropped",
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["n", "title", "goal", "requirements", "try_it"],
+                "properties": {
+                  "n": {"type": "integer"},
+                  "title": {"type": "string"},
+                  "goal": {"type": "string"},
+                  "requirements": {"type": "array", "items": {"type": "string"}},
+                  "try_it": {"type": "string"}
+                }
+              }
+            }
+          }
+        }
+      ]
+    },
+    "start": {
+      "description": "The start card, only while the project waits for the customer to press Start. Null in every other turn",
+      "anyOf": [
+        {"type": "null"},
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "understood_md",
+            "existing_md",
+            "adding_md",
+            "first_md",
+            "assuming_md",
+            "folder",
+            "brief_md",
+            "requirements",
+            "milestones"
+          ],
+          "properties": {
+            "understood_md": {
+              "type": "string",
+              "description": "What the customer wants, in your own words, and the real problem behind it. One to three plain sentences"
+            },
+            "existing_md": {
+              "type": ["string", "null"],
+              "description": "Imported project: what is already there that matters for this request. Null for a new project"
+            },
+            "adding_md": {
+              "type": ["string", "null"],
+              "description": "What you'd add that they didn't ask for, and why it helps them. Null when nothing is worth adding"
+            },
+            "first_md": {"type": "string", "description": "What they get first, and what comes after that"},
+            "assuming_md": {
+              "type": "string",
+              "description": "Everything you decided for them that they may want to correct, open questions included"
+            },
+            "folder": {
+              "type": ["string", "null"],
+              "description": "New project: the full path of the new folder the customer asked for in this message. Null otherwise"
+            },
+            "brief_md": {
+              "type": "string",
+              "description": "For yourself and later turns, not shown: what to build, what counts as right, and for an imported project what you learned from reading it (how it is built, run and checked, where things are, what is missing or broken)"
+            },
+            "requirements": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["id", "text", "check_hint"],
+                "properties": {
+                  "id": {"type": "string", "description": "r1, r2 and so on"},
+                  "text": {"type": "string"},
+                  "check_hint": {"type": "string", "description": "How a machine can tell it is met"}
+                }
+              }
+            },
+            "milestones": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["n", "title", "goal", "requirements", "try_it"],
+                "properties": {
+                  "n": {"type": "integer"},
+                  "title": {"type": "string"},
+                  "goal": {"type": "string"},
+                  "requirements": {"type": "array", "items": {"type": "string"}},
+                  "try_it": {"type": "string"}
+                }
+              }
+            }
+          }
+        }
+      ]
+    },
     "plan": {
       "anyOf": [
         {
@@ -193,14 +346,17 @@
           "required": [
             "revision",
             "based_on_revision",
+            "follow_up_pr",
             "milestone",
             "parts",
             "changes",
-            "check_folder",
-            "milestone_check",
             "workspace"
           ],
           "properties": {
+            "follow_up_pr": {
+              "type": ["string", "null"],
+              "description": "Choose an exact offered open pull request for a related operator-requested follow-up. Null keeps the current selection on revisions or chooses no pull request for new work."
+            },
             "revision": {
               "type": "integer"
             },
@@ -251,14 +407,17 @@
                   "requirements",
                   "folder",
                   "depends_on",
-                  "prepare",
                   "check",
                   "skills",
-                  "new_skill",
                   "model",
                   "effort",
                   "narrow",
-                  "image"
+                  "image",
+                  "submodules",
+                  "read_submodules",
+                  "seed_folders",
+                  "needs",
+                  "access_needs"
                 ],
                 "properties": {
                   "id": {
@@ -285,25 +444,6 @@
                       "type": "string"
                     }
                   },
-                  "prepare": {
-                    "type": [
-                      "string",
-                      "null"
-                    ],
-                    "enum": [
-                      "npm-ci",
-                      "npm-install",
-                      "pnpm-install-frozen",
-                      "yarn-install-immutable",
-                      "uv-sync",
-                      "pip-install-require-hashes",
-                      "go-mod-download",
-                      "cargo-fetch",
-                      "bundle-install-frozen",
-                      null
-                    ],
-                    "description": "Dependency recipe id (see Prepare recipes). The app maps it to a fixed package-manager operation with network, before the worker starts and before checks"
-                  },
                   "check": {
                     "type": "object",
                     "additionalProperties": false,
@@ -329,29 +469,6 @@
                       "type": "string"
                     }
                   },
-                  "new_skill": {
-                    "type": [
-                      "object",
-                      "null"
-                    ],
-                    "additionalProperties": false,
-                    "required": [
-                      "name",
-                      "description",
-                      "body"
-                    ],
-                    "properties": {
-                      "name": {
-                        "type": "string"
-                      },
-                      "description": {
-                        "type": "string"
-                      },
-                      "body": {
-                        "type": "string"
-                      }
-                    }
-                  },
                   "model": {
                     "type": [
                       "string",
@@ -373,12 +490,55 @@
                     ],
                     "description": "Supported effort for the chosen model within the profile cap. Required for ordinary parts; use null for narrow parts."
                   },
+                  "submodules": {
+                    "type": ["array", "null"],
+                    "items": {"type": "string"},
+                    "description": "Initialized submodule paths editable alongside the parent project; omit unused paths."
+                  },
+                  "read_submodules": {
+                    "type": ["array", "null"],
+                    "items": {"type": "string"},
+                    "description": "Other initialized submodules this part actually needs to read or import. Leave empty when unused."
+                  },
+                  "seed_folders": {
+                    "type": ["array", "null"],
+                    "items": {"type": "string"},
+                    "description": "Ignored local directories this part needs copied into its writable checkout, relative to the parent repository."
+                  },
+                  "needs": {
+                    "type": ["array", "null"],
+                    "description": "MCP access genuinely needed for this part. Use only exact server names and roles offered in the input. Null when this part has no such need.",
+                    "items": {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "required": ["server", "role"],
+                      "properties": {
+                        "server": {"type": "string"},
+                        "role": {"enum": ["lead", "worker"]}
+                      }
+                    }
+                  },
+                  "access_needs": {
+                    "type": ["array", "null"],
+                    "description": "What the worker needs for this part: a program that isn't on the computer, or a project permission. Request home_folder or outside_sandbox only when the input establishes that need. Use null when nothing is needed.",
+                    "items": {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "required": ["access", "what", "program"],
+                      "properties": {
+                        "access": {"enum": ["home_folder", "outside_sandbox", "program"]},
+                        "what": {"type": "string", "description": "What the customer allows, in plain words that complete \"This project needs …\", such as \"Unity on your computer\" or \"Godot, a free game engine\""},
+                        "program": {"type": ["string", "null"], "description": "With access program: a name find_programs says the app can install, such as godot or node@22. Null otherwise."}
+                      }
+                    }
+                  },
                   "image": {
                     "type": "boolean",
                     "description": "True only if the part requires native image synthesis for a project file. Leave model and effort null for automatic selection within the profile."
                   },
                   "narrow": {
-                    "type": "boolean"
+                    "type": "boolean",
+                    "description": "True for a small edit that its check proves, such as another text, colour or value. The app uses the small-edit model at low effort and no Reviewer tries it."
                   }
                 }
               },
@@ -389,8 +549,7 @@
               "additionalProperties": false,
               "required": [
                 "keep",
-                "cancel",
-                "add"
+                "cancel"
               ],
               "properties": {
                 "keep": {
@@ -400,12 +559,6 @@
                   }
                 },
                 "cancel": {
-                  "type": "array",
-                  "items": {
-                    "type": "string"
-                  }
-                },
-                "add": {
                   "type": "array",
                   "items": {
                     "type": "string"
@@ -423,41 +576,13 @@
                   "items": {
                     "type": "object",
                     "additionalProperties": false,
-                    "required": ["path", "mode"],
+                    "required": ["path"],
                     "properties": {
-                      "path": { "type": "string" },
-                      "mode": { "type": "string", "enum": ["copy", "link"] }
+                      "path": { "type": "string" }
                     }
                   }
                 }
               }
-            },
-            "check_folder": {"type":["string","null"]},
-            "milestone_check": {
-              "anyOf": [
-                {
-                  "type": "object",
-                  "additionalProperties": false,
-                  "required": [
-                    "cmd",
-                    "timeout_s"
-                  ],
-                  "properties": {
-                    "cmd": {
-                      "type": "string",
-                      "description": "Optional merged check for a multi-part milestone, run in a warm project workspace; exit 0 means pass"
-                    },
-                    "timeout_s": {
-                      "type": "integer",
-                      "minimum": 10,
-                      "maximum": 3600
-                    }
-                  }
-                },
-                {
-                  "type": "null"
-                }
-              ]
             }
           }
         },
@@ -469,6 +594,10 @@
     "done": {
       "type": "boolean",
       "description": "true only with review.verdict=accept on the last milestone"
+    },
+    "go_on": {
+      "type": "boolean",
+      "description": "true only when the prompt says that the work is stopped or paused, and the customer wants it to go on now"
     }
   }
 }

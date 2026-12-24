@@ -1,38 +1,35 @@
+import { Icon } from './icons';
 import { useEffect, useRef, useState } from 'preact/hooks';
-import type { Channel, Engine, Member, Message as M, Part } from '../contract';
+import type { Channel, Engine, Member, Message as M, Part, ProviderStatus, Snapshot } from '../contract';
 import { Composer } from './Composer';
-import type { MessageActions } from './Message';
-import type { State } from '../store';
-import { MessageView } from './Message';
+import { Doing } from './Doing';
+import { MessageView, hasRow, type MessageActions } from './Message';
+import { modelLine } from './providers';
+import { olderPager, prependOlder } from './older';
 
 /** A part's conversation, shown in the main chat area; its details sit in the side panel (PartInfo). */
 export function PartThread({ channel, part, s, engine, onClose, actions, focusMessage }: {
-  channel: Channel | undefined; part: Part; s: State; engine: Engine; onClose: () => void; actions: MessageActions; focusMessage?: string;
+  channel: Channel | undefined; part: Part; s: Snapshot; engine: Engine; onClose: () => void; actions: MessageActions; focusMessage?: string;
 }) {
   const owner = s.channels.find(c => c.projectId === part.projectId && c.kind === 'project');
-  // Thread messages live in their own thread channel (step 3) or in the project channel with threadOf (step 4).
+  // The part's own record, and what the project chat says to and from its worker.
+  const workerId = `worker:${part.id}`;
   const [older, setOlder] = useState<M[]>([]);
   const [exhausted, setExhausted] = useState(false);
-  const loaded = useRef(false);
-  const cursor = useRef<number>();
-  const live = [...(channel ? s.messages[channel.id] ?? [] : []), ...(owner ? (s.messages[owner.id] ?? []).filter(m => m.threadOf === part.id) : [])];
+  const live = [...(channel ? s.messages[channel.id] ?? [] : []), ...(owner ? (s.messages[owner.id] ?? []).filter(m => m.author.id === workerId || m.targetMemberId === workerId) : [])];
   const messages = [...new Map([...older, ...live].map(m => [m.id, m])).values()]
     .sort((a, b) => (a.seq ?? 0) - (b.seq ?? 0) || a.at.localeCompare(b.at));
+  const [pager] = useState(() => olderPager(before => engine.history(owner!.id, { threadOf: part.id, before, limit: 100 })));
   const loadOlder = async () => {
-    if (!owner || loaded.current || exhausted) return false;
-    loaded.current = true;
-    try {
-      const page = await engine.history(owner.id, { threadOf: part.id, before: cursor.current ?? messages[0]?.seq, limit: 100 });
-      if (page.length < 100) setExhausted(true);
-      if (!page.length) return false;
-      cursor.current = page[0].seq;
-      setOlder(previous => [...page, ...previous]);
-      return true;
-    } catch { return false; }
-    finally { loaded.current = false; }
+    if (!owner || exhausted) return false;
+    const got = await pager(messages.find(m => m.seq)?.seq).catch(() => null);
+    if (!got || got.joined) return false;
+    if (got.page.length < 100) setExhausted(true);
+    setOlder(o => prependOlder(got.page, o));
+    return got.page.length > 0;
   };
   const members = s.members.filter(m => m.projectId === part.projectId);
-  const worker = members.find(m => m.kind === 'worker' && m.name === part.worker) ?? null;
+  const worker = members.find(m => m.id === workerId) ?? null;
   const [replyTo, setReplyTo] = useState<M | null>(null);
   const [target, setTarget] = useState<Member | null>(worker);
   const content = useRef<HTMLDivElement>(null);
@@ -56,7 +53,7 @@ export function PartThread({ channel, part, s, engine, onClose, actions, focusMe
 
   return <main class="main part-thread" aria-label="Part thread">
     <div class="head">
-      <button class="btn back-thread" type="button" onClick={onClose} title={`Back to the ${owner?.title ?? 'project'} chat`}>Back to {owner?.title ?? 'project'}</button>
+      <button class="btn back-thread" type="button" onClick={onClose} title={`Back to the ${owner?.title ?? 'project'} chat`}><Icon name="back" size={14} />Back to {owner?.title ?? 'project'}</button>
       <span class="t thread-title">{part.title}</span>
       <span class="pill">{part.status}</span>
     </div>
@@ -69,19 +66,20 @@ export function PartThread({ channel, part, s, engine, onClose, actions, focusMe
       });
     }}>
       {messages.length === 0 && <p class="thread-empty">Worker reports and checks appear here.</p>}
-      {messages.map(message => <MessageView key={message.id} m={message} me={s.me.initials}
+      {messages.filter(hasRow).map(message => <MessageView key={message.id} m={message} me={s.me.initials}
         onChannel={() => undefined} onJump={id => document.getElementById(`msg-${id}`)?.scrollIntoView({ block: 'center' })}
-        actions={{ ...actions, onReply: setReplyTo }} replying={replyTo?.id === message.id} />)}
+        actions={{ ...actions, onReply: setReplyTo }} replying={replyTo?.id === message.id}
+        recipientName={members.find(m => m.id === message.targetMemberId)?.name} />)}
     </div>
-    <div class="typing typing-out" role="status">{channel && s.activity[channel.id] ? <><i></i><i></i><i></i>{s.activity[channel.id].replace(/`/g, '')}</> : null}</div>
-    {owner && <Composer engine={engine} channelId={owner.id} projectId={part.projectId} threadOf={part.id} members={members}
-      placeholder={`Message the ${part.title} thread`} replyTo={replyTo} setReplyTo={setReplyTo} target={target} setTarget={setTarget} focusKey={part.id} />}
+    <div class="typing typing-out" role="status">{channel && s.activity[channel.id] && <><i></i><i></i><i></i><Doing activity={s.activity[channel.id]} /></>}</div>
+    {owner && <Composer engine={engine} channelId={owner.id} projectId={part.projectId} members={members.filter(m => m.kind === 'lead' || m === worker)}
+      placeholder={`Message ${worker?.name ?? 'the Lead'}`} replyTo={replyTo} setReplyTo={setReplyTo} target={target ?? worker} setTarget={setTarget} focusKey={part.id} />}
   </main>;
 }
 
 /** The open part's details, in the side panel next to its thread. */
-export function PartInfo({ part }: { part: Part }) {
-  const agent = [part.worker, part.provider === 'codex' ? 'Codex' : part.provider === 'claude' ? 'Claude' : part.provider, part.model].filter(Boolean).join(', ');
+export function PartInfo({ part, providers }: { part: Part; providers: ProviderStatus[] }) {
+  const agent = [part.worker, modelLine(part, providers)].filter(Boolean).join(', ');
   return <aside class="right part-info" aria-label="Part details">
     <div class="rh">Part <span class="pill">{part.status}</span></div>
     <div class="rb">

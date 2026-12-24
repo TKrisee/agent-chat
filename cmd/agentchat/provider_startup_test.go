@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/TKrisee/agent-chat/internal/runner"
 	"github.com/TKrisee/agent-chat/internal/store"
 )
 
@@ -36,31 +37,30 @@ func TestStartupReportsMissingAndOldProviderVersions(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			db, err := store.Open(filepath.Join(root, "state.sqlite3"))
+			db, err := store.Open(filepath.Join(root, "state.sqlite3"), nil)
 			if err != nil {
 				t.Fatal(err)
 			}
 			defer db.Close()
-			agents, err := openAgentRuns(t.Context(), root, db, nil, nil)
-			if err == nil || agents == nil || agents.runtime == nil {
-				t.Fatalf("startup did not return provider diagnostics before check sandbox preflight: %v", err)
+			providers := &providerRuntime{database: db, data: root}
+			if _, err := openAgentRuns(t.Context(), providers, nil, nil, mcpBinding{}); err == nil {
+				t.Fatal("startup passed without a usable provider")
 			}
-			status := agents.runtime.observed
 			for name, want := range map[string]string{"codex": test.wantCodex, "claude": test.wantClaude} {
-				value := status[name].status
+				value := providers.account(name).status
 				if !strings.Contains(value.Note, want) ||
 					(name == "codex" && !strings.Contains(value.Note, "0.177.1")) ||
-					(name == "claude" && !strings.Contains(value.Note, "2.1.248")) {
+					(name == "claude" && !strings.Contains(value.Note, runner.MinimumClaudeVersion)) {
 					t.Fatalf("unexpected %s startup note: %q", name, value.Note)
 				}
 				if value.Installed != strings.Contains(want, "too old") {
 					t.Fatalf("unexpected %s installed flag: %v", name, value.Installed)
 				}
 			}
-			if test.codex != "" && status["codex"].status.Version != "0.177.0" {
+			if test.codex != "" && providers.account("codex").status.Version != "0.177.0" {
 				t.Fatal("Codex version was lost")
 			}
-			if test.claude != "" && status["claude"].status.Version != "2.1.247" {
+			if test.claude != "" && providers.account("claude").status.Version != "2.1.247" {
 				t.Fatal("Claude version was lost")
 			}
 		})

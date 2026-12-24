@@ -14,67 +14,45 @@ import (
 	"time"
 )
 
-func TestCodexImageTransferAnchoredAndExclusive(t *testing.T) {
+func TestCodexImageTransferStaysInItsFolders(t *testing.T) {
 	var encoded bytes.Buffer
 	if err := png.Encode(&encoded, image.NewRGBA(image.Rect(0, 0, 1, 1))); err != nil {
 		t.Fatal(err)
 	}
 	pixels := encoded.Bytes()
-	for _, test := range []string{"good", "file_id", "outside_hint", "wrong_item", "wrong_bytes", "symlink", "in_root_symlink", "hardlink", "no_overwrite", "destination_symlink", "stale_thread"} {
+	for _, test := range []string{"good", "outside_hint", "wrong_item", "wrong_thread", "symlink", "not_png", "no_overwrite", "destination_symlink"} {
 		t.Run(test, func(t *testing.T) {
 			home, cwd := t.TempDir(), t.TempDir()
-			scope, err := prepareImageScope(home, cwd)
-			if err != nil {
-				t.Fatal(err)
+			scope := prepareImageScope(home, cwd)
+			if scope == nil {
+				t.Fatal("image staging unavailable")
 			}
-			if err := scope.bindThread("thread-1"); err != nil {
-				t.Fatal(err)
-			}
-			if _, err := os.Lstat(filepath.Join(home, generatedImageDirectory)); !os.IsNotExist(err) {
-				t.Fatal("reserving a worker modified the Codex home")
-			}
-			if err := os.MkdirAll(scope.sourcePath, 0700); err != nil {
+			source := filepath.Join(home, generatedImageDirectory, "thread-1")
+			if err := os.MkdirAll(source, 0700); err != nil {
 				t.Fatal(err)
 			}
 			const name = "call-1.png"
-			native := filepath.Join(scope.sourcePath, name)
+			native := filepath.Join(source, name)
 			outside := filepath.Join(t.TempDir(), name)
 			if err := os.WriteFile(outside, pixels, 0600); err != nil {
 				t.Fatal(err)
 			}
-			item := imageItem{status: "completed", savedPath: native, inline: true, digest: sha256.Sum256(pixels)}
+			item := imageItem{status: "completed", savedPath: native}
+			thread := "thread-1"
+			var err error
 			switch test {
-			case "file_id":
-				item.inline, item.fileRef = false, true
 			case "outside_hint":
 				item.savedPath = outside
 			case "wrong_item":
-				item.savedPath = filepath.Join(scope.sourcePath, "neighbor.png")
-			case "wrong_bytes":
-				item.digest = [32]byte{}
-			case "stale_thread":
-				scope.sourceIdentity, err = os.Stat(scope.sourcePath)
-				if err != nil {
-					t.Fatal(err)
-				}
-				if err := os.Rename(scope.sourcePath, scope.sourcePath+"-old"); err != nil {
-					t.Fatal(err)
-				}
-				if err := os.Mkdir(scope.sourcePath, 0700); err != nil {
-					t.Fatal(err)
-				}
+				item.savedPath = filepath.Join(source, "neighbor.png")
+			case "wrong_thread":
+				thread = "thread-2"
 			}
 			switch test {
 			case "symlink":
 				err = os.Symlink(outside, native)
-			case "in_root_symlink":
-				other := filepath.Join(scope.sourcePath, "neighbor.png")
-				if err := os.WriteFile(other, pixels, 0600); err != nil {
-					t.Fatal(err)
-				}
-				err = os.Symlink("neighbor.png", native)
-			case "hardlink":
-				err = os.Link(outside, native)
+			case "not_png":
+				err = os.WriteFile(native, []byte("not an image"), 0600)
 			default:
 				err = os.WriteFile(native, pixels, 0600)
 			}
@@ -95,15 +73,13 @@ func TestCodexImageTransferAnchoredAndExclusive(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			rel, sum, err := scope.transfer(cwd, "call-1", item)
-			wantSuccess := test == "good" || test == "file_id"
+			rel, sum, err := scope.transfer(cwd, thread, "call-1", item)
+			wantSuccess := test == "good"
 			if wantSuccess != (err == nil) {
 				t.Fatalf("unexpected transfer status: %v", err)
 			}
-			_, err = os.Lstat(native)
-			wantNativeRemoved := wantSuccess || test == "no_overwrite" || test == "destination_symlink"
-			if wantNativeRemoved != os.IsNotExist(err) {
-				t.Fatal("source cleanup did not match provenance")
+			if _, err := os.Lstat(native); wantSuccess != os.IsNotExist(err) {
+				t.Fatal("the Codex copy is removed only after a transfer")
 			}
 			if wantSuccess {
 				destination, err := os.ReadFile(filepath.Join(cwd, rel))
@@ -120,6 +96,9 @@ func TestCodexImageTransferAnchoredAndExclusive(t *testing.T) {
 			if got, err := os.ReadFile(outside); err != nil || !bytes.Equal(got, pixels) {
 				t.Fatal("outside file changed")
 			}
+			if entries, _ := os.ReadDir(filepath.Dir(outside)); len(entries) != 1 {
+				t.Fatal("transfer wrote outside the worktree")
+			}
 		})
 	}
 }
@@ -128,7 +107,7 @@ func TestCodexImageFrameDropsInlineAndKeepsOrdinaryLimit(t *testing.T) {
 	payload := []byte(strings.Repeat("x", maxFrame))
 	message := map[string]any{"method": "item/completed", "params": map[string]any{
 		"threadId": "thread-1", "turnId": "turn-1", "item": map[string]any{
-			"id": "call-1", "type": "imageGeneration", "status": "completed", "result": base64.StdEncoding.EncodeToString(payload),
+			"id": "call-1", "type": "imageGeneration", "status": "completed", "savedPath": "/codex/call-1.png", "result": base64.StdEncoding.EncodeToString(payload),
 		},
 	}}
 	raw, err := json.Marshal(message)
@@ -136,7 +115,7 @@ func TestCodexImageFrameDropsInlineAndKeepsOrdinaryLimit(t *testing.T) {
 		t.Fatal(err)
 	}
 	f, err := decodeFrame(raw)
-	if err != nil || f.params != "" || !f.image.inline || f.image.digest != sha256.Sum256(payload) || f.turn != "turn-1" || f.thread != "thread-1" {
+	if err != nil || f.image != (imageItem{status: "completed", savedPath: "/codex/call-1.png"}) || f.turn != "turn-1" || f.thread != "thread-1" {
 		t.Fatal("image frame did not retain only the scoped result evidence")
 	}
 	raw = bytes.Replace(raw, []byte(`"type":"imageGeneration"`), []byte(`"type":"commandExecution"`), 1)
@@ -145,15 +124,11 @@ func TestCodexImageFrameDropsInlineAndKeepsOrdinaryLimit(t *testing.T) {
 	}
 }
 
-func TestUnsafeImageStagingDoesNotBlockOrdinaryCodexWorkers(t *testing.T) {
-	for _, test := range []string{"symlink", "missing", "overlap"} {
+func TestUnavailableImageStagingDoesNotBlockOrdinaryCodexWorkers(t *testing.T) {
+	for _, test := range []string{"missing", "overlap"} {
 		t.Run(test, func(t *testing.T) {
 			home, cwd := t.TempDir(), t.TempDir()
 			switch test {
-			case "symlink":
-				if err := os.Symlink(t.TempDir(), filepath.Join(home, generatedImageDirectory)); err != nil {
-					t.Fatal(err)
-				}
 			case "missing":
 				home = filepath.Join(home, "absent")
 			case "overlap":
@@ -161,11 +136,11 @@ func TestUnsafeImageStagingDoesNotBlockOrdinaryCodexWorkers(t *testing.T) {
 			}
 			t.Setenv("CODEX_HOME", home)
 			t.Setenv("AGENTCHAT_FIXTURE_VERSION", "0.177.1")
-			c, _ := startFixture(t, time.Second)
+			c := startCodex(t)
 			options := SessionOptions{CWD: cwd, WritableRoot: cwd, Role: "worker"}
-			ordinary := openFixture(t, c, options).(*session)
+			ordinary := openChannel(t, c, options).(*session)
 			if ordinary.images != nil {
-				t.Fatal("unsafe staging enabled image generation")
+				t.Fatal("unavailable staging enabled image generation")
 			}
 			if err := ordinary.Close(t.Context()); err != nil {
 				t.Fatal(err)
@@ -179,16 +154,14 @@ func TestUnsafeImageStagingDoesNotBlockOrdinaryCodexWorkers(t *testing.T) {
 }
 
 func TestCodexImageTransferFailureRejectsCompletedTurn(t *testing.T) {
-	turn := &Turn{
-		session: &session{c: &Codex{stall: time.Second}, images: &imageScope{}},
+	turn := &codexTurn{
+		Turn:    newTurn(nil),
+		session: &session{c: &Codex{stall: time.Second}, id: "thread-1", images: &imageScope{}},
 		id:      "turn-1",
 		ready:   true,
-		events:  make(chan Event, 4),
-		done:    make(chan struct{}),
 	}
-	turn.handleLocked(frame{method: "item/started", kind: "imageGeneration", turn: turn.id, item: "call-1", image: imageItem{status: "in_progress"}})
 	turn.handleLocked(frame{method: "item/completed", kind: "imageGeneration", turn: turn.id, item: "call-1", image: imageItem{
-		status: "completed", fileRef: true, savedPath: filepath.Join(t.TempDir(), "outside.png"),
+		status: "completed", savedPath: filepath.Join(t.TempDir(), "outside.png"),
 	}})
 	turn.handleLocked(frame{method: "turn/completed", turn: turn.id, status: "completed"})
 	event := <-turn.events
@@ -197,18 +170,20 @@ func TestCodexImageTransferFailureRejectsCompletedTurn(t *testing.T) {
 	}
 }
 
-func TestCodexImageWorkerAcceptsNewerSupportedVersion(t *testing.T) {
+func TestCodexImageWorkerAttachesTheGeneratedImage(t *testing.T) {
 	home, cwd := t.TempDir(), t.TempDir()
 	t.Setenv("CODEX_HOME", home)
-	t.Setenv("AGENTCHAT_FIXTURE_VERSION", "0.177.2")
-	c, _ := startFixture(t, time.Second)
-	options := SessionOptions{CWD: cwd, WritableRoot: cwd, Role: "worker", Image: true}
-	channel := openFixture(t, c, options).(*session)
+	c := startCodex(t)
+	channel := openChannel(t, c, SessionOptions{CWD: cwd, WritableRoot: cwd, Role: "worker", Image: true})
 	defer channel.Close(t.Context())
-	if channel.images == nil {
-		t.Fatal("newer supported Codex worker did not bind verified staging")
-	}
 	if _, err := os.Lstat(filepath.Join(home, generatedImageDirectory)); !os.IsNotExist(err) {
 		t.Fatal("opening an image worker wrote to the Codex home")
+	}
+	events := collect(t, startTurn(t, channel, "generate-image"), OutcomeCompleted)
+	end := events[len(events)-1]
+	const want = "generated_images/call-1.png"
+	data, err := os.ReadFile(filepath.Join(cwd, filepath.FromSlash(want)))
+	if err != nil || len(end.GeneratedImages) != 1 || end.GeneratedImages[0] != want || end.GeneratedImageDigests[want] != sha256.Sum256(data) {
+		t.Fatalf("generated image not attached: %+v, %v", end, err)
 	}
 }

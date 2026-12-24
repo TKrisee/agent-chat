@@ -3,337 +3,176 @@ package project
 import (
 	"context"
 	"errors"
-	"fmt"
-	"maps"
-	"os"
-	"path/filepath"
 	"slices"
-
-	"github.com/TKrisee/agent-chat/internal/store"
-	"github.com/TKrisee/agent-chat/internal/workspace"
 )
 
-type waveUpdate struct {
-	MessageID        string
-	Correction       string
-	Revision         int
-	Ordinary         bool
-	Routed           bool
-	KeepEdits        map[string]bool
-	FallbackRestarts []string
-	Output           leadTurn
+// runningPart is a part whose worker is at work, until its result is in.
+type runningPart struct {
+	stop    context.CancelFunc
+	dropped bool // the plan has no use for it any more
 }
 
-func (u *waveUpdate) cancels(partID string) bool {
-	return u != nil && u.Output.Plan != nil && slices.Contains(u.Output.Plan.Changes.Cancel, partID)
-}
-
-func (u *waveUpdate) interruptAffected(active map[string]context.CancelFunc) {
-	for id, stop := range active {
-		if u.cancels(id) {
-			stop()
+// runParts builds the milestone. It starts every part whose dependencies are
+// done, combines each one as it finishes and starts the next, until all are
+// done, one fails or the work waits. A decision from the chat applies between
+// two of these steps: the parts a new plan drops stop, those it keeps run on,
+// and its new ones start at once. The worker slots bound how many run at the
+// same time across all projects.
+func (e *Engine) runParts(ctx context.Context, s *projectState, packet string) error {
+	if err := e.syncIntegration(ctx, s); err != nil {
+		return err
+	}
+	changed, closeBuild := e.openBuild(s.ChannelID)
+	defer closeBuild()
+	running := map[string]*runningPart{}
+	finished := make(chan startedPart)
+	revision := s.Plan.Revision
+	var failures error
+	for {
+		if s.Plan.Revision != revision {
+			revision = s.Plan.Revision
+			for id, part := range running {
+				if !slices.Contains(s.Plan.Changes.Keep, id) {
+					part.dropped = true
+					part.stop()
+				}
+			}
+			_, err := e.contextPacket(ctx, s) // workers read the plan there
+			failures = errors.Join(failures, err)
 		}
-	}
-}
-
-func (e *Engine) wakeWave(channelID string) {
-	e.activeMu.Lock()
-	defer e.activeMu.Unlock()
-	select {
-	case e.waveWake[channelID] <- struct{}{}:
-	default:
-	}
-}
-
-func (e *Engine) runWave(ctx context.Context, s *projectState, wave []partSpec, trees []workspace.Worktree, packet string) ([]partResult, error) {
-	inputWake := make(chan struct{}, 1)
-	e.activeMu.Lock()
-	if e.waveWake == nil {
-		e.waveWake = make(map[string]chan struct{})
-	}
-	e.waveWake[s.ChannelID] = inputWake
-	e.activeMu.Unlock()
-	defer func() {
-		e.activeMu.Lock()
-		delete(e.waveWake, s.ChannelID)
-		e.activeMu.Unlock()
-	}()
-	inputWake <- struct{}{} // Close the interval between the preflight read and wave registration.
-
-	type finishedPart struct {
-		index  int
-		result partResult
-	}
-	finished := make(chan finishedPart, len(wave))
-	cancel := make(map[string]context.CancelFunc, len(wave))
-	steers := make(map[string]*waveSteer, len(wave))
-	for i, part := range wave {
-		steer := &waveSteer{}
-		steers[part.ID] = steer
-		workerCtx, stop := context.WithCancel(ctx)
-		workerCtx = context.WithValue(workerCtx, waveSteerKey{}, steer)
-		cancel[part.ID] = stop
-		go func() {
-			defer stop()
-			finished <- finishedPart{index: i, result: e.runPart(workerCtx, s, part, trees[i], packet)}
-		}()
-	}
-
-	results := make([]partResult, len(wave))
-	var planningErr error
-	remaining := len(wave)
-	for remaining > 0 {
-		select {
-		case result := <-finished:
-			results[result.index] = result.result
-			remaining--
-		case <-inputWake:
-			if s.WaveUpdate != nil || planningErr != nil || ctx.Err() != nil {
-				continue
+		if failures == nil && ctx.Err() == nil {
+			var ready []partSpec
+			ready, failures = e.nextParts(ctx, s, running)
+			for _, part := range ready {
+				partCtx, stop := context.WithCancel(ctx)
+				running[part.ID] = &runningPart{stop: stop}
+				go func() { finished <- e.startPart(partCtx, s, part, packet) }()
 			}
-			var live []partSpec
-			for _, part := range wave {
-				if steers[part.ID].active() {
-					live = append(live, part)
+		}
+		if len(running) == 0 {
+			if err := errors.Join(ctx.Err(), failures); err != nil {
+				return err
+			}
+			if len(s.Completed) < len(s.Plan.Parts) {
+				if !e.parked(ctx, s) {
+					return errors.New("no runnable part remains in this plan")
 				}
-			}
-			planningErr = e.reviewWaveInput(ctx, s, packet, live)
-			if planningErr != nil || s.WaveUpdate == nil {
-				continue
-			}
-			for _, part := range wave {
-				if !s.WaveUpdate.cancels(part.ID) {
-					continue
-				}
-				steer := steers[part.ID]
-				if steer.accept(ctx, s.WaveUpdate, part) {
-					partID := store.ProjectPartID(s.ProjectID, s.Plan.Milestone.Number, part.ID)
-					message := store.Message{ID: s.WaveUpdate.MessageID, Author: store.Author{ID: s.RequesterID, Kind: "operator"}}
-					e.receiveInput(ctx, inputReceipt{message: message, recipient: "worker:" + partID},
-						&store.MessageSteering{Into: "worker", During: "active work"})
-					if name := steer.workerName(); name != "" {
-						_ = e.post(ctx, s, "Told "+name+" to follow the revised assignment.")
+				if s.Control == "" {
+					if err := e.showQuestion(ctx, s); err != nil {
+						return err
 					}
-					continue
 				}
-				if s.WaveUpdate.Routed {
-					steer.requestRestart(s.WaveUpdate.KeepEdits[part.ID])
-				}
-				cancel[part.ID]()
+			}
+			return e.flushCleanup(ctx, s)
+		}
+		select {
+		case <-changed:
+			failures = errors.Join(failures, e.applyHanded(ctx, s))
+		case item := <-finished:
+			part := running[item.result.part.ID]
+			part.stop()
+			delete(running, item.result.part.ID)
+			if ctx.Err() == nil && !part.dropped {
+				failures = errors.Join(failures, e.settlePart(ctx, s, item, packet))
 			}
 		}
 	}
-	return results, planningErr
 }
 
-func (e *Engine) reviewWaveInput(ctx context.Context, s *projectState, packet string, live []partSpec) error {
-	inputs, err := e.cfg.Store.PendingProjectInputs(ctx)
-	if err != nil {
-		return err
+// nextParts are the parts that can start now. Those that wait for the
+// operator can't.
+func (e *Engine) nextParts(ctx context.Context, s *projectState, running map[string]*runningPart) ([]partSpec, error) {
+	if err := e.offerPersonalSkills(ctx, s); err != nil {
+		return nil, err
 	}
-	var message store.Message
-	for _, input := range inputs {
-		if input.ChannelID == s.ChannelID && !isNonWorkInput(input) && messageControl(input) == "" && !isAnswer(input) && input.TargetMemberID == "" && input.ThreadOf == "" && input.Skill == "" {
-			message = input
-			break
+	if e.parked(ctx, s) {
+		return nil, nil
+	}
+	held, _ := e.heldParts(ctx, s)
+	ready := slices.DeleteFunc(readyParts(s.Plan, s.Completed), func(part partSpec) bool {
+		return running[part.ID] != nil || slices.Contains(held, part.ID)
+	})
+	if len(ready) == 0 {
+		return nil, nil
+	}
+	if err := e.progress(ctx, s, "running", "Building milestone"); err != nil {
+		return nil, err
+	}
+	for i, part := range ready {
+		var err error
+		if ready[i], err = e.settlePartSkills(ctx, s, part); err != nil {
+			return ready[:i], err
 		}
 	}
-	if message.ID == "" {
-		return nil
-	}
-	if len(live) != 0 && ordinaryWaveCorrection(message) {
-		decision, routeErr := e.routeLiveCorrection(ctx, s, message, live)
-		reason := "routing-error"
-		if routeErr == nil {
-			if decision.Image != nil {
-				return e.operatorImage(ctx, s, message, *decision.Image)
-			}
-			if update := routedWaveUpdate(s, message, live, decision); update != nil {
-				logWaveRoute("routed")
-				return e.saveWaveUpdate(ctx, s, update)
-			}
-			switch decision.Route {
-			case "new_scope":
-				reason = "new-scope"
-			case "question":
-				reason = "question"
-			case "no_live_part":
-				reason = "no-live-part"
-			default:
-				reason = "revision-rejected"
-			}
-		} else {
-			s.mu.Lock()
-			quarantined := s.Quarantine != ""
-			s.mu.Unlock()
-			if quarantined {
-				return routeErr
-			}
-		}
-		logWaveRoute(reason)
-	}
-	channel, err := e.open(ctx, filepath.Dir(packet), "lead", "", "", false, turnScope{ProjectID: s.ProjectID, ReplyOnly: true, OfflineOnly: s.correctMilestoneActive(), mcpDirectory: s.Repository.Folder, mcpRepository: s.Repository, mcpChannels: []string{s.ChannelID}})
-	if err != nil {
-		return err
-	}
-	defer closeChannel(channel)
-	prompt := fmt.Sprintf("Operator message %s while the app executes milestone %d revision %d: %s\nRead the current plan in %s. Answer questions in replies. If accepted work must change, revise this same milestone, keep unchanged parts and cancel only affected parts (including dependents of replaced parts). The app will interrupt canceled active attempts once the revision is saved. Do not review or approve delivery here. Handle only this operator message.",
-		message.ID, s.Plan.Milestone.Number, s.Plan.Revision, message.Text, packet)
-	if ordinaryWaveCorrection(message) && len(s.Plan.Parts) == 1 {
-		prompt += "\nIf just this part's goal or check changes, cancel and re-add the same part ID. Put the complete corrected instructions in its goal. Keep unchanged worker settings and dependencies."
-	}
-	if message.ThreadOf != "" {
-		prompt += "\nThe operator directed this message to part " + message.ThreadOf + "."
-	}
-	var output leadTurn
-	ctx = context.WithValue(ctx, privateTurnKey{}, true) // Later messages stay queued for their own validated decision.
-	ctx = context.WithValue(ctx, receiptKey{}, inputReceipt{message: message, recipient: "lead:" + s.ProjectID})
-
-	if err := e.askLead(ctx, channel, s, "Reviewing an operator correction", prompt, &output, func() error {
-		if output.Image != nil {
-			return validateImageReply(output, message)
-		}
-		if output.Review != nil || output.Done {
-			return errors.New("in-flight corrections cannot review or complete a milestone")
-		}
-		if output.Plan != nil {
-			return validatePlan(*output.Plan, &s.Plan, s.Roadmap[s.Plan.Milestone.Number-1])
-		}
-		return nil
-	}); err != nil {
-		return err
-	}
-	if output.Image != nil {
-		return e.operatorImage(ctx, s, message, *output.Image)
-	}
-	return e.saveWaveUpdate(ctx, s, &waveUpdate{MessageID: message.ID, Correction: message.Text,
-		Revision: s.Plan.Revision, Output: output, FallbackRestarts: replacedLiveParts(live, output.Plan)})
+	_, err := e.contextPacket(ctx, s) // with the answers since the last one
+	return ready, err
 }
 
-func (e *Engine) saveWaveUpdate(ctx context.Context, s *projectState, update *waveUpdate) error {
+// startedPart is a part's run, or the preparation of its folder that failed.
+type startedPart struct {
+	result partResult
+	setup  error
+}
+
+// startPart takes a worker slot, prepares the part's folder and runs its worker.
+func (e *Engine) startPart(ctx context.Context, s *projectState, part partSpec, packet string) startedPart {
+	select {
+	case e.slots <- struct{}{}:
+		defer func() { <-e.slots }()
+	case <-pausing(ctx):
+		return startedPart{result: partResult{part: part, err: errInputPending}}
+	case <-ctx.Done():
+		return startedPart{result: partResult{part: part, err: ctx.Err()}}
+	}
+	prep, clear := e.activity(ctx, "", "Preparing the part's workspace", s.ChannelID, "thread:"+s.partID(part.ID))
+	tree, resumed, err := e.prepareWavePart(prep, s, part)
+	clear()
+	// A part cancelled while its folder was prepared reports that instead.
+	if err != nil || ctx.Err() != nil {
+		return startedPart{result: partResult{part: part, tree: tree, err: ctx.Err()}, setup: err}
+	}
+	return startedPart{result: e.runPart(ctx, s, part, tree, resumed, packet)}
+}
+
+// settlePart combines a finished part, or says why its work can't go on.
+func (e *Engine) settlePart(ctx context.Context, s *projectState, item startedPart, packet string) error {
+	result := item.result
+	if item.setup != nil && result.err == nil {
+		return item.setup
+	}
 	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.WaveUpdate = update
-	if err := e.saveLocked(ctx, s, ""); err != nil {
-		s.WaveUpdate = nil
-		return err
+	s.LearningEvidence = append(s.LearningEvidence, result.failures...)
+	s.mu.Unlock()
+	if e.switchProvider(ctx, s, result) {
+		return nil // the part runs again on another provider
 	}
-	return nil
-}
-
-func (e *Engine) finishWaveUpdate(ctx context.Context, s *projectState, adopted ...partResult) error {
-	update := s.WaveUpdate
-	if update == nil {
-		return nil
+	if errors.Is(result.err, errInputPending) {
+		return result.err // Pause refused its next turn; Resume runs it
 	}
-	if update.Revision != s.Plan.Revision {
-		return errors.New("saved operator revision no longer matches the running wave")
-	}
-	if s.Advance != nil {
-		if err := e.finishPart(ctx, s); err != nil {
+	if result.err != nil {
+		// A part that needs access waits for the one card; the rest of the
+		// milestone runs on. A card answered before settles at once, and the
+		// part runs as it decided.
+		asked, err := e.pauseForPermission(ctx, s, result.err, result.part.ID)
+		if err != nil {
 			return err
 		}
-	}
-	source := "input:" + update.MessageID
-	if err := e.saveQuestions(ctx, s, update.Output.Questions, source); err != nil {
-		return err
-	}
-	if err := e.replies(ctx, s, update.Output, source, store.Message{}); err != nil {
-		return err
-	}
-	previousPlan, previousCompleted, previousAttempts := s.Plan, maps.Clone(s.Completed), maps.Clone(s.Attempts)
-	previousNarrow, previousEvidence, previousRecheck := s.Narrow, s.NarrowEvidence, s.RecheckRequested
-	previousAssumptions, previousCorrections := s.Assumptions, s.LearningCorrections
-	previousPins := s.PartSkills
-	previousRestarts := maps.Clone(s.RestartedParts)
-	previousRetained := slices.Clone(s.Retained)
-	previousRouted := slices.Clone(s.RoutedResults)
-	if update.Output.Plan != nil {
-		if err := e.stageRevision(ctx, s, *update.Output.Plan); err != nil {
-			return err
+		if asked && s.Wait != nil && slices.Contains(s.Wait.Payload.Parts, result.part.ID) {
+			return e.partProgress(ctx, s, result.part, "queued", "Waits for your Allow or Deny", result.tree, result.provider, result.model)
 		}
-		transferred := make(map[string]partResult, len(adopted))
-		for _, result := range adopted {
-			index := slices.IndexFunc(update.Output.Plan.Parts, func(part partSpec) bool { return part.ID == result.part.ID })
-			if index < 0 {
-				continue
-			}
-			member, err := s.member(update.Output.Plan.Parts[index].Folder)
-			if err != nil || result.tree.Project != member.Repository {
-				continue
-			}
-			if result.steered || e.canReuseStoppedAttempt(ctx, s, result) {
-				transferred[result.part.ID] = result
-				delete(s.Attempts, result.part.ID)
-			}
+		if asked {
+			return nil
 		}
-		applyRevision(s, *update.Output.Plan)
-		for _, result := range adopted {
-			if _, ok := transferred[result.part.ID]; !ok {
-				continue
-			}
-			s.Attempts[result.part.ID] = result.tree
-			if result.steered {
-				s.RoutedResults = append(s.RoutedResults, routedPartResult{
-					Revision: s.Plan.Revision, ID: result.part.ID, Tree: result.tree, Commit: result.commit,
-					Check: result.check, Attempt: result.attempt, Provider: result.provider, Model: result.model,
-					WorkerName: result.workerName, Summary: result.summary, WorkerObservedProof: result.observedProof,
-				})
-			}
+		status, detail := "blocked", result.err.Error()
+		if _, limited := limitedProvider(result.err); limited {
+			status, detail = "queued", "Waits for new allowance"
 		}
-		restarted := update.FallbackRestarts
-		if update.Routed {
-			restarted = update.Output.Plan.Changes.Add
-		}
-		if len(restarted) > 0 {
-			if s.RestartedParts == nil {
-				s.RestartedParts = make(map[string]string)
-			}
-			for _, id := range restarted {
-				if !transferred[id].steered {
-					s.RestartedParts[id] = update.MessageID
-				}
-			}
-		}
-		if e.cfg.Skills != nil {
-			s.LearningCorrections = append(s.LearningCorrections, learningTail(update.Correction))
-		}
+		return errors.Join(partExecutionError(result.part.ID, result.err),
+			e.partProgress(ctx, s, result.part, status, detail, result.tree, result.provider, result.model))
 	}
-	s.Assumptions = append(s.Assumptions, update.Output.Assumptions...)
-	s.WaveUpdate = nil
-	if err := e.save(ctx, s, update.MessageID); err != nil {
-		s.WaveUpdate = update
-		s.Plan, s.Completed, s.Attempts = previousPlan, previousCompleted, previousAttempts
-		s.Narrow, s.NarrowEvidence, s.RecheckRequested = previousNarrow, previousEvidence, previousRecheck
-		s.Assumptions, s.LearningCorrections, s.RevisionAdvance = previousAssumptions, previousCorrections, nil
-		s.RestartedParts, s.Retained, s.RoutedResults = previousRestarts, previousRetained, previousRouted
-		s.PartSkills = previousPins
-		return err
+	err := e.combine(ctx, s, result, packet)
+	if err != nil && !errors.Is(err, errInputPending) {
+		return partExecutionError(result.part.ID, err)
 	}
-	if err := e.finishRevision(ctx, s); err != nil {
-		return err
-	}
-	if update.Output.Plan != nil {
-		return e.projectPlan(ctx, s)
-	}
-	return nil
-}
-
-func replacedLiveParts(live []partSpec, next *plan) []string {
-	if next == nil {
-		return nil
-	}
-	var restarted []string
-	for _, part := range live {
-		if slices.Contains(next.Changes.Cancel, part.ID) && slices.Contains(next.Changes.Add, part.ID) {
-			restarted = append(restarted, part.ID)
-		}
-	}
-	return restarted
-}
-
-func logWaveRoute(reason string) {
-	if os.Getenv("AGENTCHAT_BENCHMARK_TIMINGS") == "1" {
-		fmt.Fprintf(os.Stderr, "agentchat-benchmark stage=correction-route reason=%s elapsed_ms=0\n", reason)
-	}
+	return err
 }

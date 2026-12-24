@@ -2,10 +2,10 @@ package store
 
 import (
 	"bytes"
-	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -16,12 +16,37 @@ import (
 
 func openMCPStore(t *testing.T, path string, backend *credentialtest.Backend) *Store {
 	t.Helper()
-	st, err := OpenWithVault(path, credential.New(backend, filepath.Dir(path)))
+	st, err := Open(path, credential.New(backend, filepath.Dir(path)))
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { st.Close() })
 	return st
+}
+
+// resolvedMCP resolves every connector a role can use now, the way the MCP
+// proxy does: a locked or signed-out connector is left out.
+func resolvedMCP(t *testing.T, st *Store, projectID, role string) (map[string]MCPRuntimeServer, string) {
+	t.Helper()
+	catalog, _, err := st.MCPRuntimeCatalog(t.Context(), projectID, role)
+	if err != nil {
+		t.Fatal(err)
+	}
+	servers := map[string]MCPRuntimeServer{}
+	var revisions []string
+	for name, def := range catalog {
+		server, err := st.ResolveMCPRuntime(t.Context(), projectID, role, def.ID, def.Revision)
+		if errors.Is(err, ErrMCPCredentialsLocked) || errors.Is(err, ErrMCPSignInRequired) {
+			continue
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		servers[name] = server
+		revisions = append(revisions, def.Revision)
+	}
+	slices.Sort(revisions)
+	return servers, strings.Join(revisions, ",")
 }
 
 func checkMCPStorage(t *testing.T, path string, secrets ...string) {
@@ -42,299 +67,323 @@ func checkMCPStorage(t *testing.T, path string, secrets ...string) {
 	}
 }
 
-func TestMCPMigrationVerifiesBeforeScrubbingAndRetriesLockedRows(t *testing.T) {
-	ctx := t.Context()
-	path := filepath.Join(t.TempDir(), "legacy.sqlite")
-	st := openStore(t, path)
-	p, _, err := st.CreateProject(ctx, OperatorID, ProjectInput{Name: "Project", Folder: t.TempDir()})
-	if err != nil {
-		t.Fatal(err)
-	}
-	const url = "https://example.test/mcp"
-	if _, err := st.db.ExecContext(ctx, `
-DROP TABLE mcp_scrub_pending;
-DROP TABLE mcp_credential_cleanup;
-ALTER TABLE mcp_oauth DROP COLUMN credential_ref;
-PRAGMA user_version=16;
-INSERT INTO mcp_servers VALUES
- ('env','env',CAST('{"Command":"helper","Env":{"TOKEN":"legacy-env-secret"}}' AS BLOB),'r1'),
- ('http','http',CAST('{"URL":"https://example.test/other","Headers":{"Authorization":"legacy-header-secret"}}' AS BLOB),'r2'),
- ('oauth','oauth',CAST('{"URL":"https://example.test/mcp"}' AS BLOB),'r3'),
- ('public','public',CAST('{"Command":"public"}' AS BLOB),'r4');
-INSERT INTO mcp_oauth VALUES('oauth',?,CAST('{"Config":{"ClientID":"test","ClientSecret":"legacy-client-secret"},"Token":{"access_token":"legacy-access-secret","refresh_token":"legacy-refresh-secret"}}' AS BLOB),1);
-INSERT INTO project_mcp SELECT ?,id,1,0 FROM mcp_servers;
-`, url, p.ID); err != nil {
-		t.Fatal(err)
-	}
-	if err := st.Close(); err != nil {
-		t.Fatal(err)
-	}
-
-	backend := credentialtest.New()
-	backend.Before = func(op, _ string, _ []byte) error {
-		if op == "get" {
-			return credential.ErrUnavailable
-		}
-		return nil
-	}
-	st = openMCPStore(t, path, backend)
-	list, err := st.MCPServers(ctx)
-	if err != nil || len(list) != 4 || !list[0].Locked || !list[1].Locked || !list[2].Locked || list[3].Locked || strings.Join(list[0].EnvKeys, ",") != "TOKEN" || strings.Join(list[1].HeaderKeys, ",") != "Authorization" {
-		t.Fatalf("missing locked registry metadata: %v", err)
-	}
-	view, _ := json.Marshal(list)
-	if bytes.Contains(view, []byte("legacy-")) {
-		t.Fatal("registry leaked a legacy value")
-	}
-	if _, err := st.MCPOAuthCredentials(ctx, "oauth", url); !errors.Is(err, ErrMCPCredentialsLocked) {
-		t.Fatalf("OAuth used unverified values: %v", err)
-	}
-	config, lockedGeneration, err := st.MCPConfig(ctx, OperatorID, p.ID, "lead")
-	if err != nil || len(config) != 1 || config["public"].Command != "public" {
-		t.Fatalf("locked credentials affected public configuration: %v", err)
-	}
-	// A full read outage also blocks cleanup from reading its manifests.
-	var queued int
-	if err := st.db.QueryRowContext(ctx, "SELECT count(*) FROM mcp_credential_cleanup").Scan(&queued); err != nil || queued != 3 {
-		t.Fatalf("failed verification lost the cleanup journal: %v", err)
-	}
-	if err := st.Close(); err != nil {
-		t.Fatal(err)
-	}
-
-	backend.Before = nil
-	st = openMCPStore(t, path, backend)
-	if err := st.db.QueryRowContext(ctx, "SELECT count(*) FROM mcp_credential_cleanup").Scan(&queued); err != nil || queued != 0 {
-		t.Fatalf("staged leftovers were not cleaned on retry: %v", err)
-	}
-	config, generation, err := st.MCPConfig(ctx, OperatorID, p.ID, "lead")
-	if err != nil || len(config) != 4 || generation == lockedGeneration || config["env"].Env["TOKEN"] != "legacy-env-secret" || config["http"].Headers["Authorization"] != "legacy-header-secret" {
-		t.Fatalf("lost static credentials or project grants: %v", err)
-	}
-	o, err := st.MCPOAuthCredentials(ctx, "oauth", url)
-	if err != nil || o == nil || o.Config.ClientSecret != "legacy-client-secret" || o.Token.AccessToken != "legacy-access-secret" || o.Token.RefreshToken != "legacy-refresh-secret" {
-		t.Fatalf("lost OAuth credentials: %v", err)
-	}
-	checkMCPStorage(t, path, "legacy-env-secret", "legacy-header-secret", "legacy-client-secret", "legacy-access-secret", "legacy-refresh-secret")
-	if err := st.Close(); err != nil {
-		t.Fatal(err)
-	}
-
-	// A missing credential store after migration must never turn a protected
-	// server into an unauthenticated one.
-	st = openStore(t, path)
-	defer st.Close()
-	config, generation, err = st.MCPConfig(ctx, OperatorID, p.ID, "lead")
-	if err != nil || len(config) != 1 || generation != lockedGeneration {
-		t.Fatalf("runtime failed to omit missing credentials: %v", err)
-	}
-	if _, err := st.MCPOAuthCredentials(ctx, "oauth", url); !errors.Is(err, ErrMCPCredentialsLocked) {
-		t.Fatalf("missing OAuth ref did not lock: %v", err)
-	}
-	if err := st.Close(); err != nil {
-		t.Fatal(err)
-	}
-
-	// With the original OS entries gone, the operator can re-enter values
-	// and sign in again. Omission must never silently erase missing keys.
-	st = openMCPStore(t, path, credentialtest.New())
-	if _, err := st.SaveMCPServers(ctx, "env", map[string]MCPEdit{"env": {Command: "helper"}}); !errors.Is(err, ErrMCPCredentialsLocked) {
-		t.Fatalf("omission lost missing credentials: %v", err)
-	}
-	value := "recovered-env-secret"
-	if _, err := st.SaveMCPServers(ctx, "env", map[string]MCPEdit{"env": {Command: "helper", Env: map[string]*string{"TOKEN": &value}}}); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := st.SaveMCPServers(ctx, "http", map[string]MCPEdit{"http": {URL: "https://example.test/other", Headers: map[string]*string{"Authorization": nil}}}); err != nil {
-		t.Fatal(err)
-	}
-	server, revision, err := st.MCPServerForOAuth(ctx, "oauth")
-	if err != nil || server.URL != url {
-		t.Fatalf("could not start replacement sign-in: %v", err)
-	}
-	if err := st.SaveMCPOAuth(ctx, "oauth", revision, url, o); err != nil {
-		t.Fatal(err)
-	}
-	config, _, err = st.MCPConfig(ctx, OperatorID, p.ID, "lead")
-	if err != nil || len(config) != 4 || config["env"].Env["TOKEN"] != value || len(config["http"].Headers) != 0 {
-		t.Fatalf("explicit recovery failed: %v", err)
-	}
-	if err := st.SaveMCPOAuth(ctx, "oauth", revision, url, nil); err != nil {
-		t.Fatal(err)
-	}
-	config, _, err = st.MCPConfig(ctx, OperatorID, p.ID, "lead")
-	if err != nil || len(config) != 3 || config["oauth"].URL != "" {
-		t.Fatalf("invalidated OAuth server remained available to the proxy: %v", err)
-	}
-}
-
-func TestMCPRemovalScrubsPendingLegacyRows(t *testing.T) {
-	ctx := t.Context()
-	path := filepath.Join(t.TempDir(), "pending.sqlite")
-	st := openStore(t, path)
-	if _, err := st.db.ExecContext(ctx, `
-INSERT INTO mcp_servers VALUES ('env','env','{"Command":"tool","Env":{"TOKEN":"remove-env-secret"}}','r1'),
- ('oauth','oauth','{"URL":"https://example.test/mcp"}','r2');
-INSERT INTO mcp_oauth(server_id,target,data,required) VALUES('oauth','https://example.test/mcp','{"Token":{"access_token":"remove-access-secret"}}',1);`); err != nil {
-		t.Fatal(err)
-	}
-	if err := st.Close(); err != nil {
-		t.Fatal(err)
-	}
-	st = openStore(t, path)
-	defer st.Close()
-	for _, id := range []string{"env", "oauth"} {
-		if err := st.RemoveMCPServer(ctx, id); err != nil {
-			t.Fatal(err)
-		}
-	}
-	checkMCPStorage(t, path, "remove-env-secret", "remove-access-secret")
-}
-
-func TestMCPCredentialSwapRollbackAndCleanup(t *testing.T) {
+func TestMCPCredentialsAreReadOnlyWhenUsed(t *testing.T) {
 	ctx := t.Context()
 	path := filepath.Join(t.TempDir(), "registry.sqlite")
 	backend := credentialtest.New()
 	st := openMCPStore(t, path, backend)
-	value := "first-env-secret"
-	edit := map[string]MCPEdit{"fixture": {Command: "tool", Env: map[string]*string{"TOKEN": &value}}}
-	list, err := st.SaveMCPServers(ctx, "", edit)
-	if err != nil {
+	p, _ := newProject(t, st, "Project")
+	secret := "synthetic-env-secret"
+	const target = "https://example.test/mcp"
+	list, err := st.SaveMCPServers(ctx, "", map[string]MCPEdit{
+		"env":    {Command: "fixture", Env: map[string]*string{"TOKEN": &secret}},
+		"oauth":  {URL: target},
+		"public": {Command: "public"},
+	})
+	if err != nil || len(list) != 3 {
+		t.Fatalf("register: %v", err)
+	}
+	id := list[1].ID
+	if err := st.SaveMCPOAuth(ctx, id, target, &MCPOAuthCredentials{Token: oauth2.Token{AccessToken: "synthetic-access-secret"}}); err != nil {
 		t.Fatal(err)
 	}
-	id := list[0].ID
-	initial := backend.Count()
-	value = "replacement-env-secret"
-	if _, err := st.SaveMCPServers(ctx, "", edit); !errors.Is(err, ErrInvalid) || backend.Count() != initial {
-		t.Fatalf("failed import did not roll back: %v", err)
-	}
-	if _, err := st.db.ExecContext(ctx, `CREATE TRIGGER reject_update BEFORE UPDATE ON mcp_servers BEGIN SELECT RAISE(ABORT,'injected error'); END`); err != nil {
+	if _, err := st.db.ExecContext(ctx, "INSERT INTO project_mcp SELECT ?,id,1,0 FROM mcp_servers", p.ID); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := st.SaveMCPServers(ctx, id, edit); err == nil || backend.Count() != initial {
-		t.Fatal("SQL failure did not roll back staged replacement")
-	}
-	if _, err := st.db.ExecContext(ctx, "DROP TRIGGER reject_update"); err != nil {
-		t.Fatal(err)
-	}
-	rows, err := st.mcpRows(ctx, " WHERE m.id=?", id)
-	if err != nil || len(rows) != 1 {
-		t.Fatal("lost original definition")
-	}
-	record, err := st.resolveMCP(ctx, rows[0])
-	if err != nil || record.Env["TOKEN"] != "first-env-secret" {
-		t.Fatal("lost original credential")
-	}
-	backend.Before = func(op, _ string, _ []byte) error {
-		if op == "delete" {
-			return credential.ErrUnavailable
-		}
-		return nil
-	}
-	if _, err := st.SaveMCPServers(ctx, id, edit); err != nil || backend.Count() <= initial {
-		t.Fatalf("replacement failed: %v", err)
-	}
-	checkMCPStorage(t, path, "first-env-secret", "replacement-env-secret")
 	if err := st.Close(); err != nil {
 		t.Fatal(err)
 	}
-	backend.Before = nil
+	reads := 0
+	backend.Before = func(op, _ string, _ []byte) error {
+		if op != "get" {
+			t.Fatalf("unexpected credential operation: %s", op)
+		}
+		reads++
+		return credential.ErrUnavailable
+	}
 	st = openMCPStore(t, path, backend)
-	if backend.Count() != initial {
-		t.Fatal("obsolete items not retired on next start")
+	if _, err := st.Snapshot(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if catalog, err := st.MCPPermissionServers(ctx, p.ID); err != nil || len(catalog) != 3 {
+		t.Fatalf("connector catalog: %v", err)
+	}
+	catalog, _, err := st.MCPRuntimeCatalog(ctx, p.ID, "lead")
+	if err != nil || len(catalog) != 3 || !catalog["env"].Protected || !catalog["oauth"].OAuth ||
+		!catalog["oauth"].Protected || catalog["public"].Protected {
+		t.Fatalf("connector metadata: %v", err)
+	}
+	env := catalog["env"]
+	if _, err := st.ResolveMCPRuntime(ctx, p.ID, "worker", env.ID, env.Revision); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("ungranted connector resolved: %v", err)
+	}
+	resolvedMCP(t, st, p.ID, "worker")
+	if reads != 0 {
+		t.Fatalf("startup, UI or unrelated role touched the credential store: %d reads", reads)
+	}
+	config, locked := resolvedMCP(t, st, p.ID, "lead")
+	if reads == 0 || len(config) != 1 || config["public"].Command != "public" {
+		t.Fatal("runtime failed to isolate unavailable credentials")
 	}
 	list, err = st.MCPServers(ctx)
-	if err != nil || len(list) != 1 || list[0].Locked {
-		t.Fatal("cleanup removed current reference")
+	if err != nil || len(list) != 3 || !list[0].Locked || !list[1].Locked || list[2].Locked {
+		t.Fatalf("settings did not expose locked connectors: %v", err)
 	}
-	if err := st.RemoveMCPServer(ctx, id); err != nil || backend.Count() != 0 {
-		t.Fatalf("registration cleanup failed: %v", err)
+	if _, err := st.MCPOAuthCredentials(ctx, id, target); !errors.Is(err, ErrMCPCredentialsLocked) {
+		t.Fatalf("locked OAuth allowed anonymous use: %v", err)
+	}
+	for _, def := range []MCPRuntimeDefinition{env, catalog["oauth"]} {
+		if _, err := st.ResolveMCPRuntime(ctx, p.ID, "lead", def.ID, def.Revision); !errors.Is(err, ErrMCPCredentialsLocked) {
+			t.Fatalf("runtime failed to lock protected server: %v", err)
+		}
+	}
+	backend.Before = nil
+	config, unlocked := resolvedMCP(t, st, p.ID, "lead")
+	if unlocked == locked || len(config) != 3 || config["env"].Env["TOKEN"] != secret || config["oauth"].URL != target {
+		t.Fatal("first authorized read failed to recover connectors")
+	}
+	if err := st.SaveMCPOAuth(ctx, id, target, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.ResolveMCPRuntime(ctx, p.ID, "lead", id, catalog["oauth"].Revision); !errors.Is(err, ErrMCPSignInRequired) {
+		t.Fatalf("missing sign-in allowed anonymous use: %v", err)
 	}
 }
 
-func TestMCPOAuthVaultRevisionFenceAndUnavailableStore(t *testing.T) {
+// A server has one item in the credential store: a new value replaces it, and
+// it goes with the server.
+func TestMCPSecretIsReplacedAndDeletedWithItsServer(t *testing.T) {
+	ctx := t.Context()
+	path := filepath.Join(t.TempDir(), "registry.sqlite")
+	backend := credentialtest.New()
+	st := openMCPStore(t, path, backend)
+	secret := func(value string) map[string]MCPEdit {
+		return map[string]MCPEdit{"fixture": {Command: "tool", Env: map[string]*string{"TOKEN": &value}}}
+	}
+	list, err := st.SaveMCPServers(ctx, "", secret("first-env-secret"))
+	if err != nil || backend.Count() != 1 {
+		t.Fatalf("register: %v, %d items", err, backend.Count())
+	}
+	id := list[0].ID
+	if _, err := st.SaveMCPServers(ctx, "", map[string]MCPEdit{"FIXTURE": secret("other-env-secret")["fixture"]}); !errors.Is(err, ErrInvalid) || backend.Count() != 1 {
+		t.Fatalf("a taken name was accepted or left a secret behind: %v, %d items", err, backend.Count())
+	}
+	if _, err := st.SaveMCPServers(ctx, id, secret("replacement-env-secret")); err != nil || backend.Count() != 1 {
+		t.Fatalf("replace: %v, %d items", err, backend.Count())
+	}
+	checkMCPStorage(t, path, "first-env-secret", "replacement-env-secret")
+	p, _ := newProject(t, st, "Project")
+	if _, err := st.db.ExecContext(ctx, "INSERT INTO project_mcp SELECT ?,id,1,0 FROM mcp_servers", p.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.Close(); err != nil {
+		t.Fatal(err)
+	}
+	st = openMCPStore(t, path, backend)
+	if servers, _ := resolvedMCP(t, st, p.ID, "lead"); servers["fixture"].Env["TOKEN"] != "replacement-env-secret" {
+		t.Fatal("the replaced secret did not survive a restart")
+	}
+	backend.Before = func(string, string, []byte) error { return credential.ErrUnavailable }
+	if _, err := st.SaveMCPServers(ctx, "", map[string]MCPEdit{"second": secret("locked-env-secret")["fixture"]}); !errors.Is(err, ErrMCPCredentialsLocked) {
+		t.Fatalf("a locked store took a secret: %v", err)
+	}
+	if err := st.RemoveMCPServer(ctx, id); !errors.Is(err, ErrMCPCredentialsLocked) {
+		t.Fatalf("a server went without its secret: %v", err)
+	}
+	if list, err := st.MCPServers(ctx); err != nil || len(list) != 1 {
+		t.Fatalf("a refused change was kept: %v", err)
+	}
+	backend.Before = nil
+	if err := st.RemoveMCPServer(ctx, id); err != nil || backend.Count() != 0 {
+		t.Fatalf("remove: %v, %d items", err, backend.Count())
+	}
+}
+
+func TestMCPSignInFollowsItsServer(t *testing.T) {
 	ctx := t.Context()
 	path := filepath.Join(t.TempDir(), "oauth.sqlite")
 	const url = "https://example.test/mcp"
 	st := openStore(t, path)
 	secret := "new-header-secret"
 	if _, err := st.SaveMCPServers(ctx, "", map[string]MCPEdit{"bad": {URL: url, Headers: map[string]*string{"Authorization": &secret}}}); !errors.Is(err, ErrMCPCredentialsLocked) {
-		t.Fatalf("accepted secret without vault: %v", err)
+		t.Fatalf("accepted secret without a credential store: %v", err)
 	}
 	list, err := st.SaveMCPServers(ctx, "", map[string]MCPEdit{"fixture": {URL: url}})
 	if err != nil || len(list) != 1 {
 		t.Fatalf("public registration failed: %v", err)
 	}
 	id := list[0].ID
-	_, revision, err := st.MCPServerForOAuth(ctx, id)
-	if err != nil {
-		t.Fatal(err)
-	}
 	oauth := &MCPOAuthCredentials{Config: oauth2.Config{ClientSecret: "new-client-secret"}, Token: oauth2.Token{AccessToken: "new-access-secret", RefreshToken: strings.Repeat("new-refresh-secret", 300)}}
-	if err := st.SaveMCPOAuth(ctx, id, revision, url, oauth); !errors.Is(err, ErrMCPCredentialsLocked) {
-		t.Fatalf("accepted OAuth without vault: %v", err)
+	if err := st.SaveMCPOAuth(ctx, id, url, oauth); !errors.Is(err, ErrMCPCredentialsLocked) {
+		t.Fatalf("accepted a sign-in without a credential store: %v", err)
 	}
 	if err := st.Close(); err != nil {
 		t.Fatal(err)
 	}
 	backend := credentialtest.New()
 	st = openMCPStore(t, path, backend)
-	if err := st.SaveMCPOAuth(ctx, id, revision, url, oauth); err != nil {
-		t.Fatal(err)
+	save := func() {
+		t.Helper()
+		if err := st.SaveMCPOAuth(ctx, id, url, oauth); err != nil {
+			t.Fatal(err)
+		}
 	}
+	save()
 	initial := backend.Count()
 	oauth.Token.AccessToken = "rotated-access-secret"
-	if err := st.SaveMCPOAuth(ctx, id, revision, url, oauth); err != nil || backend.Count() != initial {
-		t.Fatalf("refresh orphaned a credential: %v", err)
+	save()
+	if saved, err := st.MCPOAuthCredentials(ctx, id, url); err != nil || saved.Token.AccessToken != "rotated-access-secret" || backend.Count() != initial {
+		t.Fatalf("a refreshed sign-in did not replace the old one: %v, %d items", err, backend.Count())
 	}
-	if err := st.SaveMCPOAuth(ctx, id, revision, url, nil); err != nil || backend.Count() != 0 {
+	if found, err := st.MCPSignedInServer(ctx, url); err != nil || found != id {
+		t.Fatalf("signed-in server not found: %v", err)
+	}
+	if err := st.SaveMCPOAuth(ctx, id, url, nil); err != nil || backend.Count() != 0 {
 		t.Fatalf("OAuth invalidation left tokens: %v", err)
 	}
 	if _, err := st.MCPOAuthCredentials(ctx, id, url); !errors.Is(err, ErrMCPSignInRequired) {
 		t.Fatalf("invalidated OAuth permitted anonymous dispatch: %v", err)
 	}
-	if _, _, err := st.MCPServerForOAuth(ctx, id); err != nil {
-		t.Fatalf("cannot initiate new sign-in: %v", err)
+	if _, err := st.MCPSignedInServer(ctx, url); !errors.Is(err, ErrMCPSignInRequired) {
+		t.Fatalf("a signed-out server counts as signed in: %v", err)
 	}
-	if err := st.SaveMCPOAuth(ctx, id, revision, url, oauth); err != nil {
+	save()
+	checkMCPStorage(t, path, secret, "new-client-secret", "new-access-secret", "new-refresh-secret", "rotated-access-secret")
+	if _, err := st.SaveMCPServers(ctx, id, map[string]MCPEdit{"renamed": {URL: url}}); err != nil {
 		t.Fatal(err)
 	}
-	checkMCPStorage(t, path, secret, "new-client-secret", "new-access-secret", "new-refresh-secret", "rotated-access-secret")
-	if _, err := st.SaveMCPServers(ctx, id, map[string]MCPEdit{"fixture": {URL: url + "/other"}}); err != nil || backend.Count() != 0 {
-		t.Fatalf("target edit failed to revoke OAuth: %v", err)
+	if saved, err := st.MCPOAuthCredentials(ctx, id, url); err != nil || saved == nil {
+		t.Fatalf("a new name dropped the sign-in: %v", err)
 	}
-	if err := st.SaveMCPOAuth(ctx, id, revision, url, oauth); !errors.Is(err, ErrNotFound) || backend.Count() != 0 {
-		t.Fatalf("stale refresh bypassed revision fence: %v", err)
+	if _, err := st.SaveMCPServers(ctx, id, map[string]MCPEdit{"renamed": {URL: url + "/other"}}); err != nil || backend.Count() != 0 {
+		t.Fatalf("a new address kept the sign-in: %v", err)
+	}
+	if err := st.SaveMCPOAuth(ctx, id, url, oauth); !errors.Is(err, ErrNotFound) || backend.Count() != 0 {
+		t.Fatalf("a sign-in to the old address was saved: %v", err)
 	}
 }
 
-func TestMCPStagedReferenceSurvivesInterruptedSave(t *testing.T) {
+// The Lead hears about a server once the project can use it: when it is
+// switched on, or after the sign-in it needs. A finished project has no Lead
+// at work.
+func TestTheLeadHearsWhichServersTheProjectCanUse(t *testing.T) {
 	ctx := t.Context()
-	path := filepath.Join(t.TempDir(), "interrupted.sqlite")
-	backend := credentialtest.New()
-	st := openMCPStore(t, path, backend)
-	backend.Before = func(op, account string, _ []byte) error {
-		if op != "put" {
-			return nil
-		}
-		var ref string
-		if err := st.db.QueryRowContext(ctx, "SELECT ref FROM mcp_credential_cleanup").Scan(&ref); err != nil || !strings.Contains(account, "."+ref+".") {
-			t.Fatalf("vault write preceded the cleanup journal: %v", err)
-		}
-		return nil
-	}
-	if _, err := st.stageCredential(ctx, []byte("interrupted-secret")); err != nil || backend.Count() == 0 {
-		t.Fatalf("staging failed: %v", err)
-	}
-	// Reopen before the adopting transaction, without running normal cleanup.
-	if err := st.Close(); err != nil {
+	st := openMCPStore(t, filepath.Join(t.TempDir(), "registry.sqlite"), credentialtest.New())
+	p, _ := newProject(t, st, "Project")
+	const target = "https://example.test/mcp"
+	list, err := st.SaveMCPServers(ctx, "", map[string]MCPEdit{"levels": {Command: "fixture"}, "tasks": {URL: target}})
+	if err != nil {
 		t.Fatal(err)
 	}
-	backend.Before = nil
-	st = openMCPStore(t, path, backend)
-	var pending int
-	if err := st.db.QueryRowContext(ctx, "SELECT count(*) FROM mcp_credential_cleanup").Scan(&pending); err != nil || pending != 0 || backend.Count() != 0 {
-		t.Fatalf("interrupted write was not removed: %v", err)
+	levels, tasks := list[0].ID, list[1].ID
+	signIn := func(credentials *MCPOAuthCredentials) {
+		t.Helper()
+		if err := st.SaveMCPOAuth(ctx, tasks, target, credentials); err != nil {
+			t.Fatal(err)
+		}
 	}
-	checkMCPStorage(t, path, "interrupted-secret")
+	token := &MCPOAuthCredentials{Token: oauth2.Token{AccessToken: "synthetic-access-secret"}}
+	signIn(token)
+	signIn(nil)
+	use := func(roles map[string]MCPRoles) {
+		t.Helper()
+		if _, err := st.UpdateProjectSettings(ctx, p.ID, nil, roles, nil, nil, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	heard := func(want ...string) {
+		t.Helper()
+		waiting, err := st.PendingProjectInputs(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var got []string
+		for _, message := range waiting {
+			if message.TargetMemberID != "lead:"+p.ID || message.Author.Kind != "app" {
+				t.Fatalf("not for the Lead: %+v", message)
+			}
+			got = append(got, message.Text)
+		}
+		if !slices.Equal(got, want) {
+			t.Fatalf("the Lead heard %q, want %q", got, want)
+		}
+	}
+	use(map[string]MCPRoles{levels: {Lead: true}, tasks: {Lead: true, Worker: true}})
+	heard("The Lead can use levels now.")
+	use(map[string]MCPRoles{levels: {Lead: true, Worker: true}, tasks: {Lead: true, Worker: true}})
+	heard("The Lead can use levels now.", "The workers can use levels now.")
+	<-st.ProjectAccessChanges()
+	signIn(token)
+	select {
+	case <-st.ProjectAccessChanges():
+	default:
+		t.Fatal("nothing wakes the Lead after the sign-in")
+	}
+	signIn(token) // a refreshed one
+	heard("The Lead can use levels now.", "The workers can use levels now.", "This project can use tasks now.")
+}
+
+// What an open card asks for is ticked off while the project can use the
+// server, and the Lead hears once when it can't any more: after its switch,
+// its lost sign-in or its removal.
+func TestTheSetupStepsFollowTheConnection(t *testing.T) {
+	ctx := t.Context()
+	st := openMCPStore(t, filepath.Join(t.TempDir(), "registry.sqlite"), credentialtest.New())
+	p, channel := newProject(t, st, "Project")
+	const target = "https://example.test/mcp"
+	list, err := st.SaveMCPServers(ctx, "", map[string]MCPEdit{"levels": {Command: "fixture"}, "tasks": {URL: target}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	levels, tasks := list[0].ID, list[1].ID
+	server := func(name string) *string { return &name }
+	card, err := st.SaveQuestion(ctx, QuestionInput{ChannelID: channel.ID, ClientID: "setup", Question: "Can you connect these?", Blocking: true,
+		Setup: []SetupStep{{Text: "Switch on Levels.", Server: server("Levels")}, {Text: "Sign in to tasks.", Server: server("tasks")}, {Text: "Open the editor."}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	must := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	use := func(roles map[string]MCPRoles) error {
+		_, err := st.UpdateProjectSettings(ctx, p.ID, nil, roles, nil, nil, nil)
+		return err
+	}
+	both := MCPRoles{Lead: true, Worker: true}
+	after := func(news string, done ...bool) {
+		t.Helper()
+		waiting, err := st.PendingProjectInputs(ctx)
+		if err != nil || len(waiting) == 0 || waiting[len(waiting)-1].Text != news {
+			t.Fatalf("the Lead heard %+v, want %q last: %v", waiting, news, err)
+		}
+		now, err := st.Message(ctx, card.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for i, step := range now.Card.Setup {
+			if step.Done != done[i] {
+				t.Fatalf("after %q the steps are %+v", news, now.Card.Setup)
+			}
+		}
+	}
+	must(use(map[string]MCPRoles{levels: {Lead: true}}))
+	after("The Lead can use levels now.", false, false, false)
+	must(use(map[string]MCPRoles{levels: both}))
+	after("The workers can use levels now.", true, false, false)
+	must(use(map[string]MCPRoles{}))
+	after("This project can't use levels any more.", false, false, false)
+	must(st.SaveMCPOAuth(ctx, tasks, target, nil))
+	must(use(map[string]MCPRoles{tasks: both}))
+	after("This project can't use levels any more.", false, false, false) // it still needs the sign-in
+	must(st.SaveMCPOAuth(ctx, tasks, target, &MCPOAuthCredentials{Token: oauth2.Token{AccessToken: "synthetic-access-secret"}}))
+	after("This project can use tasks now.", false, true, false)
+	must(st.SaveMCPOAuth(ctx, tasks, target, nil))
+	after("This project can't use tasks any more.", false, false, false)
+	must(use(map[string]MCPRoles{levels: both})) // no news of tasks, which was lost already
+	after("This project can use levels now.", true, false, false)
+	must(st.RemoveMCPServer(ctx, levels))
+	after("This project can't use levels any more.", false, false, false)
 }

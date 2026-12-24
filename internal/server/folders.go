@@ -1,14 +1,11 @@
 package server
 
 import (
-	"errors"
-	"io/fs"
 	"net/http"
 	"net/url"
 	"os"
 	"path/filepath"
 	"runtime"
-	"slices"
 	"strings"
 )
 
@@ -25,6 +22,10 @@ type folderListing struct {
 }
 
 func (*Server) folders(w http.ResponseWriter, r *http.Request) {
+	if r.Header.Get("Origin") == "" && r.Header.Get("Sec-Fetch-Site") != "same-origin" {
+		writeError(w, http.StatusForbidden, "Request origin is not allowed")
+		return
+	}
 	query, err := url.ParseQuery(r.URL.RawQuery)
 	if err != nil || len(query["path"]) > 1 {
 		writeError(w, http.StatusBadRequest, "Invalid folder path")
@@ -49,20 +50,8 @@ func (*Server) folders(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	selected = filepath.Clean(selected)
-	root, err := openVisibleFolder(selected)
-	if err != nil {
-		writeError(w, http.StatusNotFound, "Folder is inaccessible")
-		return
-	}
-	defer root.Close()
-	directory, err := root.Open(".")
-	if err != nil {
-		writeError(w, http.StatusNotFound, "Folder is inaccessible")
-		return
-	}
-	defer directory.Close()
-	entries, err := directory.ReadDir(-1)
-	if err != nil {
+	entries, err := os.ReadDir(selected)
+	if err != nil || !visibleFolder(selected) {
 		writeError(w, http.StatusNotFound, "Folder is inaccessible")
 		return
 	}
@@ -71,53 +60,25 @@ func (*Server) folders(w http.ResponseWriter, r *http.Request) {
 		result.Parent = parent
 	}
 	for _, entry := range entries {
-		if entry.IsDir() && entry.Type()&os.ModeSymlink == 0 && !strings.HasPrefix(entry.Name(), ".") {
+		if entry.IsDir() && !strings.HasPrefix(entry.Name(), ".") {
 			result.Dirs = append(result.Dirs, folderEntry{Name: entry.Name(), Path: filepath.Join(selected, entry.Name())})
 		}
 	}
-	slices.SortFunc(result.Dirs, func(left, right folderEntry) int { return strings.Compare(left.Name, right.Name) })
 	writeJSON(w, http.StatusOK, result)
 }
 
-// Inspect and open each component relative to an anchored directory handle.
-// Never enumerate a directory reached through a symbolic link or replacement.
-func openVisibleFolder(path string) (*os.Root, error) {
+// visibleFolder reports whether the picker may list path: a local folder
+// reached through no hidden folder and no symbolic link.
+func visibleFolder(path string) bool {
 	volume := filepath.VolumeName(path)
 	if runtime.GOOS == "windows" && (len(volume) != 2 || volume[1] != ':') {
-		return nil, errors.New("folder must be on a local drive")
+		return false
 	}
-	base := volume + string(filepath.Separator)
-	root, err := os.OpenRoot(base)
-	if err != nil {
-		return nil, err
-	}
-	components := strings.TrimPrefix(path, base)
-	if components == "" {
-		return root, nil
-	}
-	for _, component := range strings.Split(components, string(filepath.Separator)) {
+	for _, component := range strings.Split(path[len(volume):], string(filepath.Separator)) {
 		if strings.HasPrefix(component, ".") {
-			root.Close()
-			return nil, fs.ErrNotExist
+			return false
 		}
-		before, err := root.Lstat(component)
-		if err != nil || !before.IsDir() || before.Mode()&os.ModeSymlink != 0 {
-			root.Close()
-			return nil, fs.ErrNotExist
-		}
-		child, err := root.OpenRoot(component)
-		if err != nil {
-			root.Close()
-			return nil, err
-		}
-		actual, openedErr := child.Stat(".")
-		after, listedErr := root.Lstat(component)
-		root.Close()
-		if openedErr != nil || listedErr != nil || !after.IsDir() || after.Mode()&os.ModeSymlink != 0 || !os.SameFile(before, actual) || !os.SameFile(after, actual) {
-			child.Close()
-			return nil, fs.ErrNotExist
-		}
-		root = child
 	}
-	return root, nil
+	real, err := filepath.EvalSymlinks(path)
+	return err == nil && real == path
 }

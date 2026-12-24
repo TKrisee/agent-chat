@@ -1,0 +1,9 @@
+//go:build !windows
+
+package platform
+
+import "github.com/emersion/go-autostart"
+
+func newLoginItem(name string, argv []string) loginItem {
+	return &autostart.App{Name: name, DisplayName: "Agent Chat", Exec: argv}
+}

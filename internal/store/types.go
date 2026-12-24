@@ -3,6 +3,7 @@ package store
 import (
 	"encoding/json"
 	"errors"
+	"strings"
 	"time"
 )
 
@@ -29,13 +30,19 @@ type MilestoneSummary struct {
 
 type Project struct {
 	ProjectWorkspace
-	MCPServers map[string]MCPRoles `json:"mcpServers,omitempty"`
-	Profile    string              `json:"profile,omitempty"`
-	Launch     *LaunchPreview      `json:"launch,omitempty"`
-	Detail     string              `json:"detail,omitempty"`
-	// Folders lists every member, the main folder first, once a project has
-	// more than one. It is omitted for single-folder projects.
-	Folders    []ProjectFolder   `json:"folders,omitempty"`
+	Push        string `json:"push"`
+	PushAllowed bool   `json:"pushAllowed"`
+	// CreatedFolder is set when Agent Chat created the main folder, which
+	// Remove then deletes; otherwise Remove restores it.
+	CreatedFolder bool `json:"createdFolder"`
+	// BackupBranch is where Remove saves an added folder's state.
+	BackupBranch string              `json:"backupBranch"`
+	MCPServers   map[string]MCPRoles `json:"mcpServers,omitempty"`
+	Profile      string              `json:"profile,omitempty"`
+	Launch       *LaunchPreview      `json:"launch,omitempty"`
+	Detail       string              `json:"detail,omitempty"`
+	// Folders lists every member, the main folder first.
+	Folders    []ProjectFolder   `json:"folders"`
 	ID         string            `json:"id"`
 	Name       string            `json:"name"`
 	Initials   string            `json:"initials"`
@@ -45,7 +52,13 @@ type Project struct {
 	StatusText string            `json:"statusText"`
 	Milestone  *MilestoneSummary `json:"milestone"`
 	Rev        int               `json:"rev"`
-	OwnerID    string            `json:"ownerId"`
+}
+
+// RemoveBackupBranch is the one local branch where Remove saves an imported
+// folder's state.
+func RemoveBackupBranch(projectID string) string {
+	short := strings.ToLower(strings.TrimPrefix(projectID, "project-"))
+	return "agent-chat/before-remove-" + short[:min(8, len(short))]
 }
 
 type Channel struct {
@@ -67,19 +80,32 @@ type Author struct {
 	Model    string `json:"model,omitempty"`
 }
 
+// appAuthor writes the messages that come from the app itself.
+var appAuthor = Author{Kind: "app", ID: "app", Name: "App"}
+
 type ReplyRef struct {
-	MessageID      string `json:"messageId"`
-	AuthorName     string `json:"authorName"`
-	AuthorInitials string `json:"authorInitials"`
-	AuthorKind     string `json:"authorKind"`
-	Excerpt        string `json:"excerpt"`
-	HasAttachment  bool   `json:"hasAttachment"`
+	MessageID     string `json:"messageId"`
+	AuthorName    string `json:"authorName"`
+	AuthorKind    string `json:"authorKind"`
+	Excerpt       string `json:"excerpt"`
+	HasAttachment bool   `json:"hasAttachment"`
 }
 
+// ChoiceAction marks a message to the Lead that is a press on their question.
+const ChoiceAction = "choice"
+
+// ProjectAction marks what the operator pressed. An answer without an option
+// is one they typed.
 type ProjectAction struct {
 	Kind            string `json:"kind"`
 	SourceMessageID string `json:"sourceMessageId,omitempty"`
 	OptionID        string `json:"optionId,omitempty"`
+}
+
+// Reaction is an emoji on a message, by the agent it names or by the customer.
+type Reaction struct {
+	Emoji string `json:"emoji"`
+	By    string `json:"by,omitempty"`
 }
 
 type MessageEdit struct {
@@ -87,71 +113,55 @@ type MessageEdit struct {
 	ConsumedBefore bool      `json:"consumedBefore"`
 }
 
-type Reaction struct {
-	Emoji string `json:"emoji"`
-	Count int    `json:"count"`
-	Mine  bool   `json:"mine"`
-}
-
-type MessageRouting struct {
-	State       string `json:"state"`
-	RecipientID string `json:"recipientId,omitempty"`
-	Note        string `json:"note,omitempty"`
-}
-
-type MessageSteering struct {
-	Into   string `json:"into"`
-	During string `json:"during"`
-}
-
 type Message struct {
-	Skill            string           `json:"skill,omitempty"`
-	SkillID          string           `json:"-"`
-	SkillVersion     string           `json:"-"`
-	Detail           string           `json:"detail,omitempty"`
-	ID               string           `json:"id"`
-	ClientID         string           `json:"clientId,omitempty"`
-	ChannelID        string           `json:"channelId"`
-	Author           Author           `json:"author"`
-	RequesterID      string           `json:"requesterId,omitempty"`
-	At               time.Time        `json:"at"`
-	Kind             string           `json:"kind"`
-	Text             string           `json:"text"`
-	ReplyTo          *ReplyRef        `json:"replyTo,omitempty"`
-	Ping             bool             `json:"ping"`
-	MentionsMe       bool             `json:"mentionsMe"`
-	Attachments      []any            `json:"attachments"`
-	Reactions        []any            `json:"reactions"`
-	Card             *MessageCard     `json:"card,omitempty"`
-	ProjectChannelID string           `json:"projectChannelId,omitempty"`
-	ThreadOf         string           `json:"threadOf,omitempty"`
-	TargetMemberID   string           `json:"targetMemberId,omitempty"`
-	Action           *ProjectAction   `json:"action,omitempty"`
-	Routing          *MessageRouting  `json:"routing,omitempty"`
-	Steered          *MessageSteering `json:"steered,omitempty"`
-	Pinned           bool             `json:"pinned,omitempty"`
-	Deleted          bool             `json:"deleted,omitempty"`
-	Edited           *MessageEdit     `json:"edited,omitempty"`
-	Seq              int64            `json:"seq"`
+	Skill            string         `json:"skill,omitempty"`
+	Detail           string         `json:"detail,omitempty"`
+	ID               string         `json:"id"`
+	ClientID         string         `json:"clientId,omitempty"`
+	ChannelID        string         `json:"channelId"`
+	Author           Author         `json:"author"`
+	At               time.Time      `json:"at"`
+	Kind             string         `json:"kind"`
+	Text             string         `json:"text"`
+	ReplyTo          *ReplyRef      `json:"replyTo,omitempty"`
+	Ping             bool           `json:"ping"`
+	MentionsMe       bool           `json:"mentionsMe"`
+	Attachments      []Attachment   `json:"attachments"`
+	Reactions        []Reaction     `json:"reactions"`
+	Card             *MessageCard   `json:"card,omitempty"`
+	ProjectChannelID string         `json:"projectChannelId,omitempty"`
+	ThreadOf         string         `json:"threadOf,omitempty"`
+	TargetMemberID   string         `json:"targetMemberId,omitempty"`
+	Action           *ProjectAction `json:"action,omitempty"`
+	// Waiting is an operator message or press in a project chat that isn't handled yet.
+	Waiting bool         `json:"waiting,omitempty"`
+	Pinned  bool         `json:"pinned,omitempty"`
+	Deleted bool         `json:"deleted,omitempty"`
+	Edited  *MessageEdit `json:"edited,omitempty"`
+	Seq     int64        `json:"seq"`
 }
 
 type SendInput struct {
-	invocationSource string
-	Skill            string         `json:"skill,omitempty"`
-	ClientID         string         `json:"clientId"`
-	ChannelID        string         `json:"channelId"`
-	Text             string         `json:"text"`
-	ReplyTo          string         `json:"replyTo,omitempty"`
-	Ping             bool           `json:"ping"`
-	AttachmentIDs    []string       `json:"attachmentIds"`
-	ThreadOf         string         `json:"threadOf,omitempty"`
-	TargetMemberID   string         `json:"targetMemberId,omitempty"`
-	Action           *ProjectAction `json:"-"`
+	Skill          string         `json:"skill,omitempty"`
+	ClientID       string         `json:"clientId"`
+	ChannelID      string         `json:"channelId"`
+	Text           string         `json:"text"`
+	ReplyTo        string         `json:"replyTo,omitempty"`
+	Ping           bool           `json:"ping"`
+	AttachmentIDs  []string       `json:"attachmentIds"`
+	TargetMemberID string         `json:"targetMemberId,omitempty"`
+	Action         *ProjectAction `json:"-"`
 }
 
 type ProjectInput struct {
 	Name   string
 	Folder string
+	// Extra are the project's other folders, and CommonDir the repository of
+	// its own, when a request names existing ones.
+	Extra     []ProjectFolder
+	CommonDir string
+	// State is the engine's first state for the project, saved with it.
+	State func(Project, Channel) ([]byte, error)
 }
 
 type ProjectProgress struct {
@@ -162,17 +172,15 @@ type ProjectProgress struct {
 }
 
 type DeliveryInput struct {
-	PartialKey                        string
-	Folders                           []DeliveryFolder
-	Launch                            *LaunchSpec
-	Detail                            string
-	ProjectID, ChannelID, RequesterID string
-	Folder, Commit, Title, Text       string
-	Milestone, Total                  int
-	HowToRun, TryIt                   []string
-	ChangedFiles                      []string
-	Done, MergedCheckSkipped          bool
-	Check                             *CheckSummary
+	Folders                  []DeliveryFolder
+	Launch                   *LaunchSpec
+	ProjectID                string
+	Commit, Title, Text      string
+	Milestone, Total         int
+	TryIt                    []string
+	ChangedFiles             []string
+	Done, MergedCheckSkipped bool
+	Check                    *CheckSummary
 }
 
 type MessageCard struct {
@@ -182,78 +190,6 @@ type MessageCard struct {
 	*PlanCard
 	*ReplanCard
 	*QuestionCard
-	*AttentionCard
-	// Consult is serialized flat beside "type" by MarshalJSON; its field
-	// names overlap QuestionCard and AttentionCard, so it is not embedded.
-	Consult *ConsultCard `json:"-"`
-}
-
-// ConsultCard records one agent-to-agent exchange: a worker consulting
-// another part, or a lead-requested cross-model review.
-type ConsultCard struct {
-	Kind     string           `json:"kind"`
-	Asker    ConsultParty     `json:"asker"`
-	About    *ConsultPart     `json:"about,omitempty"`
-	Answerer *ConsultModel    `json:"answerer,omitempty"`
-	Question string           `json:"question"`
-	Answer   string           `json:"answer,omitempty"`
-	Status   string           `json:"status"`
-	Reason   string           `json:"reason,omitempty"`
-	Finding  string           `json:"finding,omitempty"`
-	Snapshot *ConsultSnapshot `json:"snapshot,omitempty"`
-}
-
-type ConsultParty struct {
-	Name      string `json:"name"`
-	PartID    string `json:"partId,omitempty"`
-	PartTitle string `json:"partTitle,omitempty"`
-	Provider  string `json:"provider,omitempty"`
-	Model     string `json:"model,omitempty"`
-}
-
-type ConsultPart struct {
-	PartID    string `json:"partId"`
-	PartTitle string `json:"partTitle"`
-}
-
-type ConsultModel struct {
-	Provider string `json:"provider"`
-	Model    string `json:"model"`
-}
-
-type ConsultSnapshot struct {
-	Revision     string `json:"revision"`
-	PendingEdits bool   `json:"pendingEdits"`
-}
-
-func (c MessageCard) MarshalJSON() ([]byte, error) {
-	if c.Type == "consult" && c.Consult != nil {
-		return json.Marshal(struct {
-			Type string `json:"type"`
-			*ConsultCard
-		}{c.Type, c.Consult})
-	}
-	type plain MessageCard
-	return json.Marshal(plain(c))
-}
-
-func (c *MessageCard) UnmarshalJSON(data []byte) error {
-	var head struct {
-		Type string `json:"type"`
-	}
-	if err := json.Unmarshal(data, &head); err != nil {
-		return err
-	}
-	if head.Type == "consult" {
-		var consult ConsultCard
-		if err := json.Unmarshal(data, &consult); err != nil {
-			return err
-		}
-		*c = MessageCard{Type: head.Type, Consult: &consult}
-		return nil
-	}
-	type plain MessageCard
-	return json.Unmarshal(data, (*plain)(c))
 }
 
 type QuestionOption struct {
@@ -263,39 +199,69 @@ type QuestionOption struct {
 }
 
 type QuestionCard struct {
-	HomePermissionTicket string           `json:"homePermissionTicket,omitempty"`
-	Question             string           `json:"question"`
-	Assumption           string           `json:"assumption"`
-	Continuing           string           `json:"continuing"`
-	Blocking             bool             `json:"blocking"`
-	Options              []QuestionOption `json:"options,omitempty"`
-	Answered             string           `json:"answered,omitempty"`
-	AnswerMessageID      string           `json:"answerMessageId,omitempty"`
+	// Start makes this the project's start card; Question then says what the
+	// Lead understood.
+	Start *StartCard `json:"start,omitempty"`
+	// WaitingParts are the plan's parts that wait for the answer, by plan ID;
+	// a blocking question without any holds all the work.
+	WaitingParts      []string           `json:"waitingParts,omitempty"`
+	Permission        *PermissionRequest `json:"permission,omitempty"`
+	PermissionGranted bool               `json:"permissionGranted,omitempty"`
+	FolderPicker      bool               `json:"folderPicker,omitempty"`
+	Question          string             `json:"question"`
+	// Setup is what the operator does to set up what the Lead asks for.
+	Setup           []SetupStep      `json:"setup,omitempty"`
+	Assumption      string           `json:"assumption"`
+	Continuing      string           `json:"continuing"`
+	Blocking        bool             `json:"blocking"`
+	Options         []QuestionOption `json:"options,omitempty"`
+	Answered        string           `json:"answered,omitempty"`
+	AnswerMessageID string           `json:"answerMessageId,omitempty"`
+	// Changes and CommitMessage carry the operator's uncommitted files a
+	// card asks about, and the Lead's message for the Commit choice.
+	Changes       []ChangedFile `json:"changes,omitempty"`
+	CommitMessage string        `json:"commitMessage,omitempty"`
 }
 
-type AttentionCard struct {
-	Kind       string `json:"kind"`
-	Title      string `json:"title"`
-	Body       string `json:"body"`
-	NeedsReply bool   `json:"needsReply"`
+// SetupStep is one thing the operator does. It is done once the project can
+// use the MCP server it is for.
+type SetupStep struct {
+	Text   string  `json:"text"`
+	Server *string `json:"server,omitempty"`
+	Done   bool    `json:"done,omitempty"`
+}
+
+// StartCard is what the customer agrees to by pressing Start.
+type StartCard struct {
+	Existing string `json:"existing,omitempty"`
+	Adding   string `json:"adding,omitempty"`
+	First    string `json:"first"`
+	Assuming string `json:"assuming"`
+	Installs string `json:"installs,omitempty"` // the programs Start lets the app install, in words
+	Programs string `json:"programs,omitempty"` // their names, with spaces between
+}
+
+// ChangedFile is one of the operator's uncommitted files: its path in the
+// project and Git's state of it (modified, added, deleted, untracked,
+// unmerged or pointer).
+type ChangedFile struct {
+	Path  string `json:"path"`
+	State string `json:"state"`
 }
 
 type DeliveryFolder struct {
-	ID      string `json:"id"`
-	Name    string `json:"name"`
-	Path    string `json:"path"`
-	Commit  string `json:"commit,omitempty"`
-	Pending bool   `json:"pending,omitempty"`
+	ID     string `json:"id"`
+	Name   string `json:"name"`
+	Path   string `json:"path"`
+	Commit string `json:"commit,omitempty"`
 }
 
 type DeliveryCard struct {
-	Folders            []DeliveryFolder `json:"folders,omitempty"`
-	Pending            bool             `json:"pending,omitempty"`
-	Milestone          int              `json:"milestone"`
 	Title              string           `json:"title"`
+	Folders            []DeliveryFolder `json:"folders,omitempty"`
+	Milestone          int              `json:"milestone"`
 	Commit             string           `json:"commit"`
 	Folder             string           `json:"folder"`
-	HowToRun           []string         `json:"howToRun"`
 	TryIt              []string         `json:"tryIt"`
 	ChangedFiles       []string         `json:"changedFiles,omitempty"`
 	Check              *CheckSummary    `json:"check,omitempty"`
@@ -303,17 +269,15 @@ type DeliveryCard struct {
 }
 
 type CheckSummary struct {
-	Command     string `json:"cmd"`
-	TreeID      string `json:"treeId,omitempty"`
-	OutputTail  string `json:"outputTail,omitempty"`
-	MergeCommit string `json:"mergeCommit,omitempty"`
-	ExitCode    *int   `json:"exit"`
-	Passed      bool   `json:"ok"`
+	Command    string `json:"cmd"`
+	TreeID     string `json:"treeId,omitempty"`
+	OutputTail string `json:"outputTail,omitempty"`
+	ExitCode   *int   `json:"exit"`
+	Passed     bool   `json:"ok"`
 }
 
 type PartCheckCard struct {
-	Part  string `json:"part"`
-	Stage string `json:"stage"`
+	Part string `json:"part"`
 	CheckSummary
 }
 
@@ -336,13 +300,11 @@ type PlanPart struct {
 }
 
 type ProjectPlan struct {
-	Brief       string
-	Assumptions []string
-	Revision    int
-	Milestone   int
-	Milestones  []Milestone
-	Parts       []Part
-	Keep        []string
+	Revision   int
+	Milestone  int
+	Milestones []Milestone
+	Parts      []Part
+	Keep       []string
 }
 
 type Milestone struct {
@@ -351,11 +313,10 @@ type Milestone struct {
 	Index     int    `json:"index"`
 	Title     string `json:"title"`
 	State     string `json:"state"`
+	Clock            // while any of its workers worked
 }
 
 type Part struct {
-	Effort       string   `json:"effort,omitempty"`
-	Detail       string   `json:"detail,omitempty"`
 	ID           string   `json:"id"`
 	ProjectID    string   `json:"projectId"`
 	Title        string   `json:"title"`
@@ -363,15 +324,15 @@ type Part struct {
 	Worker       string   `json:"worker,omitempty"`
 	Provider     string   `json:"provider,omitempty"`
 	Model        string   `json:"model,omitempty"`
+	Effort       string   `json:"effort,omitempty"`
 	CheckCommand string   `json:"checkCommand,omitempty"`
-	LastCmd      string   `json:"lastCmd,omitempty"`
 	Note         string   `json:"note,omitempty"`
 	Milestone    int      `json:"milestone"`
-	Try          int      `json:"try"`
-	MaxTries     int      `json:"maxTries"`
 	Requirements []string `json:"requirements,omitempty"`
 	Skills       []string `json:"skills,omitempty"`
 	Worktree     string   `json:"worktree,omitempty"`
+	// Folder names the member a part changes in a multi-folder project.
+	Folder string `json:"folder,omitempty"`
 }
 
 type Member struct {
@@ -381,19 +342,20 @@ type Member struct {
 	Kind      string `json:"kind"`
 	Provider  string `json:"provider"`
 	Model     string `json:"model"`
+	Effort    string `json:"effort,omitempty"`
 	State     string `json:"state"`
 	Doing     string `json:"doing,omitempty"`
+	Clock            // a worker's time on its part
 }
 
 type PartCheckInput struct {
-	ProjectID, PartID, ReceiptID, Stage string
-	Check                               CheckSummary
+	ProjectID, PartID string
+	Check             CheckSummary
 }
 
 type PartMessageInput struct {
 	ProjectID, PartID, ClientID, Text string
 	Author                            Author
-	Images                            []WorkerImage
 }
 
 type InboxItem struct {
@@ -410,17 +372,15 @@ type InboxItem struct {
 }
 
 type AppMessageInput struct {
-	ProjectChannelID string
-	Detail           string
-	ChannelID        string
-	RequesterID      string
-	ClientID         string
-	Title            string
-	Text             string
-	MentionOperator  bool
-	// Consult posts a consult card (message kind "consult") instead of a
-	// plain app message.
-	Consult *ConsultCard
+	Detail          string
+	ChannelID       string
+	ClientID        string
+	Title           string
+	Text            string
+	ReplyTo         string // the message it is about
+	TargetMemberID  string // the member who acts on it
+	Skill           string // the command it gives that member
+	MentionOperator bool
 }
 
 type Event struct {
@@ -430,7 +390,7 @@ type Event struct {
 }
 
 type Snapshot struct {
-	Activity   map[string]string    `json:"activity"`
+	Activity   map[string]Activity  `json:"activity"`
 	Seq        int64                `json:"seq"`
 	Me         User                 `json:"me"`
 	Projects   []Project            `json:"projects"`
@@ -440,73 +400,47 @@ type Snapshot struct {
 	Milestones []Milestone          `json:"milestones"`
 	Members    []Member             `json:"members"`
 	Inbox      []InboxItem          `json:"inbox"`
-	Usage      []any                `json:"usage"`
+	Usage      []ProviderUsage      `json:"usage"`
 	Settings   Settings             `json:"settings"`
 }
 
 type ProviderStatus struct {
-	Provider     string          `json:"provider"`
-	Installed    bool            `json:"installed"`
-	Version      string          `json:"version"`
-	SignedIn     bool            `json:"signedIn"`
-	Note         string          `json:"note"`
-	SignInState  string          `json:"signInState,omitempty"`
-	SandboxState string          `json:"sandboxState,omitempty"`
-	Models       []ProviderModel `json:"models,omitempty"`
+	Provider    string          `json:"provider"`
+	Installed   bool            `json:"installed"`
+	Version     string          `json:"version"`
+	Note        string          `json:"note"`
+	SignInState string          `json:"signInState,omitempty"`
+	Models      []ProviderModel `json:"models,omitempty"`
 }
 
 type ProviderModel struct {
-	Efforts       []string `json:"efforts,omitempty"`
-	DefaultEffort string   `json:"defaultEffort,omitempty"`
-	ID            string   `json:"id"`
-	Label         string   `json:"label"`
-	IsDefault     bool     `json:"isDefault,omitempty"`
+	Efforts   []string `json:"efforts,omitempty"`
+	ID        string   `json:"id"`
+	Label     string   `json:"label"`
+	IsDefault bool     `json:"isDefault,omitempty"`
 }
 
 type Storage struct {
 	AppDataGB   float64  `json:"appDataGB"`
-	CacheGB     float64  `json:"cacheGB"`
 	FreeGB      float64  `json:"freeGB"`
 	FreeFloorGB *float64 `json:"freeFloorGB,omitempty"`
 	AtFreeFloor *bool    `json:"atFreeFloor,omitempty"`
 }
 
-type AppRuntimeStatus struct {
-	Login string `json:"login,omitempty"`
-	Awake string `json:"awake,omitempty"`
-	Note  string `json:"note,omitempty"`
-}
-
-type ProviderReserves struct {
-	Codex  int `json:"codex"`
-	Claude int `json:"claude"`
-}
-
-func (r ProviderReserves) For(provider string) int {
-	switch provider {
-	case "codex":
-		return r.Codex
-	case "claude":
-		return r.Claude
-	default:
-		return 0
-	}
-}
-
 type CostProfile struct {
-	LeadModel         string   `json:"leadModel,omitempty"`
-	LeadModelAuto     bool     `json:"leadModelAuto,omitempty"`
-	CheapModelAuto    bool     `json:"cheapModelAuto,omitempty"`
-	Models            []string `json:"models"`
-	MaxEffort         string   `json:"maxEffort"`
-	LeadEffort        string   `json:"leadEffort"`
-	CheapModel        string   `json:"cheapModel,omitempty"`
-	DisableCheapModel bool     `json:"disableCheapModel,omitempty"`
+	LeadModel      string   `json:"leadModel,omitempty"`
+	LeadModelAuto  bool     `json:"leadModelAuto,omitempty"`
+	CheapModelAuto bool     `json:"cheapModelAuto,omitempty"`
+	Models         []string `json:"models"`
+	MaxEffort      string   `json:"maxEffort"`
+	LeadEffort     string   `json:"leadEffort"`
+	CheapModel     string   `json:"cheapModel,omitempty"`
 }
 
 const DefaultPort = 47800
 
 type Settings struct {
+	AllowPush            bool                   `json:"allowPush"`
 	Chatter              string                 `json:"chatter"`
 	StartPort            int                    `json:"startPort,omitempty"`
 	Port                 int                    `json:"port"`
@@ -518,16 +452,14 @@ type Settings struct {
 	Profiles             map[string]CostProfile `json:"profiles"`
 	ProjectsDir          string                 `json:"projectsDir"`
 	SwitchWorkersOnLimit bool                   `json:"switchWorkersOnLimit"`
-	ReservePct           ProviderReserves       `json:"reservePct"`
+	ReservePct           map[string]int         `json:"reservePct"` // by provider
 	WorkerLimit          int                    `json:"workerLimit"`
 	Notifications        string                 `json:"notifications"`
 	StartOnLogin         bool                   `json:"startOnLogin"`
 	KeepAwake            bool                   `json:"keepAwake"`
 	CheckUpdates         bool                   `json:"checkUpdates"`
-	CacheCapGB           int                    `json:"cacheCapGB"`
 	Providers            []ProviderStatus       `json:"providers"`
 	Storage              Storage                `json:"storage"`
-	AppRuntime           *AppRuntimeStatus      `json:"appRuntime,omitempty"`
 }
 
 func defaultSettings() Settings {
@@ -538,23 +470,20 @@ func defaultSettings() Settings {
 		Profiles:             map[string]CostProfile{},
 		ProjectsDir:          defaultProjectsDirectory(),
 		SwitchWorkersOnLimit: true,
-		ReservePct:           ProviderReserves{Codex: 5, Claude: 5},
+		ReservePct:           map[string]int{"codex": 5, "claude": 5},
 		WorkerLimit:          4,
 		Notifications:        "mentions_deliveries",
 		StartOnLogin:         true,
 		KeepAwake:            true,
 		CheckUpdates:         true,
-		CacheCapGB:           10,
 		Providers:            []ProviderStatus{},
 	}
 }
 
 type UsageWindow struct {
-	Name       string  `json:"name"`
-	UsedPct    float64 `json:"usedPct"`
-	ResetsAt   string  `json:"resetsAt,omitempty"`
-	ObservedAt string  `json:"observedAt,omitempty"`
-	Fresh      *bool   `json:"fresh,omitempty"`
+	Name     string  `json:"name"`
+	UsedPct  float64 `json:"usedPct"`
+	ResetsAt string  `json:"resetsAt,omitempty"`
 }
 
 type ProviderUsage struct {
@@ -570,5 +499,4 @@ type RuntimeView struct {
 	Providers []ProviderStatus
 	Storage   Storage
 	Usage     []ProviderUsage
-	App       *AppRuntimeStatus
 }

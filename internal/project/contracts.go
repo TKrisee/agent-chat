@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"reflect"
 	"regexp"
 	"slices"
 	"strings"
@@ -15,14 +14,6 @@ import (
 type checkSpec struct {
 	Command string `json:"cmd"`
 	Timeout int    `json:"timeout_s"`
-}
-
-func (c checkSpec) MarshalJSON() ([]byte, error) {
-	if c.Command == "" && c.Timeout == 0 {
-		return []byte("null"), nil
-	}
-	type plain checkSpec
-	return json.Marshal(plain(c))
 }
 
 type requirement struct {
@@ -40,39 +31,52 @@ type milestone struct {
 }
 
 type question struct {
-	RequestHome bool    `json:"request_home_folder,omitempty"`
-	Text        string  `json:"text"`
-	Assumption  *string `json:"assumption"`
-	Blocking    bool    `json:"blocking"`
+	Text       string            `json:"text"`
+	Setup      []store.SetupStep `json:"setup"` // what the customer does to set up what the Lead needs
+	Options    []choice          `json:"options"`
+	Assumption *string           `json:"assumption"`
+	Blocking   bool              `json:"blocking"`
+	Parts      []string          `json:"parts"` // the parts that wait for the answer; none means everything waits
 }
 
-type skillDraft struct {
-	Name        string `json:"name"`
-	Description string `json:"description"`
-	Body        string `json:"body"`
+// choice is one thing the customer could mean: the word for it, and how to
+// tell it apart.
+type choice struct {
+	Label  string `json:"label"`
+	Detail string `json:"detail"`
+}
+
+// accessRequest is a setting or a program a part needs, with what it is for
+// in the words the customer reads.
+type accessRequest struct {
+	Access  string `json:"access"`
+	What    string `json:"what"`
+	Program string `json:"program,omitempty"`
 }
 
 type partSpec struct {
-	Folder       string      `json:"folder,omitempty"`
-	ID           string      `json:"id"`
-	Title        string      `json:"title"`
-	Goal         string      `json:"goal"`
-	Requirements []string    `json:"requirements"`
-	Dependencies []string    `json:"depends_on"`
-	Prepare      *string     `json:"prepare"`
-	Check        checkSpec   `json:"check"`
-	Skills       []string    `json:"skills"`
-	NewSkill     *skillDraft `json:"new_skill"`
-	Model        *string     `json:"model"`
-	Effort       *string     `json:"effort"`
-	Narrow       bool        `json:"narrow"`
-	Image        bool        `json:"image,omitempty"`
+	AccessNeeds    []accessRequest `json:"access_needs,omitempty"`
+	Needs          []connectorNeed `json:"needs,omitempty"`
+	Submodules     []string        `json:"submodules,omitempty"`
+	ReadSubmodules []string        `json:"read_submodules,omitempty"`
+	SeedFolders    []string        `json:"seed_folders,omitempty"`
+	Folder         string          `json:"folder,omitempty"`
+	ID             string          `json:"id"`
+	Title          string          `json:"title"`
+	Goal           string          `json:"goal"`
+	Requirements   []string        `json:"requirements"`
+	Dependencies   []string        `json:"depends_on"`
+	Check          checkSpec       `json:"check"`
+	Skills         []string        `json:"skills"`
+	Model          *string         `json:"model"`
+	Effort         *string         `json:"effort"`
+	Narrow         bool            `json:"narrow"`
+	Image          bool            `json:"image,omitempty"`
 }
 
 type planChanges struct {
 	Keep   []string `json:"keep"`
 	Cancel []string `json:"cancel"`
-	Add    []string `json:"add"`
 }
 
 type planWorkspace struct {
@@ -80,51 +84,13 @@ type planWorkspace struct {
 }
 
 type plan struct {
-	CheckFolder        string         `json:"check_folder,omitempty"`
-	Workspace          *planWorkspace `json:"workspace,omitempty"`
-	MergedCheckSkipped bool           `json:"-"`
-	Revision           int            `json:"revision"`
-	BasedOn            *int           `json:"based_on_revision"`
-	Milestone          milestone      `json:"milestone"`
-	Parts              []partSpec     `json:"parts"`
-	Changes            planChanges    `json:"changes"`
-	Check              checkSpec      `json:"milestone_check"`
-}
-
-func (p *plan) UnmarshalJSON(data []byte) error {
-	type plain plan
-	var wire struct {
-		*plain
-		MilestoneCheck json.RawMessage `json:"milestone_check"`
-	}
-	wire.plain = (*plain)(p)
-	if err := json.Unmarshal(data, &wire); err != nil {
-		return err
-	}
-	p.Check = checkSpec{}
-	p.MergedCheckSkipped = string(wire.MilestoneCheck) == "null"
-	if len(wire.MilestoneCheck) != 0 && !p.MergedCheckSkipped {
-		return json.Unmarshal(wire.MilestoneCheck, &p.Check)
-	}
-	return nil
-}
-
-func (p plan) MarshalJSON() ([]byte, error) {
-	type plain plan
-	var check json.RawMessage
-	if p.MergedCheckSkipped {
-		check = json.RawMessage("null")
-	} else if p.Check != (checkSpec{}) {
-		var err error
-		check, err = json.Marshal(p.Check)
-		if err != nil {
-			return nil, err
-		}
-	}
-	return json.Marshal(struct {
-		plain
-		MilestoneCheck json.RawMessage `json:"milestone_check,omitempty"`
-	}{plain(p), check})
+	FollowUpPR string         `json:"follow_up_pr,omitempty"`
+	Workspace  *planWorkspace `json:"workspace,omitempty"`
+	Revision   int            `json:"revision"`
+	BasedOn    *int           `json:"based_on_revision"`
+	Milestone  milestone      `json:"milestone"`
+	Parts      []partSpec     `json:"parts"`
+	Changes    planChanges    `json:"changes"`
 }
 
 type imageRequest struct {
@@ -132,142 +98,216 @@ type imageRequest struct {
 }
 
 func validImageRequest(image *imageRequest) bool {
-	return image != nil && strings.TrimSpace(image.Prompt) != "" && len(image.Prompt) <= 4000
+	return image != nil && strings.TrimSpace(image.Prompt) != ""
 }
 
+// intake is where a Shop message goes. What a new project is and how it is
+// built is the Lead's start card.
 type intake struct {
-	Image                *imageRequest `json:"image,omitempty"`
-	Route                string        `json:"route"`
-	ProjectID            *string       `json:"project_id"`
-	ForwardText          *string       `json:"forward_text"`
-	Name                 *string       `json:"name"`
-	Folder               *string       `json:"folder"`
-	AllowCheckedDelivery bool          `json:"allow_checked_delivery"`
-	UseDefaultFolder     bool          `json:"use_default_folder"`
-	RestatedGoal         string        `json:"restated_goal"`
-	Brief                *string       `json:"brief_md"`
-	Requirements         []requirement `json:"requirements"`
-	Assumptions          []string      `json:"assumptions"`
-	Questions            []question    `json:"questions"`
-	Milestones           []milestone   `json:"milestones"`
-	Plan                 *plan         `json:"plan"`
+	Route       string        `json:"route"`
+	ProjectID   *string       `json:"project_id"`
+	ForwardText *string       `json:"forward_text"`
+	Name        *string       `json:"name"`
+	Folders     []string      `json:"folders"`
+	Question    *shopQuestion `json:"question"`
+	Reply       *string       `json:"reply_md"`
+	Image       *imageRequest `json:"image,omitempty"`
+}
+
+type shopQuestion struct {
+	Text    string   `json:"text"`
+	Options []choice `json:"options"`
+}
+
+// startProposal is the start card: what the customer reads, and what the app
+// builds from once they press Start.
+type startProposal struct {
+	Understood   string        `json:"understood_md"`
+	Existing     *string       `json:"existing_md"`
+	Adding       *string       `json:"adding_md"`
+	First        string        `json:"first_md"`
+	Assuming     string        `json:"assuming_md"`
+	Folder       *string       `json:"folder"`
+	Brief        string        `json:"brief_md"`
+	Requirements []requirement `json:"requirements"`
+	Milestones   []milestone   `json:"milestones"`
 }
 
 type review struct {
-	Milestone int               `json:"milestone"`
-	Revision  int               `json:"revision"`
-	Verdict   string            `json:"verdict"`
-	Summary   string            `json:"summary_md"`
-	Launch    *store.LaunchSpec `json:"launch"`
+	Push       *bool             `json:"push"`
+	BranchName *string           `json:"branch_name"`
+	Milestone  int               `json:"milestone"`
+	Revision   int               `json:"revision"`
+	Verdict    string            `json:"verdict"`
+	Summary    string            `json:"summary_md"`
+	Launch     *store.LaunchSpec `json:"launch"`
 }
 
+// reply is a chat message of the Lead, to the customer or to the agents it
+// names, or an emoji on the message with that number.
 type reply struct {
-	To          *string  `json:"to_message_id"`
-	Text        string   `json:"text"`
-	Attachments []string `json:"attachment_ids"`
+	To     []string `json:"to"`
+	Text   string   `json:"text"`
+	Detail string   `json:"detail"`
+	On     int64    `json:"on"`
+}
+
+// roadmapChange is what a change of the project's goal does to its roadmap.
+type roadmapChange struct {
+	Requirements []requirement `json:"requirements"` // the new ones, and those that read differently now
+	Milestones   []milestone   `json:"milestones"`   // every one that isn't delivered yet
 }
 
 type leadTurn struct {
-	Image       *imageRequest `json:"image,omitempty"`
-	Replies     []reply       `json:"replies"`
-	Questions   []question    `json:"questions"`
-	Assumptions []string      `json:"assumptions_changed"`
-	Review      *review       `json:"review"`
-	Plan        *plan         `json:"plan"`
-	Done        bool          `json:"done"`
+	Image       *imageRequest  `json:"image,omitempty"`
+	Replies     []reply        `json:"replies"`
+	Questions   []question     `json:"questions"`
+	Answered    []string       `json:"answered"` // the open questions the chat answered, by ID
+	Assumptions []string       `json:"assumptions_changed"`
+	Review      *review        `json:"review"`
+	Plan        *plan          `json:"plan"`
+	Roadmap     *roadmapChange `json:"roadmap,omitempty"`
+	Done        bool           `json:"done"`
+	GoOn        bool           `json:"go_on"` // the customer wants stopped or paused work to go on
+	Start       *startProposal `json:"start,omitempty"`
 }
 
 type blocker struct {
-	Kind   string `json:"kind"`
 	Detail string `json:"detail"`
+	Access string `json:"access,omitempty"`
+	What   string `json:"what,omitempty"`
 }
 
 type workerReport struct {
+	runID       string             // Assigned by the app to the turn that returned this report.
 	Attachments []workerAttachment `json:"attachments"`
 	Status      string             `json:"status"`
 	Summary     string             `json:"summary"`
-	Prepare     *string            `json:"prepare"`
+	Message     *string            `json:"message"` // posted in the project chat
 	Blocker     *blocker           `json:"blocker"`
 }
 
 var partID = regexp.MustCompile(`^p-[a-z0-9-]{2,40}$`)
 
+// validateIntake checks only what the engine needs to act on the route.
 func validateIntake(in intake, existing map[string]bool) error {
-	if in.AllowCheckedDelivery && (in.Route != "new" || absent(in.Folder) || len(in.Questions) != 0 ||
-		len(in.Milestones) != 1 || in.Plan == nil || len(in.Plan.Parts) != 1 || !in.Plan.Parts[0].Narrow ||
-		in.Plan.Parts[0].Prepare != nil || len(in.Plan.Parts[0].Dependencies) != 0) {
-		return fmt.Errorf("allow_checked_delivery requires a named new project with one narrow part, no preparation, dependencies, or questions")
-	}
-	if in.UseDefaultFolder && (in.Route != "new" || in.Folder != nil) {
-		return fmt.Errorf("default folder is only for a new project with no named folder")
-	}
-	if err := validateQuestions(in.Questions); err != nil {
-		return err
-	}
-	if in.Route == "image" {
-		if !validImageRequest(in.Image) || in.Plan != nil || len(in.Questions) != 0 || in.Folder != nil ||
-			in.ProjectID != nil || len(in.Milestones) != 0 || len(in.Requirements) != 0 {
-			return errors.New("an attachment-only image needs an image description and no project work")
+	switch in.Route {
+	case "image":
+		if !validImageRequest(in.Image) {
+			return errors.New("an attachment-only image needs an image description")
 		}
 		return nil
-	}
-	if in.Image != nil {
-		return errors.New("image is only for the attachment-only route")
-	}
-	switch in.Route {
+	case "answer":
+		if absent(in.Reply) {
+			return errors.New("an answer needs reply_md")
+		}
+		return nil
 	case "existing":
-		if in.ProjectID == nil || !existing[*in.ProjectID] || absent(in.ForwardText) || in.Plan != nil {
-			return fmt.Errorf("existing route requires a known project and forward_text, with no new plan")
+		if in.ProjectID == nil || !existing[*in.ProjectID] || absent(in.ForwardText) {
+			return fmt.Errorf("existing route requires a known project and forward_text")
 		}
 		return nil
 	case "new":
-		if absent(in.Name) || absent(in.Brief) || in.Plan == nil || len(in.Requirements) == 0 || len(in.Milestones) == 0 {
-			return fmt.Errorf("new project requires a name, brief, requirements, milestones and a first plan")
+		if absent(in.Name) {
+			return errors.New("a new project needs a name")
 		}
-	default:
-		return fmt.Errorf("unknown route %q", in.Route)
-	}
-	known := make(map[string]bool)
-	for _, item := range in.Requirements {
-		if item.ID == "" || strings.TrimSpace(item.Text) == "" || known[item.ID] {
-			return fmt.Errorf("empty or duplicate requirement %q", item.ID)
+		return nil
+	case "ask":
+		if in.Question == nil || strings.TrimSpace(in.Question.Text) == "" {
+			return errors.New("asking needs a question")
 		}
-		known[item.ID] = true
+		return nil
 	}
-	covered := make(map[string]bool)
-	for i, item := range in.Milestones {
-		if item.Number != i+1 || strings.TrimSpace(item.Title) == "" || len(item.Requirements) == 0 {
-			return fmt.Errorf("milestones must have ordered numbers, titles and requirements")
+	return fmt.Errorf("unknown route %q", in.Route)
+}
+
+// validateStart checks a start card's roadmap and first plan, and that the
+// customer has something to read in it.
+func validateStart(start startProposal, first *plan) error {
+	if strings.TrimSpace(start.Understood) == "" || strings.TrimSpace(start.First) == "" || strings.TrimSpace(start.Assuming) == "" {
+		return errors.New("the start card needs understood_md, first_md and assuming_md")
+	}
+	if first == nil || len(start.Milestones) == 0 {
+		return errors.New("the start card comes with its milestones and the plan for the first one")
+	}
+	if err := validateRoadmap(start.Requirements, start.Milestones); err != nil {
+		return err
+	}
+	return validatePlan(*first, nil, start.Milestones[0])
+}
+
+func validateRoadmap(requirements []requirement, roadmap []milestone) error {
+	for i, item := range roadmap {
+		if item.Number != i+1 {
+			return fmt.Errorf("milestone %d must have the number %d", item.Number, i+1)
 		}
 		for _, id := range item.Requirements {
-			if !known[id] {
+			if !slices.ContainsFunc(requirements, func(known requirement) bool { return known.ID == id }) {
 				return fmt.Errorf("unknown milestone requirement %s", id)
 			}
-			covered[id] = true
 		}
 	}
-	for id := range known {
-		if !covered[id] {
-			return fmt.Errorf("no milestone covers requirement %s", id)
+	return nil
+}
+
+// changedRoadmap is the project's requirements and milestones after change.
+// The delivered milestones stay as they are.
+func (s *projectState) changedRoadmap(change *roadmapChange) ([]requirement, []milestone) {
+	if change == nil {
+		return s.Requirements, s.Roadmap
+	}
+	requirements := slices.Clone(s.Requirements)
+	for _, item := range change.Requirements {
+		if i := slices.IndexFunc(requirements, func(old requirement) bool { return old.ID == item.ID }); i >= 0 {
+			requirements[i] = item
+		} else {
+			requirements = append(requirements, item)
 		}
 	}
-	return validatePlan(*in.Plan, nil, in.Milestones[0])
+	delivered := s.Roadmap
+	if !s.Done {
+		delivered = s.Roadmap[:s.Plan.Milestone.Number-1]
+	}
+	return requirements, append(slices.Clone(delivered), change.Milestones...)
+}
+
+// validateRevision checks a Lead turn's plan for milestone number, on the
+// roadmap as the turn leaves it.
+func (s *projectState) validateRevision(out leadTurn, number int) error {
+	requirements, roadmap := s.changedRoadmap(out.Roadmap)
+	if out.Roadmap != nil {
+		if err := validateRoadmap(requirements, roadmap); err != nil {
+			return err
+		}
+	}
+	if number > len(roadmap) {
+		return fmt.Errorf("add milestone %d to the roadmap", number)
+	}
+	if out.Plan == nil {
+		return errors.New("a changed roadmap comes with a plan revision; keep the parts that go on")
+	}
+	return validatePlan(*out.Plan, &s.Plan, roadmap[number-1])
 }
 
 func absent(value *string) bool {
 	return value == nil || strings.TrimSpace(*value) == ""
 }
 
+// validatePlan checks what the engine needs to run a plan: the roadmap
+// milestone it belongs to, the next revision, real and unique part ids,
+// acyclic dependencies, known requirement ids, kept parts it can reuse, and
+// check commands it can run. Coverage, wording and sizes are the Lead's call.
 func validatePlan(next plan, previous *plan, expected milestone) error {
+	if next.FollowUpPR != "" && (previous == nil || previous.Milestone.Number != next.Milestone.Number || previous.FollowUpPR != next.FollowUpPR) {
+		return errors.New("a plan may only use a pull request offered for this operator follow-up")
+	}
 	if next.Workspace != nil {
 		if err := validateWarmFolders(next.Workspace.Folders); err != nil {
 			return err
 		}
 	}
-
-	if next.Milestone.Number != expected.Number || strings.TrimSpace(next.Milestone.Title) == "" ||
-		strings.TrimSpace(next.Milestone.TryIt) == "" || !sameSet(next.Milestone.Requirements, expected.Requirements) {
-		return fmt.Errorf("milestone number and requirement IDs must match the accepted roadmap; include try_it")
+	if next.Milestone.Number != expected.Number {
+		return fmt.Errorf("plan must be for roadmap milestone %d", expected.Number)
 	}
 	if previous == nil {
 		if next.Revision != 1 || next.BasedOn != nil {
@@ -276,48 +316,20 @@ func validatePlan(next plan, previous *plan, expected milestone) error {
 	} else if next.BasedOn == nil || *next.BasedOn != previous.Revision || next.Revision != previous.Revision+1 {
 		return fmt.Errorf("new plan must advance revision %d by one", previous.Revision)
 	}
-	if next.MergedCheckSkipped && next.Check != (checkSpec{}) {
-		return fmt.Errorf("milestone check choice conflicts with command")
-	}
-	if next.Check == (checkSpec{}) && !next.MergedCheckSkipped {
-		return fmt.Errorf("milestone check choice is missing")
-	}
-	if next.Check != (checkSpec{}) {
-		if err := validateCheck(next.Check); err != nil {
-			return fmt.Errorf("milestone check: %w", err)
-		}
-	}
-	if err := validatePartFields(next.Parts); err != nil {
-		return err
-	}
 	byID := make(map[string]partSpec)
-	covered := make(map[string]bool)
 	for _, part := range next.Parts {
-
+		if !partID.MatchString(part.ID) || byID[part.ID].ID != "" {
+			return fmt.Errorf("part id %q must be unique and match p-[a-z0-9-]", part.ID)
+		}
 		if err := validateCheck(part.Check); err != nil {
 			return fmt.Errorf("part %s: %w", part.ID, err)
-		}
-		if err := validateRecipe(part.Prepare); err != nil {
-			return fmt.Errorf("part %s: %w", part.ID, err)
-		}
-		if part.Model != nil {
-			provider, name := modelChoice(*part.Model)
-			if provider == "" || strings.TrimSpace(name) == "" {
-				return fmt.Errorf("part %s needs a provider-qualified model or null", part.ID)
-			}
 		}
 		for _, id := range part.Requirements {
 			if !slices.Contains(expected.Requirements, id) {
 				return fmt.Errorf("part %s covers unknown requirement %s", part.ID, id)
 			}
-			covered[id] = true
 		}
 		byID[part.ID] = part
-	}
-	for _, id := range expected.Requirements {
-		if !covered[id] {
-			return fmt.Errorf("uncovered requirement %s", id)
-		}
 	}
 	pending := make(map[string]bool)
 	for id := range byID {
@@ -344,37 +356,9 @@ func validatePlan(next plan, previous *plan, expected milestone) error {
 	return validateChanges(next, previous)
 }
 
-func validatePartFields(parts []partSpec) error {
-	seen := map[string]int{}
-	var issues []string
-	for i, part := range parts {
-		path := fmt.Sprintf("plan.parts[%d]", i)
-		if !partID.MatchString(part.ID) {
-			issues = append(issues, fmt.Sprintf("%s.id: %q must start with p- and use 2–40 lowercase letters, digits or hyphens after it", path, part.ID))
-		} else if earlier, ok := seen[part.ID]; ok {
-			issues = append(issues, fmt.Sprintf("%s.id: %q duplicates plan.parts[%d].id", path, part.ID, earlier))
-		} else {
-			seen[part.ID] = i
-		}
-		if strings.TrimSpace(part.Title) == "" {
-			issues = append(issues, fmt.Sprintf("%s.title: part %q needs a nonblank title", path, part.ID))
-		}
-		if strings.TrimSpace(part.Goal) == "" {
-			issues = append(issues, fmt.Sprintf("%s.goal: part %q needs a nonblank goal", path, part.ID))
-		}
-		if err := validatePartSkills(part); err != nil {
-			issues = append(issues, path+".skills: "+err.Error())
-		}
-		if len(part.Requirements) == 0 {
-			issues = append(issues, fmt.Sprintf("%s.requirements: part %q needs at least one accepted milestone requirement ID, including supporting work", path, part.ID))
-		}
-	}
-	if len(issues) > 0 {
-		return fmt.Errorf("%s", strings.Join(issues, "\n"))
-	}
-	return nil
-}
-
+// validateChanges checks the two lists the engine acts on: a kept part's
+// finished work is reused, so it must be unchanged; every other part of the
+// previous revision must be cancelled, so its worker stops.
 func validateChanges(next plan, before *plan) error {
 	old := make(map[string]partSpec)
 	if before != nil && next.Milestone.Number == before.Milestone.Number {
@@ -386,107 +370,52 @@ func validateChanges(next plan, before *plan) error {
 	for _, part := range next.Parts {
 		current[part.ID] = part
 	}
-	seen := make(map[string]string)
 	for _, id := range next.Changes.Keep {
-		if old[id].ID == "" || current[id].ID == "" || seen[id] != "" || !reflect.DeepEqual(old[id], current[id]) {
-			return fmt.Errorf("invalid kept part %q", id)
+		if old[id].ID == "" || !samePart(old[id], current[id]) {
+			return fmt.Errorf("kept part %q must be unchanged from the previous revision", id)
 		}
-		seen[id] = "keep"
-	}
-	for _, id := range next.Changes.Cancel {
-		if old[id].ID == "" || seen[id] != "" {
-			return fmt.Errorf("invalid cancelled part %q", id)
-		}
-		seen[id] = "cancel"
-	}
-	for _, id := range next.Changes.Add {
-		if current[id].ID == "" || seen[id] == "add" || seen[id] == "keep" || (old[id].ID != "" && seen[id] != "cancel") {
-			return fmt.Errorf("invalid added part %q", id)
-		}
-		seen[id] = "add"
 	}
 	for id := range old {
-		if seen[id] == "" || (seen[id] == "cancel" && current[id].ID != "") {
-			return fmt.Errorf("revision does not account for old part %q", id)
-		}
-	}
-	for id := range current {
-		if seen[id] != "keep" && seen[id] != "add" {
-			return fmt.Errorf("revision does not account for current part %q", id)
-		}
-		if seen[id] == "keep" {
-			for _, dep := range current[id].Dependencies {
-				if seen[dep] != "keep" {
-					return fmt.Errorf("part %s cannot be kept after dependency %s changes", id, dep)
-				}
-			}
+		if !slices.Contains(next.Changes.Keep, id) && !slices.Contains(next.Changes.Cancel, id) {
+			return fmt.Errorf("previous part %q must be kept or cancelled", id)
 		}
 	}
 	return nil
 }
 
-const checkSourceFile = `(?:"[^"\r\n]+\.(?:js|mjs|cjs|jsx|ts|tsx|html|css|go|py|rb|java|rs|php)"|'[^'\r\n]+\.(?:js|mjs|cjs|jsx|ts|tsx|html|css|go|py|rb|java|rs|php)'|[^\s;&|"'<>]+\.(?:js|mjs|cjs|jsx|ts|tsx|html|css|go|py|rb|java|rs|php))`
+// settleChanges starts a kept part again when a part it builds on does.
+func (p *plan) settleChanges() {
+	for i := 0; i < len(p.Changes.Keep); i++ {
+		id := p.Changes.Keep[i]
+		if slices.ContainsFunc(p.Parts, func(part partSpec) bool {
+			return part.ID == id && slices.ContainsFunc(part.Dependencies, func(dep string) bool { return !slices.Contains(p.Changes.Keep, dep) })
+		}) {
+			p.Changes.Keep, p.Changes.Cancel = slices.Delete(p.Changes.Keep, i, i+1), append(p.Changes.Cancel, id)
+			i = -1
+		}
+	}
+}
 
-var (
-	sourceGrep         = regexp.MustCompile(`(^|[;&])\s*(?:/usr/bin/)?grep(?:\s+[^;&|]*?)?\s+` + checkSourceFile + `\s*(?:[;&|]|$)`)
-	sourceGrepPipeline = regexp.MustCompile(`(^|[;&])\s*(?:/bin/)?cat\s+(?:--\s+)?` + checkSourceFile + `\s*\|\s*(?:/usr/bin/)?grep(?:\s|$)`)
-	fileExistenceOnly  = regexp.MustCompile(`^(?:test\s+-f\s+(?:"[^"]+"|'[^']+'|[^\s;&|]+)|\[\s+-f\s+(?:"[^"]+"|'[^']+'|[^\s;&|]+)\s+\])\s*;?$`)
-)
-
-func superficialCheck(command string) bool {
-	command = strings.TrimSpace(command)
-	return sourceGrep.MatchString(command) || sourceGrepPipeline.MatchString(command) || fileExistenceOnly.MatchString(command)
+// samePart compares parts as saved, so an empty list and a missing one match.
+func samePart(a, b partSpec) bool {
+	left, errA := json.Marshal(a)
+	right, errB := json.Marshal(b)
+	return errA == nil && errB == nil && string(left) == string(right)
 }
 
 func validateCheck(check checkSpec) error {
-	command := strings.TrimSpace(check.Command)
-	if superficialCheck(command) {
-		return fmt.Errorf("check must execute and assert behavior instead of only matching source code or checking that a file exists")
-	}
-	if command == "" || strings.ContainsRune(command, 0) || check.Timeout < 10 || check.Timeout > 3600 ||
-		command == "true" || strings.HasPrefix(command, "echo ") {
-		return fmt.Errorf("check must be a verifiable command with a 10–3600 second timeout")
+	if strings.TrimSpace(check.Command) == "" {
+		return fmt.Errorf("check needs a command")
 	}
 	return nil
 }
 
-func validateRecipe(recipe *string) error {
-	if recipe == nil || *recipe == "npm-ci" || *recipe == "npm-install" || *recipe == "go-mod-download" {
+// validateReport checks that the status carries what the engine acts on.
+func validateReport(report workerReport) error {
+	switch {
+	case report.Status == "done" && report.Blocker == nil,
+		report.Status == "blocked" && report.Blocker != nil:
 		return nil
 	}
-	return fmt.Errorf("preparation recipe %q is unavailable in this slice", *recipe)
-}
-
-func sameSet(a, b []string) bool {
-	if len(a) != len(b) {
-		return false
-	}
-	left, right := slices.Clone(a), slices.Clone(b)
-	slices.Sort(left)
-	slices.Sort(right)
-	return slices.Equal(left, right) && len(slices.Compact(left)) == len(a)
-}
-
-func validateReport(report workerReport) error {
-	if strings.TrimSpace(report.Summary) == "" {
-		return fmt.Errorf("a worker summary is required")
-	}
-	if err := validateRecipe(report.Prepare); err != nil {
-		return err
-	}
-	switch report.Status {
-	case "done":
-		if report.Blocker == nil {
-			return nil
-		}
-	case "needs_prepare":
-		if report.Prepare != nil && report.Blocker == nil {
-			return nil
-		}
-	case "blocked":
-		if report.Blocker != nil && strings.TrimSpace(report.Blocker.Detail) != "" {
-			return nil
-		}
-	}
-	return fmt.Errorf("worker status %q disagrees with prepare or blocker", report.Status)
+	return fmt.Errorf("worker status %q disagrees with blocker", report.Status)
 }

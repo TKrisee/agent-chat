@@ -2,21 +2,18 @@ package project
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
-	"encoding/json"
-	"strconv"
 	"strings"
 	"time"
 
 	"github.com/TKrisee/agent-chat/internal/checks"
+	"github.com/TKrisee/agent-chat/internal/runner"
 	"github.com/TKrisee/agent-chat/internal/store"
 	"github.com/TKrisee/agent-chat/internal/workspace"
 )
 
 func (e *Engine) projectPlan(ctx context.Context, state *projectState) error {
 	current := state.Plan
-	projection := store.ProjectPlan{Revision: current.Revision, Milestone: current.Milestone.Number, Brief: state.Brief, Assumptions: state.Assumptions}
+	projection := store.ProjectPlan{Revision: current.Revision, Milestone: current.Milestone.Number}
 	for _, spec := range state.Roadmap {
 		status := "next"
 		if spec.Number < projection.Milestone || (spec.Number == projection.Milestone && state.Done) {
@@ -34,16 +31,26 @@ func (e *Engine) projectPlan(ctx context.Context, state *projectState) error {
 		if _, ok := state.Completed[part.ID]; ok {
 			status = "merged"
 		}
+		folder := ""
+		if member, err := state.member(part.Folder); err == nil && len(state.Members) > 1 {
+			folder = member.Name
+		}
+		provider, model, effort := "", "", "" // what the plan names, until the worker starts
+		if part.Model != nil && part.Effort != nil {
+			provider, model = modelChoice(*part.Model)
+			effort = *part.Effort
+		}
 		projection.Parts = append(projection.Parts, store.Part{
-			ID: id, ProjectID: state.ProjectID, Title: part.Title, Status: status,
-			CheckCommand: part.Check.Command, Milestone: projection.Milestone, MaxTries: 3,
+			ID: id, ProjectID: state.ProjectID, Title: part.Title, Status: status, Folder: folder,
+			Provider: provider, Model: model, Effort: effort,
+			CheckCommand: part.Check.Command, Milestone: projection.Milestone,
 			Requirements: partRequirements(state.Requirements, part.Requirements), Skills: part.Skills,
 		})
 	}
 	for _, id := range current.Changes.Keep {
 		projection.Keep = append(projection.Keep, store.ProjectPartID(state.ProjectID, projection.Milestone, id))
 	}
-	return e.cfg.Store.SaveProjectPlan(ctx, state.RequesterID, state.ProjectID, projection)
+	return e.cfg.Store.SaveProjectPlan(ctx, state.ProjectID, projection)
 }
 
 func partRequirements(requirements []requirement, ids []string) []string {
@@ -62,103 +69,52 @@ func partRequirements(requirements []requirement, ids []string) []string {
 	return result
 }
 
-func (e *Engine) partProgress(ctx context.Context, state *projectState, part partSpec, status string, attempt int, detail string, tree workspace.Worktree, selected ...string) error {
-	provider := "codex"
-	var worker, model string
-	if attempt > 0 {
-		worker = partRole(part)
-		if part.Model != nil {
-			provider, model = modelChoice(*part.Model)
-		}
-	}
-	if len(selected) == 2 && selected[0] != "" {
-		provider, model = selected[0], selected[1]
-	}
-	effort := ""
-	if part.Narrow {
-		effort = "low"
-	} else if part.Effort != nil {
-		effort = *part.Effort
-	}
+// partProgress shows the part with the model that runs it: the selected one,
+// or the planned one when none is selected yet.
+func (e *Engine) partProgress(ctx context.Context, state *projectState, part partSpec, status string, detail string, tree workspace.Worktree, provider, model string) error {
 	update := store.Part{
-		ID:        store.ProjectPartID(state.ProjectID, state.Plan.Milestone.Number, part.ID),
-		ProjectID: state.ProjectID, Status: status, Try: attempt, Worker: worker,
-		Provider: provider, Model: model, Effort: effort, Note: detail, Worktree: tree.Path,
+		ID: state.partID(part.ID), ProjectID: state.ProjectID, Status: status,
+		Provider: provider, Model: model, Note: detail, Worktree: tree.Path,
 	}
 	if status == "blocked" && detail != "" {
 		update.Note = "The check or work needs attention."
-		update.Detail = learningTail(detail)
 	}
-
-	if err := e.cfg.Store.UpdatePart(ctx, state.RequesterID, update); err != nil {
-		return err
-	}
-	return nil
+	return e.cfg.Store.UpdatePart(ctx, update)
 }
 
-func partRole(_ partSpec) string {
-	return "Worker"
-}
-
-func (e *Engine) partCheck(ctx context.Context, state *projectState, part partSpec, stage string, result checks.Result, mergeCommit string) error {
-	check := e.deliveryCheck(result)
-	check.MergeCommit = mergeCommit
-	key, err := json.Marshal([]any{stage, result.Duration, result.Signal, check})
-	if err != nil {
-		return err
-	}
-	hash := sha256.Sum256(key)
-	return e.cfg.Store.RecordPartCheck(ctx, state.RequesterID, store.PartCheckInput{
-		ProjectID: state.ProjectID, PartID: store.ProjectPartID(state.ProjectID, state.Plan.Milestone.Number, part.ID),
-		ReceiptID: hex.EncodeToString(hash[:]), Stage: stage, Check: *check,
-	})
-}
-
-func (e *Engine) deliveryCheck(result checks.Result) *store.CheckSummary {
-	output := strings.TrimSpace(strings.TrimSpace(result.Stdout) + "\n" + strings.TrimSpace(result.Stderr))
-	const tailLimit = 12 << 10
-	if len(output) > tailLimit {
-		output = "…\n" + strings.ToValidUTF8(output[len(output)-tailLimit:], "�")
-	}
+func checkSummary(result checks.Result) *store.CheckSummary {
 	return &store.CheckSummary{
-		Command: result.Command, TreeID: result.TreeID, OutputTail: output, ExitCode: result.ExitCode, Passed: result.Passed,
+		Command: result.Command, TreeID: result.TreeID, ExitCode: result.ExitCode, Passed: result.Passed,
+		OutputTail: strings.TrimSpace(strings.TrimSpace(result.Stdout) + "\n" + strings.TrimSpace(result.Stderr)),
 	}
 }
 
-func (e *Engine) leadProgress(ctx context.Context, state *projectState, status, doing string, selected ...string) error {
-	provider, model := "codex", ""
-	if len(selected) == 2 && selected[0] != "" {
-		provider, model = selected[0], selected[1]
-	}
-	return e.cfg.Store.UpdateMember(ctx, state.RequesterID, store.Member{
+func (e *Engine) leadProgress(ctx context.Context, state *projectState, status, doing string, channel runner.Channel) error {
+	provider, model, effort := actualChoice(channel, "")
+	return e.cfg.Store.UpdateMember(ctx, store.Member{
 		ID: "lead:" + state.ProjectID, ProjectID: state.ProjectID, Name: "Lead", Kind: "lead",
-		Provider: provider, Model: model, State: status, Doing: doing,
+		Provider: provider, Model: model, Effort: effort, State: status, Doing: doing,
 	})
 }
 
-func (e *Engine) partReport(ctx context.Context, state *projectState, part partSpec, attempt int, summary string, selected ...string) error {
+func (e *Engine) partReport(ctx context.Context, state *projectState, partID, runID, summary string, author store.Author) error {
 	if strings.TrimSpace(summary) == "" {
 		return nil
 	}
-	id := store.ProjectPartID(state.ProjectID, state.Plan.Milestone.Number, part.ID)
-	name, err := e.cfg.Store.PartWorkerName(ctx, state.RequesterID, state.ProjectID, id)
-	if err != nil {
-		return err
-	}
-	author := store.Author{ID: "worker:" + id, Name: name, Kind: "worker", Provider: "codex"}
-	if part.Model != nil {
-		author.Provider, author.Model = modelChoice(*part.Model)
-	}
-	if len(selected) == 2 && selected[0] != "" {
-		author.Provider, author.Model = selected[0], selected[1]
-	}
-	return e.cfg.Store.SendPartMessage(ctx, state.RequesterID, store.PartMessageInput{
-		ProjectID: state.ProjectID, PartID: id, ClientID: "report:" + strconv.Itoa(attempt), Text: summary, Author: author,
+	return e.cfg.Store.SendPartMessage(ctx, store.PartMessageInput{
+		ProjectID: state.ProjectID, PartID: partID, ClientID: "report:" + runID, Text: summary, Author: author,
 	})
+}
+
+// partID names the part of the current milestone in the store.
+func (s *projectState) partID(id string) string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return store.ProjectPartID(s.ProjectID, s.Plan.Milestone.Number, id)
 }
 
 func (e *Engine) finishPartWorker(ctx context.Context, state *projectState, partID string) {
 	finish, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancel()
-	_ = e.cfg.Store.FinishPartWorker(finish, state.RequesterID, state.ProjectID, partID)
+	_, _ = e.cfg.Store.SetPartWorker(finish, state.ProjectID, partID, false, "", "", "")
 }

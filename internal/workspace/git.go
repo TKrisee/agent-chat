@@ -5,30 +5,33 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
 	"strings"
 	"sync"
-)
+	"syscall"
+	"time"
 
-const InternalRef = "refs/heads/agentchat/work"
+	"github.com/TKrisee/agent-chat/internal/debug"
+	"golang.org/x/mod/semver"
+)
 
 var (
 	ErrUnsafe   = errors.New("unsafe Git operation")
 	ErrConflict = errors.New("Git conflict requires resolution")
 	ErrPending  = errors.New("delivery is pending")
 	ErrStale    = errors.New("Git reference moved")
-	objectID    = regexp.MustCompile(`^(?:[0-9a-f]{40}|[0-9a-f]{64})$`)
+	// ErrGit is a missing or old Git. merge-tree takes --merge-base since 2.40.
+	ErrGit   = errors.New("Agent Chat needs Git 2.40 or newer. Install or update Git, then restart Agent Chat.")
+	objectID = regexp.MustCompile(`^(?:[0-9a-f]{40}|[0-9a-f]{64})$`)
 )
 
 type Manager struct {
-	root        string
-	hooks       string
-	hooksInfo   os.FileInfo
-	checkMu     sync.Mutex
-	checksInUse map[string]bool
+	root    string
+	listing sync.Mutex // held to change Git's list of worktrees
 }
 
 type Project struct {
@@ -37,21 +40,21 @@ type Project struct {
 	TargetRef      string
 	InitialTip     string
 	AppCreated     bool
-	FolderIdentity string
-	CommonIdentity string
 	AttachmentID   string
+	IntegrationRef string      // the project's own branch, agentchat/<AttachmentID>
+	Submodules     []Submodule `json:",omitempty"`
 }
 
 type Worktree struct {
-	Path         string
-	Base         string
-	Project      Project
-	Identity     string
-	SettledHead  string
-	SettledCheck bool `json:",omitempty"`
-	// Composite is the app-owned composite-* directory that holds this
-	// member checkout in a multi-folder layout; empty for a plain worktree.
-	Composite string `json:",omitempty"`
+	Path string
+	// GitDir is Git's data for the folder, in the operator's repository.
+	GitDir     string
+	Base       string
+	Project    Project
+	Submodules []SubmoduleCheckout `json:",omitempty"`
+	// Siblings are read-only checkouts of a multi-folder project's other
+	// folders beside a worker's writable one.
+	Siblings []Worktree `json:",omitempty"`
 }
 
 type Integration struct {
@@ -67,21 +70,17 @@ type Delivery struct {
 	Anchor    string
 	Tip       string
 	Candidate string
-	Conflicts []string
+	Children  []ChildDelivery   `json:"children,omitempty"`
+	Branches  []MilestoneBranch `json:"branches,omitempty"`
 }
 
-type Publication struct {
-	Status string
-	Reason string
-}
-
-const (
-	Published = "published"
-	Pending   = "pending"
-	Ready     = "ready"
-)
+var gitVersion = regexp.MustCompile(`\d+\.\d+`)
 
 func New(scratchRoot string) (*Manager, error) {
+	version, err := exec.Command("git", "version").Output()
+	if err != nil || semver.Compare("v"+gitVersion.FindString(string(version)), "v2.40") < 0 {
+		return nil, ErrGit
+	}
 	if !filepath.IsAbs(scratchRoot) {
 		return nil, ErrUnsafe
 	}
@@ -92,31 +91,7 @@ func New(scratchRoot string) (*Manager, error) {
 	if err != nil {
 		return nil, err
 	}
-	hooks, err := os.MkdirTemp(root, "hooks-")
-	if err != nil {
-		return nil, err
-	}
-	info, err := os.Lstat(hooks)
-	if err != nil {
-		return nil, err
-	}
-	return &Manager{root: root, hooks: hooks, hooksInfo: info}, nil
-}
-
-// Close removes this manager's named empty hook directory. The caller must
-// settle its worktree records separately, including on an unclean shutdown.
-func (m *Manager) Close() error {
-	info, err := os.Lstat(m.hooks)
-	if os.IsNotExist(err) {
-		return nil
-	}
-	if err != nil {
-		return err
-	}
-	if !info.IsDir() || !os.SameFile(info, m.hooksInfo) {
-		return fmt.Errorf("%w: private hooks directory ownership changed", ErrUnsafe)
-	}
-	return os.Remove(m.hooks)
+	return &Manager{root: root}, nil
 }
 
 type gitError struct {
@@ -137,71 +112,76 @@ func exitCode(err error, code int) bool {
 }
 
 func (m *Manager) git(ctx context.Context, dir string, stdin []byte, args ...string) ([]byte, error) {
-	return m.gitAtIndex(ctx, dir, "", stdin, args...)
+	return execGit(ctx, dir, gitRun{stdin: stdin}, args...)
 }
 
-func (m *Manager) gitAtIndex(ctx context.Context, dir, index string, stdin []byte, args ...string) ([]byte, error) {
-	return m.gitBounded(ctx, dir, index, stdin, 0, args...)
+// gitRun is what one Git command needs besides its arguments.
+type gitRun struct {
+	env   []string // added to the operator's environment
+	stdin []byte
+	limit int // > 0 keeps only that much output, marked as truncated
 }
 
-func (m *Manager) gitBounded(ctx context.Context, dir, index string, stdin []byte, limit int, args ...string) ([]byte, error) {
-	info, err := os.Lstat(m.hooks)
-	if err != nil || !info.IsDir() || !os.SameFile(info, m.hooksInfo) {
-		return nil, fmt.Errorf("%w: private hooks directory ownership changed", ErrUnsafe)
-	}
-	hooks, err := os.ReadDir(m.hooks)
-	if err != nil || len(hooks) != 0 {
-		return nil, fmt.Errorf("%w: command hooks directory is unavailable or not empty", ErrUnsafe)
-	}
+// execGit is the app's one way to run Git: the operator's own Git (their
+// environment, config, identity, hooks, credential helpers and git-lfs), the
+// same flags for every command, and Git's output even on an error.
+func execGit(ctx context.Context, dir string, run gitRun, args ...string) (out []byte, err error) {
+	defer debug.Took("git", "args", args, "folder", dir)(&err)
 	cfg := []string{
-		"--literal-pathspecs", "-c", "core.hooksPath=" + m.hooks,
-		"-c", "core.fsmonitor=false", "-c", "core.attributesFile=/dev/null",
-		"-c", "submodule.recurse=false", "-c", "protocol.allow=never",
-		"-c", "maintenance.auto=false", "-c", "gc.auto=0",
-		"-c", "user.name=Agent Chat", "-c", "user.email=agent-chat@localhost",
-		"-c", "commit.gpgSign=false", "-c", "merge.autoStash=false",
+		// Paths the app passes are file names, never patterns.
+		"--literal-pathspecs",
+		// The app walks submodules itself, one repository at a time.
+		"-c", "submodule.recurse=false",
 	}
 	// check-ignore consumes exact path names but rejects Git's literal-pathspec flag.
 	if len(args) > 0 && args[0] == "check-ignore" {
 		cfg = cfg[1:]
 	}
 	cmd := exec.CommandContext(ctx, "git", append(cfg, args...)...)
-	cmd.Dir = dir
-	for _, value := range os.Environ() {
-		if !strings.HasPrefix(value, "GIT_") {
-			cmd.Env = append(cmd.Env, value)
+	// A stopped Git clears its locks before it goes. Windows can only kill it.
+	cmd.Cancel = func() error {
+		if cmd.Process.Signal(syscall.SIGTERM) != nil {
+			return cmd.Process.Kill()
 		}
+		return nil
 	}
-	cmd.Env = append(cmd.Env, "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null",
-		"GIT_ATTR_NOSYSTEM=1", "GIT_TERMINAL_PROMPT=0", "GIT_LFS_SKIP_SMUDGE=1", "GIT_OPTIONAL_LOCKS=0",
-		"GIT_NO_REPLACE_OBJECTS=1")
-	if index != "" {
-		cmd.Env = append(cmd.Env, "GIT_INDEX_FILE="+index)
-	}
-	cmd.Stdin = bytes.NewReader(stdin)
+	cmd.Dir, cmd.WaitDelay = dir, 5*time.Second
+	// Unattended: a prompt would hang the run, so Git fails with its own
+	// error. Reads never take the index lock the operator's own Git may need.
+	cmd.Env = append(append(os.Environ(), "GIT_TERMINAL_PROMPT=0", "GIT_OPTIONAL_LOCKS=0"), run.env...)
 	var diagnostics bytes.Buffer
-	cmd.Stderr = &diagnostics
-	if limit > 0 {
-		capture := &boundedGitOutput{remaining: limit}
+	cmd.Stdin, cmd.Stderr = bytes.NewReader(run.stdin), &diagnostics
+	if run.limit > 0 {
+		capture := &boundedGitOutput{remaining: run.limit}
 		cmd.Stdout = capture
 		err := cmd.Run()
 		if capture.truncated {
 			return append(capture.Bytes(), []byte("\n[patch truncated]")...), nil
 		}
 		if err != nil {
-			return nil, &gitError{args: args, detail: strings.TrimSpace(diagnostics.String()), err: err}
+			err = failedGit(args, diagnostics.String(), err)
 		}
-		return capture.Bytes(), nil
+		return capture.Bytes(), err
 	}
-	out, err := cmd.Output()
+	out, err = cmd.Output()
+	if errors.Is(err, exec.ErrWaitDelay) {
+		err = nil // Git is done; a helper it left running, such as a shared SSH connection, isn't
+	}
 	if err != nil {
-		return nil, &gitError{args: args, detail: strings.TrimSpace(diagnostics.String()), err: err}
+		if diagnostics.Len() == 0 {
+			diagnostics.Write(out)
+		}
+		return out, failedGit(args, diagnostics.String(), err)
 	}
 	return out, nil
 }
 
+func failedGit(args []string, detail string, err error) error {
+	return &gitError{args: args, detail: strings.TrimSpace(detail), err: err}
+}
+
 func (m *Manager) line(ctx context.Context, dir string, args ...string) (string, error) {
-	out, err := m.git(ctx, dir, nil, args...)
+	out, err := execGit(ctx, dir, gitRun{}, args...)
 	return strings.TrimSuffix(string(out), "\n"), err
 }
 
@@ -237,4 +217,22 @@ func splitNUL(out []byte) []string {
 		return []string{}
 	}
 	return strings.Split(strings.TrimSuffix(string(out), "\x00"), "\x00")
+}
+
+type boundedGitOutput struct {
+	bytes.Buffer
+	remaining int
+	truncated bool
+}
+
+func (b *boundedGitOutput) Write(p []byte) (int, error) {
+	if len(p) <= b.remaining {
+		n, err := b.Buffer.Write(p)
+		b.remaining -= n
+		return n, err
+	}
+	n, _ := b.Buffer.Write(p[:b.remaining])
+	b.remaining = 0
+	b.truncated = true
+	return n, io.ErrShortWrite
 }

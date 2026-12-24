@@ -4,15 +4,21 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"time"
+
+	"github.com/TKrisee/agent-chat/internal/debug"
 )
 
 var (
 	ErrProviderUnavailable  = errors.New("provider unavailable")
-	ErrProviderReserve      = errors.New("worker usage reserve reached")
-	ErrProviderBlocked      = errors.New("provider reported a blocking usage limit")
 	ErrChannelPolicyChanged = errors.New("cost policy changed; reopen the channel before dispatch")
 )
+
+// LimitError is a provider that takes no new turn before its usage resets.
+type LimitError struct{ Provider, Reason string }
+
+func (e *LimitError) Error() string { return e.Provider + " " + e.Reason }
 
 // Router resolves a provider only when opening a fresh channel. Existing
 // channels retain provider, role, schema and directory for their lifetime.
@@ -34,8 +40,13 @@ func (r *Router) Open(ctx context.Context, options SessionOptions) (Channel, err
 			return nil, err
 		}
 	}
+	if options.Provider == "" && r.Resolve == nil && len(r.Providers) == 1 {
+		for provider := range r.Providers {
+			options.Provider = provider
+		}
+	}
 	if options.Provider == "" {
-		options.Provider = "codex"
+		return nil, fmt.Errorf("%w: no provider was selected", ErrProviderUnavailable)
 	}
 	provider := r.Providers[options.Provider]
 	if provider == nil {
@@ -50,7 +61,8 @@ func (r *Router) Open(ctx context.Context, options SessionOptions) (Channel, err
 	}}, nil
 }
 
-// ProviderReset returns a fresh, credible provider reset known to the controller.
+// ProviderReset is when a limited provider's usage resets, or zero when that
+// isn't known.
 func (r *Router) ProviderReset(ctx context.Context, provider string) (time.Time, error) {
 	if r.ResetAt == nil {
 		return time.Time{}, nil
@@ -87,19 +99,29 @@ func ReopenChannel(ctx context.Context, channel Channel) (Channel, error) {
 }
 
 func (c *routedChannel) Start(ctx context.Context, opts TurnOptions) (*Turn, error) {
+	started := time.Now()
 	if c.validate != nil {
 		if err := c.validate(ctx, c.options); err != nil {
 			return nil, fmt.Errorf("%w: %w", ErrTurnNotDispatched, err)
 		}
 	}
-	return c.Channel.Start(ctx, opts)
+	turn, err := c.Channel.Start(ctx, opts)
+	if debug.On && err == nil {
+		about := []any{"role", c.options.Role, "model", c.options.Provider + ":" + c.options.Model, "effort", c.options.Effort, "folder", c.options.CWD}
+		slog.Debug("turn started", about...)
+		go func() {
+			<-turn.done
+			slog.Debug("turn ended", append(about, "took", time.Since(started).Round(time.Second), "outcome", turn.outcome, "why", turn.why)...)
+		}()
+	}
+	return turn, err
 }
 
-// ChannelChoice exposes a router's resolved provider/model without exposing
-// any account data. Direct adapters have no router choice.
-func ChannelChoice(channel Channel) (provider, model string) {
+// ChannelChoice exposes a router's resolved provider, model and effort without
+// exposing any account data. Direct adapters have no router choice.
+func ChannelChoice(channel Channel) (provider, model, effort string) {
 	if selected, ok := unwrapRunnerChannel(channel).(*routedChannel); ok {
-		return selected.options.Provider, selected.options.Model
+		return selected.options.Provider, selected.options.Model, selected.options.Effort
 	}
-	return "", ""
+	return "", "", ""
 }

@@ -1,13 +1,11 @@
 package server
 
 import (
-	"context"
-	"crypto/sha256"
-	"encoding/json"
+	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
-	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -15,175 +13,90 @@ import (
 	"github.com/TKrisee/agent-chat/internal/credential"
 	"github.com/TKrisee/agent-chat/internal/credential/credentialtest"
 	"github.com/TKrisee/agent-chat/internal/store"
-	"golang.org/x/oauth2"
 )
 
-type fakeDeviceSignIn struct {
-	poll func(context.Context, string) (*oauth2.Token, string, time.Duration, error)
-}
-
-func (fakeDeviceSignIn) Match(_ context.Context, target string, _ http.Header) (bool, error) {
-	return target == githubMCPURL, nil
-}
-
-func (fakeDeviceSignIn) Config() oauth2.Config {
-	return oauth2.Config{ClientID: "test-client", Endpoint: oauth2.Endpoint{
-		TokenURL: githubTokenURL, AuthStyle: oauth2.AuthStyleInParams,
-	}}
-}
-
-func (fakeDeviceSignIn) Start(context.Context) (deviceAuthorization, error) {
-	return deviceAuthorization{DeviceCode: "internal-device", UserCode: "ABCD-1234", VerificationURI: githubVerificationURL,
-		Interval: time.Millisecond, ExpiresIn: time.Minute}, nil
-}
-
-func (f fakeDeviceSignIn) Poll(ctx context.Context, code string) (*oauth2.Token, string, time.Duration, error) {
-	return f.poll(ctx, code)
-}
-
-func TestMCPDeviceSignInHandlers(t *testing.T) {
-	for _, outcome := range []string{"signed_in", "denied", "expired", "canceled", "edited"} {
-		t.Run(outcome, func(t *testing.T) {
-			ctx := t.Context()
-			db, err := store.OpenWithVault(filepath.Join(t.TempDir(), "oauth.sqlite"), credential.New(credentialtest.New(), t.TempDir()))
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer db.Close()
-			rows, err := db.SaveMCPServers(ctx, "", map[string]store.MCPEdit{"fixture": {URL: githubMCPURL}})
-			if err != nil || len(rows) != 1 {
-				t.Fatalf("register: %v", err)
-			}
-			id := rows[0].ID
-			const host = "127.0.0.1:8412"
-			const origin = "http://" + host
-			h, err := New(db, host, nil, nil)
-			if err != nil {
-				t.Fatal(err)
-			}
-			oauth := NewMCPOAuth(db, origin)
-			defer oauth.Close()
-			h.SetMCPOAuth(oauth)
-
-			polling, release, completed := make(chan struct{}), make(chan struct{}), make(chan struct{})
-			oauth.device = fakeDeviceSignIn{poll: func(ctx context.Context, code string) (*oauth2.Token, string, time.Duration, error) {
-				defer close(completed)
-				if code != "internal-device" {
-					return nil, "failed", 0, nil
-				}
-				close(polling)
-				select {
-				case <-release:
-				case <-ctx.Done():
-				}
-				if outcome == "denied" || outcome == "expired" {
-					return nil, outcome, 0, nil
-				}
-				// Return success even after cancellation to verify the app fences the save.
-				return &oauth2.Token{AccessToken: "fixture-token", Expiry: time.Now().Add(time.Hour)}, "success", 0, nil
-			}}
-			oauth.discovery = &http.Client{Transport: oauthTransportFunc(func(req *http.Request) (*http.Response, error) {
-				return &http.Response{StatusCode: http.StatusUnauthorized, Header: http.Header{"Www-Authenticate": {"Bearer"}}, Body: io.NopCloser(strings.NewReader("")), Request: req}, nil
-			})}
-			cookie := strings.Repeat("a", 64)
-			if err := db.SaveBrowserSession(ctx, sha256.Sum256([]byte(cookie)), time.Now().Add(time.Hour)); err != nil {
-				t.Fatal(err)
-			}
-			request := func(method, path, body string, authenticated bool) *httptest.ResponseRecorder {
-				req := httptest.NewRequest(method, origin+path, strings.NewReader(body))
-				req.Header.Set("Origin", origin)
-				req.Header.Set("Content-Type", "application/json")
-				if authenticated {
-					req.AddCookie(&http.Cookie{Name: sessionCookie, Value: cookie})
-				}
-				response := httptest.NewRecorder()
-				h.ServeHTTP(response, req)
-				return response
-			}
-			const route = "/api/mcp/servers/signin"
-			input := `{"id":"` + id + `"}`
-			if response := request(http.MethodPost, route, input, false); response.Code != http.StatusUnauthorized {
-				t.Fatal("unauthenticated sign-in accepted")
-			}
-			response := request(http.MethodPost, route, input, true)
-			var start mcpSignInStart
-			if response.Code != http.StatusOK || response.Header().Get("Cache-Control") != "no-store" ||
-				json.Unmarshal(response.Body.Bytes(), &start) != nil || start.Status != "pending" ||
-				start.UserCode != "ABCD-1234" || start.VerificationURI != githubVerificationURL || len(start.FlowID) != 32 ||
-				start.ExpiresAt == nil || start.InstallURL != githubMCPInstallURL || start.URL != "" ||
-				strings.Contains(response.Body.String(), "internal-device") {
-				t.Fatal("invalid device start response")
-			}
-			statusPath := route + "/status?flowId=" + start.FlowID
-			if response := request(http.MethodGet, statusPath, "", false); response.Code != http.StatusUnauthorized {
-				t.Fatal("unauthenticated device status accepted")
-			}
-			select {
-			case <-polling:
-			case <-time.After(2 * time.Second):
-				t.Fatal("device poll did not start")
-			}
-			want := outcome
-			switch outcome {
-			case "canceled":
-				response := request(http.MethodPost, route+"/cancel", `{"flowId":"`+start.FlowID+`"}`, true)
-				if response.Code != http.StatusOK || !strings.Contains(response.Body.String(), `"canceled"`) {
-					t.Fatal("cancel did not acknowledge")
-				}
-			case "edited":
-				_, err := db.SaveMCPServers(ctx, id, map[string]store.MCPEdit{"fixture": {URL: "https://other.example.test/mcp"}})
-				if err != nil {
-					t.Fatal(err)
-				}
-				want = "canceled"
-			}
-			close(release)
-			select {
-			case <-completed:
-			case <-time.After(2 * time.Second):
-				t.Fatal("device poll did not return")
-			}
-			deadline := time.Now().Add(2 * time.Second)
-			for {
-				status := request(http.MethodGet, statusPath, "", true)
-				if status.Code == http.StatusOK && status.Header().Get("Cache-Control") == "no-store" &&
-					strings.Contains(status.Body.String(), `"`+want+`"`) && !strings.Contains(status.Body.String(), "fixture-token") {
-					break
-				}
-				if time.Now().After(deadline) {
-					t.Fatalf("did not observe status %q", want)
-				}
-				time.Sleep(5 * time.Millisecond)
-			}
-			stored, err := db.MCPOAuthCredentials(ctx, id, githubMCPURL)
-			if err != nil || (stored != nil) != (outcome == "signed_in") {
-				t.Fatal("device credential persisted without current approval")
-			}
-			registry := request(http.MethodGet, "/api/mcp/servers", "", true)
-			var listing struct{ Servers []store.MCPDescriptor }
-			if registry.Code != http.StatusOK || json.Unmarshal(registry.Body.Bytes(), &listing) != nil || len(listing.Servers) != 1 {
-				t.Fatal("could not read MCP registry")
-			}
-			var wantInstallURL string
-			if outcome == "signed_in" {
-				wantInstallURL = githubMCPInstallURL
-			}
-			if listing.Servers[0].InstallURL != wantInstallURL || strings.Contains(registry.Body.String(), store.MCPOAuthGitHubDevice) {
-				t.Fatal("registry install link was not scoped to the signed-in GitHub device record")
-			}
-		})
+func TestGitHubDeviceSignInStoresTokenAndRefreshes(t *testing.T) {
+	db := openStore(t, credential.New(credentialtest.New(), t.TempDir()))
+	ctx := t.Context()
+	rows, err := db.SaveMCPServers(ctx, "", map[string]store.MCPEdit{"github": {URL: githubMCPURL}})
+	if err != nil || len(rows) != 1 {
+		t.Fatalf("set registry: %v", err)
 	}
-}
+	o := NewMCPOAuth(db, "http://127.0.0.1:8412")
+	defer o.Close()
+	tokens := 0
+	var refusal func(*http.Request) (*http.Response, error)
+	o.client = &http.Client{Transport: oauthTransportFunc(func(req *http.Request) (*http.Response, error) {
+		code, body := 200, ""
+		if err := req.ParseForm(); err != nil {
+			return nil, err
+		}
+		switch req.URL.String() {
+		case githubMCPURL:
+			code = 401
+		case "https://github.com/login/device/code":
+			body = `{"device_code":"device-1","user_code":"ABCD-1234","verification_uri":"https://github.com/login/device","expires_in":60,"interval":1}`
+		case "https://github.com/login/oauth/access_token":
+			if refusal != nil {
+				return refusal(req)
+			}
+			tokens++
+			if tokens == 1 && req.Form.Get("device_code") != "device-1" || tokens == 2 && req.Form.Get("refresh_token") != "refresh-1" {
+				return nil, fmt.Errorf("unexpected token request %d: %v", tokens, req.Form)
+			}
+			body = fmt.Sprintf(`{"access_token":"ghu_%d","refresh_token":"refresh-%d","token_type":"bearer","expires_in":5}`, tokens, tokens)
+		default:
+			return nil, fmt.Errorf("unexpected endpoint %s", req.URL)
+		}
+		return &http.Response{StatusCode: code, Header: http.Header{"Content-Type": {"application/json"}}, Body: io.NopCloser(strings.NewReader(body)), Request: req}, nil
+	})}
+	start, err := o.signIn(ctx, rows[0].ID)
+	if err != nil || start.UserCode != "ABCD-1234" || start.VerificationURI != "https://github.com/login/device" || start.FlowID == "" ||
+		start.ExpiresAt == nil || start.InstallURL != githubMCPInstallURL {
+		t.Fatalf("device code not shown: %+v %v", start, err)
+	}
+	deadline := time.Now().Add(10 * time.Second)
+	for status := "pending"; status == "pending"; {
+		if time.Now().After(deadline) {
+			t.Fatal("device sign-in did not finish")
+		}
+		time.Sleep(50 * time.Millisecond)
+		o.devicesMu.Lock()
+		status = o.devices[start.FlowID].status
+		o.devicesMu.Unlock()
+		if status != "pending" && status != "signed_in" {
+			t.Fatalf("device sign-in ended as %s", status)
+		}
+	}
+	if id, err := db.MCPSignedInServer(ctx, githubMCPURL); err != nil || id != rows[0].ID {
+		t.Fatalf("device token not stored for pull requests: %v", err)
+	}
+	status := httptest.NewRecorder()
+	(&Server{Config: Config{MCPOAuth: o}}).writeDeviceStatus(status, start.FlowID, false)
+	if status.Body.String() != `{"status":"signed_in"}`+"\n" {
+		t.Fatalf("sign-in status is not {status}: %s", status.Body)
+	}
+	token, err := o.refresh(ctx, rows[0].ID, githubMCPURL)
+	if err != nil || token.AccessToken != "ghu_2" || tokens != 2 {
+		t.Fatalf("refresh token not used: %+v %v", token, err)
+	}
 
-func TestMCPDeviceSignInWithoutClientID(t *testing.T) {
-	oauth := NewMCPOAuth(nil, "http://127.0.0.1:8412")
-	defer oauth.Close()
-	oauth.device = githubDeviceProvider{client: &http.Client{Transport: oauthTransportFunc(func(*http.Request) (*http.Response, error) {
-		t.Fatal("sent a device-code request without a client ID")
-		return nil, nil
-	})}}
-	start, err := oauth.startDevice(t.Context(), "fixture", "revision", githubMCPURL)
-	if err == nil || err.Error() != "GitHub sign-in is unavailable in this build." || start.FlowID != "" || len(oauth.devices) != 0 {
-		t.Fatal("missing client ID did not fail before allocating a flow")
+	// A dropped connection keeps the sign-in; the next request tries again.
+	refusal = func(*http.Request) (*http.Response, error) { return nil, errors.New("connection reset by peer") }
+	if _, err := o.refresh(ctx, rows[0].ID, githubMCPURL); err == nil || errors.Is(err, errMCPOAuth) {
+		t.Fatalf("a network error was taken for a refusal: %v", err)
+	}
+	if saved, err := db.MCPOAuthCredentials(ctx, rows[0].ID, githubMCPURL); err != nil || saved == nil || saved.Token.RefreshToken != "refresh-2" {
+		t.Fatalf("a network error dropped the sign-in: %+v %v", saved, err)
+	}
+	// The token endpoint's refusal asks the operator to sign in again.
+	refusal = func(req *http.Request) (*http.Response, error) {
+		return &http.Response{StatusCode: 400, Header: http.Header{"Content-Type": {"application/json"}}, Body: io.NopCloser(strings.NewReader(`{"error":"invalid_grant"}`)), Request: req}, nil
+	}
+	if _, err := o.refresh(ctx, rows[0].ID, githubMCPURL); !errors.Is(err, errMCPOAuth) {
+		t.Fatalf("a refused refresh did not ask for sign-in: %v", err)
+	}
+	if saved, err := db.MCPOAuthCredentials(ctx, rows[0].ID, githubMCPURL); !errors.Is(err, store.ErrMCPSignInRequired) || saved != nil {
+		t.Fatalf("a refused refresh kept the sign-in: %+v %v", saved, err)
 	}
 }

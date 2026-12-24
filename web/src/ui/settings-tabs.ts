@@ -1,11 +1,12 @@
 /** The sections of the Settings page. */
-export type SettingsTab = 'general' | 'models' | 'providers' | 'mcp' | 'app' | 'about';
+export type SettingsTab = 'general' | 'models' | 'providers' | 'mcp' | 'skills' | 'app' | 'about';
 export const SETTINGS_TABS: { id: SettingsTab; label: string; hint?: string }[] = [
   { id: 'general', label: 'General', hint: 'How much work runs at once, how agents talk, and where new projects go.' },
   { id: 'models', label: 'Models & cost' },
-  { id: 'providers', label: 'Providers & limits', hint: 'The Codex and Claude CLIs on this Mac, and what happens when one runs out.' },
+  { id: 'providers', label: 'Providers & limits', hint: 'The Codex and Claude CLIs on this computer, and what happens when one runs out.' },
   { id: 'mcp', label: 'MCP servers' },
-  { id: 'app', label: 'App & storage', hint: 'How the app runs on this Mac, and the disk it may use.' },
+  { id: 'skills', label: 'Skills', hint: 'What the Shop knows, and where each skill came from.' },
+  { id: 'app', label: 'App & storage', hint: 'How the app runs on this computer, and the disk it may use.' },
   { id: 'about', label: 'About', hint: 'Which build is running, and whether a newer release is out.' },
 ];
 export const TAB_KEY = 'agentchat.settingsTab';

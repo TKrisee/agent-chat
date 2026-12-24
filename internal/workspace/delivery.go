@@ -3,137 +3,87 @@ package workspace
 import (
 	"context"
 	"fmt"
-	"os"
 	"strings"
 )
 
-// Combine prepares a detached candidate; the integration ref is unchanged
-// until the caller checks the candidate and explicitly advances it.
-func (m *Manager) Combine(ctx context.Context, project Project, partCommit string) (Integration, error) {
-	return m.CombineAt(ctx, project, "", partCommit, nil)
+// ChildDelivery is a submodule's part of a delivery. Parent == Candidate
+// means the milestone doesn't change it.
+type ChildDelivery struct {
+	Path              string
+	Repository        Project
+	Parent, Candidate string
 }
 
-// CombineAt replays a part in recorded detached scratch without changing the private ref.
-func (m *Manager) CombineAt(ctx context.Context, project Project, base, partCommit string, record func(Worktree) error) (Integration, error) {
-	if !objectID.MatchString(partCommit) {
-		return Integration{}, ErrUnsafe
-	}
-	tree, err := m.PrepareRecorded(ctx, project, base, record)
-	if err != nil {
-		return Integration{}, err
-	}
-	result := Integration{Worktree: tree}
-	result.Conflicts, err = m.apply(ctx, tree, partCommit)
-	if err != nil {
-		return result, err
-	}
-	result.Commit, err = m.commit(ctx, tree, "Integrate part")
-	return result, err
+// Onto is where a milestone that goes on its own branch is delivered: the
+// project's branch, without its name yet, at the base the workers started
+// from, and the earlier milestone branches its submodule branches may build
+// on. Without it a delivery goes on the operator's checked-out branch.
+type Onto struct {
+	Branch   MilestoneBranch
+	Previous []MilestoneBranch
 }
 
-// Resolve completes a scratch conflict after the worker edits the supplied
-// paths. Git ref or index operations are never delegated to the worker.
-func (m *Manager) Resolve(ctx context.Context, integration Integration, subject string) (Integration, error) {
-	tree := integration.Worktree
-	if len(integration.Conflicts) == 0 || integration.Commit != "" {
-		return integration, ErrUnsafe
+// PrepareDelivery makes the milestone, the changes between anchor and tip,
+// one commit on anchor in the project and in each submodule it changed, for
+// the caller to review before Deliver. These are the files the workers
+// checked. onto names the milestone's own branch, if it goes on one.
+func (m *Manager) PrepareDelivery(ctx context.Context, project Project, anchor, tip, subject string, onto *Onto) (Delivery, error) {
+	delivery := Delivery{TargetRef: project.TargetRef, Anchor: anchor, Tip: tip, Parent: anchor}
+	err := m.makeCandidate(ctx, project, &delivery, subject, nil)
+	if err == nil && onto != nil {
+		delivery.Branches, err = m.milestoneBranches(ctx, delivery, *onto)
 	}
-	if err := m.verifyWorktree(ctx, tree); err != nil {
-		return integration, err
-	}
-	head, err := m.resolve(ctx, tree.Path, "HEAD")
-	if err != nil {
-		return integration, err
-	}
-	if head != tree.Base {
-		return integration, ErrStale
-	}
-	if err := m.stage(ctx, tree, integration.Conflicts); err != nil {
-		return integration, err
-	}
-	integration.Conflicts, err = m.conflicts(ctx, tree)
-	if err != nil {
-		return integration, err
-	}
-	if len(integration.Conflicts) != 0 {
-		return integration, ErrConflict
-	}
-	integration.Commit, err = m.commit(ctx, tree, subject)
-	return integration, err
-}
-
-func (m *Manager) apply(ctx context.Context, tree Worktree, oid string) ([]string, error) {
-	if err := m.checkAttributes(ctx, tree.Project.Folder, oid); err != nil {
-		return nil, err
-	}
-	if _, err := m.line(ctx, tree.Path, "cherry-pick", "--no-commit", oid); err != nil {
-		paths, checkErr := m.conflicts(ctx, tree)
-		if checkErr != nil {
-			return nil, checkErr
-		}
-		if len(paths) != 0 {
-			return paths, ErrConflict
-		}
-		return nil, err
-	}
-	return nil, nil
-}
-
-func (m *Manager) conflicts(ctx context.Context, tree Worktree) ([]string, error) {
-	out, err := m.git(ctx, tree.Path, nil, "diff", "--name-only", "--diff-filter=U", "-z")
-	if err != nil {
-		return nil, err
-	}
-	return splitNUL(out), nil
-}
-
-// PrepareDelivery reapplies the internal interval onto the verified target tip
-// in a scratch worktree. The caller checks this exact candidate before Publish.
-func (m *Manager) PrepareDelivery(ctx context.Context, project Project, anchor, tip, subject string) (Delivery, error) {
-	return m.PrepareDeliveryRecorded(ctx, project, anchor, tip, subject, nil)
-}
-
-func (m *Manager) PrepareDeliveryRecorded(ctx context.Context, project Project, anchor, tip, subject string, record func(Worktree) error) (Delivery, error) {
-	delivery := Delivery{TargetRef: project.TargetRef, Anchor: anchor, Tip: tip}
-	if err := m.verifyProject(ctx, project); err != nil {
-		return delivery, err
-	}
-	if !objectID.MatchString(anchor) || !objectID.MatchString(tip) || strings.TrimSpace(subject) == "" {
-		return delivery, ErrUnsafe
-	}
-	current, err := m.resolve(ctx, project.Folder, InternalRef)
-	if err != nil {
-		return delivery, err
-	}
-	if current != tip {
-		return delivery, ErrStale
-	}
-	if _, err := m.line(ctx, project.Folder, "merge-base", "--is-ancestor", anchor, tip); err != nil {
-		return delivery, fmt.Errorf("%w: published anchor must be an ancestor of the internal tip", ErrStale)
-	}
-	delivery.Parent, err = m.targetTip(ctx, project)
-	if err != nil {
-		return delivery, err
-	}
-	if err := m.targetClean(ctx, project); err != nil {
-		return delivery, err
-	}
-	if delivery.Worktree, err = m.PrepareRecorded(ctx, project, delivery.Parent, record); err != nil {
-		return delivery, err
-	}
-	net, err := m.line(ctx, project.Folder, "commit-tree", tip+"^{tree}", "-p", anchor, "-m", "Prepare milestone interval")
-	if err != nil {
-		return delivery, err
-	}
-	delivery.Conflicts, err = m.apply(ctx, delivery.Worktree, net)
-	if err != nil {
-		return delivery, err
-	}
-	delivery.Candidate, err = m.commit(ctx, delivery.Worktree, subject)
 	return delivery, err
 }
 
-func (m *Manager) targetTip(ctx context.Context, project Project) (string, error) {
+// CatchUp puts a delivery's work on the operator's branches as they are now,
+// after the operator moved one: the commit in each repository that moved goes
+// onto its branch's tip. The caller checks the result again.
+func (m *Manager) CatchUp(ctx context.Context, project Project, delivery Delivery, subject string) (Delivery, error) {
+	onto := func(repo Project, base string) (string, error) {
+		tip, err := m.TargetTip(ctx, repo)
+		if err == nil && m.isAncestor(ctx, repo.Folder, tip, base) {
+			return base, nil // the branch only has to move forward
+		}
+		return tip, err
+	}
+	var err error
+	if delivery.Parent, err = onto(project, delivery.Anchor); err != nil {
+		return delivery, err
+	}
+	return delivery, m.makeCandidate(ctx, project, &delivery, subject, onto)
+}
+
+func (m *Manager) makeCandidate(ctx context.Context, project Project, delivery *Delivery, subject string, onChild func(Project, string) (string, error)) error {
+	if err := m.verifyProject(ctx, project); err != nil {
+		return err
+	}
+	if err := m.verifyAttachedSubmodules(ctx, project); err != nil {
+		return err
+	}
+	var err error
+	delivery.Candidate, delivery.Children, err = m.put(ctx, project, delivery.Parent, delivery.Anchor, delivery.Tip, onChild, func(folder, files, parent string) (string, error) {
+		if sign, _ := m.line(ctx, folder, "config", "--type=bool", "--get", "commit.gpgSign"); sign == "true" {
+			return m.commitTree(ctx, folder, files, parent, subject, "-S")
+		}
+		return m.commitTree(ctx, folder, files, parent, subject)
+	})
+	return err
+}
+
+// ChangedSubmodules lists the submodules the delivery changes.
+func (d Delivery) ChangedSubmodules() []string {
+	var paths []string
+	for _, c := range d.Children {
+		if c.Parent != c.Candidate {
+			paths = append(paths, c.Path)
+		}
+	}
+	return paths
+}
+
+// TargetTip is the commit of the operator's checked-out branch.
+func (m *Manager) TargetTip(ctx context.Context, project Project) (string, error) {
 	branch, err := m.line(ctx, project.Folder, "symbolic-ref", "--quiet", "HEAD")
 	if err != nil || branch != project.TargetRef {
 		return "", fmt.Errorf("%w: target branch is not checked out", ErrPending)
@@ -145,198 +95,129 @@ func (m *Manager) targetTip(ctx context.Context, project Project) (string, error
 	return tip, err
 }
 
-func (m *Manager) targetClean(ctx context.Context, project Project) error {
-	for _, marker := range []string{"MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "rebase-merge", "rebase-apply", "sequencer", "BISECT_LOG"} {
-		path, err := m.line(ctx, project.Folder, "rev-parse", "--path-format=absolute", "--git-path", marker)
+// The states of a delivery, as Git shows them.
+const (
+	Delivered = "delivered"
+	Moved     = "moved"
+	Ready     = "ready"
+)
+
+// move is one branch a delivery moves to its candidate. A milestone branch
+// moves from the commit from, or is new when that is empty. A checked-out
+// branch moves from wherever it can fast-forward.
+type move struct {
+	repo       Project
+	path, ref  string
+	from, to   string
+	checkedOut bool
+}
+
+// moves lists the branches a delivery moves, submodules first and the
+// project last, since the project records its submodules' new commits: the
+// checked-out branches, or the milestone branches once they are named.
+func (d Delivery) moves(p Project) ([]move, error) {
+	var out []move
+	if len(d.Branches) != 0 {
+		for _, b := range d.Branches {
+			repo, err := milestoneRepository(p, b)
+			if err != nil {
+				return nil, err
+			}
+			if b.Name == "" {
+				return nil, fmt.Errorf("%w: the milestone branch has no name yet", ErrPending)
+			}
+			out = append(out, move{repo: repo, path: b.Path, ref: "refs/heads/" + b.Name, from: b.Previous, to: b.Candidate})
+		}
+		return out, nil
+	}
+	for _, c := range d.Children {
+		if c.Parent != c.Candidate {
+			out = append(out, move{repo: c.Repository, path: c.Path, ref: c.Repository.TargetRef, to: c.Candidate, checkedOut: true})
+		}
+	}
+	return append(out, move{repo: p, ref: p.TargetRef, to: d.Candidate, checkedOut: true}), nil
+}
+
+// at reads where the move's branch is, "" when there is no such branch, and
+// whether it contains the candidate already.
+func (m *Manager) at(ctx context.Context, mv move) (string, bool) {
+	tip, err := m.resolve(ctx, mv.repo.Folder, mv.ref)
+	if err != nil {
+		return "", false
+	}
+	return tip, tip == mv.to || m.isAncestor(ctx, mv.repo.Folder, mv.to, tip)
+}
+
+// DeliveryState only reads Git. A delivery is Delivered once the project's
+// branch contains its candidate, Moved when the operator's branch (or a
+// submodule's) can't fast-forward to it any more, and Ready otherwise.
+func (m *Manager) DeliveryState(ctx context.Context, project Project, d Delivery) (string, error) {
+	if err := m.verifyProject(ctx, project); err != nil {
+		return "", err
+	}
+	moves, err := d.moves(project)
+	if err != nil {
+		return "", err
+	}
+	if _, done := m.at(ctx, moves[len(moves)-1]); done {
+		return Delivered, nil
+	}
+	for _, mv := range moves {
+		switch tip, done := m.at(ctx, mv); {
+		case done, mv.checkedOut && m.isAncestor(ctx, mv.repo.Folder, tip, mv.to), !mv.checkedOut && tip == mv.from:
+		case mv.checkedOut:
+			return Moved, nil
+		default:
+			return "", fmt.Errorf("%w: the branch %s already exists or moved", ErrPending, strings.TrimPrefix(mv.ref, "refs/heads/"))
+		}
+	}
+	return Ready, nil
+}
+
+func (m *Manager) isAncestor(ctx context.Context, folder, commit, tip string) bool {
+	_, err := m.line(ctx, folder, "merge-base", "--is-ancestor", commit, tip)
+	return err == nil
+}
+
+// Deliver moves each branch that doesn't have its candidate yet, submodules
+// first. A checked-out branch moves with `git merge --ff-only`, so Git
+// refuses rather than overwrite anything. Running it again after a crash
+// finishes what is left.
+func (m *Manager) Deliver(ctx context.Context, project Project, d Delivery) error {
+	moves, err := d.moves(project)
+	if err != nil {
+		return err
+	}
+	for _, mv := range moves {
+		tip, done := m.at(ctx, mv)
+		switch {
+		case done:
+			continue
+		case mv.checkedOut && !m.isAncestor(ctx, mv.repo.Folder, tip, mv.to), !mv.checkedOut && tip != mv.from:
+			return fmt.Errorf("%w: %s moved", ErrStale, mv.ref)
+		case mv.checkedOut:
+			if _, err := m.TargetTip(ctx, mv.repo); err != nil {
+				return branchError(mv.path, err)
+			}
+			err = m.fastForward(ctx, mv)
+		default:
+			err = m.moveBranch(ctx, mv)
+		}
 		if err != nil {
 			return err
 		}
-		if _, err := os.Lstat(path); err == nil {
-			return fmt.Errorf("%w: target has a Git operation in progress", ErrPending)
-		} else if !os.IsNotExist(err) {
-			return err
-		}
-	}
-	if configured, err := m.line(ctx, project.Folder, "config", "--bool", "--get", "core.sparseCheckout"); err == nil {
-		if configured == "true" {
-			return fmt.Errorf("%w: sparse checkout is not a verified delivery target", ErrPending)
-		}
-	} else if !exitCode(err, 1) {
-		return err
-	}
-	index, err := m.git(ctx, project.Folder, nil, "ls-files", "-v", "-z")
-	if err != nil {
-		return err
-	}
-	for _, entry := range splitNUL(index) {
-		if entry != "" && (entry[0] == 'S' || entry[0] >= 'a' && entry[0] <= 'z') {
-			return fmt.Errorf("%w: index has ignored worktree checks or sparse paths", ErrPending)
-		}
-	}
-	index, err = m.git(ctx, project.Folder, nil, "ls-files", "--stage", "-z")
-	if err != nil {
-		return err
-	}
-	if hasGitlink(index) {
-		return fmt.Errorf("%w: submodules are not verified for delivery", ErrPending)
-	}
-	if err := m.checkAttributes(ctx, project.Folder, ""); err != nil {
-		return err
-	}
-	clean, err := m.clean(ctx, project.Folder)
-	if err != nil {
-		return err
-	}
-	if !clean {
-		return fmt.Errorf("%w: target worktree is dirty", ErrPending)
 	}
 	return nil
 }
 
-func hasGitlink(entries []byte) bool {
-	for _, entry := range splitNUL(entries) {
-		if strings.HasPrefix(entry, "160000 ") {
-			return true
-		}
+// fastForward is `git merge --ff-only`. When Git refuses, the error names
+// the files Git names.
+func (m *Manager) fastForward(ctx context.Context, mv move) error {
+	_, err := m.line(ctx, mv.repo.Folder, "merge", "--ff-only", "--no-overwrite-ignore", "--no-autostash", mv.to)
+	refused := &DeliveryRefusedError{}
+	refused.addNamed(mv.path, err)
+	if len(refused.Paths) != 0 {
+		return refused
 	}
-	return false
-}
-
-// DeliveryPaths returns the paths in the exact checked delivery, including
-// deletions. A rename contributes its old and new paths to search.
-func (m *Manager) DeliveryPaths(ctx context.Context, project Project, delivery Delivery) ([]string, error) {
-	if err := m.verifyProject(ctx, project); err != nil {
-		return nil, err
-	}
-	if delivery.TargetRef != project.TargetRef || !objectID.MatchString(delivery.Candidate) || !objectID.MatchString(delivery.Parent) {
-		return nil, ErrUnsafe
-	}
-	if err := m.singleParent(ctx, project.Folder, delivery.Candidate, delivery.Parent); err != nil {
-		return nil, err
-	}
-	out, err := m.git(ctx, project.Folder, nil, "diff-tree", "--no-commit-id", "--name-only", "--no-renames",
-		"--no-ext-diff", "--no-textconv", "-r", "-z", delivery.Parent, delivery.Candidate, "--")
-	if err != nil {
-		return nil, err
-	}
-	return splitNUL(out), nil
-}
-
-// Recover only reads Git. If the candidate is already on its intended branch,
-// the caller can finish its durable receipt without publishing again.
-func (m *Manager) Recover(ctx context.Context, project Project, delivery Delivery) (Publication, error) {
-	if err := m.verifyProject(ctx, project); err != nil {
-		return Publication{}, err
-	}
-	if delivery.TargetRef != project.TargetRef || !objectID.MatchString(delivery.Candidate) || !objectID.MatchString(delivery.Parent) {
-		return Publication{}, ErrUnsafe
-	}
-	if err := m.singleParent(ctx, project.Folder, delivery.Candidate, delivery.Parent); err != nil {
-		return Publication{}, err
-	}
-	tip, err := m.resolve(ctx, project.Folder, delivery.TargetRef)
-	if exitCode(err, 128) {
-		return Publication{Status: Pending, Reason: "target branch is missing"}, nil
-	}
-	if err != nil {
-		return Publication{}, err
-	}
-	if tip == delivery.Candidate {
-		return Publication{Status: Published}, nil
-	}
-	if tip != delivery.Parent {
-		_, err := m.line(ctx, project.Folder, "merge-base", "--is-ancestor", delivery.Candidate, tip)
-		if err == nil {
-			return Publication{Status: Published}, nil
-		}
-		if !exitCode(err, 1) {
-			return Publication{}, err
-		}
-		return Publication{Status: Pending, Reason: "target tip changed"}, nil
-	}
-	if _, err := m.targetTip(ctx, project); err != nil {
-		return Publication{Status: Pending, Reason: err.Error()}, nil
-	}
-	if err := m.targetClean(ctx, project); err != nil {
-		return Publication{Status: Pending, Reason: err.Error()}, nil
-	}
-	return Publication{Status: Ready}, nil
-}
-
-// Publish applies an exact previously checked candidate. The caller must hold
-// its repo writer slot, preserve the intent, and verify the live plan revision.
-func (m *Manager) Publish(ctx context.Context, project Project, delivery Delivery) (Publication, error) {
-	result, err := m.Recover(ctx, project, delivery)
-	if err != nil || result.Status != Ready {
-		return result, err
-	}
-	if !project.AppCreated && (!attachmentID.MatchString(project.AttachmentID) ||
-		project.FolderIdentity == "" || project.CommonIdentity == "") {
-		return Publication{Status: Pending, Reason: "repository has no verified attachment authorization"}, nil
-	}
-	internal, err := m.resolve(ctx, project.Folder, InternalRef)
-	if err != nil {
-		return Publication{}, err
-	}
-	if internal != delivery.Tip {
-		return Publication{Status: Pending, Reason: "internal tip changed"}, nil
-	}
-	if err := m.checkAttributes(ctx, project.Folder, delivery.Candidate); err != nil {
-		return Publication{Status: Pending, Reason: err.Error()}, nil
-	}
-	candidateEntries, err := m.git(ctx, project.Folder, nil, "ls-tree", "-r", "-z", delivery.Candidate)
-	if err != nil {
-		return Publication{}, err
-	}
-	if hasGitlink(candidateEntries) {
-		return Publication{Status: Pending, Reason: "candidate adds unverified submodules"}, nil
-	}
-	// All heavier candidate checks happened above. Re-read the exact checkout
-	// identity, worktree/index and bound branch tip just before invoking Git.
-	if err := m.verifyProject(ctx, project); err != nil {
-		return Publication{Status: Pending, Reason: err.Error()}, nil
-	}
-	if err := m.targetClean(ctx, project); err != nil {
-		return Publication{Status: Pending, Reason: err.Error()}, nil
-	}
-	before, err := m.targetTip(ctx, project)
-	if err != nil || before != delivery.Parent {
-		return Publication{Status: Pending, Reason: "target changed just before publication"}, nil
-	}
-	if _, err := m.line(ctx, project.Folder, "merge", "--ff-only", "--no-overwrite-ignore", "--no-autostash", delivery.Candidate); err != nil {
-		return Publication{Status: Pending, Reason: err.Error()}, nil
-	}
-	if err := m.verifyProject(ctx, project); err != nil {
-		return Publication{Status: Pending, Reason: "repository identity changed during publication; reconcile before retry"}, nil
-	}
-	tip, err := m.targetTip(ctx, project)
-	if err != nil || tip != delivery.Candidate {
-		return Publication{Status: Pending, Reason: "target changed during publication; reconcile before retry"}, nil
-	}
-	if err := m.targetClean(ctx, project); err != nil {
-		return Publication{Status: Pending, Reason: "checkout changed during publication; reconcile before retry"}, nil
-	}
-	return Publication{Status: Published}, nil
-}
-
-// Squash represents an already-captured repair sequence as one net part
-// commit on its original base without moving any reference.
-func (m *Manager) Squash(ctx context.Context, tree Worktree, base, tip, subject string) (string, error) {
-	if err := m.verifyWorktree(ctx, tree); err != nil {
-		return "", err
-	}
-	if !objectID.MatchString(base) || !objectID.MatchString(tip) || strings.TrimSpace(subject) == "" {
-		return "", ErrUnsafe
-	}
-	head, err := m.resolve(ctx, tree.Path, "HEAD")
-	if err != nil {
-		return "", err
-	}
-	if head != tip {
-		return "", ErrStale
-	}
-	if _, err := m.line(ctx, tree.Path, "merge-base", "--is-ancestor", base, tip); err != nil {
-		return "", ErrStale
-	}
-	return m.line(ctx, tree.Path, "commit-tree", tip+"^{tree}", "-p", base, "-m", subject)
+	return err
 }

@@ -7,11 +7,9 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"os/exec"
 	"path/filepath"
-	"strings"
 	"sync"
-	"sync/atomic"
+
 	"time"
 )
 
@@ -19,8 +17,8 @@ type Config struct {
 	Executable     string
 	RequestTimeout time.Duration
 	StallTimeout   time.Duration
-	// ClaudeCapabilityDir is the private app directory holding the installed scope-probe receipt.
-	ClaudeCapabilityDir string
+	// TempOwner names the turns' TMPDIRs (checkscratch.Owner).
+	TempOwner string
 }
 
 type Runner interface {
@@ -34,54 +32,47 @@ type Channel interface {
 }
 
 type SessionOptions struct {
-	MCPProxy                                                *MCPProxy `json:"-"`
+	MCPProxy *MCPProxy `json:"-"`
+	// ToolTimeout is the longest an app tool of this session may take.
+	ToolTimeout                                             time.Duration
 	CWD, DeveloperInstructions, Model, Effort, WritableRoot string
 	Role                                                    string
 	ReadRoots                                               []string
-	WarmReadRoots                                           []string
 	CompositeReadRoots                                      []string
-	UseHomeFolder                                           bool
-	Provider, ProjectID, AvoidProvider                      string
-	// SkillPaths are the exact app-supplied files eligible for read evidence.
-	SkillPaths                        []string
-	Narrow, EffortExplicit, ReplyOnly bool
-	DisableImages                     bool
-	Image                             bool
-	AllowWorkerNetwork                bool
-	NoTools, AllowWeb                 bool
+	// GitData is where Git keeps its data for the working directory, in the
+	// operator's repository. No command may write there.
+	GitData []string
+	// Cache is the project's folder for what package managers download, which
+	// a worker's commands and its check share.
+	Cache                              string
+	UseHomeFolder                      bool
+	Provider, ProjectID, AvoidProvider string
+	// Exact asks for this model or none, also when it has no usage left.
+	Exact                      bool
+	Narrow, ReplyOnly          bool
+	DisableImages              bool
+	Image                      bool
+	AllowWorkerNetwork         bool
+	AllowOutsideWorkerCommands bool
+	AllowWeb                   bool
 }
 
 type TurnOptions struct {
-	PlannedCheck *PlannedCheck
-	RunID, Input string
-	Schema       []byte
-	Retry        bool
+	Input  string
+	Schema []byte
 }
 
 type Event struct {
-	Kind, RunID, ThreadID, TurnID, Text, ItemID string
-	Generation                                  uint64
-	ExitCode                                    *int
-	Data                                        []byte
-	Outcome                                     string
-	// SkillReads is deduplicated successful read evidence on EventEnd only. A nil slice means unobserved.
-	SkillReads            []string
+	Kind, Text, ItemID    string
+	Data                  []byte
+	Outcome               string
 	GeneratedImages       []string
 	GeneratedImageDigests map[string][32]byte
 	Activity              *Activity
-	Command               *CommandObservation
 }
 
 const (
-	EventSession        = "session"
 	EventActivity       = "activity"
-	EventProgress       = "progress"
-	EventCommand        = "command"
-	EventPlan           = "plan"
-	EventDiff           = "diff"
-	EventFile           = "file"
-	EventUsage          = "usage"
-	EventLimit          = "limit"
 	EventFinal          = "final"
 	EventEnd            = "end"
 	OutcomeCompleted    = "completed"
@@ -90,96 +81,53 @@ const (
 	OutcomeLimited      = "limited"
 	OutcomeFailed       = "failed"
 	OutcomeDisconnected = "disconnected"
-	OutcomeQuarantined  = "quarantined"
 )
 
 var (
-	ErrTurnEnded  = errors.New("Codex turn is no longer active")
+	ErrTurnEnded  = errors.New("turn is no longer active")
 	ErrTurnActive = errors.New("channel already has an active turn")
 	// ErrTurnNotDispatched reports a local failure before any turn/start RPC.
 	ErrTurnNotDispatched = errors.New("turn was not dispatched")
-	generation           atomic.Uint64
 )
 
 type Codex struct {
-	w                *wire
-	mu               sync.Mutex
-	sessions         map[string]*session
-	generation       uint64
-	stall            time.Duration
-	version          string
-	benchmarkTimings bool
-	imageHome        string
+	w         *wire
+	mu        sync.Mutex
+	sessions  map[string]*session
+	stall     time.Duration
+	version   string
+	imageHome string
+	temp      string
 }
 
 var _ Runner = (*Codex)(nil)
 
 func NewCodex(ctx context.Context, config Config) (*Codex, error) {
-	if config.Executable == "" {
-		config.Executable = "codex"
-	}
-	if config.RequestTimeout <= 0 {
-		config.RequestTimeout = 15 * time.Second
-	}
-	if config.StallTimeout <= 0 {
-		config.StallTimeout = 5 * time.Minute
-	}
-	executable, err := exec.LookPath(config.Executable)
+	executable, reportedVersion, err := probeCLI(ctx, &config, "Codex", "codex", codexVersion, MinimumCodexVersion)
 	if err != nil {
 		return nil, err
-	}
-	versionCtx, cancel := context.WithTimeout(ctx, config.RequestTimeout)
-	version, err := exec.CommandContext(versionCtx, executable, "--version").Output()
-	cancel()
-	if err != nil {
-		return nil, fmt.Errorf("read Codex version: %w", err)
-	}
-	reportedVersion := strings.TrimSpace(string(version))
-	if !supportedVersion(reportedVersion) {
-		return nil, rejectedProviderVersion("Codex", MinimumCodexVersion, reportedVersion, versionPattern)
-	}
-	probeCtx, probeCancel := context.WithTimeout(ctx, config.RequestTimeout)
-	err = verifyCapabilities(probeCtx, executable)
-	probeCancel()
-	if err != nil {
-		return nil, fmt.Errorf("Codex capability probe: %w", err)
 	}
 	imageHome := effectiveCodexHome()
-	cmd := exec.Command(executable, "--disable", "plugins", "--disable", "hooks", "--disable", "apps", "--disable", "memories", "--enable", "skip_host_skill_discovery", "app-server", "--listen", "stdio://")
-	stdin, err := cmd.StdinPipe()
+	proc, err := startLineProcess("codex", map[string]string{"provider": "codex", "version": reportedVersion}, executable, []string{"--disable", "plugins", "--disable", "hooks", "--disable", "apps", "--disable", "memories", "app-server", "--listen", "stdio://"}, config.RequestTimeout, nil)
 	if err != nil {
 		return nil, err
 	}
-	stdout, err := cmd.StdoutPipe()
-	if err != nil {
-		_ = stdin.Close()
-		return nil, err
-	}
-	cmd.Stderr = io.Discard
-	if err := cmd.Start(); err != nil {
-		_ = stdin.Close()
-		_ = stdout.Close()
-		return nil, err
-	}
-	w := &wire{
-		cmd: cmd, stdin: stdin, stdout: stdout, pending: make(map[string]chan frame),
-		dead: make(chan struct{}), exited: make(chan struct{}), timeout: config.RequestTimeout,
-	}
-	c := &Codex{w: w, sessions: make(map[string]*session), generation: generation.Add(1), stall: config.StallTimeout, version: reportedVersion, imageHome: imageHome, benchmarkTimings: os.Getenv("AGENTCHAT_BENCHMARK_TIMINGS") == "1"}
-	go func() {
-		w.read(stdout, c.notify)
-		_ = cmd.Wait()
+	w := &wire{lineProcess: proc, pending: make(map[string]chan frame)}
+	c := &Codex{w: w, sessions: make(map[string]*session), stall: config.StallTimeout, version: reportedVersion, imageHome: imageHome, temp: config.TempOwner}
+	proc.serve(func(stdout io.Reader) { w.read(stdout, c.notify) }, func() {
 		c.mu.Lock()
+		defer c.mu.Unlock()
 		for _, s := range c.sessions {
 			if s.active != nil {
 				s.active.finishLocked(OutcomeDisconnected, ErrDisconnected.Error())
 			}
+			if !s.closed {
+				_ = s.scratch.close() // the app server has exited
+			}
 			s.closed = true
 		}
 		clear(c.sessions)
-		c.mu.Unlock()
-		close(w.exited)
-	}()
+	})
 	if _, err := w.request(ctx, "initialize", map[string]any{
 		"clientInfo":   map[string]string{"name": "agent-chat", "version": "0.1.0"},
 		"capabilities": map[string]bool{"experimentalApi": true},
@@ -187,7 +135,7 @@ func NewCodex(ctx context.Context, config Config) (*Codex, error) {
 		_ = c.Close()
 		return nil, err
 	}
-	if err := w.send(map[string]any{"method": "initialized", "params": struct{}{}}); err != nil {
+	if err := w.writeLine(ctx, map[string]any{"method": "initialized", "params": struct{}{}}); err != nil {
 		_ = c.Close()
 		return nil, err
 	}
@@ -230,68 +178,30 @@ func ownedDirectory(path string) (string, error) {
 }
 
 func (opts SessionOptions) workerNetworkEnabled() bool {
-	return opts.AllowWorkerNetwork && opts.Role == "worker" && opts.WritableRoot != "" && !opts.NoTools
+	return opts.AllowWorkerNetwork && opts.Role == "worker" && opts.WritableRoot != ""
 }
 
 func (opts SessionOptions) nativeWebEnabled() bool {
-	return opts.AllowWeb && !opts.NoTools && (opts.Role == "lead" || opts.Role == "worker")
+	return opts.AllowWeb && (opts.Role == "lead" || opts.Role == "worker")
 }
 
 func (c *Codex) Open(ctx context.Context, opt SessionOptions) (Channel, error) {
-	return c.open(ctx, opt, true)
-}
-
-func (c *Codex) open(ctx context.Context, opt SessionOptions, allowImages bool) (Channel, error) {
-	cwd, err := ownedDirectory(opt.CWD)
+	home, err := opt.normalize()
 	if err != nil {
 		return nil, err
 	}
-	opt.CWD = cwd
-	if opt.WritableRoot != "" {
-		root, err := ownedDirectory(opt.WritableRoot)
-		if err != nil {
-			return nil, err
-		}
-		// With workspaceWrite the provider can always write the cwd. Requiring
-		// equality keeps the whole command scope inside the one granted root.
-		if root != cwd || root == string(filepath.Separator) {
-			return nil, errors.New("writable root must be the owned working directory")
-		}
-		opt.WritableRoot = root
+	if opt.AllowOutsideWorkerCommands && opt.MCPProxy == nil {
+		return nil, errors.New("commands outside the sandbox need the app's own tool")
 	}
-	if len(opt.WarmReadRoots) != 0 && !c.WarmLinksVerified() {
-		return nil, errors.New("Codex read-only warm links are not verified on this platform")
-	}
-	if err := validateCompositeReadRoots(opt); err != nil {
-		return nil, err
-	}
-	home, err := validateWorkerWorkspace(&opt)
-	if err != nil {
-		return nil, err
-	}
-	if err := opt.validateMCPProxy(); err != nil {
-		return nil, err
-	}
-	if opt.NoTools && (opt.WritableRoot != "" || len(opt.ReadRoots) != 0 || len(opt.SkillPaths) != 0) {
-		return nil, errors.New("tool-free Codex turn cannot receive file scope or skills")
-	}
-	writableImageWorker := allowImages && opt.Role == "worker" && opt.WritableRoot != "" &&
-		!opt.NoTools && !opt.ReplyOnly && !opt.DisableImages
-	// The installed version only gates capability. Each result must still
-	// prove its path and provenance before the app touches the artifact.
-	supportedImages := supportedVersion(c.version)
-	if opt.Image {
-		if !writableImageWorker {
-			return nil, errors.New("Codex image generation requires a writable worker")
-		}
-		if !supportedImages {
-			return nil, ErrImageVersion
-		}
+	writableImageWorker := opt.Role == "worker" && opt.WritableRoot != "" &&
+		!opt.ReplyOnly && !opt.DisableImages
+	if opt.Image && !writableImageWorker {
+		return nil, errors.New("Codex image generation requires a writable worker")
 	}
 	var images *imageScope
 	instructions := opt.DeveloperInstructions
-	if writableImageWorker && supportedImages {
-		images, _ = prepareImageScope(c.imageHome, opt.CWD)
+	if writableImageWorker {
+		images = prepareImageScope(c.imageHome, opt.CWD)
 		if images != nil {
 			instructions = withImageWorkspaceInstructions(instructions)
 		}
@@ -299,7 +209,7 @@ func (c *Codex) open(ctx context.Context, opt SessionOptions, allowImages bool) 
 	if opt.Image && images == nil {
 		return nil, ErrImageStaging
 	}
-	mcpConfig, err := c.threadMCPConfig(ctx, opt.CWD, opt.MCPProxy)
+	mcpConfig, err := c.threadMCPConfig(ctx, opt)
 	if err != nil {
 		return nil, err
 	}
@@ -307,24 +217,33 @@ func (c *Codex) open(ctx context.Context, opt SessionOptions, allowImages bool) 
 		"cwd": opt.CWD, "ephemeral": true, "sandbox": "read-only", "approvalPolicy": "never",
 		"developerInstructions": instructions,
 	}
-	config := map[string]any{"web_search": "disabled", "mcp_servers": mcpConfig}
+	// Codex would list the skills on this computer and its bundled ones. An
+	// agent gets only the ones the app names in its instructions.
+	config := map[string]any{"web_search": "disabled", "mcp_servers": mcpConfig,
+		"skills": map[string]any{"include_instructions": false, "bundled": map[string]bool{"enabled": false}}}
 	if opt.nativeWebEnabled() {
 		config["web_search"] = "live"
 	}
-	features := map[string]bool{"image_generation": images != nil, "image_generation_animation": false}
-	if opt.NoTools {
-		features = toolFreeFeatures()
-		features["image_generation"] = false
-		features["image_generation_animation"] = false
-	}
-	config["features"] = features
-	var scratch workerScratch
+	// The app server started with the PATH of then, and a login shell would
+	// put its own first.
+	config["shell_environment_policy"] = map[string]any{"set": map[string]string{"PATH": launchExecutablePath()}}
+	config["features"] = map[string]bool{"image_generation": images != nil, "image_generation_animation": false}
+	var scratch *turnScratch
+	keepScratch := false
+	defer func() {
+		if !keepScratch {
+			_ = scratch.close()
+		}
+	}()
 	if opt.WritableRoot != "" {
-		scratch, err = reserveWorkerScratch(opt.CWD)
+		scratch, err = newTurnScratch(c.temp, home, opt.Cache)
 		if err != nil {
 			return nil, err
 		}
-		config["shell_environment_policy"] = scratch.policy(home)
+		config["shell_environment_policy"] = map[string]any{"inherit": "none", "set": scratch.env()}
+		// Codex trusts a worktree of a repository the operator trusts, and
+		// would take over settings an agent can change in it.
+		config["projects"] = map[string]any{opt.CWD: map[string]any{"trust_level": "untrusted"}}
 	}
 	if opt.Model != "" {
 		params["model"] = opt.Model
@@ -332,7 +251,7 @@ func (c *Codex) open(ctx context.Context, opt SessionOptions, allowImages bool) 
 	params["config"] = config
 	result, err := c.w.request(ctx, "thread/start", params)
 	if err != nil {
-		return nil, opt.MCPProxy.safeError(err)
+		return nil, err
 	}
 	var opened resultIDs
 	if err := json.Unmarshal([]byte(result), &opened); err != nil {
@@ -342,17 +261,8 @@ func (c *Codex) open(ctx context.Context, opt SessionOptions, allowImages bool) 
 	if id == "" {
 		return nil, errors.New("Codex did not return a thread ID")
 	}
-	s := &session{c: c, id: id, opt: opt, scratch: scratch, skills: suppliedSkills(opt.SkillPaths)}
-	if images != nil {
-		if err := images.bindThread(id); err != nil {
-			_, _ = c.w.request(ctx, "thread/unsubscribe", map[string]string{"threadId": id})
-			if !opt.Image {
-				return c.open(ctx, opt, false)
-			}
-			return nil, ErrImageStaging
-		}
-		s.images = images
-	}
+	s := &session{c: c, id: id, opt: opt, scratch: scratch}
+	s.images = images
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	select {
@@ -360,17 +270,13 @@ func (c *Codex) open(ctx context.Context, opt SessionOptions, allowImages bool) 
 		return nil, ErrDisconnected
 	default:
 	}
-	if c.sessions[id] != nil {
-		c.w.stop()
-		return nil, errors.New("Codex returned duplicate thread ID")
-	}
 	c.sessions[id] = s
+	keepScratch = true
 	return s, nil
 }
 
 type resultIDs struct {
 	Thread, Turn struct{ ID string }
-	TurnID       string
 }
 
 func (c *Codex) RateLimits(ctx context.Context) ([]byte, error) {
@@ -413,23 +319,19 @@ func (c *Codex) Models(ctx context.Context) ([][]byte, error) {
 }
 
 type session struct {
-	scratch workerScratch
+	scratch *turnScratch
 	c       *Codex
 	id      string
 	opt     SessionOptions
-	active  *Turn
+	active  *codexTurn
 	closed  bool
-	skills  skillScope
 	images  *imageScope
 }
 
 func (s *session) Start(ctx context.Context, opt TurnOptions) (*Turn, error) {
-	if opt.RunID == "" || opt.Input == "" {
-		return nil, fmt.Errorf("%w: run ID and turn input are required", ErrTurnNotDispatched)
-	}
-	schema, err := s.c.w.schema(ctx, opt.Schema)
+	schema, err := prepareTurn(ctx, opt)
 	if err != nil {
-		return nil, fmt.Errorf("%w: %w", ErrTurnNotDispatched, err)
+		return nil, err
 	}
 	c := s.c
 	c.mu.Lock()
@@ -441,24 +343,18 @@ func (s *session) Start(ctx context.Context, opt TurnOptions) (*Turn, error) {
 		c.mu.Unlock()
 		return nil, fmt.Errorf("%w: %w", ErrTurnNotDispatched, ErrTurnActive)
 	}
-	if err := s.scratch.create(); err != nil {
+	if err := s.scratch.prepare(); err != nil {
 		c.mu.Unlock()
 		return nil, fmt.Errorf("%w: create private worker scratch: %w", ErrTurnNotDispatched, err)
 	}
-	events := make(chan Event, 512)
-	t := &Turn{check: newCheckWindow(s.opt, opt.PlannedCheck), session: s, run: opt.RunID, schema: schema, Events: events, events: events, done: make(chan struct{}), started: make(chan struct{})}
-	if c.benchmarkTimings {
-		switch s.opt.Role {
-		case "intake", "lead", "worker", "narrow", "narrow-ready", "routing":
-			t.startedAt = time.Now()
-			t.retry = opt.Retry
-		}
-	}
+	t := &codexTurn{Turn: newTurn(s.scratch), session: s, started: make(chan struct{})}
+	t.steer, t.interrupt = t.steerTurn, t.interruptTurn
 	s.active = t
 	c.mu.Unlock()
 	policy := map[string]any{"type": "readOnly", "networkAccess": false}
 	if s.opt.WritableRoot != "" {
-		policy = map[string]any{"type": "workspaceWrite", "networkAccess": s.opt.workerNetworkEnabled(), "writableRoots": []string{s.opt.WritableRoot}, "excludeSlashTmp": true, "excludeTmpdirEnvVar": true}
+		roots := append([]string{s.opt.WritableRoot}, s.scratch.writable()...)
+		policy = map[string]any{"type": "workspaceWrite", "networkAccess": s.opt.workerNetworkEnabled(), "writableRoots": roots, "excludeSlashTmp": true, "excludeTmpdirEnvVar": true}
 	}
 	params := map[string]any{
 		"threadId": s.id, "input": turnInput(opt.Input), "cwd": s.opt.CWD,
@@ -482,11 +378,11 @@ func (s *session) Start(ctx context.Context, opt TurnOptions) (*Turn, error) {
 	defer c.mu.Unlock()
 	if err != nil {
 		if _, ok := err.(*providerError); !ok {
-			t.quarantineLocked("turn start acknowledgement is unknown: " + err.Error())
+			t.disconnectLocked("turn start acknowledgement is unknown: " + err.Error())
 		} else {
 			t.finishLocked(OutcomeFailed, err.Error())
 		}
-		return nil, s.opt.MCPProxy.safeError(err)
+		return nil, err
 	}
 	if t.finished {
 		return nil, ErrDisconnected
@@ -494,13 +390,12 @@ func (s *session) Start(ctx context.Context, opt TurnOptions) (*Turn, error) {
 	t.id = started.Turn.ID
 	t.ready = true
 	close(t.started)
-	t.emitLocked(Event{Kind: EventSession})
 	t.resetLocked()
 	for _, f := range t.early {
 		t.handleLocked(f)
 	}
 	t.early = nil
-	return t, nil
+	return t.Turn, nil
 }
 
 func turnInput(input string) []map[string]any {
@@ -523,22 +418,22 @@ func (s *session) Close(ctx context.Context) error {
 	}()
 	if turn != nil {
 		if err := turn.awaitStarted(ctx); err != nil {
-			turn.quarantine("session closed before turn start could be confirmed")
+			turn.disconnect("session closed before turn start could be confirmed")
 			return err
 		}
-		if err := turn.Interrupt(ctx); err != nil && !errors.Is(err, ErrTurnEnded) {
-			turn.quarantine("session closed before interruption was acknowledged: " + err.Error())
+		if err := turn.stopAndWait(ctx, "session closed", turn.disconnect); err != nil {
 			return err
-		}
-		select {
-		case <-turn.done:
-		case <-ctx.Done():
-			turn.quarantine("session closed without a terminal turn event")
-			return ctx.Err()
-		case <-s.c.w.dead:
-			return ErrDisconnected
 		}
 	}
-	_, err := s.c.w.request(ctx, "thread/unsubscribe", map[string]string{"threadId": s.id})
-	return err
+	thread := map[string]string{"threadId": s.id}
+	if s.opt.WritableRoot != "" {
+		// Ends what the session's commands left running, such as a server.
+		if _, err := s.c.w.request(ctx, "thread/backgroundTerminals/clean", thread); err != nil {
+			return err
+		}
+	}
+	if _, err := s.c.w.request(ctx, "thread/unsubscribe", thread); err != nil {
+		return err
+	}
+	return s.scratch.close()
 }

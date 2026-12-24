@@ -1,0 +1,9 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["summary", "needs"],
+  "properties": {
+    "summary": { "type": "string", "description": "For the customer, in plain words and at most two short sentences: what you tried, and what you could not try and why. Leave out the findings you noted." },
+    "needs": { "type": ["string", "null"], "description": "Only when a program the project needs was refused by the sandbox: what it is, in words for the customer, such as \"Unity on your computer\". You try again once they have allowed it. Otherwise null." }
+  }
+}

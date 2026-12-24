@@ -1,7 +1,7 @@
 package server
 
 import (
-	"errors"
+	"context"
 	"net/http"
 
 	"github.com/TKrisee/agent-chat/internal/store"
@@ -9,75 +9,47 @@ import (
 
 const mcpCredentialsLocked = "MCP credentials are locked. Unlock your system credential store and reopen Agent Chat."
 
-const mcpProxyPath = "/api/mcp/proxy"
+// MCPProxyPath is where agent sessions reach the MCP proxy.
+const MCPProxyPath = "/api/mcp/proxy"
 
-func (s *Server) SetMCPProxy(handler http.Handler) string {
-	s.mcpProxy = handler
-	return s.origin + mcpProxyPath
+// mcpRow is a registry row as Settings shows it: the GitHub row also links the
+// GitHub App install page, where the operator chooses which repos it may reach.
+type mcpRow struct {
+	store.MCPDescriptor
+	InstallURL string `json:"installUrl,omitempty"`
 }
 
 func (s *Server) mcpServers(w http.ResponseWriter, r *http.Request) {
-	var servers []store.MCPDescriptor
-	var err error
-	switch r.Method {
-	case http.MethodGet:
-		servers, err = s.store.MCPServers(r.Context())
-	case http.MethodPost:
-		var input struct {
-			ID      string                   `json:"id"`
-			Servers map[string]store.MCPEdit `json:"mcpServers"`
-		}
-		if !decodeBody(w, r, &input) {
-			return
-		}
-		servers, err = s.store.SaveMCPServers(r.Context(), input.ID, input.Servers)
-		if err == nil && input.ID != "" && s.mcpOAuth != nil {
-			s.mcpOAuth.cancelDeviceForServer(input.ID)
-		}
-	default:
-		w.Header().Set("Allow", "GET, POST")
-		writeError(w, http.StatusMethodNotAllowed, "Method not allowed")
-		return
+	servers, err := s.Store.MCPServers(r.Context())
+	s.writeMCPServers(w, servers, err)
+}
+
+func (s *Server) saveMCPServers(w http.ResponseWriter, r *http.Request) {
+	var input struct {
+		ID      string                   `json:"id"`
+		Servers map[string]store.MCPEdit `json:"mcpServers"`
 	}
-	if errors.Is(err, store.ErrMCPCredentialsHTTPS) {
-		writeError(w, http.StatusBadRequest, "Use HTTPS for static MCP headers outside literal loopback")
-		return
+	if decodeBody(w, r, &input) {
+		servers, err := s.Store.SaveMCPServers(r.Context(), input.ID, input.Servers)
+		s.writeMCPServers(w, servers, err)
 	}
-	if errors.Is(err, store.ErrMCPCredentialsLocation) {
-		writeError(w, http.StatusBadRequest, "Put MCP credentials in env or headers")
-		return
-	}
-	if errors.Is(err, store.ErrMCPCredentialsLocked) {
-		writeError(w, http.StatusServiceUnavailable, mcpCredentialsLocked)
-		return
-	}
+}
+
+func (s *Server) writeMCPServers(w http.ResponseWriter, servers []store.MCPDescriptor, err error) {
 	if err != nil {
 		s.writeStoreError(w, err)
 		return
 	}
-	for i := range servers {
-		row := &servers[i]
-		if row.URL == githubMCPURL && row.OAuthProvider == store.MCPOAuthGitHubDevice &&
-			!row.Locked && row.SignedIn != nil && *row.SignedIn {
-			row.InstallURL = githubMCPInstallURL
+	rows := make([]mcpRow, len(servers))
+	for i, row := range servers {
+		rows[i] = mcpRow{MCPDescriptor: row}
+		if row.URL == githubMCPURL {
+			rows[i].InstallURL = githubMCPInstallURL
 		}
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"servers": servers})
+	writeJSON(w, http.StatusOK, map[string]any{"servers": rows})
 }
 
-func (s *Server) removeMCPServer(w http.ResponseWriter, r *http.Request) {
-	var input struct {
-		ID string `json:"id"`
-	}
-	if !decodeBody(w, r, &input) {
-		return
-	}
-	if err := s.store.RemoveMCPServer(r.Context(), input.ID); err != nil {
-		s.writeStoreError(w, err)
-		return
-	}
-	if s.mcpOAuth != nil {
-		s.mcpOAuth.cancelDeviceForServer(input.ID)
-	}
-	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+func (s *Server) removeMCPServer(ctx context.Context, input idInput) (any, error) {
+	return map[string]bool{"ok": true}, s.Store.RemoveMCPServer(ctx, input.ID)
 }

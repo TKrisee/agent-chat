@@ -1,11 +1,9 @@
-import type { State } from '../store';
-import type { Project } from '../contract';
+import type { Snapshot } from '../contract';
 import { Icon } from './icons';
 import { plain } from './Markdown';
+import { projectDot } from './format';
 
-const dot = (p: Project) => p.status === 'running' ? 'work' : p.status === 'done' ? 'done' : p.status === 'blocked' ? 'bad' : 'pause';
-
-export function Sidebar({ s, sel, go, onSearch, updateReady }: { s: State; sel: string; go: (channelId: string) => void; onSearch: () => void; updateReady?: boolean }) {
+export function Sidebar({ s, sel, go, onSearch, updateReady }: { s: Snapshot; sel: string; go: (channelId: string) => void; onSearch: () => void; updateReady?: boolean }) {
   const inboxOpen = s.inbox.filter(i => !i.resolved).length;
   const inboxUnread = s.inbox.filter(i => i.unread && !i.resolved).length;
   const item = (id: string, ic: any, icCls: string, nm: string, st: any, unread: number, mentions: number) => (
@@ -26,7 +24,7 @@ export function Sidebar({ s, sel, go, onSearch, updateReady }: { s: State; sel: 
         {s.projects.map(p => {
           const ch = s.channels.find(c => c.projectId === p.id && c.kind === 'project');
           return ch && item(ch.id, p.initials, `c${p.color}`, p.name,
-            <><span class={`dot ${dot(p)}`}></span> {plain(p.statusText)}</>, ch?.unread ?? 0, ch?.mentions ?? 0);
+            <><span class={`dot ${projectDot(p.status)}`}></span> {plain(p.statusText)}</>, ch?.unread ?? 0, ch?.mentions ?? 0);
         })}
       </div>
       <div class="me"><div class="av op">{s.me.initials}</div><div><div style="color:var(--tx0);font-weight:600">{s.me.name}</div><div style="font-size:12px;color:var(--tx3)">Operator</div></div><button type="button" class="gear" title={updateReady ? 'Settings, update available' : 'Settings'} aria-label={updateReady ? 'Settings, update available' : 'Settings'} onClick={() => go('settings')}><Icon name="gear" size={18} />{updateReady && <i class="gear-dot" />}</button></div>

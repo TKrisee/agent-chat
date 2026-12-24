@@ -2,160 +2,73 @@ package project
 
 import (
 	"context"
-	"errors"
-	"fmt"
-	"slices"
 
-	"github.com/TKrisee/agent-chat/internal/workspace"
+	"github.com/TKrisee/agent-chat/internal/store"
 )
 
-type revisionAdvance struct {
-	Expected string
-	Commits  []string
-	Scratch  []workspace.Worktree
-	Members  []memberRevisionAdvance
+// leadSource names what a Lead turn answered: the key its questions and
+// replies are saved under, and the chat messages it read.
+type leadSource struct {
+	key      string
+	messages []store.Message
 }
 
-type memberRevisionAdvance struct {
-	Repository       workspace.Project
-	Anchor, Expected string
-	Commits          []string
+// applyLead saves what a Lead turn decided, the same way after every turn:
+// its questions, replies and assumptions and, when it revises the work, the
+// revised plan. A plan that comes with an accepting review is the next
+// milestone's: it waits for that delivery.
+// The turn's messages count as handled once this is saved.
+func (e *Engine) applyLead(ctx context.Context, s *projectState, out leadTurn, source leadSource) error {
+	if err := e.saveQuestions(ctx, s, out.Questions, source.key); err != nil {
+		return err
+	}
+	if err := e.speak(ctx, s, &out, source.key, source.messages); err != nil {
+		return err
+	}
+	revise := out.Plan != nil && (out.Review == nil || out.Review.Verdict == "rework")
+	if revise {
+		out.Plan.settleChanges()
+	}
+	if revise && !s.Done {
+		if err := e.stageRevision(ctx, s, *out.Plan); err != nil {
+			return err
+		}
+	}
+	card := ""
+	s.mu.Lock()
+	if revise {
+		s.Requirements, s.Roadmap = s.changedRoadmap(out.Roadmap)
+		s.Done = false // a follow-up reopens a finished roadmap
+		s.Delivery = nil
+		applyRevision(s, *out.Plan)
+		if asked := operatorMessage(source.messages); asked.ID != "" {
+			s.Turns, s.Allowance, s.Repairs = 0, 3*len(s.Plan.Parts)+6, 0
+			s.LearningCorrections = append(s.LearningCorrections, learningTail(asked.Text))
+		}
+		s.resume() // the Lead has planned the work again, which ends a pause
+		card = s.dropCard()
+	}
+	s.Assumptions = append(s.Assumptions, out.Assumptions...)
+	err := e.saveLocked(ctx, s, messageIDs(source.messages)...)
+	s.mu.Unlock()
+	if err != nil || !revise {
+		return err
+	}
+	if card != "" {
+		if err := e.cfg.Store.CloseQuestion(ctx, card, "No longer needed."); err != nil {
+			return err
+		}
+	}
+	return e.projectPlan(ctx, s)
 }
 
-// stageRevision rebuilds only when an already integrated part is canceled.
-// The original private tip remains until the revised plan and replacement chain
-// are written together. An affected attempt is retained for diagnosis.
+// stageRevision takes the parts the Lead cancels out of the combined work,
+// before the caller saves the revised plan.
 func (e *Engine) stageRevision(ctx context.Context, s *projectState, next plan) error {
 	kept := make(map[string]bool, len(next.Changes.Keep))
 	for _, id := range next.Changes.Keep {
 		kept[id] = true
 	}
-	dropped := false
-	for id := range s.Completed {
-		dropped = dropped || !kept[id]
-	}
-	if !dropped {
-		return nil
-	}
-
-	members := s.Members
-	if len(members) == 0 {
-		members = []memberState{{Repository: s.Repository, Anchor: s.Anchor}}
-	}
-	replacement := make(map[string]partReceipt, len(kept))
-	intent := &revisionAdvance{}
-	for _, member := range members {
-		receipts := make(map[string]partReceipt)
-		changed := false
-		for id, receipt := range s.Completed {
-			if receipt.Integration.Worktree.Project == member.Repository || (len(members) == 1 && receipt.Integration.Worktree.Project == (workspace.Project{})) {
-				receipts[id] = receipt
-				changed = changed || !kept[id]
-			}
-		}
-		if !changed {
-			continue
-		}
-		expected, err := e.cfg.Workspaces.InternalTip(ctx, member.Repository)
-		if err != nil {
-			return err
-		}
-		order, err := integrationOrder(receipts, member.Anchor, expected)
-		if err != nil {
-			return err
-		}
-		base := member.Anchor
-		advance := memberRevisionAdvance{Repository: member.Repository, Anchor: member.Anchor, Expected: expected}
-		for _, old := range order {
-			if !kept[old.ID] {
-				continue
-			}
-			integration, err := e.cfg.Workspaces.CombineAt(ctx, member.Repository, base, old.Integration.Commit, func(tree workspace.Worktree) error {
-				retain(s, tree)
-				return e.save(ctx, s, "")
-			})
-			if err != nil {
-				return fmt.Errorf("replaying retained part %s onto the revised milestone: %w", old.ID, err)
-			}
-			var retained partSpec
-			for _, part := range next.Parts {
-				if part.ID == old.ID {
-					retained = part
-					break
-				}
-			}
-			if retained.ID == "" || !old.WorkerObservedProof || !successfulNarrowCheck(old.Check, old.AttemptHead, retained.Check.Command) {
-				return fmt.Errorf("retained part %s requires fresh worker proof after reconciliation", old.ID)
-			}
-			if len(next.Parts) == 1 {
-				oldTree, err := e.cfg.Workspaces.CommitTree(ctx, member.Repository, old.AttemptHead)
-				if err != nil {
-					return err
-				}
-				newTree, err := e.cfg.Workspaces.CommitTree(ctx, member.Repository, integration.Commit)
-				if err != nil {
-					return err
-				}
-				if oldTree != newTree {
-					return fmt.Errorf("retained part %s requires fresh worker proof after reconciliation", old.ID)
-				}
-			}
-			old.Integration = integration
-			replacement[old.ID] = old
-			advance.Commits = append(advance.Commits, integration.Commit)
-			base = integration.Commit
-		}
-		intent.Members = append(intent.Members, advance)
-	}
-	// The caller journals the pending ref advance together with the new plan.
-	s.RevisionAdvance = intent
-	for id, receipt := range replacement {
-		s.Completed[id] = receipt
-		intent.Scratch = append(intent.Scratch, settled(receipt.Integration.Worktree, receipt.Integration.Commit))
-	}
-	return nil
-}
-
-func integrationOrder(receipts map[string]partReceipt, anchor, tip string) ([]partReceipt, error) {
-	byCommit := make(map[string]partReceipt, len(receipts))
-	for _, item := range receipts {
-		byCommit[item.Integration.Commit] = item
-	}
-	order := make([]partReceipt, 0, len(byCommit))
-	for tip != anchor {
-		item, ok := byCommit[tip]
-		if !ok {
-			return nil, errors.New("private integration tip is outside the recorded part chain")
-		}
-		delete(byCommit, tip)
-		order = append(order, item)
-		tip = item.Integration.Worktree.Base
-	}
-	if len(byCommit) > 0 {
-		return nil, errors.New("recorded parts do not match the private integration chain")
-	}
-	slices.Reverse(order)
-	return order, nil
-}
-
-func (e *Engine) finishRevision(ctx context.Context, s *projectState) error {
-	intent := s.RevisionAdvance
-	if intent == nil {
-		return nil
-	}
-	members := intent.Members
-	if len(members) == 0 {
-		members = []memberRevisionAdvance{{Repository: s.Repository, Anchor: s.Anchor, Expected: intent.Expected, Commits: intent.Commits}}
-	}
-	for _, member := range members {
-		if err := e.cfg.Workspaces.AdvanceRevision(ctx, member.Repository, member.Anchor, member.Expected, member.Commits); err != nil {
-			return err
-		}
-	}
-	for _, tree := range intent.Scratch {
-		s.Retained = slices.DeleteFunc(s.Retained, func(retained workspace.Worktree) bool { return retained.Path == tree.Path })
-		s.Cleanup = append(s.Cleanup, tree)
-	}
-	s.RevisionAdvance = nil
-	return e.save(ctx, s, "")
+	_, err := e.lineUp(ctx, s, next, kept)
+	return err
 }

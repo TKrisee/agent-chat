@@ -2,15 +2,19 @@ package project
 
 import (
 	"os"
-	"os/exec"
 	"path/filepath"
 	"testing"
 
-	"github.com/TKrisee/agent-chat/internal/runner"
+	"github.com/TKrisee/agent-chat/internal/checks"
 	"github.com/TKrisee/agent-chat/internal/workspace"
 )
 
-func TestCompositeDependentWorkerIntegration(t *testing.T) {
+// A part in one folder reads the project's other folders beside its own, at
+// their combined tips, so a consumer sees what its producer in another folder
+// made. A finished part's folders go, except those of a part nothing else
+// depends on: its check may run there again right before the delivery.
+func TestSiblingFoldersCarryDependentWork(t *testing.T) {
+	t.Parallel()
 	e, state, _ := checkedDelivery(t)
 	ctx := t.Context()
 	git := e.cfg.Workspaces
@@ -47,9 +51,9 @@ func TestCompositeDependentWorkerIntegration(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		roots, err := e.partSiblingRoots(ctx, state, part.ID, tree)
-		if err != nil || len(roots) != 1 {
-			t.Fatalf("wrong sibling scope %v: %v", roots, err)
+		roots := siblingRoots(tree)
+		if len(roots) != 1 || len(tree.Siblings) != 1 || roots[0] == tree.Path {
+			t.Fatalf("wrong sibling scope %v", roots)
 		}
 		name, content := "produced.txt", []byte("integrated dependency\n")
 		if i == 1 {
@@ -62,40 +66,33 @@ func TestCompositeDependentWorkerIntegration(t *testing.T) {
 		if err := os.WriteFile(filepath.Join(tree.Path, name), content, 0600); err != nil {
 			t.Fatal(err)
 		}
-		proof := &workerCheckProof{workspace: git, worktree: tree, expected: func(cmd string) bool { return cmd == part.Check.Command }}
-		proof.reset()
-		observation := runner.CommandObservation{Phase: "started", Command: part.Check.Command, CWD: tree.Path}
-		proof.observe(ctx, runner.Event{Kind: runner.EventCommand, ItemID: "check", Command: &observation})
-		command := exec.CommandContext(ctx, "/bin/sh", "-c", part.Check.Command)
-		command.Dir = tree.Path
-		if out, err := command.CombinedOutput(); err != nil {
-			t.Fatalf("fixture part check failed: %v %s", err, out)
-		}
-		exitCode := command.ProcessState.ExitCode()
-		observation.Phase, observation.ExitCode = "completed", &exitCode
-		proof.observe(ctx, runner.Event{Kind: runner.EventCommand, ItemID: "check", Command: &observation})
-		snapshot, checked := proof.result(ctx, part.Check)
-		if !checked.Passed {
-			t.Fatal("worker proof failed")
-		}
-		head, err := git.CaptureCheckedTree(ctx, tree, []string{name}, part.Title, snapshot)
+		exitCode := 0
+		checked := checks.Result{Command: part.Check.Command, ExitCode: &exitCode, Passed: true}
+		head, err := git.Commit(ctx, tree, part.Title)
 		if err != nil {
 			t.Fatal(err)
 		}
 		checked.TreeID = head
-		if err := e.combine(ctx, state, partResult{part: part, tree: tree, commit: head, check: checked, observedProof: true}, ""); err != nil {
+		if err := e.combine(ctx, state, partResult{part: part, tree: tree, commit: head, check: checked}, ""); err != nil {
 			t.Fatal(err)
 		}
 		receipt := state.Completed[part.ID]
-		if len(receipt.Inputs) != 2 || receipt.Integration.Worktree.Project != tree.Project {
-			t.Fatalf("receipt did not capture member and frozen inputs: %+v", receipt)
+		if !receipt.Integration.Worktree.Project.Equal(tree.Project) {
+			t.Fatalf("receipt names the wrong folder: %+v", receipt)
 		}
-		if _, err := os.Stat(tree.Composite); !os.IsNotExist(err) {
-			t.Fatal("settled composite was not cleaned")
+		if i == 1 { // the first one's folder goes without a clean-up
+			if err := e.flushCleanup(ctx, state); err != nil {
+				t.Fatal(err)
+			}
+		}
+		for _, copy := range append([]string{tree.Path}, roots...) {
+			if _, err := os.Stat(copy); os.IsNotExist(err) != (i == 0) {
+				t.Fatalf("part %s's folder %s after it finished: %v", part.ID, copy, err)
+			}
 		}
 	}
 	main := state.Completed[consumer.ID].Integration.Worktree.Project
-	if main != state.Repository || state.Completed[producer.ID].Integration.Worktree.Project != sibling {
+	if !main.Equal(state.Repository) || !state.Completed[producer.ID].Integration.Worktree.Project.Equal(sibling) {
 		t.Fatal("a part integrated into the wrong member")
 	}
 }

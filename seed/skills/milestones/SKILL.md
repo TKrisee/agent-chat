@@ -17,8 +17,8 @@ description: "Apply when splitting a request into MVP milestones or planning the
 - When parts would edit the same registry, route table or configuration, give each part a separate file and assign one part to wire them together.
 - Each part has one goal, its requirement ids and a check that can fail (see `check-commands`).
 - Every requirement of the milestone is covered by at least one part.
-- Give a part `narrow: true` only when it's a few lines that the lead can do itself faster than starting a worker.
-- Name at most 3 skills per part, from the shortlist or the index.
+- Give a part `narrow: true` only when it's a small edit that its check proves: a small model does it and no Reviewer tries it.
+- Name at most 3 skills per part, from the library.
 
 ## Don't
 - Don't plan a milestone whose only result is internal ("set up the project", "refactor").

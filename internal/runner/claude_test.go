@@ -12,49 +12,35 @@ import (
 	"time"
 )
 
-func newClaudeFixture(t *testing.T, stall time.Duration) *Claude {
-	t.Helper()
-	executable, err := os.Executable()
-	if err != nil {
+// Claude Code updates itself by pointing its command at the new version and
+// removing the old one. The app's next channel runs the new version.
+func TestClaudeRunsTheUpdatedVersionAfterAnAutoUpdate(t *testing.T) {
+	dir := t.TempDir()
+	command := filepath.Join(dir, "claude")
+	versions := filepath.Join(dir, "versions")
+	old, updated := filepath.Join(versions, "old", "claude"), filepath.Join(versions, "new", "claude")
+	for _, path := range []string{old, updated} {
+		if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Link(fakeClaude, path); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Symlink(old, command); err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("AGENTCHAT_CLAUDE_FIXTURE_BINARY", executable)
-	path := filepath.Join(t.TempDir(), "claude")
-	script := `#!/bin/sh
-if [ "$1" = "--version" ]; then
- printf '2.1.353 (Claude Code)\n'
- exit 0
-fi
-if [ "$1" = "--help" ]; then
- printf '%s\n' '--restricted --strict-mcp-config --mcp-config --setting-sources --settings --input-format --output-format --replay-user-messages --json-schema --no-session-persistence --permission-mode --permission-prompts --tools --allowed-tools --add-dir --append-system-prompt --no-chrome --disable-slash-commands'
- exit 0
-fi
-case " $* " in
- *' --no-session-persistence --restricted --strict-mcp-config '* ) ;;
- *) exit 82 ;;
-esac
-case " $* " in
- *' --tools  --json-schema '* ) export AGENTCHAT_CLAUDE_FIXTURE_NO_TOOLS=1 ;;
-esac
-[ "$CLAUDE_CODE_DISABLE_AUTO_MEMORY" = 1 ] || exit 83
-export AGENTCHAT_CLAUDE_FIXTURE=1
-exec "$AGENTCHAT_CLAUDE_FIXTURE_BINARY" -test.run '^TestClaudeFixtureProcess$'
-`
-	if err := os.WriteFile(path, []byte(script), 0700); err != nil {
+	c := startClaude(t, command)
+	if err := errors.Join(os.Remove(command), os.Symlink(updated, command), os.RemoveAll(filepath.Dir(old))); err != nil {
 		t.Fatal(err)
 	}
-	c, err := NewClaude(t.Context(), Config{Executable: path, RequestTimeout: 2 * time.Second, StallTimeout: stall})
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = c.Close() })
-	return c
+	channel := openChannel(t, c, SessionOptions{CWD: t.TempDir()})
+	defer channel.Close(t.Context())
+	collect(t, startTurn(t, channel, "after update"), OutcomeCompleted)
 }
 
-func TestClaudeFixtureProcess(t *testing.T) {
-	if os.Getenv("AGENTCHAT_CLAUDE_FIXTURE") != "1" {
-		return
-	}
+// claudeProcess is the stand-in Claude Code's process.
+func claudeProcess() {
 	input := bufio.NewScanner(os.Stdin)
 	writer := json.NewEncoder(os.Stdout)
 	send := func(fields map[string]any) {
@@ -69,13 +55,24 @@ func TestClaudeFixtureProcess(t *testing.T) {
 	}
 	send(map[string]any{"type": "system", "subtype": "status", "event": "synthetic startup notification", "session_id": session})
 	send(map[string]any{"type": "system", "subtype": "init", "session_id": session, "tools": tools})
-	held := false
+	held, hooked := false, false
 	for input.Scan() {
 		var msg struct {
 			Type, UUID string
 			RequestID  string `json:"request_id"`
 			Message    struct{ Content string }
-			Request    struct{ Subtype string }
+			Request    struct {
+				Subtype string
+				Hooks   map[string][]struct {
+					IDs []string `json:"hookCallbackIds"`
+				}
+			}
+			Response struct {
+				RequestID string `json:"request_id"`
+				Payload   struct {
+					Output struct{ AdditionalContext string } `json:"hookSpecificOutput"`
+				} `json:"response"`
+			}
 		}
 		if json.Unmarshal(input.Bytes(), &msg) != nil {
 			os.Exit(92)
@@ -85,6 +82,12 @@ func TestClaudeFixtureProcess(t *testing.T) {
 			send(extra)
 		}
 		switch {
+		case msg.Type == "control_request" && msg.Request.Subtype == "initialize":
+			hooks := msg.Request.Hooks["PostToolUse"]
+			hooked = len(hooks) == 1 && len(hooks[0].IDs) == 1 && hooks[0].IDs[0] == steerCallback
+			send(map[string]any{"type": "control_response", "response": map[string]any{"subtype": "success", "request_id": msg.RequestID, "response": map[string]bool{"hooks_applied": true}}})
+		case msg.Type == "control_response" && msg.Response.RequestID == "inbox-hook":
+			result("success", false, map[string]any{"structured_output": map[string]string{"echo": msg.Response.Payload.Output.AdditionalContext}})
 		case msg.Type == "control_request" && msg.Request.Subtype == "interrupt":
 			send(map[string]any{"type": "control_response", "response": map[string]string{"subtype": "success", "request_id": msg.RequestID}})
 			held = false
@@ -95,29 +98,43 @@ func TestClaudeFixtureProcess(t *testing.T) {
 			switch {
 			case input == "hold":
 				held = true
+			case strings.HasPrefix(input, "steer-"):
+				// The test steers the turn, then marks it with a file in the
+				// working folder; the next tool call runs the hook. With
+				// steer-none the turn ends without another tool call, and with
+				// steer-final its last one hands in the answer.
+				for start := time.Now(); time.Since(start) < patience; time.Sleep(10 * time.Millisecond) {
+					if _, err := os.Stat("steered"); err == nil {
+						break
+					}
+				}
+				if !hooked {
+					os.Exit(92)
+				}
+				if input == "steer-none" {
+					result("success", false, map[string]any{"structured_output": map[string]string{"echo": "done"}})
+					continue
+				}
+				tool := "Read"
+				if input == "steer-final" {
+					tool = finalTool
+				}
+				send(map[string]any{"type": "assistant", "session_id": session, "message": map[string]any{"id": "steer",
+					"content": []map[string]any{{"type": "tool_use", "id": "last", "name": tool, "input": map[string]string{"file_path": "fixture.txt"}}}}})
+				send(map[string]any{"type": "control_request", "request_id": "inbox-hook", "session_id": session,
+					"request": map[string]any{"subtype": "hook_callback", "callback_id": steerCallback, "tool_use_id": "last",
+						"input": map[string]string{"hook_event_name": "PostToolUse", "tool_name": tool}}})
 			case input == "limit":
-				for _, rate := range []map[string]string{
-					{"status": "allowed_warning", "rateLimitType": "five_hour"},
+				for _, rate := range []map[string]any{
+					{"status": "rejected", "rateLimitType": "five_hour"},
 					{"status": "allowed", "rateLimitType": "seven_day"},
-					{"status": "blocked", "rateLimitType": "seven_day_sonnet"},
 				} {
 					send(map[string]any{"type": "rate_limit_event", "rate_limit_info": rate})
 				}
 				result("success", true, map[string]any{})
-			case input == "progress":
-				assistant := func(content ...map[string]any) {
-					send(map[string]any{"type": "assistant", "message": map[string]any{"content": content}})
-				}
-				assistant(map[string]any{"type": "text", "text": "This may be the final reply."})
-				assistant(map[string]any{"type": "thinking", "thinking": "private reasoning"},
-					map[string]any{"type": "text", "text": "I found the cause."},
-					map[string]any{"type": "tool_use", "name": "Read", "id": "read", "input": map[string]string{"file_path": "/private/private-path.txt"}})
-				assistant(map[string]any{"type": "text", "text": "I am about to return the result."},
-					map[string]any{"type": "tool_use", "name": "StructuredOutput", "id": "result"})
-				result("success", false, map[string]any{"structured_output": map[string]string{"echo": input}})
 			case input == "activity":
-				send(map[string]any{"type": "stream_event", "session_id": session, "event": map[string]string{"type": "message_start"}})
 				send(map[string]any{"type": "assistant", "message": map[string]any{"content": []map[string]any{
+					{"type": "text", "text": "Looking at the code."},
 					{"type": "tool_use", "name": "Read", "id": "inside", "input": map[string]string{"file_path": "src/main.go"}},
 					{"type": "tool_use", "name": "Read", "id": "outside", "input": map[string]string{"file_path": "/private/private-path.txt"}},
 				}}})
@@ -127,10 +144,14 @@ func TestClaudeFixtureProcess(t *testing.T) {
 					{"type": "tool_result", "tool_use_id": "outside", "content": "private output"},
 				}}})
 				result("success", false, map[string]any{"structured_output": map[string]string{"echo": input}})
+			case input == "crash":
+				fmt.Fprintln(os.Stderr, "synthetic CLI failure")
+				os.Exit(1)
 			case input == "invalid":
-				result("success", false, map[string]any{"structured_output": map[string]any{"echo": 42}})
+				result("success", false, map[string]any{"structured_output": nil})
 			case input == "forbidden":
-				send(map[string]any{"type": "assistant", "message": map[string]any{"content": []map[string]string{{"type": "tool_use", "name": "Bash"}}}})
+				send(map[string]any{"type": "control_request", "request_id": "prompt", "session_id": session,
+					"request": map[string]any{"subtype": "can_use_tool", "tool_name": "Bash"}})
 			default:
 				if held {
 					held = false
@@ -145,29 +166,23 @@ func TestClaudeFixtureProcess(t *testing.T) {
 }
 
 func TestClaudeChannelLifecycle(t *testing.T) {
-	c := newClaudeFixture(t, 5*time.Second)
-	channel, err := c.Open(t.Context(), SessionOptions{CWD: t.TempDir()})
-	if err != nil {
-		t.Fatal(err)
-	}
-	first := collect(t, startTurn(t, channel, "first", "original"), OutcomeCompleted)
-	if first[1].Kind != EventUsage || first[2].Kind != EventFinal {
+	c := startClaude(t, fakeClaude)
+	channel := openChannel(t, c, SessionOptions{CWD: t.TempDir()})
+	first := collect(t, startTurn(t, channel, "original"), OutcomeCompleted)
+	if first[0].Kind != EventFinal {
 		t.Fatalf("unexpected events: %+v", first)
 	}
-	held := startTurn(t, channel, "second", "hold")
-	if err := held.Steer(t.Context(), "corrected"); err != nil {
-		t.Fatal(err)
-	}
-	second := collect(t, held, OutcomeCompleted)
-	if string(second[2].Data) != `{"echo":"corrected"}` || first[0].ThreadID != second[0].ThreadID {
-		t.Fatalf("steer or warm channel failed: %+v", second)
-	}
-	interrupted := startTurn(t, channel, "third", "hold")
+	interrupted := startTurn(t, channel, "hold")
+	steered := make(chan error, 1)
+	go func() { steered <- interrupted.Steer(t.Context(), "corrected") }()
 	if err := interrupted.Interrupt(t.Context()); err != nil && !errors.Is(err, ErrTurnEnded) {
 		t.Fatal(err)
 	}
 	collect(t, interrupted, OutcomeInterrupted)
-	if _, err := channel.Start(t.Context(), TurnOptions{RunID: "changed", Input: "input", Schema: []byte(`{"type":"object"}`)}); !errors.Is(err, ErrTurnNotDispatched) ||
+	if err := <-steered; !errors.Is(err, ErrTurnEnded) {
+		t.Fatalf("input for an interrupted turn was not handed back: %v", err)
+	}
+	if _, err := channel.Start(t.Context(), TurnOptions{Input: "input", Schema: []byte(`{"type":"object"}`)}); !errors.Is(err, ErrTurnNotDispatched) ||
 		!strings.Contains(err.Error(), "schema changed") {
 		t.Fatalf("changed schema not rejected: %v", err)
 	}
@@ -177,32 +192,34 @@ func TestClaudeChannelLifecycle(t *testing.T) {
 }
 
 func TestClaudeFailuresAndStall(t *testing.T) {
-	c := newClaudeFixture(t, 150*time.Millisecond)
-	channel, err := c.Open(t.Context(), SessionOptions{CWD: t.TempDir()})
-	if err != nil {
-		t.Fatal(err)
+	c := startClaude(t, fakeClaude)
+	channel := openChannel(t, c, SessionOptions{CWD: t.TempDir()})
+	collect(t, startTurn(t, channel, "limit"), OutcomeLimited)
+	collect(t, startTurn(t, channel, "invalid"), OutcomeFailed)
+	stall := func(window time.Duration) {
+		s := channel.(*claudeChannel)
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		c.stallTimeout = window
 	}
-	collect(t, startTurn(t, channel, "limited", "limit"), OutcomeLimited)
-	observed := c.AccountRateLimits()
-	if len(observed) != 2 || !strings.Contains(string(observed[0].RateLimits), "five_hour") ||
-		!strings.Contains(string(observed[1].RateLimits), "seven_day") {
-		t.Fatal("scoped hard rejection replaced an account-wide window")
-	}
-	collect(t, startTurn(t, channel, "invalid", "invalid"), OutcomeFailed)
-	collect(t, startTurn(t, channel, "stalled", "hold"), OutcomeStalled)
-	collect(t, startTurn(t, channel, "forbidden", "forbidden"), OutcomeQuarantined)
-	if _, err := channel.Start(t.Context(), TurnOptions{RunID: "after", Input: "input", Schema: []byte(echoSchema)}); !errors.Is(err, ErrDisconnected) {
+	stall(shortStall)
+	collect(t, startTurn(t, channel, "hold"), OutcomeStalled)
+	stall(patience)
+	collect(t, startTurn(t, channel, "forbidden"), OutcomeDisconnected)
+	if _, err := channel.Start(t.Context(), TurnOptions{Input: "input", Schema: []byte(echoSchema)}); !errors.Is(err, ErrDisconnected) {
 		t.Fatalf("unsafe channel reused: %v", err)
+	}
+	// A CLI that quits mid-turn is reported with its own last words.
+	crashing := openChannel(t, c, SessionOptions{CWD: t.TempDir()})
+	if end := collect(t, startTurn(t, crashing, "crash"), OutcomeDisconnected); !strings.Contains(end[len(end)-1].Text, "synthetic CLI failure") {
+		t.Fatalf("early exit lost the CLI's error: %+v", end)
 	}
 }
 
-func TestClaudeActivityUsesBoundToolResultsAndSanitizedPaths(t *testing.T) {
-	c := newClaudeFixture(t, time.Second)
-	channel, err := c.Open(t.Context(), SessionOptions{CWD: t.TempDir()})
-	if err != nil {
-		t.Fatal(err)
-	}
-	events := collect(t, startTurn(t, channel, "activity", "activity"), OutcomeCompleted)
+func TestClaudeActivityUsesBoundToolResults(t *testing.T) {
+	c := startClaude(t, fakeClaude)
+	channel := openChannel(t, c, SessionOptions{CWD: t.TempDir()})
+	events := collect(t, startTurn(t, channel, "activity"), OutcomeCompleted)
 	var got []Activity
 	for _, event := range events {
 		if event.Kind != EventActivity {
@@ -214,12 +231,10 @@ func TestClaudeActivityUsesBoundToolResultsAndSanitizedPaths(t *testing.T) {
 		got = append(got, *event.Activity)
 	}
 	want := []Activity{
-		{Kind: "working", Label: "Working", Active: true},
-		{Kind: "working", Label: "Working"},
-		{Kind: "reading", Label: "Reading files", Path: "src/main.go", Active: true},
-		{Kind: "reading", Label: "Reading files", Active: true},
-		{Kind: "reading", Label: "Reading files", Path: "src/main.go"},
-		{Kind: "reading", Label: "Reading files"},
+		{Kind: "reading", Active: true},
+		{Kind: "reading", Active: true},
+		{Kind: "reading"},
+		{Kind: "reading"},
 	}
 	if len(got) != len(want) {
 		t.Fatalf("activity = %+v, want %+v", got, want)
@@ -231,45 +246,56 @@ func TestClaudeActivityUsesBoundToolResultsAndSanitizedPaths(t *testing.T) {
 	}
 }
 
-func TestClaudeWriteCapabilityRequiresMatchingReceipt(t *testing.T) {
-	fixture := newClaudeFixture(t, time.Second)
-	dir, err := filepath.EvalSymlinks(t.TempDir())
-	if err != nil {
-		t.Fatal(err)
+// A message for a running Claude worker or Lead turn reaches it at its next
+// tool call, and Steer returns then. A turn that ends without one hands the
+// message back with ErrTurnEnded.
+func TestClaudeSteeringReachesRunningTurnsThroughTheHook(t *testing.T) {
+	steerThenMark := func(t *testing.T, turn *Turn, work, input string) error {
+		t.Helper()
+		steered := make(chan error, 1)
+		go func() { steered <- turn.Steer(t.Context(), input) }()
+		// Steer must not return before the hook runs, which waits for the mark.
+		select {
+		case err := <-steered:
+			t.Fatalf("Steer returned before the turn's next tool call: %v", err)
+		case <-time.After(100 * time.Millisecond):
+		}
+		if err := os.WriteFile(filepath.Join(work, "steered"), nil, 0600); err != nil {
+			t.Fatal(err)
+		}
+		return <-steered
 	}
-	if err := os.Chmod(dir, 0700); err != nil {
-		t.Fatal(err)
-	}
-	capability := Config{Executable: fixture.executable, ClaudeCapabilityDir: dir}
-	candidate, err := NewClaude(t.Context(), capability)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = candidate.Close() })
-	work := t.TempDir()
-	if _, err := candidate.Open(t.Context(), SessionOptions{CWD: work, WritableRoot: work}); err == nil {
-		t.Fatal("allowed write scope before proof")
-	}
-	if err := candidate.saveWriteReceipt(); err != nil {
-		t.Fatal(err)
-	}
-	verified, err := NewClaude(t.Context(), capability)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = verified.Close() })
-	if !verified.WritesVerified() {
-		t.Fatal("matching receipt was ignored")
-	}
-	if err := os.WriteFile(filepath.Join(dir, claudeReceiptName), []byte(`{"version":"2.1.353 (Claude Code)","fingerprint":"mismatched","policy":1}`), 0600); err != nil {
-		t.Fatal(err)
-	}
-	mismatched, err := NewClaude(t.Context(), capability)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = mismatched.Close() })
-	if mismatched.WritesVerified() {
-		t.Fatal("mismatched executable receipt enabled writes")
+	c := startClaude(t, fakeClaude)
+	for _, role := range []string{"worker", "lead"} {
+		t.Run(role, func(t *testing.T) {
+			work := t.TempDir()
+			options := SessionOptions{CWD: work, Role: role}
+			if role == "worker" {
+				options.WritableRoot = work
+			}
+			channel := openChannel(t, c, options)
+			defer channel.Close(t.Context())
+			turn := startTurn(t, channel, "steer-hook")
+			if err := steerThenMark(t, turn, work, "Operator message m-1: use the blue theme"); err != nil {
+				t.Fatalf("steering was not handed over: %v", err)
+			}
+			events := collect(t, turn, OutcomeCompleted)
+			if !strings.Contains(string(events[len(events)-2].Data), "Operator message m-1: use the blue theme") {
+				t.Fatalf("steering did not reach the running %s turn: %+v", role, events)
+			}
+			// Without another tool call, or with only the one that hands in
+			// the answer, the input never reaches the turn, and Steer says so
+			// instead of claiming it arrived.
+			for _, ending := range []string{"steer-none", "steer-final"} {
+				if err := os.Remove(filepath.Join(work, "steered")); err != nil {
+					t.Fatal(err)
+				}
+				turn = startTurn(t, channel, ending)
+				if err := steerThenMark(t, turn, work, "Operator message m-2: use the red theme"); !errors.Is(err, ErrTurnEnded) {
+					t.Fatalf("%s: undelivered steering was reported as %v, want ErrTurnEnded", ending, err)
+				}
+				collect(t, turn, OutcomeCompleted)
+			}
+		})
 	}
 }

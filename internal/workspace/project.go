@@ -5,11 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"regexp"
-	"strings"
 )
-
-var attachmentID = regexp.MustCompile(`^[a-f0-9]{64}$`)
 
 func (m *Manager) Create(ctx context.Context, folder string) (Project, error) {
 	if !filepath.IsAbs(folder) || filepath.Clean(folder) == string(filepath.Separator) {
@@ -30,61 +26,46 @@ func (m *Manager) Create(ctx context.Context, folder string) (Project, error) {
 	if _, err := m.line(ctx, folder, "init", "--initial-branch=main", "--template="); err != nil {
 		return Project{}, err
 	}
-	if _, err := m.line(ctx, folder, "commit", "--allow-empty", "-m", "Initialize Agent Chat project"); err != nil {
+	if _, err := m.line(ctx, folder, "commit", "--no-verify", "--allow-empty", "-m", "Initialize Agent Chat project"); err != nil {
 		return Project{}, err
 	}
-	project, err := m.Attach(ctx, folder)
-	if err != nil {
-		return Project{}, err
-	}
+	project, err := m.Attach(ctx, folder, "work")
 	project.AppCreated = true
-	return project, nil
+	return project, err
 }
 
-// Attach creates the private integration ref without staging any operator files.
-func (m *Manager) Attach(ctx context.Context, folder string) (Project, error) {
-	if !filepath.IsAbs(folder) {
-		return Project{}, ErrUnsafe
-	}
-	folder, err := canonicalDir(folder)
+// Attach takes a folder into the app: its checked-out branch, that branch's
+// tip, and the project's own integration branch there, agentchat/<id>, which
+// starts at the tip. id is one the app made for this project and folder, so
+// attaching again after a crash finds its own branch and never an earlier
+// project's.
+func (m *Manager) Attach(ctx context.Context, folder, id string) (Project, error) {
+	project, err := m.inspectTarget(ctx, folder)
 	if err != nil {
 		return Project{}, err
 	}
-	common, err := m.repoIdentity(ctx, folder)
-	if err != nil {
-		return Project{}, err
-	}
-	if _, err := m.line(ctx, folder, "show-ref", "--verify", "--quiet", InternalRef); err == nil {
-		return Project{}, fmt.Errorf("%w: private integration ref already exists", ErrUnsafe)
-	} else if !exitCode(err, 1) {
-		return Project{}, err
-	}
+	project.AttachmentID = id
+	project.IntegrationRef = "refs/heads/agentchat/" + id[:min(len(id), 12)]
+	_, err = m.line(ctx, project.Folder, "update-ref", "--no-deref", project.IntegrationRef, project.InitialTip)
+	return project, err
+}
 
-	target, err := m.line(ctx, folder, "symbolic-ref", "--quiet", "HEAD")
-	if err != nil || !strings.HasPrefix(target, "refs/heads/") || target == InternalRef {
-		return Project{}, fmt.Errorf("%w: choose a local target branch before attaching", ErrPending)
-	}
-	oid, err := m.resolve(ctx, folder, target)
-	if exitCode(err, 128) {
-		tree, err := m.git(ctx, folder, nil, "mktree")
-		if err != nil {
-			return Project{}, err
-		}
-		oid, err = m.line(ctx, folder, "commit-tree", strings.TrimSpace(string(tree)), "-m", "Initialize private Agent Chat branch")
-		if err != nil {
-			return Project{}, err
-		}
-	} else if err != nil {
+// inspectTarget reads the repository root, its checked-out branch and that
+// branch's tip, and the submodules the tip records.
+func (m *Manager) inspectTarget(ctx context.Context, folder string) (Project, error) {
+	project, err := m.InspectExisting(ctx, folder)
+	if err != nil {
 		return Project{}, err
 	}
-	if _, err := m.line(ctx, folder, "update-ref", InternalRef, oid, strings.Repeat("0", len(oid))); err != nil {
+	project.TargetRef, err = m.line(ctx, project.Folder, "symbolic-ref", "--quiet", "HEAD")
+	if err != nil {
+		return Project{}, fmt.Errorf("%w: choose a local branch to attach", ErrPending)
+	}
+	if project.InitialTip, err = m.TargetTip(ctx, project); err != nil {
 		return Project{}, err
 	}
-	project := Project{Folder: folder, CommonDir: common, TargetRef: target, InitialTip: oid}
-	if err := m.readProjectIdentities(&project); err != nil {
-		return Project{}, err
-	}
-	return project, nil
+	project.Submodules, err = m.inspectSubmodules(ctx, project, project.InitialTip)
+	return project, err
 }
 
 // InspectExisting reads the exact repository root and its shared identity
@@ -102,91 +83,27 @@ func (m *Manager) InspectExisting(ctx context.Context, folder string) (Project, 
 	if err != nil {
 		return Project{}, err
 	}
-	project := Project{Folder: actual, CommonDir: common}
-	if err := m.readProjectIdentities(&project); err != nil {
-		return Project{}, err
-	}
-	return project, nil
+	return Project{Folder: actual, CommonDir: common}, nil
 }
 
-// PlanAttachment captures a clean existing checkout before the caller writes
-// a durable intake intent. The supplied token identifies this exact operation.
-func (m *Manager) PlanAttachment(ctx context.Context, folder, id string) (Project, error) {
-	if !attachmentID.MatchString(id) {
+// InspectContaining resolves a real directory to its containing checkout.
+func (m *Manager) InspectContaining(ctx context.Context, folder string) (Project, error) {
+	if !filepath.IsAbs(folder) {
 		return Project{}, ErrUnsafe
 	}
-	project, err := m.InspectExisting(ctx, folder)
+	actual, err := canonicalDir(folder)
 	if err != nil {
 		return Project{}, err
 	}
-	project.TargetRef, err = m.line(ctx, project.Folder, "symbolic-ref", "--quiet", "HEAD")
-	if err != nil || !strings.HasPrefix(project.TargetRef, "refs/heads/") || project.TargetRef == InternalRef {
-		return Project{}, fmt.Errorf("%w: choose a local branch to attach", ErrPending)
-	}
-	project.InitialTip, err = m.targetTip(ctx, project)
+	top, err := m.line(ctx, actual, "rev-parse", "--show-toplevel")
 	if err != nil {
 		return Project{}, err
 	}
-	if err := m.targetClean(ctx, project); err != nil {
-		return Project{}, err
-	}
-	if _, err := m.line(ctx, project.Folder, "show-ref", "--verify", "--quiet", InternalRef); err == nil {
-		return Project{}, fmt.Errorf("%w: private integration ref already exists", ErrUnsafe)
-	} else if !exitCode(err, 1) {
-		return Project{}, err
-	}
-	project.AttachmentID = id
-	return project, nil
+	return m.InspectExisting(ctx, top)
 }
 
-// AttachExisting runs only after PlanAttachment is written durably. A replay
-// may adopt the exact ref created by this intent, without moving another ref.
-func (m *Manager) AttachExisting(ctx context.Context, project Project) error {
-	if !attachmentID.MatchString(project.AttachmentID) || !objectID.MatchString(project.InitialTip) ||
-		project.FolderIdentity == "" || project.CommonIdentity == "" || project.AppCreated {
-		return ErrUnsafe
-	}
-	if err := m.verifyProject(ctx, project); err != nil {
-		return err
-	}
-	tip, err := m.targetTip(ctx, project)
-	if err != nil {
-		return err
-	}
-	if tip != project.InitialTip {
-		return ErrStale
-	}
-	if err := m.targetClean(ctx, project); err != nil {
-		return err
-	}
-	note := "Agent Chat attach " + project.AttachmentID
-	if _, err := m.line(ctx, project.Folder, "show-ref", "--verify", "--quiet", InternalRef); err == nil {
-		internal, err := m.resolve(ctx, project.Folder, InternalRef)
-		if err != nil {
-			return err
-		}
-		entry, err := m.line(ctx, project.Folder, "reflog", "show", "-1", "--format=%gs", InternalRef)
-		if err != nil {
-			return err
-		}
-		if internal != tip || entry != note {
-			return fmt.Errorf("%w: private ref was not created by this intake", ErrUnsafe)
-		}
-		return nil
-	} else if !exitCode(err, 1) {
-		return err
-	}
-	_, err = m.line(ctx, project.Folder, "update-ref", "--create-reflog", "-m", note, InternalRef, tip, strings.Repeat("0", len(tip)))
-	return err
-}
-
-func (m *Manager) readProjectIdentities(project *Project) error {
-	var err error
-	if project.FolderIdentity, err = directoryIdentity(project.Folder); err != nil {
-		return err
-	}
-	project.CommonIdentity, err = directoryIdentity(project.CommonDir)
-	return err
+func (m *Manager) integrationTip(ctx context.Context, p Project) (string, error) {
+	return m.resolve(ctx, p.Folder, p.IntegrationRef)
 }
 
 func (m *Manager) repoIdentity(ctx context.Context, folder string) (string, error) {
@@ -208,31 +125,14 @@ func (m *Manager) repoIdentity(ctx context.Context, folder string) (string, erro
 	return canonicalDir(common)
 }
 
+// verifyProject asks Git whether the folder is still the attached repository.
 func (m *Manager) verifyProject(ctx context.Context, project Project) error {
-	folder, err := canonicalDir(project.Folder)
-	if err != nil {
-		return err
-	}
-	if folder != project.Folder || !strings.HasPrefix(project.TargetRef, "refs/heads/") || project.TargetRef == InternalRef {
-		return ErrUnsafe
-	}
-	if _, err := m.line(ctx, folder, "check-ref-format", project.TargetRef); err != nil {
-		return ErrUnsafe
-	}
-	common, err := m.repoIdentity(ctx, folder)
+	common, err := m.repoIdentity(ctx, project.Folder)
 	if err != nil {
 		return err
 	}
 	if common != project.CommonDir {
 		return fmt.Errorf("%w: repository identity changed", ErrStale)
-	}
-	current := Project{Folder: folder, CommonDir: common}
-	if err := m.readProjectIdentities(&current); err != nil {
-		return err
-	}
-	if (project.FolderIdentity != "" && current.FolderIdentity != project.FolderIdentity) ||
-		(project.CommonIdentity != "" && current.CommonIdentity != project.CommonIdentity) {
-		return fmt.Errorf("%w: repository directory identity changed", ErrStale)
 	}
 	return nil
 }
@@ -241,135 +141,20 @@ func (m *Manager) InternalTip(ctx context.Context, project Project) (string, err
 	if err := m.verifyProject(ctx, project); err != nil {
 		return "", err
 	}
-	return m.resolve(ctx, project.Folder, InternalRef)
+	return m.integrationTip(ctx, project)
 }
 
-// Advance applies the already-checked integration candidate, conditional on the
-// recorded old tip. A caller must persist intent and serialize each repo writer.
+// Advance moves the private integration ref from expected to next. Git's
+// compare-and-swap refuses a ref that moved meanwhile.
 func (m *Manager) Advance(ctx context.Context, project Project, expected, next string) error {
-	if err := m.verifyProject(ctx, project); err != nil {
-		return err
-	}
-	if !objectID.MatchString(expected) || !objectID.MatchString(next) {
-		return ErrUnsafe
-	}
-	current, err := m.resolve(ctx, project.Folder, InternalRef)
+	current, err := m.integrationTip(ctx, project)
 	if err != nil {
 		return err
 	}
-	if current == next {
-		return nil
-	}
-	if current != expected {
-		return ErrStale
-	}
-	if err := m.singleParent(ctx, project.Folder, next, expected); err != nil {
-		return err
-	}
-	if _, err := m.line(ctx, project.Folder, "update-ref", InternalRef, next, expected); err != nil {
-		return fmt.Errorf("%w: %w", ErrStale, err)
-	}
-	return nil
-}
-
-// AdvanceRevision exchanges the private integration ref after a journaled
-// reconstruction from the current milestone anchor. The user checkout is untouched.
-func (m *Manager) AdvanceRevision(ctx context.Context, project Project, anchor, expected string, commits []string) error {
-	if err := m.verifyProject(ctx, project); err != nil {
-		return err
-	}
-	if !objectID.MatchString(anchor) || !objectID.MatchString(expected) {
-		return ErrUnsafe
-	}
-	if _, err := m.line(ctx, project.Folder, "merge-base", "--is-ancestor", anchor, expected); err != nil {
-		return fmt.Errorf("%w: revision anchor is outside the previous integration chain", ErrStale)
-	}
-	next := anchor
-	for _, commit := range commits {
-		if !objectID.MatchString(commit) {
-			return ErrUnsafe
+	if current != next {
+		if _, err := m.line(ctx, project.Folder, "update-ref", "--no-deref", project.IntegrationRef, next, expected); err != nil {
+			return fmt.Errorf("%w: %w", ErrStale, err)
 		}
-		if err := m.singleParent(ctx, project.Folder, commit, next); err != nil {
-			return err
-		}
-		next = commit
 	}
-	current, err := m.resolve(ctx, project.Folder, InternalRef)
-	if err != nil || current == next {
-		return err
-	}
-	if current != expected {
-		return ErrStale
-	}
-	if _, err := m.line(ctx, project.Folder, "update-ref", InternalRef, next, expected); err != nil {
-		return fmt.Errorf("%w: %w", ErrStale, err)
-	}
-	return nil
-}
-
-func (m *Manager) singleParent(ctx context.Context, folder, commit, parent string) error {
-	out, err := m.line(ctx, folder, "rev-list", "--parents", "-n", "1", commit)
-	if err != nil {
-		return err
-	}
-	if out != commit+" "+parent {
-		return fmt.Errorf("%w: candidate is not exactly one commit on the expected parent", ErrUnsafe)
-	}
-	return nil
-}
-
-// Reopen verifies the result of Create for a caller with a durable provisioning
-// intent for this private app-owned path. It performs no Git mutations.
-func (m *Manager) Reopen(ctx context.Context, folder, initialTip string) (Project, error) {
-	actual, err := canonicalDir(folder)
-	if err != nil {
-		return Project{}, err
-	}
-	if actual != folder {
-		return Project{}, ErrUnsafe
-	}
-	common, err := m.repoIdentity(ctx, folder)
-	if err != nil {
-		return Project{}, err
-	}
-	if common != filepath.Join(folder, ".git") {
-		return Project{}, ErrUnsafe
-	}
-	project := Project{
-		Folder: folder, CommonDir: common, TargetRef: "refs/heads/main", AppCreated: true,
-	}
-	if err := m.readProjectIdentities(&project); err != nil {
-		return Project{}, err
-	}
-	target, err := m.targetTip(ctx, project)
-	if err != nil {
-		return Project{}, err
-	}
-	internal, err := m.resolve(ctx, folder, InternalRef)
-	if err != nil {
-		return Project{}, err
-	}
-	if initialTip == "" {
-		initialTip = target
-	}
-	if target != initialTip || internal != initialTip {
-		return Project{}, ErrStale
-	}
-	parents, err := m.line(ctx, folder, "rev-list", "--parents", "-1", initialTip)
-	if err != nil {
-		return Project{}, err
-	}
-	paths, err := m.line(ctx, folder, "ls-tree", "--name-only", initialTip)
-	if err != nil {
-		return Project{}, err
-	}
-	subject, err := m.line(ctx, folder, "show", "-s", "--format=%s", initialTip)
-	if err != nil {
-		return Project{}, err
-	}
-	if parents != initialTip || paths != "" || subject != "Initialize Agent Chat project" {
-		return Project{}, ErrUnsafe
-	}
-	project.InitialTip = initialTip
-	return project, m.targetClean(ctx, project)
+	return m.syncChildPins(ctx, project, expected, next)
 }

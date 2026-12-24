@@ -1,0 +1,179 @@
+package project
+
+import (
+	"context"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/TKrisee/agent-chat/internal/runner"
+	"github.com/TKrisee/agent-chat/internal/store"
+	"github.com/TKrisee/agent-chat/internal/workspace"
+)
+
+// While a worker runs, /status is answered beside the work, and /stop then
+// preempts the work and stops the project.
+func TestRunLoopAnswersStatusWhileBusyAndStopPreempts(t *testing.T) {
+	t.Parallel()
+	e, state, _ := checkedDelivery(t)
+	ctx := t.Context()
+	state.Delivery = nil
+	state.Completed = map[string]partReceipt{}
+	state.Attempts = map[string]workspace.Worktree{}
+	state.Allowance = 10
+	e.cfg.Skills = seedSkills(t)
+	e.cfg.WorkerLimit = 1
+	e.slots = make(chan struct{}, 1)
+	if err := e.save(ctx, state); err != nil {
+		t.Fatal(err)
+	}
+	// Every worker session is held open until its context ends; every other
+	// session answers with reply.
+	started := make(chan struct{}, 4)
+	reply := &policyFixtureRunner{response: `{"answer":"One part is being built."}`}
+	busyWorker := scriptedRunner(func(ctx context.Context, opts runner.SessionOptions) (runner.Channel, error) {
+		if opts.Role == "worker" && !opts.ReplyOnly {
+			started <- struct{}{}
+			<-ctx.Done()
+			return nil, ctx.Err()
+		}
+		return reply.Open(ctx, opts)
+	})
+	e.cfg.Runner = &runner.Router{Providers: map[string]runner.Runner{"codex": busyWorker}}
+	ctx = runEngine(t, e)
+	select {
+	case <-started:
+	case <-ctx.Done():
+		messages, _ := e.cfg.Store.FilterMessages(t.Context(), state.ChannelID, "", false, 0, 50)
+		for _, m := range messages {
+			t.Log(m.Author.Kind, m.Text, m.Detail)
+		}
+		t.Fatalf("the worker did not start: %d opens", len(reply.opens))
+	}
+	db := e.cfg.Store
+	await := func(what string, done func([]store.Message) bool) {
+		t.Helper()
+		for ctx.Err() == nil {
+			messages, err := db.FilterMessages(ctx, state.ChannelID, "", false, 0, 50)
+			if err == nil && done(messages) {
+				return
+			}
+			time.Sleep(20 * time.Millisecond)
+		}
+		t.Fatalf("timed out waiting for %s", what)
+	}
+	status, err := db.Send(ctx, store.SendInput{ClientID: "busy-status", ChannelID: state.ChannelID, Skill: "status"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := e.Submit(ctx, status); err != nil {
+		t.Fatal(err)
+	}
+	await("the status reply", func(messages []store.Message) bool {
+		return slices.ContainsFunc(messages, func(m store.Message) bool {
+			return m.Author.Kind == "lead" && m.Text == "One part is being built."
+		})
+	})
+	e.activeMu.Lock()
+	working := e.active[state.ChannelID] != nil
+	e.activeMu.Unlock()
+	if !working {
+		t.Fatal("the status reply stopped the running work")
+	}
+	stop, err := db.QueueControl(ctx, state.ProjectID, "busy-stop", "stop")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := e.Submit(ctx, stop); err != nil {
+		t.Fatal(err)
+	}
+	await("the stop", func(messages []store.Message) bool {
+		return slices.ContainsFunc(messages, func(m store.Message) bool { return strings.HasPrefix(m.Text, "Project stopped.") })
+	})
+	if control := loadState(t, e, state.ChannelID).Control; control != "stop" {
+		t.Fatalf("the stop was not saved: %q", control)
+	}
+}
+
+// Pause lets the running worker turn finish and keeps its result. The part
+// that waits for the worker slot and the Lead's review start only on Resume.
+func TestPauseLetsTheRunningTurnFinishAndResumeContinues(t *testing.T) {
+	t.Parallel()
+	p := newAnyRemoteProject(t, false, nil)
+	ctx := t.Context()
+	second := p.state.Plan.Parts[0]
+	second.ID = "p-second"
+	p.state.Plan.Parts = append(p.state.Plan.Parts, second)
+	for i := range p.state.Plan.Parts {
+		p.state.Plan.Parts[i].Check.Command = "test -s " + p.state.Plan.Parts[i].ID + ".txt"
+	}
+	if err := p.engine.save(ctx, p.state); err != nil {
+		t.Fatal(err)
+	}
+	started, release := make(chan struct{}, 2), make(chan struct{})
+	var workers, leads atomic.Int32
+	provider := scriptedRunner(func(ctx context.Context, opts runner.SessionOptions) (runner.Channel, error) {
+		if opts.Role != "worker" {
+			leads.Add(1)
+			return p.fake.Open(ctx, opts)
+		}
+		return scriptedChannel(func(ctx context.Context, turn runner.TurnOptions) (*runner.Turn, error) {
+			workers.Add(1)
+			started <- struct{}{}
+			<-release
+			id := "p-second"
+			if !strings.Contains(turn.Input, "Your part is p-second ") {
+				id = "p-main"
+			}
+			if err := os.WriteFile(filepath.Join(opts.CWD, id+".txt"), []byte("done\n"), 0600); err != nil {
+				return nil, err
+			}
+			if err := callRunCheck(ctx); err != nil {
+				return nil, err
+			}
+			return jsonTurn(workerReport{Status: "done", Summary: "Wrote " + id})
+		}), nil
+	})
+	p.engine.cfg.Runner = &runner.Router{Providers: map[string]runner.Runner{"codex": provider}}
+	p.engine.wake, p.engine.active = make(chan struct{}, 1), map[string]func(string){}
+	ctx = runEngine(t, p.engine)
+	press := func(action string) {
+		t.Helper()
+		message, err := p.db.QueueControl(ctx, p.state.ProjectID, action, action)
+		if err == nil {
+			err = p.engine.Submit(ctx, message)
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	await := func(what string, done func(*projectState) bool) *projectState {
+		t.Helper()
+		for ctx.Err() == nil {
+			if states, err := p.engine.load(ctx); err == nil && done(states[p.state.ChannelID]) {
+				return states[p.state.ChannelID]
+			}
+			time.Sleep(20 * time.Millisecond)
+		}
+		t.Fatalf("timed out waiting for %s\n%s", what, p.chat(t))
+		return nil
+	}
+
+	<-started
+	press("pause")
+	await("the pause", func(s *projectState) bool { return s.Control == "pause" })
+	close(release)
+	paused := await("the running part", func(s *projectState) bool { return len(s.Completed) != 0 })
+	if len(paused.Completed) != 1 || workers.Load() != 1 || leads.Load() != 0 || paused.Repairs != 0 {
+		t.Fatalf("Pause kept %d finished parts after %d worker and %d Lead turns, with %d repairs", len(paused.Completed), workers.Load(), leads.Load(), paused.Repairs)
+	}
+	press("resume")
+	await("the delivery", func(s *projectState) bool { return s.Done })
+	if workers.Load() != 2 || leads.Load() != 1 {
+		t.Fatalf("Resume needed %d worker and %d Lead turns in all", workers.Load(), leads.Load())
+	}
+}

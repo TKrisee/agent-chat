@@ -10,14 +10,6 @@ import (
 	"github.com/TKrisee/agent-chat/internal/store"
 )
 
-// SetFolderInspector supplies the repository check for project members: it
-// returns the canonical repository root and its Git common directory.
-func (s *Server) SetFolderInspector(inspect func(context.Context, string) (string, string, error)) {
-	s.mu.Lock()
-	s.inspectFolder = inspect
-	s.mu.Unlock()
-}
-
 func (s *Server) projectFolders(w http.ResponseWriter, r *http.Request) {
 	var input struct {
 		ProjectID string `json:"projectId"`
@@ -30,11 +22,12 @@ func (s *Server) projectFolders(w http.ResponseWriter, r *http.Request) {
 	var project store.Project
 	var err error
 	if strings.HasSuffix(r.URL.Path, "/remove") {
-		project, err = s.store.RemoveProjectFolder(r.Context(), store.OperatorID, input.ProjectID, input.FolderID)
+		project, err = s.Store.RemoveProjectFolder(r.Context(), input.ProjectID, input.FolderID)
 	} else {
 		project, err = s.addProjectFolder(r.Context(), input.ProjectID, strings.TrimSpace(input.Path))
 	}
 	var conflict *store.FolderConflict
+	var refusal *store.FolderRefusal
 	switch {
 	case errors.As(err, &conflict):
 		writeError(w, http.StatusConflict, "This folder already belongs to the project "+conflict.ProjectName+". One repository, one project.")
@@ -44,9 +37,8 @@ func (s *Server) projectFolders(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusServiceUnavailable, "Folders can be added once agent runs are available.")
 	case errors.Is(err, errNotRepository):
 		writeError(w, http.StatusBadRequest, "Choose the top folder of a Git repository.")
-	case errors.Is(err, store.ErrInvalid) && strings.Contains(err.Error(), ": "):
-		_, detail, _ := strings.Cut(err.Error(), ": ")
-		writeError(w, http.StatusBadRequest, strings.ToUpper(detail[:1])+detail[1:]+".")
+	case errors.As(err, &refusal):
+		writeError(w, http.StatusBadRequest, strings.ToUpper(refusal.Reason[:1])+refusal.Reason[1:]+".")
 	case err != nil:
 		s.writeStoreError(w, err)
 	default:
@@ -60,16 +52,14 @@ var (
 )
 
 func (s *Server) addProjectFolder(ctx context.Context, projectID, path string) (store.Project, error) {
-	s.mu.Lock()
-	inspect := s.inspectFolder
-	s.mu.Unlock()
+	inspect := s.InspectFolder
 	if inspect == nil {
 		return store.Project{}, errNoInspector
 	}
 	if !filepath.IsAbs(path) {
 		return store.Project{}, store.ErrInvalid
 	}
-	members, err := s.store.ProjectFolders(ctx, store.OperatorID, projectID)
+	members, err := s.Store.ProjectFolders(ctx, projectID)
 	if err != nil {
 		return store.Project{}, err
 	}
@@ -81,5 +71,5 @@ func (s *Server) addProjectFolder(ctx context.Context, projectID, path string) (
 	if err != nil {
 		mainCommon = ""
 	}
-	return s.store.AddProjectFolder(ctx, store.OperatorID, projectID, root, common, mainCommon)
+	return s.Store.AddProjectFolder(ctx, projectID, root, common, mainCommon)
 }

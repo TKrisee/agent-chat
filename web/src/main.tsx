@@ -1,11 +1,12 @@
+/// <reference types="vite/client" />
 import { render } from 'preact';
 import './styles/ui.css';
-import './styles/app.css';
 import './styles/screens.css';
 import { App } from './ui/App';
-import { makeEngine } from './engine';
+import { httpEngine } from './http-engine';
+import { reportPage } from './debug';
 
-const mount = document.getElementById('root')!;
-void makeEngine().then(engine => render(<App engine={engine} />, mount)).catch(() => {
-  render(<main class="boot-screen"><h1>Agent Chat</h1><p role="alert">Could not load Agent Chat. Reload to try again.</p></main>, mount);
-});
+// Only make debug builds with this mode; everywhere else the line is gone.
+if (import.meta.env.MODE === 'debug') reportPage();
+
+render(<App engine={httpEngine()} />, document.getElementById('root')!);

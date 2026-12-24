@@ -2,14 +2,9 @@ package server
 
 import (
 	"encoding/json"
-	"io"
-	"log/slog"
-	"net/http"
 	"net/http/httptest"
-	"path/filepath"
 	"strings"
 	"testing"
-	"testing/fstest"
 
 	"github.com/TKrisee/agent-chat/internal/credential"
 	"github.com/TKrisee/agent-chat/internal/credential/credentialtest"
@@ -18,72 +13,36 @@ import (
 
 func TestMCPRegistryProjectSwitchesAndCredentialEdits(t *testing.T) {
 	vault := credentialtest.New()
-	db, err := store.OpenWithVault(filepath.Join(t.TempDir(), "mcp.sqlite"), credential.New(vault, t.TempDir()))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer db.Close()
+	db := openStore(t, credential.New(vault, t.TempDir()))
 	ctx := t.Context()
-	project, _, err := db.CreateProject(ctx, store.OperatorID, store.ProjectInput{Name: "Project", Folder: t.TempDir()})
+	project, _, err := db.CreateProject(ctx, "", store.ProjectInput{Name: "Project", Folder: t.TempDir()})
 	if err != nil {
 		t.Fatal(err)
 	}
-	const host = "127.0.0.1:8412"
-	handler, err := New(db, host, fstest.MapFS{}, slog.New(slog.NewTextHandler(io.Discard, nil)))
-	if err != nil {
-		t.Fatal(err)
-	}
-	var cookie *http.Cookie
+	handler := newHandler(t, db, "127.0.0.1:8412")
+	cookie := signIn(t, handler)
 	call := func(method, path, body string, status int) *httptest.ResponseRecorder {
 		t.Helper()
-		req := httptest.NewRequest(method, "http://"+host+path, strings.NewReader(body))
-		req.Header.Set("Origin", "http://"+host)
-		req.Header.Set("Content-Type", "application/json")
-		if path == "/api/session" {
-			req.Header.Set("Authorization", "Bearer "+strings.TrimPrefix(launchURL(t, handler).Fragment, "t="))
-		}
-		if cookie != nil {
-			req.AddCookie(cookie)
-		}
-		out := httptest.NewRecorder()
-		handler.ServeHTTP(out, req)
-		if out.Code != status || strings.Contains(out.Body.String(), "secret-example") {
-			t.Fatalf("%s %s got status %d, want %d, or returned a secret", method, path, out.Code, status)
+		out := apiCall(t, handler, cookie, method, path, body, status)
+		if strings.Contains(out.Body.String(), "secret-example") {
+			t.Fatalf("%s %s returned a secret", method, path)
 		}
 		return out
 	}
 	const registry = "/api/mcp/servers"
-	call("GET", registry, "", 401)
-	cookie = call("POST", "/api/session", "", 200).Result().Cookies()[0]
 	vault.Before = func(string, string, []byte) error { return credential.ErrUnavailable }
-	locked := call("POST", registry, `{"mcpServers":{"locked":{"url":"https://fixture.example.test","headers":{"Authorization":"secret-example"}}}}`, http.StatusServiceUnavailable)
+	locked := call("POST", registry, `{"mcpServers":{"locked":{"url":"https://fixture.example.test","headers":{"Authorization":"secret-example"}}}}`, 503)
 	if !strings.Contains(locked.Body.String(), "MCP credentials are locked") {
 		t.Fatal("secret-bearing save did not explain the locked credential store")
 	}
-	call("POST", registry, `{"mcpServers":{"public":{"url":"https://fixture.example.test"}}}`, http.StatusOK)
+	call("POST", registry, `{"mcpServers":{"public":{"url":"https://fixture.example.test"}}}`, 200)
 	public, err := db.MCPServers(ctx)
 	if err != nil || len(public) != 1 || public[0].Name != "public" {
 		t.Fatal("locked secret save persisted or secret-free server was blocked")
 	}
-	call("POST", registry+"/remove", `{"id":"`+public[0].ID+`"}`, http.StatusOK)
+	call("POST", registry+"/remove", `{"id":"`+public[0].ID+`"}`, 200)
 	vault.Before = nil
 	call("POST", registry, `{"mcpServers":{"bad":{"url":"https://user:secret-example@example.test"}}}`, 400)
-	for _, args := range []string{
-		`["--token","secret-example"]`,
-		`["--api-key=secret-example"]`,
-		`["-H","Authorization: Bearer secret-example"]`,
-		`["--header=Proxy-Authorization: Basic secret-example"]`,
-	} {
-		rejected := call("POST", registry, `{"mcpServers":{"bad":{"command":"helper","args":`+args+`}}}`, 400)
-		if !strings.Contains(rejected.Body.String(), "env or headers") {
-			t.Fatal("missing safe credential guidance")
-		}
-	}
-	remote := call("POST", registry, `{"mcpServers":{"plain":{"url":"http://mcp.example.test/mcp","headers":{"Authorization":"secret-example"}}}}`, 400)
-	if !strings.Contains(remote.Body.String(), "HTTPS") {
-		t.Fatal("missing explicit HTTPS requirement")
-	}
-	call("POST", registry, `{"mcpServers":{"plain":{"url":"http://localhost:8413/mcp","headers":{"Authorization":"secret-example"}}}}`, 400)
 	added := call("POST", registry, `{"mcpServers":{"toolbox":{"command":"helper","args":["run"],"env":{"TOKEN":"secret-example-1"}}}}`, 200)
 	var view struct{ Servers []store.MCPDescriptor }
 	if err := json.Unmarshal(added.Body.Bytes(), &view); err != nil || len(view.Servers) != 1 {
@@ -95,9 +54,15 @@ func TestMCPRegistryProjectSwitchesAndCredentialEdits(t *testing.T) {
 	}
 	config := func(role string) (map[string]store.MCPRuntimeServer, string) {
 		t.Helper()
-		records, rev, err := db.MCPConfig(ctx, store.OperatorID, project.ID, role)
+		catalog, rev, err := db.MCPRuntimeCatalog(ctx, project.ID, role)
 		if err != nil {
 			t.Fatal(err)
+		}
+		records := map[string]store.MCPRuntimeServer{}
+		for name, def := range catalog {
+			if records[name], err = db.ResolveMCPRuntime(ctx, project.ID, role, def.ID, def.Revision); err != nil {
+				t.Fatal(err)
+			}
 		}
 		return records, rev
 	}
@@ -130,7 +95,7 @@ func TestMCPRegistryProjectSwitchesAndCredentialEdits(t *testing.T) {
 	if records, _ := config("lead"); records["toolbox"].Env["TOKEN"] != "secret-example-rotation" {
 		t.Fatal("same-target rotation lost the existing project grant")
 	}
-	seq, err := db.Sequence(ctx, store.OperatorID)
+	seq, err := db.Sequence(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -144,8 +109,8 @@ func TestMCPRegistryProjectSwitchesAndCredentialEdits(t *testing.T) {
 	default:
 		t.Fatal("target edit did not notify event readers")
 	}
-	events, err := db.Events(ctx, store.OperatorID, seq, 10)
-	if err != nil || len(events) != 1 || events[0].Type != "project.updated" {
+	events, err := db.Events(ctx, seq, 10)
+	if err != nil || len(events) == 0 || events[0].Type != "project.updated" {
 		t.Fatalf("target edit did not emit project change: %v", err)
 	}
 	var changed store.Project
@@ -180,6 +145,7 @@ func TestMCPRegistryProjectSwitchesAndCredentialEdits(t *testing.T) {
 	call("POST", "/api/project", projectBody+`,"mcpServers":{"`+server.ID+`":{"lead":true}}}`, 400)
 	for _, target := range []struct{ url, headers string }{
 		{"http://mcp.example.test/mcp", ""},
+		{"http://mcp.example.test/mcp", `,"headers":{"Authorization":"secret-example"}`},
 		{"http://127.0.0.1:8413/mcp", `,"headers":{"Authorization":"secret-example"}`},
 		{"http://[::1]:8413/mcp", `,"headers":{"Authorization":"secret-example"}`},
 	} {

@@ -10,15 +10,12 @@ import (
 	"unicode"
 )
 
-const visibleChannel = "(c.kind='shop' OR p.owner_id=?)"
-
 const channelColumns = `c.id,CASE WHEN c.part_id IS NULL THEN c.kind ELSE 'thread' END,coalesce(c.project_id,''),coalesce(c.part_id,''),c.title,
        coalesce(r.seq,0),
-       (SELECT count(*) FROM messages m WHERE m.channel_id=c.id AND m.seq>coalesce(r.seq,0) AND (m.author_id<>? OR m.seq=r.unread_anchor)),
-       (SELECT count(*) FROM messages m WHERE m.channel_id=c.id AND m.seq>coalesce(r.seq,0) AND m.mention_id=?)`
+       (SELECT count(*) FROM messages m WHERE m.channel_id=c.id AND m.seq>coalesce(r.seq,0) AND (m.author_kind<>'operator' OR m.seq=r.unread_anchor)),
+       (SELECT count(*) FROM messages m WHERE m.channel_id=c.id AND m.seq>coalesce(r.seq,0) AND m.mentions_me)`
 
-const channelJoins = ` FROM channels c LEFT JOIN projects p ON p.id=c.project_id
-LEFT JOIN read_positions r ON r.channel_id=c.id AND r.principal=? `
+const channelJoins = ` FROM channels c LEFT JOIN read_positions r ON r.channel_id=c.id `
 
 func scanChannel(row scanner) (Channel, error) {
 	var channel Channel
@@ -27,162 +24,161 @@ func scanChannel(row scanner) (Channel, error) {
 	return channel, recordError(err)
 }
 
-func lookupChannel(ctx context.Context, q querier, principal, id string) (Channel, error) {
-	return scanChannel(q.QueryRowContext(ctx,
-		"SELECT "+channelColumns+channelJoins+"WHERE c.id=? AND "+visibleChannel,
-		principal, principal, principal, id, principal))
+func lookupChannel(ctx context.Context, q querier, id string) (Channel, error) {
+	return scanChannel(q.QueryRowContext(ctx, "SELECT "+channelColumns+channelJoins+"WHERE c.id=?", id))
 }
 
-func (s *Store) CreateProject(ctx context.Context, principal string, input ProjectInput) (Project, Channel, error) {
-	return s.createProject(ctx, principal, "", input)
-}
-
-func (s *Store) CreateProjectForInput(ctx context.Context, principal, messageID string, input ProjectInput) (Project, Channel, error) {
-	if messageID == "" {
-		return Project{}, Channel{}, ErrInvalid
-	}
-	return s.createProject(ctx, principal, messageID, input)
-}
-
-func (s *Store) createProject(ctx context.Context, principal, messageID string, input ProjectInput) (Project, Channel, error) {
+// CreateProject saves a project with its chat. A messageID is the Shop
+// request it is for: that request is handled in the same write, so a restart
+// finds the project with its first state, or the request still waiting.
+func (s *Store) CreateProject(ctx context.Context, messageID string, input ProjectInput) (Project, Channel, error) {
 	name := strings.TrimSpace(input.Name)
-	if principal == "" || name == "" || !filepath.IsAbs(input.Folder) {
+	if name == "" || !filepath.IsAbs(input.Folder) {
 		return Project{}, Channel{}, ErrInvalid
 	}
 	project := Project{
 		ID: "project-" + rand.Text(), Name: name, Initials: initials(name), Color: 1,
-		Folder: filepath.Clean(input.Folder), Status: "waiting", StatusText: "Ready", OwnerID: principal,
+		Folder: filepath.Clean(input.Folder), Status: "waiting", StatusText: "Ready",
+	}
+	if messageID != "" {
+		project.Status, project.StatusText = "running", "Reading your request"
 	}
 	channel := Channel{
 		ID: "channel-" + rand.Text(), Kind: "project", ProjectID: project.ID, Title: project.Name,
 	}
-	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil {
-		return Project{}, Channel{}, err
-	}
-	defer tx.Rollback()
-	if messageID != "" {
-		var existingID string
-		err := tx.QueryRowContext(ctx, `
-SELECT p.id FROM project_origins o JOIN projects p ON p.id=o.project_id
-WHERE o.message_id=? AND p.owner_id=?`, messageID, principal).Scan(&existingID)
-		if err == nil {
-			project, channel, err := lookupProjectChannel(ctx, tx, principal, existingID)
-			if err != nil {
-				return Project{}, Channel{}, err
+	err := s.write(ctx, func(tx *sql.Tx) error {
+		if messageID != "" {
+			if _, err := queryMessage(ctx, tx, "WHERE m.id=? AND m.channel_id=?", messageID, ShopID); err != nil {
+				return err
 			}
-			return project, channel, tx.Commit()
+			if marked, err := markInput(ctx, tx, messageID); err != nil {
+				return err
+			} else if !marked {
+				return ErrInvalid
+			}
 		}
-		if err != sql.ErrNoRows {
-			return Project{}, Channel{}, err
+		if _, err := tx.ExecContext(ctx, `
+INSERT INTO projects(id,name,initials,color,folder,status,status_text) VALUES(?,?,?,?,?,?,?)`,
+			project.ID, project.Name, project.Initials, project.Color, project.Folder,
+			project.Status, project.StatusText); err != nil {
+			return err
 		}
-		var valid int
-		err = tx.QueryRowContext(ctx, `
-SELECT 1 FROM messages WHERE id=? AND channel_id=? AND author_kind='operator' AND author_id=?`,
-			messageID, ShopID, principal).Scan(&valid)
-		if err != nil {
-			return Project{}, Channel{}, recordError(err)
+		if _, err := tx.ExecContext(ctx, "INSERT INTO channels(id,kind,project_id,title) VALUES(?,?,?,?)",
+			channel.ID, channel.Kind, channel.ProjectID, channel.Title); err != nil {
+			return err
 		}
-		project.Status, project.StatusText = "running", "Planning"
-	}
-	if _, err := tx.ExecContext(ctx, `
-INSERT INTO projects(id,name,initials,color,folder,owner_id,status,status_text) VALUES(?,?,?,?,?,?,?,?)`,
-		project.ID, project.Name, project.Initials, project.Color, project.Folder, project.OwnerID,
-		project.Status, project.StatusText); err != nil {
-		return Project{}, Channel{}, err
-	}
-	if messageID != "" {
-		if _, err := tx.ExecContext(ctx, "INSERT INTO project_origins(message_id,project_id) VALUES(?,?)", messageID, project.ID); err != nil {
-			return Project{}, Channel{}, err
+		var err error
+		if project, channel, err = lookupProjectChannel(ctx, tx, project.ID); err != nil {
+			return err
 		}
-	}
-	if _, err := tx.ExecContext(ctx, "INSERT INTO channels(id,kind,project_id,title) VALUES(?,?,?,?)",
-		channel.ID, channel.Kind, channel.ProjectID, channel.Title); err != nil {
-		return Project{}, Channel{}, err
-	}
-	if err := addEvent(ctx, tx, channel.ID, "", "project.updated", project); err != nil {
-		return Project{}, Channel{}, err
-	}
-	if err := addEvent(ctx, tx, channel.ID, "", "channel.updated", channel); err != nil {
-		return Project{}, Channel{}, err
-	}
-	if messageID != "" {
-		if _, err := insertMessage(ctx, tx, principal, Message{
-			ChannelID: ShopID, RequesterID: principal, Kind: "app",
-			Author: Author{Kind: "app", ID: "app", Name: "App"},
-			Text:   "Started " + project.Name + ".", ProjectChannelID: channel.ID,
-		}, ""); err != nil {
-			return Project{}, Channel{}, err
+		for _, extra := range input.Extra {
+			if project, err = insertProjectFolder(ctx, tx, project, extra.Path, extra.CommonDir, input.CommonDir); err != nil {
+				return err
+			}
 		}
-	}
-	if err := s.commitEvents(tx); err != nil {
-		return Project{}, Channel{}, err
-	}
-	return project, channel, nil
+		if input.State != nil {
+			state, err := input.State(project, channel)
+			if err != nil {
+				return err
+			}
+			if err := saveProjectState(ctx, tx, project.ID, state); err != nil {
+				return err
+			}
+		}
+		if err := addEvent(ctx, tx, channel.ID, "project.updated", project); err != nil {
+			return err
+		}
+		if err := addEvent(ctx, tx, channel.ID, "channel.updated", channel); err != nil {
+			return err
+		}
+		if err := writeMember(ctx, tx, channel.ID, idleLead(project.ID)); err != nil || messageID == "" {
+			return err
+		}
+		_, err = insertMessage(ctx, tx, Message{
+			ChannelID: ShopID, Kind: "app", Author: appAuthor, ProjectChannelID: channel.ID,
+			Text: "Opened the project " + project.Name + ". Look there for what I understood. Nothing is built until you press Start.",
+		})
+		return err
+	})
+	return project, channel, err
 }
 
-func (s *Store) Snapshot(ctx context.Context, principal string) (Snapshot, error) {
-	if principal == "" {
-		return Snapshot{}, ErrInvalid
-	}
-	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
-	if err != nil {
-		return Snapshot{}, err
-	}
-	defer tx.Rollback()
-
-	snapshot := Snapshot{
-		Me: operator(principal), Messages: make(map[string][]Message),
-		Usage: []any{},
-	}
-	if snapshot.Settings, err = readSettings(ctx, tx, principal); err != nil {
-		return Snapshot{}, err
-	}
-	if snapshot.Seq, err = currentSequence(ctx, tx); err != nil {
-		return Snapshot{}, err
-	}
-	if snapshot.Projects, err = listProjects(ctx, tx, principal); err != nil {
-		return Snapshot{}, err
-	}
-	if snapshot.Channels, err = listChannels(ctx, tx, principal); err != nil {
-		return Snapshot{}, err
-	}
-	if snapshot.Inbox, err = listInbox(ctx, tx, principal, "", 0, 0); err != nil {
-		return Snapshot{}, err
-	}
-	if snapshot.Parts, err = listProjectRecords[Part](ctx, tx, "project_parts", principal); err != nil {
-		return Snapshot{}, err
-	}
-	if snapshot.Milestones, err = listProjectRecords[Milestone](ctx, tx, "project_milestones", principal); err != nil {
-		return Snapshot{}, err
-	}
-	if snapshot.Members, err = listProjectRecords[Member](ctx, tx, "project_members", principal); err != nil {
-		return Snapshot{}, err
-	}
-	active, _ := s.activity.view()
-	snapshot.Activity = map[string]string{}
-	for _, channel := range snapshot.Channels {
-		if text := active[channel.ID]; text != "" {
-			snapshot.Activity[channel.ID] = text
+// MoveProject saves the state of a project that hasn't started yet with the
+// new folder the customer chose for it.
+func (s *Store) MoveProject(ctx context.Context, projectID, folder string, state []byte) error {
+	return s.write(ctx, func(tx *sql.Tx) error {
+		if err := saveProjectState(ctx, tx, projectID, state); err != nil {
+			return err
 		}
-		messages, err := listMessages(ctx, tx, principal, channel.ID, 0, 200)
+		if _, err := tx.ExecContext(ctx, "UPDATE projects SET folder=? WHERE id=?", folder, projectID); err != nil {
+			return err
+		}
+		project, channel, err := lookupProjectChannel(ctx, tx, projectID)
 		if err != nil {
+			return err
+		}
+		return addEvent(ctx, tx, channel.ID, "project.updated", project)
+	})
+}
+
+func (s *Store) Snapshot(ctx context.Context) (Snapshot, error) {
+	return readValue(ctx, s, func(tx *sql.Tx) (Snapshot, error) {
+		snapshot := Snapshot{
+			Me: operator(), Messages: make(map[string][]Message),
+			Usage: []ProviderUsage{},
+		}
+		var err error
+		if snapshot.Settings, err = readSettings(ctx, tx); err != nil {
 			return Snapshot{}, err
 		}
-		snapshot.Messages[channel.ID] = messages
-	}
-	return snapshot, tx.Commit()
+		if snapshot.Seq, err = currentSequence(ctx, tx); err != nil {
+			return Snapshot{}, err
+		}
+		if snapshot.Projects, err = listProjects(ctx, tx); err != nil {
+			return Snapshot{}, err
+		}
+		if snapshot.Channels, err = listChannels(ctx, tx); err != nil {
+			return Snapshot{}, err
+		}
+		if snapshot.Inbox, err = listInbox(ctx, tx, "", 0, 0); err != nil {
+			return Snapshot{}, err
+		}
+		if snapshot.Parts, err = listProjectRecords[Part](ctx, tx, "project_parts"); err != nil {
+			return Snapshot{}, err
+		}
+		if snapshot.Milestones, err = listProjectRecords[Milestone](ctx, tx, "project_milestones"); err != nil {
+			return Snapshot{}, err
+		}
+		if snapshot.Members, err = listProjectRecords[Member](ctx, tx, "project_members"); err != nil {
+			return Snapshot{}, err
+		}
+		active, _ := s.activity.view()
+		snapshot.Activity = map[string]Activity{}
+		for _, channel := range snapshot.Channels {
+			if activity, ok := active[channel.ID]; ok {
+				snapshot.Activity[channel.ID] = activity
+			}
+			messages, err := listMessages(ctx, tx, channel.ID, "", false, 0, 200)
+			if err != nil {
+				return Snapshot{}, err
+			}
+			snapshot.Messages[channel.ID] = messages
+		}
+		return snapshot, nil
+	})
 }
 
-const projectColumns = `id,name,initials,color,folder,owner_id,status,status_text,milestone_index,milestone_total,milestone_title,rev,detail,cost_profile,use_home_folder,warm_folders,checks_outside_sandbox,
+const projectColumns = `id,name,initials,color,folder,status,status_text,milestone_index,milestone_total,milestone_title,rev,detail,cost_profile,use_home_folder,warm_folders,checks_outside_sandbox,
+ push, ` + projectPushAllowedSQL + `,
+ COALESCE((SELECT json_extract(CAST(state AS TEXT),'$.Repository.AppCreated') FROM project_states WHERE project_id=projects.id),0),
  (SELECT json_group_object(server_id,json_object('lead',json(CASE WHEN lead THEN 'true' ELSE 'false' END),'worker',json(CASE WHEN worker THEN 'true' ELSE 'false' END))) FROM project_mcp WHERE project_id=projects.id)`
 
 func scanProject(row scanner) (Project, error) {
 	var project Project
 	var milestone MilestoneSummary
 	var mcp, folders []byte
-	err := row.Scan(&project.ID, &project.Name, &project.Initials, &project.Color, &project.Folder, &project.OwnerID,
-		&project.Status, &project.StatusText, &milestone.Index, &milestone.Total, &milestone.Title, &project.Rev, &project.Detail, &project.Profile, &project.UseHomeFolder, &folders, &project.ChecksOutsideSandbox, &mcp)
+	err := row.Scan(&project.ID, &project.Name, &project.Initials, &project.Color, &project.Folder,
+		&project.Status, &project.StatusText, &milestone.Index, &milestone.Total, &milestone.Title, &project.Rev, &project.Detail, &project.Profile, &project.UseHomeFolder, &folders, &project.ChecksOutsideSandbox, &project.Push, &project.PushAllowed, &project.CreatedFolder, &mcp)
 	if err == nil && len(mcp) != 0 {
 		err = json.Unmarshal(mcp, &project.MCPServers)
 	}
@@ -192,11 +188,12 @@ func scanProject(row scanner) (Project, error) {
 	if milestone.Index > 0 {
 		project.Milestone = &milestone
 	}
+	project.BackupBranch = RemoveBackupBranch(project.ID)
 	return project, recordError(err)
 }
 
-func lookupProjectChannel(ctx context.Context, q querier, principal, id string) (Project, Channel, error) {
-	project, err := scanProject(q.QueryRowContext(ctx, "SELECT "+projectColumns+" FROM projects WHERE id=? AND owner_id=?", id, principal))
+func lookupProjectChannel(ctx context.Context, q querier, id string) (Project, Channel, error) {
+	project, err := scanProject(q.QueryRowContext(ctx, "SELECT "+projectColumns+" FROM projects WHERE id=?", id))
 	if err != nil {
 		return Project{}, Channel{}, err
 	}
@@ -207,28 +204,15 @@ func lookupProjectChannel(ctx context.Context, q querier, principal, id string) 
 	if err := q.QueryRowContext(ctx, "SELECT id FROM channels WHERE project_id=? AND kind='project' AND part_id IS NULL", id).Scan(&channelID); err != nil {
 		return Project{}, Channel{}, recordError(err)
 	}
-	channel, err := lookupChannel(ctx, q, principal, channelID)
+	channel, err := lookupChannel(ctx, q, channelID)
 	return project, channel, err
 }
 
-func listProjects(ctx context.Context, q querier, principal string) ([]Project, error) {
-	rows, err := q.QueryContext(ctx, "SELECT "+projectColumns+" FROM projects WHERE owner_id=? ORDER BY rowid", principal)
+func listProjects(ctx context.Context, q querier) ([]Project, error) {
+	projects, err := queryAll(ctx, q, scanProject, "SELECT "+projectColumns+" FROM projects ORDER BY rowid")
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
-	projects := []Project{}
-	for rows.Next() {
-		project, err := scanProject(rows)
-		if err != nil {
-			return nil, err
-		}
-		projects = append(projects, project)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	rows.Close()
 	for i := range projects {
 		if err := loadProjectFolders(ctx, q, &projects[i]); err != nil {
 			return nil, err
@@ -237,78 +221,57 @@ func listProjects(ctx context.Context, q querier, principal string) ([]Project, 
 	return projects, nil
 }
 
-func listChannels(ctx context.Context, q querier, principal string) ([]Channel, error) {
-	rows, err := q.QueryContext(ctx, "SELECT "+channelColumns+channelJoins+
-		"WHERE "+visibleChannel+" ORDER BY c.rowid", principal, principal, principal, principal)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	channels := []Channel{}
-	for rows.Next() {
-		channel, err := scanChannel(rows)
-		if err != nil {
-			return nil, err
-		}
-		channels = append(channels, channel)
-	}
-	return channels, rows.Err()
+func listChannels(ctx context.Context, q querier) ([]Channel, error) {
+	return queryAll(ctx, q, scanChannel, "SELECT "+channelColumns+channelJoins+"ORDER BY c.rowid")
 }
 
-func (s *Store) MarkRead(ctx context.Context, principal, id string, seq int64) (Channel, error) {
-	if principal == "" || id == "" || seq < 0 {
+func (s *Store) MarkRead(ctx context.Context, id string, seq int64) (Channel, error) {
+	if id == "" || seq < 0 {
 		return Channel{}, ErrInvalid
 	}
-	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil {
-		return Channel{}, err
-	}
-	defer tx.Rollback()
-	channel, err := lookupChannel(ctx, tx, principal, id)
-	if err != nil {
-		return Channel{}, err
-	}
-	if seq <= channel.LastReadSeq {
-		return channel, tx.Commit()
-	}
-	current, err := currentSequence(ctx, tx)
-	if err != nil {
-		return Channel{}, err
-	}
-	if seq > current {
-		return Channel{}, ErrInvalid
-	}
-	previousRead := channel.LastReadSeq
-	if _, err := tx.ExecContext(ctx, `
-INSERT INTO read_positions(principal,channel_id,seq) VALUES(?,?,?)
-ON CONFLICT(principal,channel_id) DO UPDATE SET seq=excluded.seq,unread_anchor=0`, principal, id, seq); err != nil {
-		return Channel{}, err
-	}
-	channel, err = lookupChannel(ctx, tx, principal, id)
-	if err != nil {
-		return Channel{}, err
-	}
-	if err := addEvent(ctx, tx, id, principal, "channel.updated", channel); err != nil {
-		return Channel{}, err
-	}
-	items, err := listInbox(ctx, tx, principal, id, previousRead, seq)
-	if err != nil {
-		return Channel{}, err
-	}
-	for _, item := range items {
-		if err := addEvent(ctx, tx, id, principal, "inbox.updated", item); err != nil {
+	return writeValue(ctx, s, func(tx *sql.Tx) (Channel, error) {
+		channel, err := lookupChannel(ctx, tx, id)
+		if err != nil {
 			return Channel{}, err
 		}
-	}
-	return channel, s.commitEvents(tx)
+		if seq <= channel.LastReadSeq {
+			return channel, nil
+		}
+		current, err := currentSequence(ctx, tx)
+		if err != nil {
+			return Channel{}, err
+		}
+		if seq > current {
+			return Channel{}, ErrInvalid
+		}
+		previousRead := channel.LastReadSeq
+		if _, err := tx.ExecContext(ctx, `
+INSERT INTO read_positions(channel_id,seq) VALUES(?,?)
+ON CONFLICT(channel_id) DO UPDATE SET seq=excluded.seq,unread_anchor=0`, id, seq); err != nil {
+			return Channel{}, err
+		}
+		channel, err = lookupChannel(ctx, tx, id)
+		if err != nil {
+			return Channel{}, err
+		}
+		if err := addEvent(ctx, tx, id, "channel.updated", channel); err != nil {
+			return Channel{}, err
+		}
+		items, err := listInbox(ctx, tx, id, previousRead, seq)
+		if err != nil {
+			return Channel{}, err
+		}
+		for _, item := range items {
+			if err := addEvent(ctx, tx, id, "inbox.updated", item); err != nil {
+				return Channel{}, err
+			}
+		}
+		return channel, nil
+	})
 }
 
-func operator(id string) User {
-	name := "You"
-	if id != OperatorID {
-		name = id
-	}
-	return User{ID: id, Name: name, Initials: initials(name)}
+func operator() User {
+	return User{ID: OperatorID, Name: "You", Initials: initials("You")}
 }
 
 func initials(label string) string {

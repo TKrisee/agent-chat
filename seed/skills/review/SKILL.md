@@ -5,11 +5,11 @@ description: "Apply when reviewing a finished milestone. Judge against the miles
 
 # Milestone review
 
-You get the saved full diff (base → candidate), the read-only candidate tree, each part's results and the check outputs. The milestone check has already run: **don't re-run the suite by hand.**
+You get the read-only candidate tree, each part's results, the check outputs and what the Reviewer found when it tried the parts. **Don't do that work again:** the checks have run, and what the Reviewer named and the worker fixed is settled.
 
-1. Go through the milestone's requirement ids one by one. For each, find where the diff meets it, and say so briefly.
-2. Read the parts of the diff that matter for those requirements, plus anything that looks risky: deleted tests, skipped tests, checks weakened, secrets, files outside the project's purpose.
-3. Open the candidate tree only when the diff isn't enough (to see how something is wired).
+1. Go through the milestone's requirement ids one by one. For each, name the part that meets it. Look in the candidate tree where the results don't show it.
+2. Decide about everything the Reviewer left open, and look yourself at a part it couldn't try.
+3. Look at what only shows once the parts are together: how they are wired, and anything risky, such as deleted or skipped tests, weakened checks, secrets, or files outside the project's purpose.
 
 ## Verdict
 - **accept** unless a requirement is unmet, or the product is visibly broken for the operator's `try_it` path.

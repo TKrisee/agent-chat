@@ -3,109 +3,89 @@ package project
 import (
 	"context"
 	"errors"
-	"strings"
-	"time"
+	"log/slog"
 
 	"github.com/TKrisee/agent-chat/internal/workspace"
 )
 
-func settled(tree workspace.Worktree, head string) workspace.Worktree {
-	tree.SettledHead = head
-	return tree
-}
-
-// Reconcile only the explicitly settled journal. Attempts, retained work and
-// candidates awaiting publication remain intact; any unconfirmed provider
-// termination prevents even the project's old cleanup from being replayed.
+// reconcileCleanup cleans every project's unused folders, at startup and
+// after a clean stop. Then whatever else the app's folder of worktrees holds
+// goes, such as what a killed run left.
 func (e *Engine) reconcileCleanup(ctx context.Context) error {
 	states, err := e.load(ctx)
 	if err != nil {
 		return err
 	}
+	var ids, live []string
 	for _, s := range states {
-		if (len(s.Cleanup) == 0 && len(s.CompositeCleanup) == 0) || len(s.InFlight) > 0 || s.Quarantine != "" {
-			continue
-		}
 		if err := e.flushCleanup(ctx, s); err != nil {
 			if ctx.Err() != nil {
 				return ctx.Err()
 			}
-			notice := "Scratch cleanup held: " + strings.SplitN(err.Error(), "\n", 2)[0]
-			if s.CleanupNotice == notice {
-				continue
-			}
-			s.CleanupNotice = notice
-			if err := e.save(ctx, s, ""); err != nil {
-				return err
-			}
-			if err := e.post(ctx, s, notice); err != nil {
-				return err
-			}
+			slog.Warn("Agent Chat kept some of its copies of a project", "project", s.ProjectID, "error", err)
 		}
+		ids = append(ids, s.ProjectID)
+		live = append(live, s.liveCopies()...)
+	}
+	if err := e.cfg.Workspaces.CleanLeftovers(ctx, ids, live); err != nil {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		slog.Warn("Agent Chat kept some leftovers in its copy folder", "error", err)
 	}
 	return nil
 }
 
+// flushCleanup removes the app's folders of the project that no part,
+// delivery or check uses any more. Git lists them, and a worker's unsaved
+// work is saved on an archive ref first.
 func (e *Engine) flushCleanup(ctx context.Context, s *projectState) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if len(s.Cleanup) == 0 && len(s.CompositeCleanup) == 0 {
-		return nil
+	if e.testing(s.ProjectID) {
+		return nil // the state doesn't name the Tester's folders; a later cleanup catches up
 	}
-	if len(s.InFlight) > 0 || s.Quarantine != "" {
-		return errors.New("unverified provider termination prevents scratch cleanup")
-	}
-	var pending []workspace.Worktree
-	var failure error
-	for _, tree := range s.Cleanup {
-		if err := e.removeSettled(ctx, tree); err != nil {
-			pending = append(pending, tree)
-			failure = errors.Join(failure, err)
-		}
-	}
-	s.Cleanup = pending
-	var composites []workspace.Composite
-	for _, composite := range s.CompositeCleanup {
-		if err := e.cfg.Workspaces.RemoveComposite(ctx, composite); err != nil {
-			composites = append(composites, composite)
-			failure = errors.Join(failure, err)
-		}
-	}
-	s.CompositeCleanup = composites
-	if failure == nil {
-		s.CleanupNotice = ""
-	}
-	return errors.Join(failure, e.saveLocked(ctx, s, ""))
+	return e.cleanCopies(ctx, s, s.liveCopies())
 }
 
-// The check executor has returned and the caller verified no runtime scratch
-// remains. Record the expected checkout before attempting removal, even when
-// the check's own context was cancelled.
-func (e *Engine) cleanupChecked(ctx context.Context, s *projectState, tree workspace.Worktree, checkOutput bool) error {
-	cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
-	defer cancel()
-	tree = settled(tree, tree.Base)
-	tree.SettledCheck = checkOutput
+// cleanCopies removes every folder of the project's that live doesn't name.
+// The project's package caches go with the last one.
+func (e *Engine) cleanCopies(ctx context.Context, s *projectState, live []string) error {
+	var projects []workspace.Project
 	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.Cleanup = append(s.Cleanup, tree)
-	if err := e.saveLocked(cleanup, s, ""); err != nil {
-		return err
+	for _, member := range s.Members {
+		projects = append(projects, member.Repository)
 	}
-	// An unrelated in-flight worker does not own this detached check tree.
-	if s.Quarantine != "" {
-		return errors.New("unknown provider state prevents scratch cleanup")
+	s.mu.Unlock()
+	failure := e.cfg.Workspaces.CleanCopies(ctx, projects, s.ProjectID, live)
+	if len(live) == 0 {
+		failure = errors.Join(failure, e.cfg.Workspaces.RemoveCache(s.ProjectID))
 	}
-	if err := e.removeSettled(cleanup, tree); err != nil {
-		return err
-	}
-	s.Cleanup = s.Cleanup[:len(s.Cleanup)-1]
-	return e.saveLocked(cleanup, s, "")
+	return failure
 }
 
-func (e *Engine) removeSettled(ctx context.Context, tree workspace.Worktree) error {
-	if tree.SettledCheck {
-		return e.cfg.Workspaces.RemoveSettledCheck(ctx, tree)
+// liveCopies are the paths of the folders the project still works in. One
+// path keeps the folders set up beside it too.
+func (s *projectState) liveCopies() []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var live []string
+	add := func(tree workspace.Worktree) {
+		if tree.Path != "" {
+			live = append(live, tree.Path)
+		}
 	}
-	return e.cfg.Workspaces.RemoveSettled(ctx, tree)
+	for _, tree := range s.Attempts {
+		add(tree)
+	}
+	if !s.Done {
+		// Their checks may have to run again right before the delivery.
+		for _, part := range s.Plan.sinks() {
+			add(s.Completed[part.ID].Attempt)
+		}
+	}
+	if s.Delivery != nil {
+		for _, m := range s.Delivery.Members {
+			add(m.Candidate.Worktree)
+		}
+	}
+	return live
 }

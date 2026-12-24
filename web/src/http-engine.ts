@@ -1,9 +1,9 @@
-import type { FolderListing, SkillFile, Attachment, Engine, EngineEvent, LocalSkill, McpServer, McpSignIn, McpSignInStatus, Message, ProjectFile, SearchHit, SkillRefreshResult, SkillSourceResolution, SkillsView, Snapshot, UpdateStatus } from './contract';
+import type { FolderListing, SkillFile, Attachment, ControlAction, EngineEvent, LocalSkill, McpServer, McpSignIn, McpSignInStatus, Message, ProjectFile, ProjectPatch, SearchHit, SendCommand, SettingsPatch, SkillRow, Snapshot, UpdateStatus } from './contract';
 
 const eventTypes = [
   'message.created', 'message.updated', 'project.updated', 'channel.updated',
   'part.updated', 'milestone.updated', 'member.updated', 'inbox.updated',
-  'usage.updated', 'settings.updated', 'activity',
+  'settings.updated', 'activity', 'usage',
 ] as const;
 
 async function responseData<T>(response: Response): Promise<T> {
@@ -14,35 +14,24 @@ async function responseData<T>(response: Response): Promise<T> {
   return await response.json() as T;
 }
 
-export function httpEngine(): Engine {
+export function httpEngine() {
   let bootstrap: Promise<void> | undefined;
   async function establishSession(): Promise<void> {
     const fragment = new URLSearchParams(location.hash.slice(1));
     const token = fragment.get('t');
     if (!token) return;
-    if (!/^[0-9a-f]{64}$/.test(token)) throw new Error('Open Agent Chat from its launch URL');
-
-    const response = await fetch('/api/session', {
+    await fetch('/api/session', {
       method: 'POST',
-      credentials: 'same-origin',
       headers: { Authorization: `Bearer ${token}` },
     });
-    if (!response.ok) {
-      // A reload between the successful exchange and URL cleanup can leave
-      // the old token in place when the session cookie has already arrived.
-      const current = await fetch('/api/snapshot', { credentials: 'same-origin' });
-      if (!current.ok) await responseData(response);
-    }
+    // A refused token is left to the snapshot request: with a session cookie it still loads.
     fragment.delete('t');
     const remainder = fragment.toString();
     history.replaceState(null, '', location.pathname + location.search + (remainder ? `#${remainder}` : ''));
   }
 
   async function session() {
-    bootstrap ??= establishSession().catch(error => {
-      bootstrap = undefined;
-      throw error;
-    });
+    bootstrap ??= establishSession().catch(error => { bootstrap = undefined; throw error; });
     await bootstrap;
   }
 
@@ -50,7 +39,6 @@ export function httpEngine(): Engine {
     await session();
     const response = await fetch(endpoint, {
       method: 'POST',
-      credentials: 'same-origin',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(command),
     });
@@ -59,7 +47,7 @@ export function httpEngine(): Engine {
 
   async function get<T>(endpoint: string): Promise<T> {
     await session();
-    return responseData<T>(await fetch(endpoint, { credentials: 'same-origin' }));
+    return responseData<T>(await fetch(endpoint));
   }
 
   function uploadFile(endpoint: string, form: FormData, onProgress?: (fraction: number) => void): Promise<unknown> {
@@ -67,7 +55,6 @@ export function httpEngine(): Engine {
     return session().then(() => new Promise((resolve, reject) => {
       const request = new XMLHttpRequest();
       request.open('POST', endpoint);
-      request.withCredentials = true;
       request.upload.onprogress = event => { if (event.lengthComputable) onProgress?.(event.loaded / event.total); };
       request.onload = () => {
         let body: { ok?: boolean; error?: string } | null = null;
@@ -82,10 +69,9 @@ export function httpEngine(): Engine {
 
   return {
     async snapshot() {
-      await session();
-      return responseData<Snapshot>(await fetch('/api/snapshot', { credentials: 'same-origin' }));
+      return get<Snapshot>('/api/snapshot');
     },
-    subscribe(since, on) {
+    subscribe(since: number, on: (seq: number, ev: EngineEvent) => void) {
       const connection = new EventSource(`/api/events?since=${since}`);
       let latest = since;
       let resyncing = false;
@@ -99,14 +85,8 @@ export function httpEngine(): Engine {
       for (const type of eventTypes) {
         connection.addEventListener(type, raw => {
           const event = raw as MessageEvent<string>;
-          if (type === 'activity') {
-            try {
-              const data = JSON.parse(event.data) as { channelId: string; text: string };
-              if (typeof data.channelId !== 'string' || typeof data.text !== 'string') return resync();
-              on(latest, { type, data });
-            } catch {
-              return resync();
-            }
+          if (type === 'activity' || type === 'usage') { // unsequenced: never moves the cursor
+            try { on(latest, { type, data: JSON.parse(event.data) } as EngineEvent); } catch { /* the next reading replaces it */ }
             return;
           }
           const sequence = Number(event.lastEventId);
@@ -125,153 +105,144 @@ export function httpEngine(): Engine {
       }
       return () => connection.close();
     },
-    async send(command) {
+    async send(command: SendCommand) {
       return (await post<{ message: Message }>('/api/send', command)).message;
     },
-    async read(channelId, seq) {
+    async read(channelId: string, seq: number) {
       await post('/api/read', { channelId, seq });
     },
-    async edit(messageId, text) {
+    async edit(messageId: string, text: string) {
       await post('/api/edit', { messageId, text });
     },
-    async remove(messageId) {
+    async remove(messageId: string) {
       await post('/api/delete', { messageId });
     },
-    async react(messageId, emoji, on) {
+    async react(messageId: string, emoji: string, on: boolean) {
       await post('/api/react', { messageId, emoji, on });
     },
-    async answer(messageId, text, optionId) {
-      await post('/api/answer', { messageId, clientId: crypto.randomUUID(), text, optionId });
+    async answer(messageId: string, text?: string, optionId?: string, clientId: string = crypto.randomUUID()) {
+      await post('/api/answer', { messageId, clientId, text, optionId });
     },
-    async control(projectId, action) {
+    async control(projectId: string, action: ControlAction) {
       await post('/api/control', { projectId, clientId: crypto.randomUUID(), action });
     },
-    async launch(projectId) {
+    /** Open the delivered app (file or local server); stopLaunch ends a running one. */
+    async launch(projectId: string) {
       return post<{ url?: string; running: boolean }>('/api/launch', { projectId });
     },
-    async stopLaunch(projectId) {
+    async stopLaunch(projectId: string) {
       await post('/api/launch/stop', { projectId });
     },
-    async openInbox(id) {
+    async openInbox(id: string) {
       await post('/api/inbox', { id });
     },
-    async search(q, projectId, before) {
+    async search(q: string, projectId?: string, before?: string) {
       const query = new URLSearchParams({ q, limit: '50' });
       if (projectId) query.set('projectId', projectId);
       if (before) query.set('before', before);
       return get<{ hits: SearchHit[]; nextBefore?: string }>(`/api/search?${query}`);
     },
-    async upload(channelId, file, onProgress) {
+    async upload(channelId: string, file: File, onProgress?: (fraction: number) => void) {
       const form = new FormData();
       form.append('channelId', channelId);
       form.append('file', file);
       const body = await uploadFile('/api/attachments', form, onProgress) as { attachment: Attachment };
       return body.attachment;
     },
-    async updateSettings(patch) {
+    async updateSettings(patch: SettingsPatch) {
       await post('/api/settings', patch);
     },
+    /** The last release check, without contacting GitHub. */
     async updateStatus() {
       return get<UpdateStatus>('/api/update');
     },
+    /** Ask GitHub for the latest release now. */
     async checkForUpdate() {
       return post<UpdateStatus>('/api/update/check', {});
     },
     async skills() {
-      return get<SkillsView>('/api/skills');
+      return (await get<{ skills: SkillRow[] }>('/api/skills')).skills;
     },
-    async setSkillState(id, state) {
-      await post('/api/skills/state', { id, state });
-    },
-    async addSkillSource(source) {
-      await post('/api/skills/sources', source);
-    },
-    async resolveSkillSource(source) {
-      return post<SkillSourceResolution>('/api/skills/sources/resolve', source);
+    async archiveSkill(name: string, archived: boolean) {
+      await post('/api/skills/state', { name, archived });
     },
     async mcpServers() {
       return (await get<{ servers: McpServer[] }>('/api/mcp/servers')).servers ?? [];
     },
-    async saveMcpServers(config, id) {
+    /** Add servers from a standard `{ mcpServers: {...} }` object, or with `id`, replace that server (one entry).
+     * On edit, secret keys left out keep their value, a string replaces it and null removes it. */
+    async saveMcpServers(config: { mcpServers: Record<string, unknown> }, id?: string) {
       await post('/api/mcp/servers', id ? { id, ...config } : config);
     },
-    async removeMcpServer(id) {
+    async removeMcpServer(id: string) {
       await post('/api/mcp/servers/remove', { id });
     },
-    async signInMcpServer(id) {
-      return post<McpSignIn>('/api/mcp/servers/signin', { id });
-    },
-    async mcpSignInStatus(flowId) {
+    async mcpSignInStatus(flowId: string): Promise<{ status: McpSignInStatus }> {
       await session();
-      const response = await fetch(`/api/mcp/servers/signin/status?flowId=${encodeURIComponent(flowId)}`, { credentials: 'same-origin' });
-      if (response.status === 404) return { status: 'expired', message: 'The sign-in request is no longer available. Click Sign in for a new one.' };
-      return responseData<{ status: McpSignInStatus; message?: string }>(response);
+      const response = await fetch(`/api/mcp/servers/signin/status?flowId=${encodeURIComponent(flowId)}`);
+      // The engine forgets a flow once it ends or restarts: the code no longer works.
+      if (response.status === 404) return { status: 'expired' };
+      return responseData<{ status: McpSignInStatus }>(response);
     },
-    async cancelMcpSignIn(flowId) {
+    async cancelMcpSignIn(flowId: string) {
       await post('/api/mcp/servers/signin/cancel', { flowId });
     },
-    async setProjectMcp(projectId, mcpServers) {
-      await post('/api/project', { projectId, mcpServers });
+    /** Starts the browser sign-in (or retries discovery) for a web server. Browser sign-in returns a url to open;
+     * device sign-in (GitHub) returns a flow with a code the operator enters on the verification page. */
+    async signInMcpServer(id: string) {
+      return post<McpSignIn>('/api/mcp/servers/signin', { id });
     },
-    async setProjectWorkspace(projectId, patch) {
+    async updateProject(projectId: string, patch: ProjectPatch) {
       await post('/api/project', { projectId, ...patch });
     },
-    async addProjectFolder(projectId, path) {
+    /** Stops the project and removes it from Agent Chat. An added folder's current state is kept on a local backup
+     * branch, then the folder is put back to how it was when added. A folder Agent Chat created is deleted. */
+    async removeProject(projectId: string) {
+      await post('/api/project/remove', { projectId });
+    },
+    /** Adds an existing git repository to a project; refused while a milestone runs or when another project owns it. */
+    async addProjectFolder(projectId: string, path: string) {
       await post('/api/project/folders', { projectId, path });
     },
-    async removeProjectFolder(projectId, folderId) {
+    async removeProjectFolder(projectId: string, folderId: string) {
       await post('/api/project/folders/remove', { projectId, folderId });
     },
+    /** Explicit operator action: the engine scans this computer's skill folders only when asked. */
     async scanLocalSkills() {
-      return (await get<{ localImports: LocalSkill[] }>('/api/skills/local-imports')).localImports ?? [];
+      return (await get<{ localImports: LocalSkill[] }>('/api/skills/local-imports')).localImports;
     },
-    async importSkills(ids) {
-      await post('/api/skills/import', { ids });
+    async importSkills(names: string[]) {
+      await post('/api/skills/import', { names });
     },
-    async refreshSkillSource(id) {
-      return post<SkillRefreshResult>('/api/skills/refresh', { id });
-    },
-    async uploadSkill(file) {
+    /** Adds one skill from its files, each with its path: a zip, a folder or a SKILL.md. */
+    async uploadSkill(files: [string, File][]) {
       const form = new FormData();
-      form.append('file', file);
+      for (const [path, file] of files) form.append(path, file);
       await uploadFile('/api/skills/upload', form);
     },
-    async uploadSkillFolder(files) {
-      const form = new FormData();
-      for (const file of files) {
-        const path = file.webkitRelativePath.split('/').slice(1).join('/');
-        form.append(`entry:${path}`, file);
-      }
-      await uploadFile('/api/skills/upload', form);
+    async skillFiles(name: string) {
+      return (await get<{ files: SkillFile[] }>(`/api/skills/files?name=${encodeURIComponent(name)}`)).files;
     },
-    async skillFiles(id) {
-      return (await get<{ files: SkillFile[] }>(`/api/skills/files?id=${encodeURIComponent(id)}`)).files;
-    },
-    skillExportUrl(id) {
-      return `/api/skills/export?id=${encodeURIComponent(id)}`;
-    },
-    async pin(messageId, on) {
+    async pin(messageId: string, on: boolean) {
       await post('/api/pin', { messageId, on });
     },
-    async markUnread(messageId) {
+    async markUnread(messageId: string) {
       await post('/api/unread', { messageId });
     },
-    async history(channelId, opts) {
+    async history(channelId: string, opts: { before?: number; threadOf?: string; pinned?: boolean; limit?: number }) {
       const query = new URLSearchParams({ channel: channelId, limit: String(opts.limit ?? 100) });
       if (opts.before) query.set('before', String(opts.before));
       if (opts.threadOf) query.set('threadOf', opts.threadOf);
       if (opts.pinned) query.set('pinned', '1');
       return (await get<{ messages: Message[] }>(`/api/messages?${query}`)).messages;
     },
-    async files(projectId, before) {
+    async files(projectId: string, before?: string) {
       const query = new URLSearchParams({ projectId, limit: '100' });
       if (before) query.set('before', before);
       return get<{ attachments: ProjectFile[]; nextBefore?: string }>(`/api/attachments?${query}`);
     },
-    async setProjectProfile(projectId, profile) {
-      await post('/api/project', { projectId, profile });
-    },
-    async listFolders(path) {
+    /** Subfolders of a folder on this machine (default: the home folder), for the in-app folder browser. */
+    async listFolders(path?: string) {
       return get<FolderListing>(`/api/folders${path ? `?path=${encodeURIComponent(path)}` : ''}`);
     },
   };

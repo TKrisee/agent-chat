@@ -1,4 +1,4 @@
-import type { McpServer, SkillRefKind } from '../contract';
+import type { McpServer } from '../contract';
 
 /** Parses the pasted standard MCP config; null when it isn't one. */
 export function parseMcpConfig(text: string): { mcpServers: Record<string, unknown> } | null {
@@ -14,10 +14,4 @@ export function parseMcpConfig(text: string): { mcpServers: Record<string, unkno
 export function mcpDraft(server: McpServer): string {
   const spec = server.transport === 'http' ? { url: server.url } : { command: server.command, ...(server.args?.length ? { args: server.args } : {}) };
   return JSON.stringify({ mcpServers: { [server.name]: spec } }, null, 2);
-}
-
-
-/** "branch main, folder .ai/laravel/skill", or nothing for a whole repo on its default branch. */
-export function sourceScope(s: { ref?: string; refKind?: SkillRefKind; folder?: string }) {
-  return [s.ref && (s.refKind === 'tag' ? `tag ${s.ref}` : `branch ${s.ref}`), s.folder && `folder ${s.folder}`].filter(Boolean).join(', ');
 }

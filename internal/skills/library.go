@@ -1,648 +1,417 @@
+// Package skills is the app's skill library. A skill is one folder in the
+// data folder's skills folder, named after the skill: its files, and a note
+// of where they came from and whether the skill is archived.
 package skills
 
 import (
-	"context"
-	"crypto/sha256"
-	"encoding/hex"
+	"archive/zip"
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
+	"log/slog"
+	"maps"
 	"os"
+	"path"
 	"path/filepath"
 	"regexp"
 	"slices"
-	"strconv"
 	"strings"
 	"sync"
-	"unicode"
+	"time"
+
+	"go.yaml.in/yaml/v4"
 
 	"github.com/TKrisee/agent-chat/internal/store"
 )
 
-var hashPattern = regexp.MustCompile(`^[a-f0-9]{64}$`)
+// The source of a skill says who wrote its current files.
+const (
+	appSource  = "Agent Chat"
+	thirdParty = "pstack (MIT)"
+	upload     = "Upload"
+	// Learned is the source of a skill that agents wrote or improved.
+	Learned = "Learned"
+)
 
-type Manager struct {
-	db         *store.Store
-	root       string
-	ctx        context.Context
-	mu         sync.Mutex
-	local      map[string]localCandidate
-	refreshing map[string]bool
-	localRoots func() []LocalRoot
+// noteFile holds a skill's note in its folder. It isn't one of its files. Its
+// date is when the skill was last saved, used or restored.
+const noteFile = ".agentchat.json"
+
+// unusedFor is how long a learned skill stays in use without being used, as
+// in Hermes Agent.
+const unusedFor = 30 * 24 * time.Hour
+
+var namePattern = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,62}$`)
+
+// Refused says in plain words why files can't be added as a skill.
+type Refused string
+
+func (r Refused) Error() string { return string(r) }
+
+type note struct {
+	Source   string `json:"sourceLabel"`
+	Archived bool   `json:"archived"`
+	Uses     int    `json:"uses"` // how often an agent was given it to work with
 }
 
-type Selection struct {
-	ID, Name, Description, Version, Path, SourceLabel string
-	External, Immutable                               bool
+type Skill struct {
+	Name        string `json:"name"`
+	Description string `json:"description"`
+	// Command lists the skill in the chat's / menu.
+	Command bool `json:"command"`
+	note
+	// Path is the skill's SKILL.md.
+	Path string `json:"-"`
 }
 
-type Draft struct {
-	Name, Description, Body, SourceLabel string
+// Editable reports whether agents may improve the skill. Third-party ones stay
+// as published.
+func (s Skill) Editable() bool { return s.Source != thirdParty }
+
+type Library struct {
+	root    string
+	builtIn map[string]bool
+	mu      sync.Mutex // one change of a skill's folder at a time
 }
 
-type Learning struct {
-	ID, BaseVersion, Body string
-}
-
-type Use struct {
-	ID, Version, AttemptID string
-	FirstTryPass           bool
-	ObservedFiles          []string
-}
-
-func Open(ctx context.Context, dataDirectory string, database *store.Store, embedded fs.FS) (*Manager, error) {
-	if !filepath.IsAbs(dataDirectory) || database == nil {
-		return nil, store.ErrInvalid
-	}
+// Open opens the library in the data folder and adds the built-in skills. A
+// built-in skill follows the build until the operator or learning replaces it.
+func Open(dataDirectory string, builtIn fs.FS) (*Library, error) {
 	root := filepath.Join(dataDirectory, "skills")
-	if err := os.MkdirAll(root, 0700); err != nil {
+	if err := os.MkdirAll(root, 0o700); err != nil {
 		return nil, err
 	}
-	m := &Manager{db: database, root: root, ctx: ctx, local: map[string]localCandidate{}, refreshing: map[string]bool{}}
-	if embedded != nil {
-		entries, err := fs.ReadDir(embedded, ".")
+	root, err := filepath.EvalSymlinks(root)
+	if err != nil {
+		return nil, err
+	}
+	l := &Library{root: root, builtIn: map[string]bool{}}
+	if builtIn == nil {
+		return l, nil
+	}
+	entries, err := fs.ReadDir(builtIn, ".")
+	if err != nil {
+		return nil, err
+	}
+	for _, entry := range entries {
+		l.builtIn[entry.Name()] = true
+		folder, err := fs.Sub(builtIn, entry.Name())
 		if err != nil {
 			return nil, err
 		}
-		for _, entry := range entries {
-			if !entry.IsDir() {
-				continue
-			}
-			folder, err := fs.Sub(embedded, entry.Name())
-			if err != nil {
-				return nil, err
-			}
-			files, err := loadTree(folder)
-			if err != nil {
-				return nil, err
-			}
-			label, commit := "Agent Chat", ""
-			if files["LICENSE"] != nil {
-				label, commit = "pstack (MIT)", "b5041504c48fc9b357237d79e1fb6ebcbfe277ce"
-			}
-			name, _, err := metadata(files["SKILL.md"])
-			if err != nil {
-				return nil, err
-			}
-			state := store.SkillStatus{ID: stableID("seed", name), SourceLabel: label, SourceCommit: commit, State: "active"}
-			current, archive, err := m.db.ExportSkill(ctx, state.ID)
-			if err == nil {
-				// Pin vendored skills back to the exact embedded source. Older
-				// learned versions and all evidence stay in the database.
-				if commit != "" || m.canUpgradeMilestonesSeed(current, archive) {
-					if _, err := m.save(ctx, state, files); err != nil {
-						return nil, err
-					}
-					continue
-				}
-				if _, err := m.ensure(ctx, current); err != nil {
-					return nil, err
-				}
-				continue
-			}
-			if !errors.Is(err, store.ErrNotFound) {
-				return nil, err
-			}
-			if _, err := m.save(ctx, state, files); err != nil {
-				return nil, err
-			}
+		files, err := loadTree(folder)
+		if err != nil {
+			return nil, err
+		}
+		source := appSource
+		if files["LICENSE"] != nil {
+			source = thirdParty
+		}
+		have, err := l.read(entry.Name())
+		if err == nil && have.Source != source {
+			continue
+		}
+		if err := l.save(note{Source: source, Archived: have.Archived}, files); err != nil {
+			return nil, err
 		}
 	}
-	if err := m.indexSkillCommands(ctx); err != nil {
+	return l, l.tidy()
+}
+
+// Root is the folder that holds one folder per skill.
+func (l *Library) Root() string { return l.root }
+
+// List returns every skill by name, archived ones too.
+func (l *Library) List() ([]Skill, error) {
+	entries, err := os.ReadDir(l.root)
+	if err != nil {
 		return nil, err
 	}
-	if err := m.reindex(ctx); err != nil {
-		return nil, err
-	}
-	return m, nil
-}
-
-// Update only known, unchanged house copies. Versions learned or edited
-// locally remain selected and earlier versions and evidence remain available.
-func (m *Manager) canUpgradeMilestonesSeed(current store.SkillStatus, archive []byte) bool {
-	if current.ID != stableID("seed", "milestones") || current.State != "active" || current.External {
-		return false
-	}
-	const original = "b34da3b10cf46074a36ee26d35b15b7e7354b90aaf1d9919ced734d17075b623"
-	files, err := decodeArchive(archive)
-	if err != nil || len(files) != 1 {
-		return false
-	}
-	digest := fmt.Sprintf("%x", sha256.Sum256(files["SKILL.md"]))
-	const shipped = "c8ec9dd43cace71cb6b02e9c79267800aeb4f0b9820bd1118c37469a0cefb8eb"
-	if digest != original && digest != shipped {
-		return false
-	}
-	path := m.entry(current).Path
-	info, err := os.Lstat(path)
-	if errors.Is(err, os.ErrNotExist) {
-		return true
-	}
-	if err != nil || !info.Mode().IsRegular() {
-		return false
-	}
-	actual, err := os.ReadFile(path)
-	return err == nil && fmt.Sprintf("%x", sha256.Sum256(actual)) == digest
-}
-
-func stableID(source, name string) string {
-	sum := sha256.Sum256([]byte(source + "\x00" + name))
-	return hex.EncodeToString(sum[:])
-}
-
-func (m *Manager) IndexPath() string { return filepath.Join(m.root, "INDEX.md") }
-
-func (m *Manager) skillFolder(id, version string) string {
-	sum := sha256.Sum256([]byte(id))
-	return filepath.Join(m.root, hex.EncodeToString(sum[:]), version)
-}
-
-func (m *Manager) save(ctx context.Context, item store.SkillStatus, files skillFiles) (Selection, error) {
-	version, err := m.prepareVersion(item, files)
-	if err != nil {
-		return Selection{}, err
-	}
-	if err := m.db.SaveSkillVersion(ctx, version.Item, version.Archive); err != nil {
-		return Selection{}, err
-	}
-	return m.entry(version.Item), nil
-}
-
-func (m *Manager) prepareVersion(item store.SkillStatus, files skillFiles) (store.SkillVersionInput, error) {
-	name, description, err := metadata(files["SKILL.md"])
-	if err != nil {
-		return store.SkillVersionInput{}, err
-	}
-	delete(files, "agentchat-skill.json")
-	archive, err := zipFiles(files)
-	if err != nil {
-		return store.SkillVersionInput{}, err
-	}
-	digest := sha256.Sum256(archive)
-	item.Name, item.Description, item.Version = name, description, hex.EncodeToString(digest[:])
-	command := suggestSkillCommand(item, files["SKILL.md"])
-	item.Command = &command
-	if !item.External {
-		if err := m.materialize(item, files); err != nil {
-			return store.SkillVersionInput{}, err
+	list := []Skill{}
+	for _, entry := range entries {
+		if skill, err := l.read(entry.Name()); err == nil {
+			list = append(list, skill)
 		}
 	}
-	return store.SkillVersionInput{Item: item, Archive: archive}, nil
+	return list, nil
 }
 
-func (m *Manager) materialize(item store.SkillStatus, files skillFiles) error {
-	if !hashPattern.MatchString(item.Version) {
-		return store.ErrInvalid
-	}
-	target := m.skillFolder(item.ID, item.Version)
-	// An existing app-owned version is immutable. A missing file triggers repair.
-	complete := true
-	for name, data := range files {
-		actual, err := os.ReadFile(filepath.Join(target, filepath.FromSlash(name)))
-		if err != nil || string(actual) != string(data) {
-			complete = false
-			break
+// Pick finds active skills by name, and lists the names it doesn't have.
+func (l *Library) Pick(names []string) (found []Skill, missing []string) {
+	for _, name := range names {
+		if skill, err := l.read(name); err != nil || skill.Archived {
+			missing = append(missing, name)
+		} else {
+			found = append(found, skill)
 		}
 	}
-	if complete {
-		return nil
+	return found, missing
+}
+
+// Used counts that an agent was given these skills.
+func (l *Library) Used(given []Skill) {
+	for _, skill := range given {
+		if err := l.change(skill.Name, func(about *note) { about.Uses++ }); err != nil {
+			slog.Warn("A skill's use was not counted", "skill", skill.Name, "error", err)
+		}
 	}
-	parent := filepath.Dir(target)
-	if err := os.MkdirAll(parent, 0700); err != nil {
+}
+
+// CheckLearned refuses names that aren't learned skills in use. The others
+// are the customer's to archive.
+func (l *Library) CheckLearned(names []string) error {
+	for _, name := range names {
+		if skill, err := l.read(name); err != nil || !l.learned(skill) {
+			return Refused(name + " isn't a learned skill in use. The customer can archive any skill in Settings.")
+		}
+	}
+	return nil
+}
+
+func (l *Library) learned(skill Skill) bool {
+	return !skill.Archived && skill.Source == Learned && !l.builtIn[skill.Name]
+}
+
+// tidy archives the learned skills that nobody has used for unusedFor.
+func (l *Library) tidy() error {
+	list, err := l.List()
+	for _, skill := range list {
+		info, statErr := os.Stat(filepath.Join(l.root, skill.Name, noteFile))
+		if statErr == nil && l.learned(skill) && time.Since(info.ModTime()) > unusedFor {
+			err = errors.Join(err, l.Archive(skill.Name, true))
+		}
+	}
+	return err
+}
+
+func (l *Library) read(name string) (Skill, error) {
+	if !namePattern.MatchString(name) {
+		return Skill{}, store.ErrNotFound
+	}
+	skill := Skill{Path: filepath.Join(l.root, name, "SKILL.md")}
+	entry, err := os.ReadFile(skill.Path)
+	about, aboutErr := os.ReadFile(filepath.Join(l.root, name, noteFile))
+	if err := errors.Join(err, aboutErr); errors.Is(err, fs.ErrNotExist) {
+		return Skill{}, store.ErrNotFound
+	} else if err != nil {
+		return Skill{}, err
+	}
+	header, err := parse(entry)
+	if err != nil {
+		return Skill{}, err
+	}
+	skill.Name, skill.Description, skill.Command = header.Name, header.Description, header.command()
+	return skill, json.Unmarshal(about, &skill.note)
+}
+
+// save makes files the skill its SKILL.md names, in place of the one with
+// that name, whose uses still count.
+func (l *Library) save(about note, files map[string][]byte) error {
+	header, err := parse(files["SKILL.md"])
+	if err != nil {
 		return err
 	}
-	tmp, err := os.MkdirTemp(parent, ".skill-")
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if have, err := l.read(header.Name); err == nil {
+		about.Uses = have.Uses
+	}
+	tmp, err := os.MkdirTemp(l.root, ".new-")
 	if err != nil {
 		return err
 	}
 	defer os.RemoveAll(tmp)
+	if err := write(filepath.Join(tmp, "new"), about, files); err != nil {
+		return err
+	}
+	target := filepath.Join(l.root, header.Name)
+	if err := os.Rename(target, filepath.Join(tmp, "old")); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	return os.Rename(filepath.Join(tmp, "new"), target)
+}
+
+// write writes a skill's folder. Hidden files at its top, such as .git, are
+// left out.
+func write(folder string, about note, files map[string][]byte) error {
+	if err := os.Mkdir(folder, 0o700); err != nil {
+		return err
+	}
+	// The root refuses a file name that leads out of the folder.
+	root, err := os.OpenRoot(folder)
+	if err != nil {
+		return err
+	}
+	defer root.Close()
 	for name, data := range files {
-		if !safePath(name) {
-			return store.ErrInvalid
-		}
-		file := filepath.Join(tmp, filepath.FromSlash(name))
-		if err := os.MkdirAll(filepath.Dir(file), 0700); err != nil {
-			return err
-		}
-		if err := os.WriteFile(file, data, 0600); err != nil {
-			return err
-		}
-	}
-	if _, err := os.Lstat(target); err == nil {
-		previous := tmp + "-old"
-		if err := os.Rename(target, previous); err != nil {
-			return err
-		}
-		if err := os.Rename(tmp, target); err != nil {
-			_ = os.Rename(previous, target)
-			return err
-		}
-		return os.RemoveAll(previous)
-	} else if !errors.Is(err, os.ErrNotExist) {
-		return err
-	}
-	return os.Rename(tmp, target)
-}
-
-func (m *Manager) entry(item store.SkillStatus) Selection {
-	entry := Selection{ID: item.ID, Name: item.Name, Description: item.Description, Version: item.Version, External: item.External, Immutable: item.SourceCommit != "" || item.SourceID != "" || item.External, SourceLabel: item.SourceLabel}
-	if !item.External {
-		entry.Path = filepath.Join(m.skillFolder(item.ID, item.Version), "SKILL.md")
-	}
-	return entry
-}
-
-func (m *Manager) ensure(ctx context.Context, item store.SkillStatus) (Selection, error) {
-	entry := m.entry(item)
-	if info, err := os.Lstat(entry.Path); err == nil && info.Mode().IsRegular() {
-		return entry, nil
-	}
-	current, archive, err := m.db.ExportSkill(ctx, item.ID)
-	if err != nil {
-		return Selection{}, err
-	}
-	files, err := decodeArchive(archive)
-	if err != nil {
-		return Selection{}, err
-	}
-	if err := m.materialize(current, files); err != nil {
-		return Selection{}, err
-	}
-	return m.entry(current), nil
-}
-
-func tokens(text string) []string {
-	fields := strings.FieldsFunc(strings.ToLower(text), func(r rune) bool { return !unicode.IsLetter(r) && !unicode.IsNumber(r) })
-	return slices.DeleteFunc(fields, func(word string) bool { return len(word) < 3 })
-}
-
-func (m *Manager) Select(ctx context.Context, query string, limit int) ([]Selection, error) {
-	if limit < 1 || limit > 30 {
-		return nil, store.ErrInvalid
-	}
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	library, err := m.db.Skills(ctx)
-	if err != nil {
-		return nil, err
-	}
-	queryTokens := map[string]bool{}
-	for _, word := range tokens(query) {
-		queryTokens[word] = true
-	}
-	type ranked struct {
-		item  store.SkillStatus
-		score int
-	}
-	candidates := []ranked{}
-	for _, item := range library.Skills {
-		if item.State == "archived" || (item.External && !isPinnedCandidate(library, item)) {
+		if strings.HasPrefix(name, ".") {
 			continue
 		}
-		score := 0
-		for _, word := range tokens(item.Name) {
-			if queryTokens[word] {
-				score += 4
-			}
+		if err := root.MkdirAll(path.Dir(name), 0o700); err != nil {
+			return err
 		}
-		for _, word := range tokens(item.Description) {
-			if queryTokens[word] {
-				score++
-			}
-		}
-		if score > 0 {
-			candidates = append(candidates, ranked{item, score})
+		if err := root.WriteFile(name, data, 0o600); err != nil {
+			return err
 		}
 	}
-	slices.SortFunc(candidates, func(a, b ranked) int {
-		if a.item.External != b.item.External {
-			if a.item.External {
-				return 1
-			}
-			return -1
+	data, err := json.Marshal(about)
+	if err != nil {
+		return err
+	}
+	return root.WriteFile(noteFile, data, 0o600)
+}
+
+func loadTree(root fs.FS) (map[string][]byte, error) {
+	files := map[string][]byte{}
+	return files, fs.WalkDir(root, ".", func(name string, entry fs.DirEntry, err error) error {
+		if err != nil || entry.IsDir() {
+			return err
 		}
-		if a.score == b.score {
-			return strings.Compare(a.item.Name, b.item.Name)
-		}
-		return b.score - a.score
+		files[name], err = fs.ReadFile(root, name)
+		return err
 	})
-	results := []Selection{}
-	for _, candidate := range candidates {
-		if candidate.item.External {
-			if len(results) > 0 && !results[0].External {
-				break
-			}
-			results = append(results, m.entry(candidate.item))
-			if len(results) == limit {
-				break
-			}
-			continue
-		}
-		entry, err := m.ensure(ctx, candidate.item)
-		if err != nil {
-			continue
-		}
-		results = append(results, entry)
-		if len(results) == limit {
-			break
-		}
-	}
-	return results, nil
 }
 
-func (m *Manager) Resolve(ctx context.Context, names []string) ([]Selection, error) {
-	if len(names) > 30 {
-		return nil, store.ErrInvalid
-	}
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	library, err := m.db.Skills(ctx)
+// Files returns a skill's files by path.
+func (l *Library) Files(name string) (map[string][]byte, error) {
+	skill, err := l.read(name)
 	if err != nil {
 		return nil, err
 	}
-	out := []Selection{}
-	seen := map[string]bool{}
-	for _, name := range names {
-		if seen[name] {
-			continue
-		}
-		seen[name] = true
-		var candidate *store.SkillStatus
-		for _, item := range library.Skills {
-			if item.State == "archived" || (item.External && !isPinnedCandidate(library, item)) || (item.Name != name && item.ID != name) {
-				continue
-			}
-			if candidate != nil {
-				return nil, fmt.Errorf("skill name %q is ambiguous", name)
-			}
-			candidate = &item
-		}
-		if candidate == nil {
-			return nil, fmt.Errorf("skill %q: %w", name, store.ErrNotFound)
-		}
-		if candidate.External {
-			archive, err := m.db.SkillVersion(ctx, candidate.ID, candidate.Version)
+	files, err := loadTree(os.DirFS(filepath.Dir(skill.Path)))
+	delete(files, noteFile)
+	return files, err
+}
+
+// Archive hides a skill from agents and the chat, or brings it back.
+func (l *Library) Archive(name string, archived bool) error {
+	return l.change(name, func(about *note) { about.Archived = archived })
+}
+
+// change rewrites a skill's note in one step, because agents may be given the
+// skill meanwhile.
+func (l *Library) change(name string, set func(*note)) error {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	skill, err := l.read(name)
+	if err != nil {
+		return err
+	}
+	set(&skill.note)
+	data, err := json.Marshal(skill.note)
+	if err != nil {
+		return err
+	}
+	next := filepath.Join(l.root, ".note")
+	if err := os.WriteFile(next, data, 0o600); err != nil {
+		return err
+	}
+	return os.Rename(next, filepath.Join(filepath.Dir(skill.Path), noteFile))
+}
+
+// Upload adds the one skill that files hold: a zip, a folder or a single
+// SKILL.md under any name.
+func (l *Library) Upload(files map[string][]byte) error {
+	if len(files) == 1 {
+		for _, data := range files {
+			archive, err := zip.NewReader(bytes.NewReader(data), int64(len(data)))
 			if err != nil {
-				return nil, err
+				files = map[string][]byte{"SKILL.md": data}
+			} else if files, err = loadTree(archive); err != nil {
+				return Refused("This zip can't be read: " + err.Error())
 			}
-			files, err := decodeArchive(archive)
-			if err != nil {
-				return nil, err
-			}
-			if err := m.materialize(*candidate, files); err != nil {
-				return nil, err
-			}
-			item, err := m.db.AdoptSkill(ctx, candidate.ID, candidate.Version)
-			if err != nil {
-				return nil, err
-			}
-			candidate = &item
-			if err := m.reindex(ctx); err != nil {
-				return nil, err
-			}
-		}
-		entry, err := m.ensure(ctx, *candidate)
-		if err != nil {
-			return nil, err
-		}
-		out = append(out, entry)
-	}
-	return out, nil
-}
-
-func isPinnedCandidate(library store.SkillLibrary, item store.SkillStatus) bool {
-	for _, source := range library.Sources {
-		if source.ID == item.SourceID {
-			return source.Includes(item)
 		}
 	}
-	return false
+	var folders []string
+	for name := range files {
+		if path.Base(name) == "SKILL.md" {
+			folders = append(folders, strings.TrimSuffix(name, "SKILL.md"))
+		}
+	}
+	if len(folders) != 1 {
+		return Refused(fmt.Sprintf("Upload one skill at a time: a .zip, a folder or a SKILL.md. This holds %d SKILL.md files.", len(folders)))
+	}
+	skill := map[string][]byte{}
+	for name, data := range files {
+		if inside, ok := strings.CutPrefix(name, folders[0]); ok {
+			skill[inside] = data
+		}
+	}
+	return l.save(note{Source: upload}, skill)
 }
 
-func (m *Manager) reindex(ctx context.Context) error {
-	library, err := m.db.Skills(ctx)
+// Save keeps what an agent wrote as a skill: a new one, or a new text for the
+// one with that name, whose other files stay.
+func (l *Library) Save(name, description, text string, more map[string][]byte) error {
+	files, top := map[string][]byte{}, map[string]any{}
+	have, err := l.read(name)
+	switch {
+	case errors.Is(err, store.ErrNotFound):
+	case err != nil:
+		return err
+	case !have.Editable():
+		return Refused(name + " stays as its author published it. Give yours another name.")
+	case have.Archived:
+		return Refused(name + " was taken out of use. Give yours another name.")
+	default:
+		if files, err = l.Files(name); err != nil {
+			return err
+		}
+		header, _ := split(string(files["SKILL.md"]))
+		if err := yaml.Unmarshal([]byte(header), &top); err != nil {
+			return err
+		}
+	}
+	top["name"], top["description"] = name, description
+	header, err := yaml.Marshal(top)
 	if err != nil {
 		return err
 	}
-	slices.SortFunc(library.Skills, func(a, b store.SkillStatus) int { return strings.Compare(a.Name, b.Name) })
-	var index strings.Builder
-	index.WriteString("# Skill index\n")
-	for _, item := range library.Skills {
-		if item.State == "archived" || item.External {
-			continue
-		}
-		entry, err := m.ensure(ctx, item)
-		if err != nil {
-			continue
-		}
-		fmt.Fprintf(&index, "- %s: %s (%s) %s\n", entry.Name, entry.Description, item.State, entry.Path)
-	}
-	tmp, err := os.CreateTemp(m.root, ".index-")
-	if err != nil {
-		return err
-	}
-	defer os.Remove(tmp.Name())
-	_, writeErr := tmp.WriteString(index.String())
-	if err := errors.Join(writeErr, tmp.Close()); err != nil {
-		return err
-	}
-	return os.Rename(tmp.Name(), m.IndexPath())
+	maps.Copy(files, more)
+	_, text = split(text)
+	files["SKILL.md"] = join(string(header), text)
+	return errors.Join(l.save(note{Source: Learned}, files), l.tidy())
 }
 
-func (m *Manager) Create(ctx context.Context, input Draft) (Selection, error) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	if !namePattern.MatchString(input.Name) || strings.TrimSpace(input.Description) == "" || len(input.Description) > 500 ||
-		strings.ContainsAny(input.Description, "\r\n\x00") || strings.TrimSpace(input.Body) == "" {
-		return Selection{}, store.ErrInvalid
-	}
-	id := stableID("draft", input.Name)
-	files := skillFiles{"SKILL.md": []byte("---\nname: " + input.Name + "\ndescription: " + strconv.Quote(input.Description) + "\n---\n\n" + input.Body + "\n")}
-	library, err := m.db.Skills(ctx)
-	if err != nil {
-		return Selection{}, err
-	}
-	for _, existing := range library.Skills {
-		if existing.Name != input.Name {
-			continue
-		}
-		if existing.ID == id {
-			_, archive, err := m.db.ExportSkill(ctx, id)
-			if err != nil {
-				return Selection{}, err
-			}
-			known, err := decodeArchive(archive)
-			if err == nil && string(known["SKILL.md"]) == string(files["SKILL.md"]) {
-				return m.ensure(ctx, existing)
-			}
-		}
-		return Selection{}, store.ErrInvalid
-	}
-	label := input.SourceLabel
-	if label == "" {
-		label = "Project draft"
-	}
-	entry, err := m.save(ctx, store.SkillStatus{ID: id, SourceLabel: label, State: "provisional"}, files)
-	if err != nil {
-		return Selection{}, err
-	}
-	return entry, m.reindex(ctx)
+type header struct {
+	Name, Description string
+	Invocable         any `yaml:"user-invocable"`
 }
 
-func (m *Manager) ApplyLearning(ctx context.Context, input Learning) (Selection, error) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	item, archive, err := m.db.ExportSkill(ctx, input.ID)
-	if err != nil {
-		return Selection{}, err
+// parse reads a SKILL.md's header.
+func parse(entry []byte) (header, error) {
+	var h header
+	text, _ := split(string(entry))
+	if err := yaml.Unmarshal([]byte(text), &h); err != nil {
+		return h, Refused("The header of this SKILL.md can't be read: " + err.Error())
 	}
-	if item.SourceCommit != "" || item.SourceID != "" || item.External {
-		return Selection{}, store.ErrInvalid
+	h.Description = strings.Join(strings.Fields(h.Description), " ")
+	if !namePattern.MatchString(h.Name) || h.Description == "" {
+		return h, Refused("A SKILL.md starts with a header that gives its name, in lowercase letters, numbers and hyphens, and a description.")
 	}
-	if item.State == "archived" || strings.TrimSpace(input.Body) == "" {
-		return Selection{}, store.ErrInvalid
-	}
-	files, err := decodeArchive(archive)
-	if err != nil {
-		return Selection{}, err
-	}
-	entry := []byte("---\nname: " + item.Name + "\ndescription: " + strconv.Quote(item.Description) + "\n---\n\n" + input.Body + "\n")
-	if item.Version != input.BaseVersion {
-		if string(files["SKILL.md"]) == string(entry) {
-			return m.ensure(ctx, item)
-		}
-		return Selection{}, store.ErrInvalid
-	}
-	files["SKILL.md"] = entry
-	result, err := m.save(ctx, item, files)
-	if err != nil {
-		return Selection{}, err
-	}
-	return result, m.reindex(ctx)
+	return h, nil
 }
 
-func (m *Manager) RecordUse(ctx context.Context, input Use) error {
-	files := []string{}
-	archive, err := m.db.SkillVersion(ctx, input.ID, input.Version)
-	if err != nil {
-		return err
-	}
-	items, err := decodeArchive(archive)
-	if err != nil {
-		return err
-	}
-	for _, name := range input.ObservedFiles {
-		if !safePath(name) {
-			continue
-		}
-		if _, ok := items[name]; ok {
-			files = append(files, name)
-		}
-	}
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	if err := m.db.RecordSkillUse(ctx, input.ID, input.Version, input.AttemptID, input.FirstTryPass, files); err != nil {
-		return err
-	}
-	return m.reindex(ctx)
+// command reports whether the chat's / menu lists the skill: the app's own
+// choice, and skills whose header says so. The app's commands come first.
+func (h header) command() bool {
+	return !slices.Contains([]string{"stop", "pause", "resume", "model", "open"}, h.Name) && (h.Invocable == true ||
+		slices.Contains([]string{"bro", "ketchup", "sharpen", "reframe", "in-your-own-words", "tdd", "unslop", "status", "eta", "how", "why", "teach", "correct", "learn"}, h.Name))
 }
 
-func (m *Manager) Export(ctx context.Context, id string) ([]byte, error) {
-	if id != "" {
-		files, err := m.exportFiles(ctx, id)
-		if err != nil {
-			return nil, err
-		}
-		return zipFiles(files)
-	}
-	library, err := m.db.Skills(ctx)
-	if err != nil {
-		return nil, err
-	}
-	out := skillFiles{}
-	var total int64
-	for _, item := range library.Skills {
-		files, err := m.exportFiles(ctx, item.ID)
-		if err != nil {
-			return nil, err
-		}
-		dir := item.Name + "-" + stableID("export", item.ID)[:8]
-		for name, data := range files {
-			total += int64(len(data))
-			if total > store.MaxAttachmentBytes {
-				return nil, store.ErrInvalid
-			}
-			out[dir+"/"+name] = data
+// split separates a SKILL.md into its YAML header and its text.
+func split(entry string) (header, text string) {
+	entry = strings.TrimSpace(strings.ReplaceAll(entry, "\r\n", "\n")) + "\n"
+	if rest, ok := strings.CutPrefix(entry, "---\n"); ok {
+		if header, text, ok := strings.Cut(rest, "\n---\n"); ok {
+			return header, strings.TrimSpace(text)
 		}
 	}
-	return zipFiles(out)
+	return "", strings.TrimSpace(entry)
 }
 
-// Files returns the stored files of one library skill version for the
-// read-only skill reader, without the export's provenance sidecar.
-func (m *Manager) Files(ctx context.Context, id string) (map[string][]byte, error) {
-	item, archive, err := m.db.ExportSkill(ctx, id)
-	if err != nil {
-		return nil, err
-	}
-	if item.External {
-		return nil, store.ErrNotFound
-	}
-	files, err := decodeArchive(archive)
-	if err != nil {
-		return nil, err
-	}
-	delete(files, "agentchat-skill.json")
-	return files, nil
-}
-
-func (m *Manager) exportFiles(ctx context.Context, id string) (skillFiles, error) {
-	item, archive, err := m.db.ExportSkill(ctx, id)
-	if err != nil {
-		return nil, err
-	}
-	files, err := decodeArchive(archive)
-	if err != nil {
-		return nil, err
-	}
-	provenance, err := json.Marshal(struct {
-		Name, Version, SourceLabel, SourceCommit string
-	}{item.Name, item.Version, item.SourceLabel, item.SourceCommit})
-	if err != nil {
-		return nil, err
-	}
-	files["agentchat-skill.json"] = provenance
-	return files, nil
-}
-
-// ResolveInvocation loads the version fixed when an operator sent the skill,
-// even if a subsequent edit or refresh selected another version.
-func (m *Manager) ResolveInvocation(ctx context.Context, id, version string) (Selection, error) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	item, _, err := m.db.ExportSkill(ctx, id)
-	if err != nil {
-		return Selection{}, err
-	}
-	if item.External {
-		return Selection{}, store.ErrNotFound
-	}
-	raw, err := m.db.SkillVersion(ctx, id, version)
-	if err != nil {
-		return Selection{}, err
-	}
-	files, err := decodeArchive(raw)
-	if err != nil {
-		return Selection{}, err
-	}
-	name, description, err := metadata(files["SKILL.md"])
-	if err != nil {
-		return Selection{}, err
-	}
-	item.Name, item.Description, item.Version = name, description, version
-	if err := m.materialize(item, files); err != nil {
-		return Selection{}, err
-	}
-	return m.entry(item), nil
+func join(header, text string) []byte {
+	return []byte("---\n" + strings.TrimSpace(header) + "\n---\n\n" + text + "\n")
 }

@@ -4,12 +4,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"os"
+	"log/slog"
 	"path/filepath"
 	"slices"
 	"strings"
-	"time"
-	"unicode"
 
 	"github.com/TKrisee/agent-chat/internal/checks"
 	"github.com/TKrisee/agent-chat/internal/runner"
@@ -24,13 +22,9 @@ type partResult struct {
 	provider, model string
 	workerName      string
 	check           checks.Result
+	review          string // what came of the Reviewer's look
 	err             error
-	attempt         int
 	failures        []learningFailure
-	firstCleanPass  bool
-	observedProof   bool
-	steered         bool
-	reusable        bool
 }
 
 func readyParts(p plan, completed map[string]partReceipt) []partSpec {
@@ -51,753 +45,247 @@ func readyParts(p plan, completed map[string]partReceipt) []partSpec {
 	return ready
 }
 
-func (e *Engine) runParts(ctx context.Context, s *projectState, packet string) error {
-	if unsafeOnRestart(s) {
-		return errors.New("provider outcome is unverified; worker worktrees remain quarantined")
-	}
-	if len(s.WorkerHostScratch) != 0 {
-		return errors.New("an app-run worker check did not confirm shutdown; its private checkout has been retained")
-	}
-	if s.Advance != nil {
-		if err := e.finishPart(ctx, s); err != nil {
-			return err
-		}
-	}
-	if len(s.ActiveComposites) != 0 {
-		changed := false
-		for id, composite := range s.ActiveComposites {
-			if s.Attempts[id].Composite != composite.Root {
-				e.retirePartComposite(ctx, s, id, composite)
-				changed = true
-			}
-		}
-		if changed {
-			if err := e.save(ctx, s, ""); err != nil {
-				return err
-			}
-		}
-	}
-	if err := e.finishRoutedResults(ctx, s, packet); err != nil {
-		return err
-	}
-	if s.Narrow != nil {
-		// Pre-upgrade captured edits without a published checked intent are
-		// retained, but only a real worker can prove work for new delivery.
-		retain(s, s.Narrow.Tree)
-		delete(s.Attempts, s.Narrow.PartID)
-		s.Narrow, s.NarrowEvidence = nil, nil
-		if err := e.save(ctx, s, ""); err != nil {
-			return err
-		}
-	}
-	for len(s.Completed) < len(s.Plan.Parts) {
-		inputs, err := e.cfg.Store.PendingProjectInputs(ctx)
-		if err != nil {
-			return err
-		}
-		for _, input := range inputs {
-			if input.ChannelID == s.ChannelID && !isNonWorkInput(input) {
-				return errInputPending
-			}
-		}
-		wave := readyParts(s.Plan, s.Completed)
-		if len(wave) == 0 {
-			return errors.New("no runnable part remains in this plan")
-		}
-		if len(wave) > e.cfg.WorkerLimit {
-			wave = wave[:e.cfg.WorkerLimit]
-		}
-		policy, err := e.costFor(ctx, s.ProjectID)
-		if err != nil {
-			return err
-		}
-		catalog := e.costCatalog()
-		updated := false
-		for i, part := range wave {
-			assigned, err := legacyPartCost(part, policy, catalog)
-			if err != nil {
-				return err
-			}
-			if part.Model == assigned.Model && part.Effort == assigned.Effort {
-				continue
-			}
-			wave[i] = assigned
-			s.mu.Lock()
-			for j := range s.Plan.Parts {
-				if s.Plan.Parts[j].ID == part.ID {
-					s.Plan.Parts[j] = assigned
-					break
-				}
-			}
-			s.mu.Unlock()
-			updated = true
-		}
-		if updated {
-			if err := e.save(ctx, s, ""); err != nil {
-				return err
-			}
-		}
-		trees := make([]workspace.Worktree, len(wave))
-		for i, part := range wave {
-			if err := e.pinPartSkills(ctx, s, part); err != nil {
-				return err
-			}
-			tree := s.Attempts[part.ID]
-			member, err := s.member(part.Folder)
-			if err != nil {
-				return err
-			}
-			if tree.Path != "" && tree.Project != member.Repository {
-				retain(s, tree)
-				tree = workspace.Worktree{}
-			}
-			if tree.Path == "" || (len(s.Members) > 1 && tree.Composite == "") {
-				var err error
-				tree, err = e.preparePartAttempt(ctx, s, part)
-				if err != nil {
-					return err
-				}
-			}
-			trees[i] = tree
-		}
-		results, waveErr := e.runWave(ctx, s, wave, trees, packet)
+// subject is the message of the part's commit.
+func (p partSpec) subject() string { return "Part " + p.ID + ": " + p.Title }
 
-		if ctx.Err() != nil {
-			return ctx.Err()
-		}
-		if s.Quarantine != "" {
-			return errors.New(s.Quarantine)
-		}
-		hadUpdate := s.WaveUpdate != nil
-		var adopted []partResult
-		var resumable []partResult
-		var failures error
-		for _, result := range results {
-			if e.cfg.Skills != nil {
-				s.LearningEvidence = append(s.LearningEvidence, result.failures...)
-			}
-			if s.WaveUpdate.cancels(result.part.ID) {
-				if result.steered && result.observedProof && result.err == nil && result.check.Passed && result.check.TreeID == result.commit {
-					adopted = append(adopted, result)
-					continue
-				}
-				if result.reusable && s.WaveUpdate.KeepEdits[result.part.ID] {
-					resumable = append(resumable, result)
-				}
-				if err := e.partProgress(ctx, s, result.part, "cancelled", result.attempt, "Cancelled by the accepted revision", result.tree, result.provider, result.model); err != nil {
-					failures = errors.Join(failures, err)
-				}
-				continue
-			}
-			if result.err != nil {
-				if ctx.Err() == nil {
-					id := store.ProjectPartID(s.ProjectID, s.Plan.Milestone.Number, result.part.ID)
-					e.workerSettled(ctx, s, id, store.Author{ID: "worker:" + id, Name: result.workerName, Kind: "worker", Provider: result.provider, Model: result.model}, "", false, s.Plan.Revision)
-
-					failures = errors.Join(failures, e.partProgress(ctx, s, result.part, "blocked", result.attempt, result.err.Error(), result.tree, result.provider, result.model))
-				}
-				failures = errors.Join(failures, partExecutionError(result.part.ID, result.err))
-				continue
-			}
-			if err := e.combine(ctx, s, result, packet); err != nil {
-				if s.Advance == nil {
-					id := store.ProjectPartID(s.ProjectID, s.Plan.Milestone.Number, result.part.ID)
-					e.workerSettled(ctx, s, id, store.Author{ID: "worker:" + id, Name: result.workerName, Kind: "worker", Provider: result.provider, Model: result.model}, "", false, s.Plan.Revision)
-				}
-				failures = errors.Join(failures, partExecutionError(result.part.ID, err))
-				if s.Advance != nil {
-					return failures
-				}
-			}
-		}
-		transfers := append(slices.Clone(adopted), resumable...)
-		if err := e.finishWaveUpdate(ctx, s, transfers...); err != nil {
-			return errors.Join(failures, waveErr, err)
-		}
-		if err := e.finishRoutedResults(ctx, s, packet); err != nil {
-			return errors.Join(failures, waveErr, err)
-		}
-		if err := errors.Join(failures, waveErr); err != nil {
-			return err
-		}
-		if s.Parked {
-			return nil
-		}
-		if hadUpdate {
-			tip, err := e.cfg.Workspaces.InternalTip(ctx, s.Repository)
-			if err != nil {
-				return err
-			}
-			packet, err = e.contextPacket(ctx, s, tip)
-			if err != nil {
-				return err
-			}
+// reopen makes a part of p count as not done, and with it every part that
+// built on it.
+func (s *projectState) reopen(p plan, id string) {
+	if _, done := s.Completed[id]; !done {
+		return
+	}
+	delete(s.Completed, id)
+	for _, part := range p.Parts {
+		if slices.Contains(part.Dependencies, id) {
+			s.reopen(p, part.ID)
 		}
 	}
-	return nil
 }
 
-func (e *Engine) runPart(ctx context.Context, s *projectState, part partSpec, tree workspace.Worktree, packet string) (result partResult) {
-	result.part, result.tree = part, tree
-	ctx = context.WithValue(ctx, workerTargetKey{}, store.ProjectPartID(s.ProjectID, s.Plan.Milestone.Number, part.ID))
-	select {
-	case e.slots <- struct{}{}:
-		defer func() { <-e.slots }()
-	case <-ctx.Done():
-		result.err = ctx.Err()
-		return
-	}
-	actor := partRole(part)
-	ctx, clear := e.activity(ctx, actor, actor+" setting up the part", s.ChannelID,
-		"thread:"+store.ProjectPartID(s.ProjectID, s.Plan.Milestone.Number, part.ID))
-	defer clear()
-	if err := e.requireSettledScratch(ctx, s, tree); err != nil {
-		result.err = err
-		return
-	}
-	siblingRoots, err := e.partSiblingRoots(ctx, s, part.ID, tree)
+// prepareWavePart gives a part its folder, and reports whether it is the one
+// an earlier worker of the part left.
+func (e *Engine) prepareWavePart(ctx context.Context, s *projectState, part partSpec) (tree workspace.Worktree, resumed bool, err error) {
+	member, err := s.member(part.Folder)
 	if err != nil {
-		result.err = err
-		return
+		return workspace.Worktree{}, false, err
 	}
-	workspaceConfig, warmRoots, err := e.prepareCheckoutWorkspace(ctx, s, tree, true)
-	if err != nil {
-		result.err = err
-		return
+	s.mu.Lock()
+	tree = s.Attempts[part.ID]
+	s.mu.Unlock()
+	// A part that moved to another folder starts again; its old one is
+	// cleaned up.
+	if tree.Path == "" || !tree.Project.Equal(member.Repository) || len(tree.Siblings) != len(s.Members)-1 {
+		tree, err = e.preparePartAttempt(ctx, s, part)
+		return tree, false, err
 	}
-	head, err := e.cfg.Workspaces.WorktreeHead(ctx, tree)
-	if err != nil {
-		result.err = err
-		return
-	}
-	retained := head != tree.Base
-	if retained {
-		prior := e.recheckRetained(ctx, s, part, tree, head)
-		if prior.err != nil {
-			return prior
-		}
-		tree.Base, result.tree.Base = head, head
-	}
-	policy, err := e.costFor(ctx, s.ProjectID)
-	if err != nil {
-		result.err = err
-		return
-	}
-	if err := validatePlanCost(&plan{Parts: []partSpec{part}}, policy, e.costCatalog()); err != nil {
-		result.err = &mechanicalFailure{phase: "worker cost profile", cause: err}
-		return
-	}
+	return tree, true, e.cfg.Workspaces.UndoCheck(ctx, tree)
+}
 
-	model := ""
-	if part.Model != nil {
-		model = *part.Model
+// runPart runs the part's worker in its folder. resumed says that a worker
+// was there before, whose work is still in it.
+func (e *Engine) runPart(ctx context.Context, s *projectState, part partSpec, tree workspace.Worktree, resumed bool, packet string) (result partResult) {
+	result.part, result.tree = part, tree
+	if err := e.partAccess(ctx, s, part); err != nil {
+		result.err = err
+		return
 	}
-	effort := ""
-	role := "worker"
-	if part.Effort != nil {
-		effort = *part.Effort
+	if err := e.installPrograms(ctx, s, part); err != nil {
+		result.err = err
+		return
+	}
+	partID := s.partID(part.ID)
+	member := workerID(partID)
+	actor := "Worker"
+	ctx, clear := e.activity(ctx, actor, actor+" is setting up the part", s.ChannelID, "thread:"+partID)
+	defer clear()
+	siblingRoots := siblingRoots(tree)
+	workspaceConfig, err := e.prepareCheckoutWorkspace(ctx, s, tree, part.SeedFolders...)
+	if err != nil {
+		result.err = err
+		return
+	}
+	model, effort, role := "", "", "worker"
+	if part.Model != nil && part.Effort != nil {
+		model, effort = *part.Model, *part.Effort
 	}
 	if part.Narrow {
-		effort = "low"
-		role = "narrow"
+		model, effort, role = "", "low", "narrow"
 	}
-	partID := store.ProjectPartID(s.ProjectID, s.Plan.Milestone.Number, part.ID)
-	scope := turnScope{ProjectID: s.ProjectID, Image: part.Image, CompositeReadRoots: siblingRoots, UseHomeFolder: workspaceConfig.UseHomeFolder, WarmReadRoots: warmRoots, mcpDirectory: tree.Path, mcpChannels: []string{s.ChannelID, "thread:" + partID}, ReadRoots: []string{filepath.Dir(packet)}, Picks: s.PartSkills[part.ID], Pinned: len(s.PartSkills[part.ID]) > 0, EffortExplicit: part.Effort != nil, OfflineOnly: s.correctMilestoneActive()}
-	asker := &consultAsker{projectID: s.ProjectID, partID: part.ID, title: part.Title, partKey: partID, attemptTree: tree.Path}
-	if role == "worker" {
-		scope.appTools = e.consultTools(s, asker)
+	s.mu.Lock()
+	limited := s.limited[part.ID]
+	s.mu.Unlock()
+	picks, _ := e.cfg.Skills.Pick(part.Skills)
+	scope := turnScope{ProjectID: s.ProjectID, Image: part.Image, CompositeReadRoots: siblingRoots, GitData: tree.GitData(), UseHomeFolder: workspaceConfig.UseHomeFolder, mcpDirectory: tree.Path, ReadRoots: []string{filepath.Dir(packet)}, Picks: picks}
+	checkTool, err := e.workerCheckTool(s, part, tree, workspaceConfig)
+	if err != nil {
+		result.err = err
+		return
+	}
+	scope.Cache = checkTool.request.Cache
+	scope.AllowOutsideWorkerCommands = workspaceConfig.ChecksOutsideSandbox && normalWorkerAccess(role, true, scope)
+	scope.appTools = append(e.chatTools(s.ProjectID, member), checkTool.tool(), e.historyTool(s))
+	if scope.AllowOutsideWorkerCommands {
+		scope.appTools = append(scope.appTools, checkTool.hostCommandTool())
+	}
+	if limited != nil {
+		scope.AvoidProvider = limited.Provider
 	}
 	channel, err := e.open(ctx, tree.Path, role, effort, model, true, scope)
 	if err != nil {
 		result.err = err
+		if limited != nil {
+			result.err = limited // no other provider: the usage limit waits
+		}
 		return
 	}
-	result.provider, result.model = actualChoice(channel, model)
-	asker.set(result.provider, result.model)
-	actor, err = e.cfg.Store.StartPartWorker(ctx, s.RequesterID, s.ProjectID, partID, result.provider, result.model)
+	result.provider, result.model, effort = actualChoice(channel, model)
+	worker, err := e.cfg.Store.SetPartWorker(ctx, s.ProjectID, partID, true, result.provider, result.model, effort)
 	if err != nil {
 		closeChannel(channel)
 		result.err = err
 		return
 	}
+	actor = worker.Name
 	defer e.finishPartWorker(ctx, s, partID)
 	defer func() {
 		if configured, ok := channel.(*mcpChannel); ok && configured.session != nil {
 			if err := configured.closeMCP(); err != nil {
 				closeChannel(channel)
-				cause := &modelOutcomeError{Outcome: runner.OutcomeQuarantined, Detail: "MCP upstream exit could not be confirmed", cause: err}
-				cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
-				defer cancel()
-				s.mu.Lock()
-				defer s.mu.Unlock()
-				s.Quarantine = cause.Error()
-				retain(s, tree)
-				result.err = errors.Join(cause, e.saveLocked(cleanup, s, ""))
+				result.err = &modelOutcomeError{Outcome: runner.OutcomeFailed, Detail: "MCP upstream exit could not be confirmed", cause: err}
 				return
 			}
 		}
-		correction, _ := ctx.Value(waveSteerKey{}).(*waveSteer)
-		if correction == nil || result.provider != "claude" {
-			closeChannel(channel)
-			return
-		}
-		cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 8*time.Second)
-		defer cancel()
-		if err := channel.Close(cleanup); err != nil {
-			cause := &modelOutcomeError{Outcome: runner.OutcomeQuarantined, Detail: "Claude worker exit could not be confirmed", cause: err}
-			s.mu.Lock()
-			s.Quarantine = cause.Error()
-			retain(s, tree)
-			result.err = errors.Join(cause, e.saveLocked(cleanup, s, ""))
-			s.mu.Unlock()
-			return
-		}
-		if correction.reuse.Load() && correction.terminal.Load() && e.requireSettledScratch(cleanup, s, tree) == nil {
-			result.reusable = true
-		}
+		closeChannel(channel)
 	}()
 	result.workerName = actor
-	chatter := &workerChatter{
-		engine: e, state: s, part: partID, mode: e.chatterMode(ctx, s.RequesterID),
-		author: store.Author{ID: "worker:" + partID, Name: actor, Kind: "worker", Provider: result.provider, Model: result.model},
-	}
-	ctx = context.WithValue(ctx, chatterKey{}, chatter)
-	if source := s.RestartedParts[part.ID]; source != "" {
-		ctx = context.WithValue(ctx, restartedWorkerKey{}, restartedWorker{source, partID, actor})
-	}
-
-	title := plainChatter(part.Title)
-	handoff := actor + ", take the next part."
-	if title != "" {
-		handoff = actor + ", take “" + title + "”."
-	}
-	e.sendChatter(ctx, s, partID, fmt.Sprintf("chatter:handoff:%s:%d", partID, s.Plan.Revision), handoff, leadAuthor(s))
-	if activity, ok := ctx.Value(activityKey{}).(*activityScope); ok {
-		activity.actor = actor
-		setActivity(ctx, actor+" setting up the part")
-	}
-	if part.Prepare != nil {
-		_, manifestErr := os.Lstat(filepath.Join(tree.Path, "package.json"))
-		// In a new Node project, the worker may need to write package.json first.
-		if *part.Prepare != "npm-install" || !errors.Is(manifestErr, os.ErrNotExist) {
-			if err := e.prepare(ctx, tree.Path, *part.Prepare, time.Duration(part.Check.Timeout)*time.Second, warmRoots, siblingRoots); err != nil {
-				result.err = errors.Join(err, e.requireSettledScratch(context.WithoutCancel(ctx), s, tree))
-				return
-			}
-		}
-	}
-
-	input := workerPartInput(packet, tree.Path, part)
-	generated := make(map[string][32]byte)
-	var generatedPaths []string
-	ctx = withGeneratedImages(ctx, &generatedPaths, generated)
-	if len(siblingRoots) != 0 {
-		input += "\nRead-only sibling checkouts at frozen integration tips:\n" + strings.Join(siblingRoots, "\n")
-	}
-
-	if _, restarting := ctx.Value(restartedWorkerKey{}).(restartedWorker); restarting {
-		input += "\nInspect any surviving provisional edits. Keep only the work that fits this revised assignment and verify the corrected behavior."
-	}
-	if retained {
-		input += "\nYour retained provisional changes are already present. Inspect them and finish by running the exact check."
-	}
-	var attemptedReminder bool
-	var attemptNumber int
-	switched := false
-	for attemptNumber < 3 {
-		attemptNumber++
-		result.attempt = attemptNumber
-		e.consults.setAttempt(partID, attemptNumber)
-		status := "running"
-		if attemptNumber > 1 {
-			status = "fixing"
-		}
-		if err := e.partProgress(ctx, s, part, status, attemptNumber, "", tree, result.provider, result.model); err != nil {
+	author := store.Author{ID: member, Name: actor, Kind: "worker", Provider: result.provider, Model: result.model}
+	setActor(ctx, actor, "is setting up the part")
+	if resumed {
+		if err := e.finishedBefore(ctx, s, &result, checkTool); err != nil {
 			result.err = err
 			return
 		}
-		setActivity(ctx, actor+" working on the part")
-		var report workerReport
-		repaired := false
-		var reads []string
-		proof := &workerCheckProof{workspace: e.cfg.Workspaces, worktree: tree, planned: part.Check, expected: func(command string) bool {
-			if correction, ok := ctx.Value(waveSteerKey{}).(*waveSteer); ok {
-				if revised := correction.checkCommand(); revised != "" {
-					return revised == command
-				}
-			}
-			return part.Check.Command == command
-		}}
-		proof.reset()
-		turnCtx := context.WithValue(ctx, skillReadKey{}, &reads)
-		turnInput := input + "\nThe app runs the planned check on your finished work. Report the completed changes without invoking the planned check yourself."
-		if !workspaceConfig.ChecksOutsideSandbox {
-			turnCtx = context.WithValue(turnCtx, workerProofKey{}, proof)
-			checkLine, invocationErr := runner.WorkerCheckInvocation(channel, part.Check.Command)
-			if errors.Is(invocationErr, runner.ErrChannelPolicyChanged) && result.provider == "claude" {
-				// A Claude process can authorize exactly one immutable script.
-				// Reopen before dispatch, after proving the old process has stopped.
-				stopCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 8*time.Second)
-				closeErr := channel.Close(stopCtx)
-				if closeErr != nil {
-					cause := &modelOutcomeError{Outcome: runner.OutcomeQuarantined, Detail: "Claude worker exit could not be confirmed", cause: closeErr}
-					s.mu.Lock()
-					s.Quarantine = cause.Error()
-					retain(s, tree)
-					result.err = errors.Join(cause, e.saveLocked(stopCtx, s, ""))
-					s.mu.Unlock()
-					cancel()
-					return
-				}
-				cancel()
-				if err := e.requireSettledScratch(ctx, s, tree); err != nil {
-					result.err = err
-					return
-				}
-				fresh, openErr := e.open(ctx, tree.Path, role, effort, model, true, scope)
-				if openErr != nil {
-					result.err = openErr
-					return
-				}
-				provider, selectedModel := actualChoice(fresh, model)
-				if provider != result.provider || selectedModel != result.model {
-					closeChannel(fresh)
-					result.err = invocationErr
-					return
-				}
-				channel = fresh
-				checkLine, invocationErr = runner.WorkerCheckInvocation(channel, part.Check.Command)
-			}
-			if invocationErr != nil {
-				result.err = invocationErr
-				return
-			}
-			turnInput = input + "\n" + workerCheckInstruction(result.provider, checkLine, part.Check)
-		}
-		if err := e.askValid(turnCtx, channel, s, "WorkerReport", turnInput, &report, func() error { return validateReport(report) }, &repaired); err != nil {
-			var outcome *modelOutcomeError
-			provider, _ := runner.ChannelChoice(channel)
-			canSwitch := provider != "" && role == "worker" && !part.Image && !switched && attemptNumber < 3 &&
-				errors.As(err, &outcome) && outcome.Outcome == runner.OutcomeLimited
-			if !canSwitch {
-				result.err = err
-				return
-			}
-			if scratchErr := e.requireSettledScratch(ctx, s, tree); scratchErr != nil {
-				result.err = scratchErr
-				return
-			}
-			if configured, ok := channel.(*mcpChannel); ok && configured.session != nil {
-				if err := configured.closeMCP(); err != nil {
-					result.err = err
-					return
-				}
-			}
-			retry := scope
-			retry.AvoidProvider = provider
-			alternate, openErr := e.open(ctx, tree.Path, role, effort, model, true, retry)
-			if openErr != nil {
-				result.err = err
-				return
-			}
-			nextProvider, nextModel := runner.ChannelChoice(alternate)
-			if nextProvider == "" || nextProvider == provider {
-				closeChannel(alternate)
-				result.err = err
-				return
-			}
-			closeChannel(channel)
-			channel = alternate
-			result.provider, result.model = nextProvider, nextModel
-			chatter.author.Provider, chatter.author.Model = nextProvider, nextModel
-			asker.set(nextProvider, nextModel)
-			switched = true
-			input += "\nA previous provider stopped at its usage limit. Inspect existing worktree changes and complete the same assigned request; preserve work that already satisfies it."
-			continue
-		}
-		if err := e.requireSettledScratch(ctx, s, tree); err != nil {
-			result.err = err
-			return
-		}
-		if correction, ok := ctx.Value(waveSteerKey{}).(*waveSteer); ok {
-			replacement, summary, acknowledged := correction.corrected(report.Summary)
-			if acknowledged {
-				if replacement == nil || repaired || attemptNumber != 1 || report.Status != "done" || report.Prepare != nil {
-					result.err = errors.New("worker did not verify completion of the accepted live correction")
-					return
-				}
-				part, report.Summary = *replacement, summary
-				result.part, result.steered = part, true
-			}
-		}
-		result.summary = report.Summary
-		if chatter.muted.Load() {
-			result.summary = ""
-		}
-		if err := e.partReport(ctx, s, part, attemptNumber, result.summary, result.provider, result.model); err != nil {
-			result.err = err
-			return
-		}
-		switch report.Status {
-		case "blocked":
-			if chatter.muted.Load() {
-				result.err = errors.New("the worker reported a blocker")
-			} else {
-				result.err = errors.New(report.Blocker.Detail)
-			}
-			if !workspaceConfig.ChecksOutsideSandbox {
-				treeID, failed := proof.result(ctx, part.Check)
-				failed.TreeID = treeID
-				result.err = errors.Join(result.err, sandboxDenial(failed))
-			}
-			return
-		case "needs_prepare":
-			if err := e.prepare(ctx, tree.Path, *report.Prepare, time.Duration(part.Check.Timeout)*time.Second, warmRoots, siblingRoots); err != nil {
-				result.err = err
-				return
-			}
-			part.Prepare = report.Prepare
-			result.part = part
-			input = "The approved dependency recipe completed. Finish the part and report."
-			continue
-		}
-		if report.Prepare != nil {
-			part.Prepare = report.Prepare
-			result.part = part
-		}
-		if part.Prepare != nil && *part.Prepare == "npm-install" {
-			// Capture the approved lockfile before checking the frozen commit.
-			if err := e.prepare(ctx, tree.Path, *part.Prepare, time.Duration(part.Check.Timeout)*time.Second, warmRoots, siblingRoots); err != nil {
-				result.err = errors.Join(err, e.requireSettledScratch(context.WithoutCancel(ctx), s, tree))
-				return
-			}
-		}
-		if err := e.verifyPartSiblings(ctx, s, part.ID, tree); err != nil {
-			result.err = err
-			return
-		}
-		paths, err := e.cfg.Workspaces.ChangedPaths(ctx, tree)
-		if err != nil {
-			result.err = err
-			return
-		}
-		if len(paths) == 0 && !retained {
-			result.err = errors.New("worker produced no changed project files")
-			return
-		}
-		if s.correctMilestoneActive() && hasProjectInstructionEdits(paths) {
-			result.err = errors.New("the correct skill must report instruction changes in chat, not edit instruction files")
-			return
-		}
-		var exactTree string
-		var checked checks.Result
-		if workspaceConfig.ChecksOutsideSandbox {
-			if result.steered {
-				result.err = errors.New("the revised work must return through the saved plan before an app-run check")
-				return
-			}
-			stopCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 8*time.Second)
-			closeErr := channel.Close(stopCtx)
-			if closeErr != nil {
-				cause := &modelOutcomeError{Outcome: runner.OutcomeQuarantined, Detail: "worker exit could not be confirmed before app check", cause: closeErr}
-				s.mu.Lock()
-				s.Quarantine = cause.Error()
-				retain(s, tree)
-				result.err = errors.Join(cause, e.saveLocked(stopCtx, s, ""))
-				s.mu.Unlock()
-				cancel()
-				return
-			}
-			cancel()
-			if err := e.requireSettledScratch(ctx, s, tree); err != nil {
-				result.err = err
-				return
-			}
-			var folders []workspace.WarmFolder
-			for _, folder := range workspaceConfig.WarmFolders {
-				folders = append(folders, workspace.WarmFolder{Path: folder.Path, Mode: "copy"})
-			}
-			exactTree, checked, err = e.runWorkerHostCheck(ctx, s, part, tree, attemptNumber, folders)
-			if err != nil {
-				result.err = err
-				return
-			}
-		} else {
-			exactTree, checked = proof.result(ctx, part.Check)
-		}
-		if exactTree == "" {
-			if attemptedReminder || result.steered || attemptNumber == 3 {
-				result.err = errors.New("the worker did not run the exact check after its last changes")
-				return
-			}
-			attemptedReminder = true
-			input = "The app did not observe a qualifying check after the last file change. Run the exact check below and report its result."
-			continue
-		}
-		checked.TreeID = exactTree
-		output := checked.Stdout
-		if chatter.muted.Load() {
-			checked.Stdout = ""
-		}
-		if !checked.Passed {
-			if e.cfg.Skills != nil {
-				result.failures = append(result.failures, learningFailure{
-					Part: part.ID, Attempt: attemptNumber, Command: checked.Command,
-					Behavioral: true, Stdout: learningTail(checked.Stdout),
-				})
-			}
-			if err := e.partCheck(ctx, s, part, "part", checked, ""); err != nil {
-				result.err = err
-				return
-			}
-			if result.steered || attemptNumber == 3 {
-				result.err = checkFailure(checked)
-				if !workspaceConfig.ChecksOutsideSandbox {
-					result.err = errors.Join(result.err, e.noteWorkspaceCheckFailure(ctx, s, part.ID, checked))
-				}
-				return
-			}
-			if checked.ExitCode == nil {
-				result.err = checkFailure(checked)
-				return
-			}
-			if workspaceConfig.ChecksOutsideSandbox {
-				fresh, openErr := e.open(ctx, tree.Path, role, effort, model, true, scope)
-				if openErr != nil {
-					result.err = openErr
-					return
-				}
-				provider, selectedModel := actualChoice(fresh, model)
-				if provider != result.provider || selectedModel != result.model {
-					closeChannel(fresh)
-					result.err = errors.New("worker assignment changed while repairing an app-run check")
-					return
-				}
-				channel = fresh
-				input = workerPartInput(packet, tree.Path, part) + fmt.Sprintf("\nThe app's check exited with status %d. Fix the root cause and report again. Output:\n%s", *checked.ExitCode, learningTail(output+"\n"+checked.Stderr))
-				continue
-			}
-			input = fmt.Sprintf("Your check exited with status %d. Fix the root cause and run it again after your last edit. Output:\n%s",
-				*checked.ExitCode, output)
-			continue
-		}
-		if configured, ok := channel.(*mcpChannel); !workspaceConfig.ChecksOutsideSandbox && ok && configured.session != nil {
-			if err := configured.closeMCP(); err != nil {
-				result.err = err
-				return
-			}
-			if settledTree, _ := proof.result(ctx, part.Check); settledTree != exactTree {
-				result.err = errors.New("MCP changed the worktree after its last verified check")
-				return
-			}
-			paths, err = e.cfg.Workspaces.ChangedPaths(ctx, tree)
-			if err != nil {
-				result.err = err
-				return
-			}
-			if s.correctMilestoneActive() && hasProjectInstructionEdits(paths) {
-				result.err = errors.New("the correct skill must report instruction changes in chat, not edit instruction files")
-				return
-			}
-			if len(paths) == 0 && !retained {
-				result.err = errors.New("worker produced no changed project files")
-				return
-			}
-		}
-		images, err := verifyProjectImages(ctx, tree, part.Image, paths, report.Attachments, generated)
-		if err != nil {
-			result.err = err
-			return
-		}
-		if len(paths) == 0 {
-			result.commit = head
-		} else {
-			result.commit, err = e.cfg.Workspaces.CaptureCheckedTree(ctx, tree, paths, "Part "+part.ID+": "+part.Title, exactTree)
-			if err != nil {
-				result.err = err
-				return
-			}
-		}
-		checked.TreeID = result.commit
-		result.check, result.observedProof = checked, true
-		if e.cfg.Skills != nil {
-			e.recordSkillOutcome(ctx, s, result, reads)
-		}
-		if err := e.partCheck(ctx, s, part, "part", checked, ""); err != nil {
-			result.err = err
-			return
-		}
-		if len(images) != 0 {
-			if err := e.cfg.Store.SendPartMessage(ctx, s.RequesterID, store.PartMessageInput{
-				ProjectID: s.ProjectID, PartID: partID,
-				ClientID: fmt.Sprintf("images:%d:%d", s.Plan.Revision, attemptNumber),
-				Text:     "Images from the checked part.", Author: chatter.author, Images: images,
-			}); err != nil {
-				result.err = err
-				return
-			}
-		}
-		result.firstCleanPass = !workspaceConfig.ChecksOutsideSandbox && !result.steered && attemptNumber == 1 && part.Prepare == nil &&
-			!repaired && !chatter.steered.Load()
+	}
+	if err := e.partProgress(ctx, s, part, "running", "", tree, result.provider, result.model); err != nil {
+		result.err = err
 		return
 	}
-	result.err = errors.New("worker used all execution tries")
-	return
-}
-
-func (e *Engine) requireSettledScratch(ctx context.Context, s *projectState, tree workspace.Worktree) error {
-	verify, cancelVerify := context.WithTimeout(ctx, 5*time.Second)
-	defer cancelVerify()
-	found, err := e.cfg.Workspaces.HasRuntimeScratch(verify, tree)
-	if err != nil {
-		return err
-	}
-	if !found {
-		return nil
-	}
-	cause := &modelOutcomeError{Outcome: runner.OutcomeQuarantined, Detail: "attempt contains unreaped provider or check scratch"}
-	persist, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
-	defer cancel()
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.Quarantine = cause.Error()
-	s.Parked = true
-	retain(s, tree)
-	return errors.Join(cause, e.saveLocked(persist, s, ""))
-}
-
-func retain(s *projectState, tree workspace.Worktree) {
-	for _, prior := range s.Retained {
-		if prior.Path == tree.Path {
-			return
+	var report workerReport
+	turnCtx := context.WithValue(context.WithValue(ctx, seatKey{}, &seat{member: member, name: actor, channelID: s.ChannelID, commands: &checkTool.commands}), workerRunCheckKey{}, checkTool)
+	briefed := false
+	// turn has the worker work until its check passes. Its message is for the
+	// customer, or for the member it answers.
+	turn := func(input, to string) error {
+		setActor(ctx, actor, "is working on the part")
+		if !briefed {
+			chat, err := e.workerChat(ctx, s.ProjectID, member)
+			if err != nil {
+				return err
+			}
+			brief := workerPartInput(packet, tree.Path, part) + workerSubmoduleContext(tree, part) + "\n" + chat
+			if len(siblingRoots) != 0 {
+				brief += "\nRead-only sibling checkouts at frozen integration tips:\n" + strings.Join(siblingRoots, "\n")
+			}
+			if resumed {
+				brief += "\nThis part was worked on before, and that work is still in this folder. Look at it first and keep what fits the assignment."
+			}
+			input, briefed = strings.TrimSpace(brief+"\n"+input), true
 		}
-	}
-	s.Retained = append(s.Retained, tree)
-}
-
-func (e *Engine) combine(ctx context.Context, s *projectState, r partResult, packet string) error {
-	ctx, clear := e.activity(ctx, "App", "App integrating checked work", s.ChannelID,
-		"thread:"+store.ProjectPartID(s.ProjectID, s.Plan.Milestone.Number, r.part.ID))
-	defer clear()
-	if !r.observedProof || !successfulNarrowCheck(r.check, r.commit, r.part.Check.Command) {
-		return errors.New("integration requires the worker's verified check receipt")
-	}
-	commit := r.commit
-	// A repaired worker may have more than one provisional commit; combine the
-	// net changes since the recorded original worker base.
-	original := s.Attempts[r.part.ID].Base
-	if r.tree.Base != original {
-		var err error
-		commit, err = e.cfg.Workspaces.Squash(ctx, r.tree, original, r.commit, "Part "+r.part.ID+": "+r.part.Title)
+		input += "\nAfter your final edit, call the project tool run_check with no arguments and wait for its result. Do not separately run the planned check in a shell. Only report completion after the tool confirms success."
+		if err := e.askValid(turnCtx, channel, s, "WorkerReport", input, &report, func() error { return validateReport(report) }); err != nil {
+			return err
+		}
+		result.summary = strings.TrimSpace(result.summary + "\n" + report.Summary)
+		if err := e.partReport(ctx, s, partID, report.runID, report.Summary, author); err != nil {
+			return err
+		}
+		if report.Status == "blocked" {
+			e.sayReport(ctx, s, member, "", report)
+			err := fmt.Errorf("worker blocked: %s", report.Blocker.Detail)
+			if report.Blocker.Access != "" && normalWorkerAccess(role, true, scope) {
+				err = errors.Join(err, &accessNeed{access: report.Blocker.Access, what: report.Blocker.What})
+			}
+			return err
+		}
+		// The worker's own run_check result for these exact files is the proof.
+		checked, err := checkTool.result(ctx)
 		if err != nil {
 			return err
 		}
+		if err := e.cfg.Store.RecordPartCheck(ctx, store.PartCheckInput{ProjectID: s.ProjectID, PartID: partID, Check: *checkSummary(checked)}); err != nil {
+			return err
+		}
+		if !checked.Passed {
+			// The worker was told to report only after its check passed; the
+			// Lead decides what happens to a part reported with a failing check.
+			result.failures = append(result.failures, learningFailure{Part: part.ID, Command: checked.Command, Stdout: learningTail(checked.Stdout)})
+			return checkFailure(checked)
+		}
+		result.commit, result.check = checked.TreeID, checked
+		e.sayReport(ctx, s, member, to, report)
+		return nil
 	}
-	integration, err := e.cfg.Workspaces.Combine(ctx, r.tree.Project, commit)
-	conflicted := errors.Is(err, workspace.ErrConflict)
-	if conflicted {
-		retain(s, integration.Worktree)
-		if err := e.save(ctx, s, ""); err != nil {
+	if result.commit == "" {
+		if result.err = turn("", ""); result.err != nil {
+			return
+		}
+	}
+	result.err = e.reviewPart(ctx, s, &result, packet, scope, func(input string) error { return turn(input, reviewerID(s.ProjectID)) })
+	return
+}
+
+// finishedBefore takes up a part whose worker had finished when the work was
+// stopped: its last check passed on the files as they are, and nobody has
+// written to the worker since. Only the Reviewer's look is missing.
+func (e *Engine) finishedBefore(ctx context.Context, s *projectState, r *partResult, tool *workerCheckTool) error {
+	report, check, err := e.cfg.Store.PartReport(ctx, s.ProjectID, s.partID(r.part.ID))
+	if err != nil || !check.Passed || check.Command != r.part.Check.Command {
+		return err
+	}
+	commit, err := e.cfg.Workspaces.Commit(ctx, r.tree, r.part.subject())
+	if err != nil || commit != check.TreeID {
+		return err
+	}
+	tool.last = checks.Result{TreeID: commit, Command: check.Command, Passed: true, ExitCode: check.ExitCode, Stdout: check.OutputTail}
+	r.summary, r.commit, r.check = report, commit, tool.last
+	return nil
+}
+
+// switchProvider runs a part again after its worker hit a usage limit, when
+// the operator's switch setting is on. The next attempt avoids the limited
+// provider, and Resolve picks another. A second limit waits for the reset.
+func (e *Engine) switchProvider(ctx context.Context, s *projectState, r partResult) bool {
+	var outcome *modelOutcomeError
+	if !errors.As(r.err, &outcome) || outcome.Outcome != runner.OutcomeLimited || outcome.Provider == "" ||
+		r.part.Image || s.limited[r.part.ID] != nil {
+		return false
+	}
+	settings, err := e.cfg.Store.Settings(ctx)
+	if err != nil || !settings.SwitchWorkersOnLimit {
+		return false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.limited == nil {
+		s.limited = make(map[string]*modelOutcomeError)
+	}
+	s.limited[r.part.ID] = outcome
+	return true
+}
+
+func (e *Engine) combine(ctx context.Context, s *projectState, r partResult, packet string) error {
+	partID := s.partID(r.part.ID)
+	ctx, clear := e.activity(ctx, "App", "The app is adding the finished part to the project", s.ChannelID, "thread:"+partID)
+	defer clear()
+	receipt := partReceipt{ID: r.part.ID, Summary: r.summary, Provider: r.provider, Model: r.model, WorkerName: r.workerName,
+		Attempt: r.tree, Check: r.check, Review: r.review}
+	tip, err := e.cfg.Workspaces.InternalTip(ctx, r.tree.Project)
+	if err != nil {
+		return err
+	}
+	integration, err := e.cfg.Workspaces.Combine(ctx, r.tree.Project, tip, r.tree.Base, r.commit, r.part.subject())
+	if conflict := (*workspace.ConflictError)(nil); errors.As(err, &conflict) {
+		if integration, err = e.cfg.Workspaces.PrepareConflict(ctx, r.tree.Project, conflict); err != nil {
 			return err
 		}
 		repairModel, repairEffort := "", ""
@@ -811,272 +299,188 @@ func (e *Engine) combine(ctx context.Context, s *projectState, r partResult, pac
 				repairEffort = "low"
 			}
 		}
-		channel, openErr := e.open(ctx, integration.Worktree.Path, "conflict", repairEffort, repairModel, true, turnScope{ProjectID: s.ProjectID, ReadRoots: []string{filepath.Dir(packet)}, Picks: s.PartSkills[r.part.ID], EffortExplicit: repairEffort != "", Narrow: r.part.Narrow, OfflineOnly: s.correctMilestoneActive()})
+		picks, _ := e.cfg.Skills.Pick(r.part.Skills)
+		channel, openErr := e.open(ctx, integration.Worktree.Path, "conflict", repairEffort, repairModel, true, turnScope{ProjectID: s.ProjectID, GitData: integration.Worktree.GitData(), ReadRoots: []string{filepath.Dir(packet)}, Picks: picks, Narrow: r.part.Narrow})
 		if openErr != nil {
 			return openErr
 		}
-		partID := store.ProjectPartID(s.ProjectID, s.Plan.Milestone.Number, r.part.ID)
-		provider, model := actualChoice(channel, "")
-		if _, presenceErr := e.cfg.Store.StartPartWorker(ctx, s.RequesterID, s.ProjectID, partID, provider, model); presenceErr != nil {
+		provider, model, effort := actualChoice(channel, "")
+		if _, presenceErr := e.cfg.Store.SetPartWorker(ctx, s.ProjectID, partID, true, provider, model, effort); presenceErr != nil {
 			closeChannel(channel)
 			return presenceErr
 		}
-		var report workerReport
-		prompt := "Resolve the conflicts in " + strings.Join(integration.Conflicts, ", ") + " while preserving both parts. Do not run Git. Context: " + packet
-		askErr := e.askValid(ctx, channel, s, "WorkerReport", prompt, &report, func() error {
-			if report.Status != "done" {
-				return errors.New("a successful conflict resolution is required")
-			}
-			return validateReport(report)
-		})
-		closeChannel(channel)
+		integration, err = e.resolveConflicts(ctx, s, channel, integration, "Preserve both parts. Context: "+packet, r.part.subject())
 		e.finishPartWorker(ctx, s, partID)
-		if askErr != nil {
-			return askErr
-		}
-		if err := e.requireSettledScratch(ctx, s, integration.Worktree); err != nil {
-			return err
-		}
-		if s.correctMilestoneActive() {
-			paths, err := e.cfg.Workspaces.ChangedPaths(ctx, integration.Worktree)
-			if err != nil {
-				return err
-			}
-			if hasProjectInstructionEdits(paths) {
-				return errors.New("the correct skill must report instruction changes in chat, not edit instruction files")
-			}
-		}
-		integration, err = e.cfg.Workspaces.Resolve(ctx, integration, "Resolve "+r.part.ID)
 	}
 	if err != nil {
 		return err
 	}
-
-	if len(s.Plan.Parts) == 1 {
-		workerTree, err := e.cfg.Workspaces.CommitTree(ctx, r.tree.Project, r.commit)
-		if err != nil {
-			return err
-		}
-		integratedTree, err := e.cfg.Workspaces.CommitTree(ctx, r.tree.Project, integration.Commit)
-		if err != nil {
-			return err
-		}
-		if integratedTree != workerTree {
-			return errors.New("single-part integration changed the worker's checked tree")
-		}
+	if integration.Commit == tip {
+		// A part that changed nothing, such as one that only tests the others,
+		// is finished once its check passed. It has no commit to combine.
+		integration = workspace.Integration{Worktree: workspace.Worktree{Project: r.tree.Project}}
 	}
-	s.Advance = &partReceipt{ID: r.part.ID, Summary: r.summary, Provider: r.provider, Model: r.model, WorkerName: r.workerName,
-		Attempt: r.tree, AttemptHead: r.commit, AttemptNumber: r.attempt, Integration: integration, Check: r.check, WorkerObservedProof: true}
-	if composite, ok := s.ActiveComposites[r.part.ID]; ok && composite.Root == r.tree.Composite {
-		s.Advance.Inputs = slices.Clone(composite.Members)
-	}
-	if r.firstCleanPass && !conflicted && r.part.Narrow {
-		s.Advance.NarrowWorkerCheck = &r.check
-	}
-	for i, tree := range s.Retained {
-		if tree.Path == integration.Worktree.Path {
-			s.Retained = append(s.Retained[:i], s.Retained[i+1:]...)
-			break
-		}
-	}
-	if err := e.save(ctx, s, ""); err != nil {
-		return err
-	}
-	return e.finishPart(ctx, s)
+	receipt.Integration = integration
+	return e.finishPart(ctx, s, receipt)
 }
 
-func (e *Engine) finishPart(ctx context.Context, s *projectState) error {
-	item := s.Advance
-	ignored, err := e.cfg.Workspaces.HasIgnoredOutputs(ctx, item.Attempt)
+// resolveConflicts has the worker on channel resolve the folder's merge
+// conflicts, closes the channel and commits the result.
+func (e *Engine) resolveConflicts(ctx context.Context, s *projectState, channel runner.Channel, integration workspace.Integration, prompt, subject string) (workspace.Integration, error) {
+	var report workerReport
+	prompt = "Resolve the merge conflicts in " + strings.Join(integration.Conflicts, ", ") + ". The app commits the resolution. " + prompt
+	err := e.askValid(ctx, channel, s, "WorkerReport", prompt, &report, func() error {
+		if report.Status != "done" {
+			return errors.New("a successful conflict resolution is required")
+		}
+		return validateReport(report)
+	})
+	closeChannel(channel)
+	if err != nil {
+		return integration, err
+	}
+	return e.cfg.Workspaces.Resolve(ctx, integration, subject)
+}
+
+// finishPart saves the combined part, then moves the folder's private
+// integration ref to it with Git's compare-and-swap. A crash in between is
+// settled from the saved parts by syncIntegration.
+func (e *Engine) finishPart(ctx context.Context, s *projectState, item partReceipt) error {
+	s.mu.Lock()
+	s.Completed[item.ID] = item
+	delete(s.Attempts, item.ID)
+	err := e.saveLocked(ctx, s)
+	s.mu.Unlock()
 	if err != nil {
 		return err
 	}
-	if err := e.cfg.Workspaces.Advance(ctx, item.Integration.Worktree.Project, item.Integration.Worktree.Base, item.Integration.Commit); err != nil {
+	if item.Integration.Commit != "" {
+		if err := e.cfg.Workspaces.Advance(ctx, item.Integration.Worktree.Project, item.Integration.Worktree.Base, item.Integration.Commit); err != nil {
+			return err
+		}
+	}
+	if err := e.cfg.Workspaces.Finish(item.Attempt); err != nil {
 		return err
 	}
 	for _, part := range s.Plan.Parts {
 		if part.ID != item.ID {
 			continue
 		}
-
-		if err := e.partProgress(ctx, s, part, "merged", item.AttemptNumber, item.Summary, workspace.Worktree{}, item.Provider, item.Model); err != nil {
+		if err := e.partProgress(ctx, s, part, "merged", item.Summary, workspace.Worktree{}, item.Provider, item.Model); err != nil {
 			return err
 		}
-		id := store.ProjectPartID(s.ProjectID, s.Plan.Milestone.Number, part.ID)
-		e.workerSettled(ctx, s, id, store.Author{ID: "worker:" + id, Name: item.WorkerName, Kind: "worker", Provider: item.Provider, Model: item.Model}, item.Summary, true, s.Plan.Revision)
 		break
 	}
-	s.Completed[item.ID] = *item
-	if s.Narrow != nil && s.Narrow.PartID == item.ID {
-		s.Narrow = nil
-	}
-	delete(s.Attempts, item.ID)
-	s.Advance = nil
-
-	if composite, ok := s.ActiveComposites[item.ID]; ok && composite.Root == item.Attempt.Composite {
-		for i, member := range composite.Members {
-			if member.Path == item.Attempt.Path {
-				composite.Members[i] = settled(item.Attempt, item.AttemptHead)
-			}
-		}
-		if ignored {
-			retain(s, item.Attempt)
-			delete(s.ActiveComposites, item.ID)
-			s.RetainedComposites = append(s.RetainedComposites, composite)
-		} else {
-			delete(s.ActiveComposites, item.ID)
-			s.CompositeCleanup = append(s.CompositeCleanup, composite)
-		}
-	} else if ignored {
-		retain(s, item.Attempt)
-	} else {
-		s.Cleanup = append(s.Cleanup, settled(item.Attempt, item.AttemptHead))
-	}
-	s.Cleanup = append(s.Cleanup, settled(item.Integration.Worktree, item.Integration.Commit))
-	if err := e.save(ctx, s, ""); err != nil {
-		return err
-	}
-	return e.flushCleanup(ctx, s)
-}
-
-func (e *Engine) recipes(s *projectState, extra *string) []*string {
-	result := []*string{}
-	for _, part := range s.Plan.Parts {
-		if _, ok := s.Completed[part.ID]; ok && part.Prepare != nil {
-			result = append(result, part.Prepare)
+	if !slices.ContainsFunc(s.Plan.sinks(), func(part partSpec) bool { return part.ID == item.ID }) {
+		// The others may still build for hours, and a copy can be large.
+		if err := e.cfg.Workspaces.Drop(ctx, append([]workspace.Worktree{item.Attempt}, item.Attempt.Siblings...)...); err != nil {
+			slog.Warn("Agent Chat kept a finished part's copy for now", "part", item.ID, "error", err)
 		}
 	}
-	if extra != nil {
-		result = append(result, extra)
-	}
-	return result
-}
-
-func (e *Engine) checkExact(ctx context.Context, s *projectState, commit string, spec checkSpec, recipes []*string) (checks.Result, error) {
-	if superficialCheck(spec.Command) {
-		return checks.Result{}, &mechanicalFailure{phase: "check", cause: errors.New("replace the source-text or file-existence check with a behavioral assertion")}
-	}
-	if scope, ok := ctx.Value(activityKey{}).(*activityScope); ok {
-		scope.update("App running a check")
-		defer scope.update(scope.base)
-	} else {
-		var clear func()
-		ctx, clear = e.activity(ctx, "App", "App running a check", s.ChannelID)
-		defer clear()
-	}
-	if err := e.admitWork(s.Repository.Folder); err != nil {
-		return checks.Result{}, err
-	}
-	tree, err := e.cfg.Workspaces.Prepare(ctx, s.Repository, commit)
-	if err != nil {
-		return checks.Result{}, err
-	}
-	workspaceConfig, warmRoots, err := e.prepareCheckoutWorkspace(ctx, s, tree, false)
-	if err != nil {
-		return checks.Result{}, errors.Join(err, e.cleanupChecked(ctx, s, tree, false))
-	}
-	chain := toolchain(tree.Path, spec.Command)
-	timeout := time.Duration(spec.Timeout) * time.Second
-	seen := map[string]bool{}
-	for _, recipe := range recipes {
-		if recipe == nil {
-			continue
-		}
-		checkRecipe := *recipe
-		if checkRecipe == "npm-install" {
-			checkRecipe = "npm-ci"
-		}
-		if seen[checkRecipe] {
-			continue
-		}
-		seen[checkRecipe] = true
-		if err := e.prepare(ctx, tree.Path, checkRecipe, timeout, warmRoots); err != nil {
-			if hold := e.requireSettledScratch(context.WithoutCancel(ctx), s, tree); hold != nil {
-				return checks.Result{}, errors.Join(err, hold)
-			}
-			return checks.Result{}, errors.Join(err, e.cleanupChecked(ctx, s, tree, false))
-		}
-	}
-	result, err := e.cfg.Checks.Run(ctx, checks.Request{Worktree: tree.Path, TreeID: commit, Command: spec.Command, Toolchain: chain, Timeout: timeout, AllowNetwork: true, UseHomeFolder: workspaceConfig.UseHomeFolder, WarmReadRoots: warmRoots})
-	if errors.Is(err, checks.ErrDependencyPreparation) {
-		err = &mechanicalFailure{phase: "dependency preparation", cause: err}
-	}
-	if hold := e.requireSettledScratch(context.WithoutCancel(ctx), s, tree); hold != nil {
-		return result, errors.Join(err, hold)
-	}
-	return result, errors.Join(err, e.cleanupChecked(ctx, s, tree, err == nil && result.Passed))
-}
-
-func (e *Engine) prepare(ctx context.Context, path, recipe string, timeout time.Duration, roots ...[]string) error {
-	if err := e.admitWork(path); err != nil {
-		return err
-	}
-	request := checks.PrepareRequest{Worktree: path, Recipe: recipe, Timeout: timeout}
-	if len(roots) > 0 {
-		request.WarmReadRoots = roots[0]
-	}
-	if len(roots) > 1 {
-		request.CompositeReadRoots = roots[1]
-	}
-	result, err := e.cfg.Checks.Prepare(ctx, request)
-	if err != nil {
-		return &mechanicalFailure{phase: "preparation " + recipe, cause: err}
-	}
-	if !result.Passed {
-		return &mechanicalFailure{phase: "preparation " + recipe, cause: checkFailure(result)}
-	}
+	e.signal() // messages for the worker are the Lead's from now on
 	return nil
 }
 
-func (e *Engine) prepareCheckoutWorkspace(ctx context.Context, s *projectState, tree workspace.Worktree, worker bool) (store.ProjectWorkspace, []string, error) {
-	config, err := e.cfg.Store.ProjectWorkspace(ctx, s.RequesterID, s.ProjectID)
+// syncIntegration lines each folder's private integration ref up with the
+// parts the saved milestone counts as done: the saved parts are the record,
+// and Git's ref follows them after a crash or once a part was reopened.
+func (e *Engine) syncIntegration(ctx context.Context, s *projectState) error {
+	kept := make(map[string]bool, len(s.Completed))
+	for id := range s.Completed {
+		kept[id] = true
+	}
+	changed, err := e.lineUp(ctx, s, s.Plan, kept)
+	if err != nil || !changed {
+		return err
+	}
+	return e.save(ctx, s)
+}
+
+// lineUp puts each folder's private integration ref on the combined work of
+// the kept parts, with Git's compare-and-swap (`update-ref new old`). Where
+// their commits no longer build on each other, because a part between them
+// went, Git combines them again from the milestone's start, in plan order. A
+// part Git can't re-apply is no longer done, so its worker builds it again.
+// It reports whether the finished parts changed, which the caller saves; after
+// a crash before that, syncIntegration does the same from the saved ones.
+func (e *Engine) lineUp(ctx context.Context, s *projectState, next plan, kept map[string]bool) (changed bool, err error) {
+	for _, member := range s.Members {
+		expected, err := e.cfg.Workspaces.InternalTip(ctx, member.Repository)
+		if err != nil {
+			return changed, err
+		}
+		var parts []partSpec
+		combined := map[string]string{} // each kept part's commit by the one under it
+		for _, part := range next.Parts {
+			receipt, done := s.Completed[part.ID]
+			project := receipt.Integration.Worktree.Project
+			here := project.Equal(member.Repository) || len(s.Members) == 1 && project.Equal(workspace.Project{})
+			if done && kept[part.ID] && here && receipt.Integration.Commit != receipt.Integration.Worktree.Base {
+				parts = append(parts, part)
+				combined[receipt.Integration.Worktree.Base] = receipt.Integration.Commit
+			}
+		}
+		tip := member.start()
+		for range parts {
+			tip = combined[tip]
+		}
+		if tip == "" {
+			tip = member.start()
+			for _, part := range parts {
+				receipt := s.Completed[part.ID]
+				integration, err := e.cfg.Workspaces.Combine(ctx, member.Repository, tip, receipt.Integration.Worktree.Base, receipt.Integration.Commit, part.subject())
+				if errors.Is(err, workspace.ErrConflict) {
+					// Parts that built on it go too, in any folder.
+					s.mu.Lock()
+					s.reopen(next, part.ID)
+					s.mu.Unlock()
+					_, err := e.lineUp(ctx, s, next, kept)
+					return true, err
+				}
+				if err != nil {
+					return changed, fmt.Errorf("re-applying part %s: %w", part.ID, err)
+				}
+				receipt.Integration, changed = integration, true
+				s.mu.Lock()
+				s.Completed[part.ID] = receipt
+				s.mu.Unlock()
+				tip = integration.Commit
+			}
+		}
+		if err := e.cfg.Workspaces.Advance(ctx, member.Repository, expected, tip); err != nil {
+			return changed, err
+		}
+	}
+	return changed, nil
+}
+
+func (e *Engine) prepareCheckoutWorkspace(ctx context.Context, s *projectState, tree workspace.Worktree, seedFolders ...string) (store.ProjectWorkspace, error) {
+	config, err := e.cfg.Store.ProjectWorkspace(ctx, s.ProjectID)
 	if err != nil {
-		return config, nil, err
+		return config, err
 	}
 	// Warm selections are relative to the primary project folder.
 	if tree.Project.CommonDir != s.Repository.CommonDir {
 		config.WarmFolders = nil
 	}
-	folders := make([]workspace.WarmFolder, 0, len(config.WarmFolders))
-	for _, folder := range config.WarmFolders {
-		folders = append(folders, workspace.WarmFolder{Path: folder.Path, Mode: folder.Mode})
+	if err := e.cfg.Workspaces.PrepareWarmInputs(ctx, tree, config.WarmFolders, seedFolders...); err != nil {
+		return config, fmt.Errorf("warm folder setup: %w", err)
 	}
-	linksVerified := warmLinksVerified(e.cfg.Checks)
-	if worker {
-		linksVerified = linksVerified && warmLinksVerified(e.cfg.Runner)
-	}
-	roots, err := e.cfg.Workspaces.PrepareWarmInputs(ctx, tree, folders, linksVerified)
-	if err != nil && !errors.Is(err, context.Canceled) && !errors.Is(err, context.DeadlineExceeded) {
-		err = &mechanicalFailure{phase: "warm folder setup", cause: err}
-	}
-	return config, roots, err
-}
-
-func warmLinksVerified(runtime any) bool {
-	capability, ok := runtime.(interface{ WarmLinksVerified() bool })
-	return ok && capability.WarmLinksVerified()
-}
-
-func toolchain(folder, command string) checks.Toolchain {
-	// Check commands often collect test output with a POSIX substitution,
-	// where "go" is attached to "$(" rather than separated by whitespace.
-	words := strings.FieldsFunc(command, func(r rune) bool {
-		return unicode.IsSpace(r) || strings.ContainsRune("();|&", r)
-	})
-	for _, word := range words {
-		switch filepath.Base(word) {
-		case "go":
-			return checks.ToolchainGo
-		case "node", "npm", "npx":
-			return checks.ToolchainNode
-		}
-	}
-	if _, err := os.Stat(filepath.Join(folder, "go.mod")); err == nil {
-		return checks.ToolchainGo
-	}
-	return checks.ToolchainNode
+	return config, nil
 }
 
 func checkFailure(result checks.Result) error {
-	return &mechanicalFailure{phase: "check", cause: errors.Join(fmt.Errorf("%q failed: %s", result.Command, strings.TrimSpace(result.Stdout+"\n"+result.Stderr)), sandboxDenial(result))}
+	return fmt.Errorf("check %q failed: %s", result.Command, strings.TrimSpace(result.Stdout+"\n"+result.Stderr))
+}
+
+func workerPartInput(packet, worktree string, part partSpec) string {
+	input := fmt.Sprintf("Read the project context at %s. Your part is %s (%s). Goal: %s. Requirements: %s. Work only in %s.",
+		packet, part.ID, part.Title, part.Goal, strings.Join(part.Requirements, ", "), worktree)
+	if len(part.Submodules)+len(part.ReadSubmodules) > 0 {
+		input += fmt.Sprintf("\nWritable submodules: %v. Read-only submodules: %v. These are local paths under your checkout; the app commits child changes and records the pointers.", part.Submodules, part.ReadSubmodules)
+	}
+	if part.Image {
+		input += "\nUse the native image generation tool for this part. Move the app-imported image to the project's requested path without changing its bytes, then run the check. Show it in the chat."
+	}
+	return input
 }

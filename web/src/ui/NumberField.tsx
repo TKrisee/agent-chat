@@ -4,7 +4,7 @@
 // earlier saves don't overwrite a newer edit.
 import { useEffect, useRef, useState } from 'preact/hooks';
 
-export const NUMBER_SAVE_DELAY_MS = 600;
+const NUMBER_SAVE_DELAY_MS = 600;
 
 export function NumberField({ value, min, max, onChange, label, unit }: {
   value: number; min: number; max: number; onChange: (n: number) => Promise<boolean>; label: string; unit?: (n: number) => string;

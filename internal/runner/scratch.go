@@ -1,103 +1,104 @@
 package runner
 
 import (
+	"cmp"
 	"errors"
 	"io/fs"
+	"maps"
 	"os"
-	"os/exec"
 	"path/filepath"
-	"runtime"
+	"slices"
 	"strings"
-	"time"
+
+	"github.com/TKrisee/agent-chat/internal/checkscratch"
 )
 
-type workerScratch struct{ path string }
+// turnScratch is a run's own folder outside the project copy. It holds the
+// run's TMPDIR and a private home, which commands use unless the project's
+// home-folder switch is on. It is emptied after every turn and removed with
+// the channel, so nothing a turn wrote there outlives it. What package
+// managers download goes to cache, which the project keeps.
+type turnScratch struct {
+	temp                *checkscratch.Temp
+	operatorHome, cache string
+}
 
-func reserveWorkerScratch(work string) (workerScratch, error) {
-	path, err := os.MkdirTemp(work, ".agentchat-worker-")
+func newTurnScratch(owner, operatorHome, cache string) (*turnScratch, error) {
+	temp, err := checkscratch.NewTemp(owner)
 	if err != nil {
-		return workerScratch{}, err
+		return nil, err
 	}
-	if err := os.Remove(path); err != nil {
-		return workerScratch{}, err
-	}
-	return workerScratch{path: path}, nil
+	return &turnScratch{temp: temp, operatorHome: operatorHome, cache: cache}, nil
 }
 
-func (s workerScratch) policy(home string) map[string]any {
-	dirs := []string{"/usr/bin", "/bin", "/usr/sbin", "/sbin"}
-	for _, name := range []string{"go", "node"} {
-		if binary, err := exec.LookPath(name); err == nil && filepath.IsAbs(binary) {
-			dirs = append([]string{filepath.Dir(binary)}, dirs...)
-		}
+func (s *turnScratch) privateHome() string { return filepath.Join(s.temp.Path, "home") }
+
+func (s *turnScratch) tmp() string { return filepath.Join(s.temp.Path, "tmp") }
+
+// writable lists the folders a sandboxed command may write besides the copy.
+func (s *turnScratch) writable() []string {
+	folders := []string{s.privateHome(), s.tmp()}
+	if s.cache != "" {
+		folders = append(folders, s.cache)
 	}
-	env := map[string]string{
-		"PATH": strings.Join(dirs, ":"), "HOME": filepath.Join(s.path, "home"), "TMPDIR": filepath.Join(s.path, "tmp"),
-		"TMP": filepath.Join(s.path, "tmp"), "TEMP": filepath.Join(s.path, "tmp"),
-		"XDG_CACHE_HOME": filepath.Join(s.path, "cache"), "XDG_CONFIG_HOME": filepath.Join(s.path, "home"),
-		"GOCACHE": filepath.Join(s.path, "go-build"), "GOMODCACHE": filepath.Join(s.path, "go-mod"),
-		"npm_config_cache": filepath.Join(s.path, "npm"), "GOPROXY": "off", "GOTOOLCHAIN": "local", "GOWORK": "off", "GOENV": "off",
-		"npm_config_offline": "true",
-	}
-	if home != "" {
-		env["HOME"] = home
-	}
-	return map[string]any{"inherit": "none", "set": env}
+	return folders
 }
 
-func (s workerScratch) create() error {
-	if s.path == "" {
+// env is the one environment the app gives a run's commands.
+func (s *turnScratch) env() map[string]string {
+	tmp, env := s.tmp(), checkscratch.Env(s.cache)
+	maps.Copy(env, map[string]string{
+		"PATH": launchExecutablePath(), "HOME": cmp.Or(s.operatorHome, s.privateHome()),
+		"TMPDIR": tmp, "TMP": tmp, "TEMP": tmp,
+	})
+	return env
+}
+
+// prepare makes the run's folders before a turn.
+func (s *turnScratch) prepare() error {
+	if s == nil {
 		return nil
 	}
-	if err := os.Mkdir(s.path, 0700); err != nil {
-		return err
-	}
-	for _, name := range []string{"home", "tmp", "cache", "go-build", "go-mod", "npm"} {
-		if err := os.Mkdir(filepath.Join(s.path, name), 0700); err != nil {
-			return errors.Join(err, s.remove())
+	for _, dir := range s.writable() {
+		if err := os.MkdirAll(dir, 0700); err != nil {
+			return err
 		}
-	} // Seed the mode written by "go telemetry off" in the disposable home.
-	// No Go subprocess or user configuration is needed on the turn path.
-	telemetry := s.telemetryDirectory()
-	if err := os.MkdirAll(telemetry, 0700); err != nil {
-		return errors.Join(err, s.remove())
 	}
-	mode := []byte("off " + time.Now().UTC().Format(time.DateOnly))
-	if err := os.WriteFile(filepath.Join(telemetry, "mode"), mode, 0600); err != nil {
-		return errors.Join(err, s.remove())
-	}
-
 	return nil
 }
 
-func (s workerScratch) telemetryDirectory() string {
-	config := filepath.Join(s.path, "home")
-	if runtime.GOOS == "darwin" {
-		config = filepath.Join(config, "Library", "Application Support")
-	}
-	// Outside macOS this scratch policy sets XDG_CONFIG_HOME to the same home.
-	return filepath.Join(config, "go", "telemetry")
-}
-
-func (s workerScratch) remove() error {
-	if s.path == "" {
+// clear empties the scratch after a turn.
+func (s *turnScratch) clear() error {
+	if s == nil {
 		return nil
 	}
-	err := filepath.WalkDir(s.path, func(path string, d fs.DirEntry, err error) error {
-		if err != nil {
-			return err
-		}
-		if !d.IsDir() {
-			return nil
-		}
-		info, err := d.Info()
-		if err != nil {
-			return err
-		}
-		return os.Chmod(path, info.Mode().Perm()|0700)
-	})
-	if errors.Is(err, os.ErrNotExist) {
-		err = nil
+	return s.temp.Clear()
+}
+
+func (s *turnScratch) close() error {
+	if s == nil {
+		return nil
 	}
-	return errors.Join(err, os.RemoveAll(s.path))
+	err := s.clear()
+	if errors.Is(err, fs.ErrNotExist) {
+		err = nil // already removed
+	}
+	return errors.Join(err, s.temp.Close())
+}
+
+// Keep only absolute launch paths. Empty or relative entries can resolve
+// against the disposable repository rather than the operator's installation.
+func launchExecutablePath() string {
+	var dirs []string
+	for _, dir := range filepath.SplitList(os.Getenv("PATH")) {
+		if filepath.IsAbs(dir) && !slices.Contains(dirs, dir) {
+			dirs = append(dirs, dir)
+		}
+	}
+	for _, path := range []string{"/usr/bin", "/bin", "/usr/sbin", "/sbin"} {
+		if !slices.Contains(dirs, path) {
+			dirs = append(dirs, path)
+		}
+	}
+	return strings.Join(dirs, string(os.PathListSeparator))
 }

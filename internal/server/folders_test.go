@@ -2,19 +2,13 @@ package server
 
 import (
 	"encoding/json"
-	"io"
-	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"os"
 	"path/filepath"
 	"runtime"
-	"strings"
 	"testing"
-	"testing/fstest"
-
-	"github.com/TKrisee/agent-chat/internal/store"
 )
 
 func TestFolderEndpointListsOnlyVisibleRealDirectories(t *testing.T) {
@@ -40,36 +34,16 @@ func TestFolderEndpointListsOnlyVisibleRealDirectories(t *testing.T) {
 	if !linkAvailable && runtime.GOOS != "windows" {
 		t.Fatal("could not create fixture symlink")
 	}
-	host := "127.0.0.1:61000"
-	origin := "http://" + host
-	database, err := store.Open(filepath.Join(t.TempDir(), "test.sqlite3"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer database.Close()
-	server, err := New(database, host, fstest.MapFS{}, slog.New(slog.NewTextHandler(io.Discard, nil)))
-	if err != nil {
-		t.Fatal(err)
-	}
-	launch := launchURL(t, server)
-	bootstrap := httptest.NewRequest(http.MethodPost, origin+"/api/session", nil)
-	bootstrap.Header.Set("Origin", origin)
-	bootstrap.Header.Set("Authorization", "Bearer "+strings.TrimPrefix(launch.Fragment, "t="))
-	signedIn := httptest.NewRecorder()
-	server.ServeHTTP(signedIn, bootstrap)
-	cookies := signedIn.Result().Cookies()
-	if signedIn.Code != http.StatusOK || len(cookies) != 1 {
-		t.Fatal("folder fixture failed to authenticate")
-	}
-	fetch := func(method, path, requestOrigin, site string, authenticated bool) *httptest.ResponseRecorder {
-		req := httptest.NewRequest(method, origin+"/api/folders?path="+url.QueryEscape(path), nil)
+	server := newHandler(t, openStore(t, nil), "127.0.0.1:61000")
+	origin := server.origin
+	cookie := signIn(t, server)
+	fetch := func(path, requestOrigin, site string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodGet, origin+"/api/folders?path="+url.QueryEscape(path), nil)
 		if requestOrigin != "" {
 			req.Header.Set("Origin", requestOrigin)
 		}
 		req.Header.Set("Sec-Fetch-Site", site)
-		if authenticated {
-			req.AddCookie(cookies[0])
-		}
+		req.AddCookie(cookie)
 		res := httptest.NewRecorder()
 		server.ServeHTTP(res, req)
 		return res
@@ -87,30 +61,27 @@ func TestFolderEndpointListsOnlyVisibleRealDirectories(t *testing.T) {
 			}
 		}
 	}
-	check(fetch(http.MethodGet, "", "", "same-origin", true), home, "alpha", "zeta")
-	check(fetch(http.MethodGet, "~/alpha", origin, "", true), filepath.Join(home, "alpha"), "subdir")
-	check(fetch(http.MethodGet, filepath.Join(home, "zeta"), origin, "", true), filepath.Join(home, "zeta"))
+	check(fetch("", "", "same-origin"), home, "alpha", "zeta")
+	check(fetch("~/alpha", origin, ""), filepath.Join(home, "alpha"), "subdir")
+	check(fetch(filepath.Join(home, "zeta"), origin, ""), filepath.Join(home, "zeta"))
 
 	for _, tc := range []struct {
-		method, path, origin, site string
-		signedIn                   bool
-		want                       int
+		path, origin, site string
+		want               int
 	}{
-		{http.MethodGet, home, origin, "", false, http.StatusUnauthorized},
-		{http.MethodGet, home, "https://foreign.invalid", "cross-site", true, http.StatusForbidden},
-		{http.MethodGet, home, "", "same-site", true, http.StatusForbidden},
-		{http.MethodPost, home, origin, "", true, http.StatusMethodNotAllowed},
-		{http.MethodGet, "relative", origin, "", true, http.StatusBadRequest},
-		{http.MethodGet, filepath.Join(home, ".private"), origin, "", true, http.StatusNotFound},
-		{http.MethodGet, filepath.Join(home, "ordinary.txt"), origin, "", true, http.StatusNotFound},
-		{http.MethodGet, filepath.Join(home, "missing"), origin, "", true, http.StatusNotFound},
+		{home, "https://foreign.invalid", "cross-site", http.StatusForbidden},
+		{home, "", "same-site", http.StatusForbidden},
+		{"relative", origin, "", http.StatusBadRequest},
+		{filepath.Join(home, ".private"), origin, "", http.StatusNotFound},
+		{filepath.Join(home, "ordinary.txt"), origin, "", http.StatusNotFound},
+		{filepath.Join(home, "missing"), origin, "", http.StatusNotFound},
 	} {
-		if res := fetch(tc.method, tc.path, tc.origin, tc.site, tc.signedIn); res.Code != tc.want {
-			t.Errorf("%s %q returned %d, want %d", tc.method, tc.path, res.Code, tc.want)
+		if res := fetch(tc.path, tc.origin, tc.site); res.Code != tc.want {
+			t.Errorf("%q returned %d, want %d", tc.path, res.Code, tc.want)
 		}
 	}
 	if linkAvailable {
-		if res := fetch(http.MethodGet, filepath.Join(link, "subdir"), origin, "", true); res.Code != http.StatusNotFound {
+		if res := fetch(filepath.Join(link, "subdir"), origin, ""); res.Code != http.StatusNotFound {
 			t.Fatalf("folder listing traversed a symbolic link: %d", res.Code)
 		}
 	}

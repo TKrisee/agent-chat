@@ -1,11 +1,11 @@
 import { useEffect, useRef, useState } from 'preact/hooks';
 import { Select } from './Select';
-import type { State } from '../store';
-import type { Attachment, Engine, SearchHit } from '../contract';
-import { time } from './format';
+import type { Attachment, Engine, SearchHit, Snapshot } from '../contract';
+import { bytes, time } from './format';
+import { Markdown } from './Markdown';
 
 export function SearchOverlay({ s, engine, projectId, onClose, go }: {
-  s: State; engine: Engine; projectId?: string; onClose: () => void; go: (channelId: string, messageId?: string, threadOf?: string) => void;
+  s: Snapshot; engine: Engine; projectId?: string; onClose: () => void; go: (channelId: string, messageId?: string, threadOf?: string) => void;
 }) {
   const [q, setQ] = useState('');
   const [scope, setScope] = useState(projectId ?? '');
@@ -45,8 +45,8 @@ export function SearchOverlay({ s, engine, projectId, onClose, go }: {
 
 export interface ViewerItem { attachment: Attachment; messageId: string; channelId: string; at: string; authorName: string }
 
-export function Viewer({ items, index, onClose, onJump, onReply }: {
-  items: ViewerItem[]; index: number; onClose: () => void; onJump: (item: ViewerItem) => void; onReply?: (item: ViewerItem) => void;
+export function Viewer({ items, index, onClose, onJump }: {
+  items: ViewerItem[]; index: number; onClose: () => void; onJump: (item: ViewerItem) => void;
 }) {
   const [i, setI] = useState(index);
   const [zoom, setZoom] = useState(false);
@@ -56,6 +56,7 @@ export function Viewer({ items, index, onClose, onJump, onReply }: {
   useEffect(() => {
     const key = (e: KeyboardEvent) => {
       if (e.key === 'Escape') onClose();
+      if (e.target instanceof HTMLMediaElement) return; // the arrows seek there
       if (e.key === 'ArrowRight') setI(x => Math.min(items.length - 1, x + 1));
       if (e.key === 'ArrowLeft') setI(x => Math.max(0, x - 1));
     };
@@ -64,26 +65,34 @@ export function Viewer({ items, index, onClose, onJump, onReply }: {
   }, [items.length]);
   useEffect(() => {
     setText(null); setZoom(false);
-    if (a && (a.kind === 'text' || a.kind === 'csv' || a.kind === 'code')) fetch(a.url, { credentials: 'same-origin' }).then(r => r.text()).then(t => setText(t.slice(0, 200_000))).catch(() => setText('Could not load the file.'));
+    if (!a || (a.kind !== 'text' && a.kind !== 'csv' && a.kind !== 'code')) return;
+    // A response for a file the viewer has moved away from is dropped, and its request cancelled.
+    let current = true;
+    const abort = new AbortController();
+    fetch(a.url, { signal: abort.signal }).then(r => r.text())
+      .then(t => { if (current) setText(t.slice(0, 200_000)); })
+      .catch(() => { if (current) setText('Could not load the file.'); });
+    return () => { current = false; abort.abort(); };
   }, [a?.id]);
   if (!a) return null;
   return <div class="viewer" role="dialog" aria-label={a.name}>
-    <div class="vt"><div><div class="fn">{a.name}</div><div class="meta">{item.authorName}, {time(item.at)}, {a.pages ? `${a.pages} pages, ` : ''}{a.size >= 1e6 ? `${(a.size / 1e6).toFixed(1)} MB` : `${Math.round(a.size / 1e3)} KB`}</div></div>
+    <div class="vt"><div><div class="fn">{a.name}</div><div class="meta">{item.authorName}, {time(item.at)}, {bytes(a.size)}</div></div>
       <div class="acts">
-        {onReply && <button type="button" onClick={() => { onReply(item); onClose(); }}>Reply with this</button>}
         {a.kind === 'image' && <button type="button" onClick={() => setZoom(!zoom)}>{zoom ? 'Fit' : '100 %'}</button>}
         <a href={`${a.url}?download=1`}>Download</a>
         <button type="button" aria-label="Close" onClick={onClose}>✕</button></div></div>
     <div class="stage">
       {i > 0 && <button type="button" class="nav" style="left:20px" aria-label="Previous" onClick={() => setI(i - 1)}>‹</button>}
       {a.kind === 'image' ? <img src={a.url} alt={a.name} style={zoom ? 'max-width:none;max-height:none' : ''} />
+        : a.kind === 'video' ? <video key={a.id} src={a.url} controls autoPlay playsInline aria-label={a.name} />
+        : a.kind === 'audio' ? <audio key={a.id} src={a.url} controls autoPlay aria-label={a.name} />
         : a.kind === 'pdf' ? <iframe src={a.url} title={a.name} />
-        : text !== null ? <pre>{text}</pre>
+        : text !== null ? (/\.(md|markdown)$/i.test(a.name) ? <div class="md-doc"><Markdown text={text} /></div> : <pre>{text}</pre>)
         : <div class="card" style="max-width:420px"><div class="ct">{a.name}</div><p>No preview for this file type. Download it to open it in its own app.</p></div>}
       {i < items.length - 1 && <button type="button" class="nav" style="right:20px" aria-label="Next" onClick={() => setI(i + 1)}>›</button>}
     </div>
     <div class="cap">{i + 1} of {items.length}. <button type="button" class="link-btn" style="color:var(--acc)" onClick={() => { onJump(item); onClose(); }}>Jump to message</button></div>
     <div class="strip">{items.slice(Math.max(0, i - 6), i + 7).map(x => { const k = items.indexOf(x); return <button type="button" class={`th${k === i ? ' on' : ''}`} onClick={() => setI(k)}>
-      {x.attachment.kind === 'image' ? <img src={x.attachment.thumbUrl ?? x.attachment.url} alt="" /> : x.attachment.kind.toUpperCase()}</button>; })}</div>
+      {x.attachment.kind === 'image' ? <img src={x.attachment.url} alt="" /> : x.attachment.kind.toUpperCase()}</button>; })}</div>
   </div>;
 }

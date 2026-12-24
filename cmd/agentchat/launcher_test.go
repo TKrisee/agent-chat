@@ -3,9 +3,10 @@ package main
 import (
 	"context"
 	"errors"
+	"io"
+	"net"
 	"os"
 	"path/filepath"
-	"strings"
 	"testing"
 )
 
@@ -37,10 +38,10 @@ func TestLauncherUsesExistingLockedInstance(t *testing.T) {
 		t.Fatal(err)
 	}
 	done := make(chan struct{})
-	expected := "http://127.0.0.1:12345/#t=" + strings.Repeat("a", 64)
+	opens := make(chan error, 1)
 	go func() {
 		defer close(done)
-		serveLauncher(listener, func() (string, error) { return expected, nil })
+		serveLauncher(listener, directory, func() error { return <-opens })
 	}()
 	t.Cleanup(func() { _ = listener.Close(); <-done })
 	info, err := os.Lstat(filepath.Join(directory, launcherName))
@@ -50,7 +51,22 @@ func TestLauncherUsesExistingLockedInstance(t *testing.T) {
 	if info.Mode()&os.ModeSocket == 0 || info.Mode().Perm() != 0600 {
 		t.Fatalf("unexpected launcher socket mode: %v", info.Mode())
 	}
-	if address, err := requestLaunchURL(context.Background(), directory); err != nil || address != expected {
-		t.Fatalf("relaunch did not return the existing instance URL: %v", err)
+	opens <- nil
+	if err := requestOpen(context.Background(), directory); err != nil || len(opens) != 0 {
+		t.Fatalf("relaunch did not open the running instance: %v", err)
+	}
+	failure := errors.New("no browser found")
+	opens <- failure
+	if err := requestOpen(context.Background(), directory); err == nil || err.Error() != failure.Error() {
+		t.Fatalf("relaunch did not report the running instance's error: %v", err)
+	}
+	opens <- nil
+	connection, err := net.Dial("unix", filepath.Join(directory, launcherName))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer connection.Close()
+	if reply, err := io.ReadAll(connection); err != nil || len(reply) < 2 || len(opens) != 1 {
+		t.Fatalf("a program that wrote no request opened the running instance: %q, %v", reply, err)
 	}
 }
