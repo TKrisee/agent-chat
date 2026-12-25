@@ -54,6 +54,13 @@ func (e *Engine) projectPlan(ctx context.Context, state *projectState) error {
 	return e.cfg.Store.SaveProjectPlan(ctx, state.ProjectID, projection)
 }
 
+// needs are the part's requirements in words, one a line.
+func (s *projectState) needs(part partSpec) string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return strings.Join(partRequirements(s.Requirements, part.Requirements), "\n- ")
+}
+
 func partRequirements(requirements []requirement, ids []string) []string {
 	result := append([]string{}, ids...)
 	for i, id := range ids {
@@ -72,7 +79,7 @@ func (e *Engine) partProgress(ctx context.Context, state *projectState, part par
 		Provider: provider, Model: model, Note: detail, Worktree: tree.Path,
 	}
 	if status == "blocked" && detail != "" {
-		update.Note = "The check or work needs attention."
+		update.Note = "It can’t go on yet."
 	}
 	return e.cfg.Store.UpdatePart(ctx, update)
 }

@@ -55,6 +55,7 @@ type Config struct {
 	// AgentProblem says why work is paused.
 	SubmitProjectInput func(context.Context, store.Message) error
 	Reacted            func(ctx context.Context, on store.Message, emoji string)
+	RulesChanged       func(ctx context.Context, channelID, news string)
 	RemoveProject      func(context.Context, string) error
 	// InspectFolder returns a project member's canonical repository root
 	// and its Git common directory.
@@ -169,6 +170,7 @@ func (s *Server) routes() *http.ServeMux {
 		"POST /api/delete":                    s.messageMenu(s.deleteMessage),
 		"POST /api/react":                     s.messageMenu(s.reactMessage),
 		"POST /api/pin":                       s.messageMenu(s.pinMessage),
+		"POST /api/project/rule":              jsonRoute(s, s.projectRule),
 		"POST /api/unread":                    jsonRoute(s, s.unread),
 		"POST /api/launch":                    s.launch,
 		"POST /api/launch/stop":               s.launch,

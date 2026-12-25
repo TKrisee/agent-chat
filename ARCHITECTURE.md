@@ -65,21 +65,21 @@ Each run and each agent turn gets its own temporary folder, `/tmp/ac-<hash of da
 `Engine.Run` (`internal/project/engine.go`) is the single loop. Each time it wakes, it:
 
 - loads every project's state;
-- starts control messages, which carry an action (`handleControl`: stop, pause, resume, remove). Stop and Remove cancel the project's running job. Pause lets its running turns finish, and `ask` starts no new one. A running build takes Pause and Resume at once (`toBuild`), so the chat goes on meanwhile;
+- starts control messages, which carry an action (`handleControl`: stop, pause, resume, remove). The customer pressed a button and wrote nothing, so no agent can answer it (`Post` in `internal/store`). Agents read Stop, Pause and Resume with the chat, as a line without a number that says what the press means (`pressed` in `chat.go`): one who starts afterwards would otherwise take an old pause for a current one. Stop and Remove cancel the project's running job. Pause lets its running turns finish, and `ask` starts no new one. A running build takes Pause and Resume at once (`toBuild`), so the chat goes on meanwhile;
 - starts the one answer to `/status`, `/how`, `/why`, `/teach` or `/learn` (`answerOnce`), which runs beside the project's work. A tagged worker that is running answers `/status` itself;
 - starts Shop messages (`intake`);
 - hands every waiting chat message to its agent (`handOver`), and starts a Lead turn when some wait for the Lead (`talk`);
 - starts the Tester of a project that was just imported (`tryOut`);
 - applies what such a turn changed (`applyHanded`), when no build runs that does it itself;
-- starts `execute` for every project that is neither parked nor done.
+- starts `execute` for every project that is neither parked nor done. A milestone whose parts can run (`building`) goes on beside the Lead's answers, also after a restart. Other work, and work whose next step needs the Lead (`deferred`), starts once the Lead has answered what waits for it.
 
 The loop runs at most one writer of a project's state. Other projects run at the same time.
 
 #### The project chat
 
-One system carries every message (`chat.go`, `inbox.go` and `talk.go` in `internal/project`, `chat.go` in `internal/store`). An operator's message, an agent's `post_message`, a Lead reply and the `message` of a worker's report are all rows in the project's channel. A message to several agents is a row for each, which the chat shows as one (`together` in `cards.ts`). A row that names a member stays pending until that member has it, and so does an untagged one of the operator's, for the Lead. An agent's row that names no one is for the operator: no agent is handed it, and any agent can look it up with `read_chat`. Agents read each message with its number (`seq`) and its reactions (`chatLine`). An emoji they send `on` such a number, with `post_message` or in a Lead reply, becomes a reaction instead of a row (`Post` in `store/chat.go`). An agent's reaction waits for nobody and wakes nobody. The operator's goes to the running turns of the message's author and of the Lead (`Reacted` in `inbox.go`); it starts no turn, and the others read it with the chat. The app itself writes to the Lead when a project can use another MCP server (`announceMCP` in `store/mcp.go`): after it was switched on, or after the sign-in it was waiting for.
+One system carries every message (`chat.go`, `inbox.go` and `talk.go` in `internal/project`, `chat.go` in `internal/store`). An operator's message, an agent's `post_message`, a Lead reply and the `message` of a worker's report are all rows in the project's channel. A message to several agents is a row for each, which the chat shows as one (`together` in `cards.ts`). A row that names a member stays pending until that member has it, and so does an untagged one of the operator's, for the Lead. A running Lead turn gets a message at its next tool call, and it makes none while it thinks or writes a plan, which can take minutes. When it hasn't taken a message of the operator's after 20 seconds, the message is taken back (`steerTurn`), a short turn beside it answers (`answerOnce`), and the busy turn is offered the message again with that answer (`leadLine`). Codex takes a message at once, so the app can't tell there whether the turn has read it. An agent's row that names no one is for the operator: no agent is handed it, and any agent can look it up with `read_chat`. Agents read each message with its number (`seq`), its time and its reactions (`chatLine`). An emoji they send `on` such a number, with `post_message` or in a Lead reply, becomes a reaction instead of a row (`Post` in `store/chat.go`). Words `on` a number are an answer to that message (`reply_to`): the chat quotes it above them, and highlights an answer to the operator. With `ask`, a `post_message` to the operator is a question card with the agent as its author, so it stays in the Inbox until it is answered. A button, an emoji or a reply answers it (`answerTo` in `store/messages.go`), and the answer goes to the agent who asked, or to the Lead when that one has finished. Several agents may answer one message of the operator, but not with the same: the first time an agent answers one that another has answered, `post_message` posts nothing and returns that answer (`OthersAnswer`), so that the agent writes only what is new. An agent's reaction waits for nobody and wakes nobody. The operator's goes to the running turns of the message's author and of the Lead (`Reacted` in `inbox.go`); it starts no turn, and the others read it with the chat. The app itself writes to the Lead in three cases: a project can use another MCP server, after it was switched on or after the sign-in it was waiting for (`announceMCP` in `store/mcp.go`); a part stopped (`partStopped`); or workers are free (`offerWork`).
 
-`addressee` decides who gets a message: the worker it names while that worker's part is unfinished, and otherwise the Lead. The Lead also gets what the operator writes to a worker who can't go on: the work is stopped or paused, or its part waits for an answer.
+`addressee` decides who gets a message: the worker it names while that worker's part is unfinished, and otherwise the Lead. The Lead also gets what the operator writes to a worker who can't go on: the work is stopped or paused, or its part waits for an answer or for the Lead.
 
 | The member | How it gets the message |
 | --- | --- |
@@ -93,7 +93,8 @@ One system carries every message (`chat.go`, `inbox.go` and `talk.go` in `intern
 - **The Lead's questions** are answered in the chat. The Lead reads the answer like any message and names the questions a message settles in `answered`. When the operator picks one of the meanings a question offers, that press is a message too, but it carries an action (`ChoiceAction`), so the chat shows it on the card only. A question can carry `setup`: what the operator does to set up a tool the Lead needs, each step with the MCP server it is for. When a project can use a server, or can't any more, `announceMCP` tells the Lead and ticks that server's steps off or opens them again (`tickSetup`). That news settles such a question like an answer. Buttons on the app's own cards go to `answerCard`.
 - **What agents see.** Every Lead turn starts with the members, its open questions and the latest messages (`leadChat`), a worker's with what was written to and by it. `prompts/chat.md` holds the rules for writing. The app changes nothing in a message except passwords and keys (`hideSecrets`).
 - **Files.** `post_message` and `note_finding` take `files`, and the Reviewer's answer has them too. The app reads them at once from the folders the agent works in or its TMPDIR (`workplace.read`), because both are gone later, and saves them as the message's attachments. An agent reads of a message's files, also the operator's, as `[attached: path]`: the app writes them down in the project's context folder, which every member can read (`keepFiles`). A project's first request names its files the same way.
-- **No long silence.** The customer can't tell long work from a hang. Once a minute `checkIn` (`checkin.go`) looks at the running turns with a seat: where all of a project's have written nothing for 10 minutes, it steers the one that has been silent the longest to say how far it is. An agent that takes the question works, whatever it answers. One that doesn't take it for another 10 minutes, though a command of the app's doesn't hold it up, may be stuck, and the app says so in the chat. It never stops a turn itself. Codex takes every message at once, so there only the time in the line shows a hang.
+- **No long silence.** The customer can't tell long work from a hang. Once a minute `checkIn` (`checkin.go`) looks at the running turns with a seat: where all of a project's have written nothing for 10 minutes, it steers the one that has been silent the longest to say how far it is, with the time and when its turn began, because an agent has no clock. For the same reason a command's result says how long it took. An agent that takes the question works, whatever it answers. One that doesn't take it for another 10 minutes, though a command of the app's doesn't hold it up, may be stuck, and the app says so in the chat. It never stops a turn itself. Codex takes every message at once, so there only the time in the line shows a hang.
+- **Free workers.** The Lead plans the order of the work before it knows how long the parts take and what waits for the customer. Once a minute `offerWork` (`checkin.go`) compares the parts being worked on with what waits: the rest of the milestone and the milestones after it. When at least two more wait than run for 5 minutes, and the worker limit leaves room, it writes to the Lead, once for the same state. What the Lead starts makes a new state, so it looks again until it finds nothing more. The Lead then splits parts, brings later work forward or moves what waits (`prompts/lead.md`).
 - **Members are general.** Anything with a row in `project_members` can write and be written to, except the Tester, which takes no messages, and the Reviewer, which only its worker can write to. A new role needs that row, `chatTools` in its turn and a `seat` while it runs.
 
 ### 2. The Shop: where a message goes
@@ -140,6 +141,8 @@ The Lead writes every plan: with the start card, in review, in follow-ups and in
 
 The Lead is one long-lived channel per project, kept in memory (`Engine.lead` in `milestone.go`). `releaseLead` closes it, and a restart opens a fresh one. Every Lead answer uses the `LeadTurn` schema and goes through one step, `applyLead` (`revision.go`). That step applies replies, questions, a plan revision (`stageRevision`, then `applyRevision`), a review or `done`.
 
+The project's rules (`internal/project/rules.go`, table `project_rules`) are what the customer decided for all work. They are apart from the project's state, because both the Lead (`rules_added`, `assumptions_dropped`) and the customer (**Rules** tab, `POST /api/project/rule`) change them at any time. Workers and the Reviewer get them with every turn, the Lead with every turn, and the agents at work hear of a change at once (`RulesChanged`). The Lead gets the customer's change as a line of the app's in the chat, and changes the plan when it has to. The Lead keeps them to 40, so that everyone can read them all.
+
 ### 4. Running a milestone
 
 `execute` (`milestone.go`) runs after any wait has ended. It calls `executeMilestone`, which:
@@ -147,18 +150,19 @@ The Lead is one long-lived channel per project, kept in memory (`Engine.lead` in
 1. resumes a delivery that was in progress (`bringBack`, then `deliver`);
 2. has the Lead judge the operator's uncommitted files (`judgeOperatorChanges`, see below);
 3. decides whether the milestone goes on its own branch (`prepareMilestoneMode` in `milestone_branch.go`);
-4. writes the context packet (`contextPacket` in `turns.go`);
+4. writes the context packet (`contextPacket` in `turns.go`), with the Lead's notes in `Assumptions`, each under an ID (`noteID`) by which the Lead drops it when it no longer holds. It is long: a worker gets its goal, the text of its requirements and the project's rules in its first message, and searches the packet for the rest;
 5. runs the parts (`runParts` in `wave.go`).
 
-`runParts` starts every part whose dependencies have finished, combines each one as it finishes, and starts the next, up to the global **Worker limit**, which is shared through `Engine.slots`. The Lead knows that limit when it splits work (`workers_at_once`). It says how long a milestone takes from what earlier ones took in all projects (`Store.WorkTimes`, in `times.json` beside the context packet). A `store.Clock` on each worker and milestone adds up the time that really ran, so a stopped project or a closed app doesn't count. A revised plan applies between two of these steps: workers of parts it doesn't keep stop, the others run on, and new parts start at once. For each part, `runPart`:
+`runParts` starts every part whose dependencies have finished, combines each one as it finishes, and starts the next, up to the global **Worker limit**, which is shared through `Engine.slots`. A planned check or a `run_host_command` that may take longer than two minutes also needs a place in `Engine.heavy`, one for every two cores (`room` in `check.go`): such commands use several cores each, and too many at once run each other out of time. The time limit counts from the start, and after 10 minutes of waiting the command starts anyway. The Lead knows that limit when it splits work (`workers_at_once`). It says how long a milestone takes from what earlier ones took in all projects (`Store.WorkTimes`, in `times.json` beside the context packet). A `store.Clock` on each worker and milestone adds up the time that really ran, so a stopped project or a closed app doesn't count. A revised plan applies between two of these steps: workers of parts it doesn't keep stop, the others run on, and new parts start at once. For each part, `runPart`:
 
 - makes or resumes the part's copy (`prepareWavePart`, in `part_workspace.go`);
-- opens a fresh worker channel with the `WorkerReport` schema and `prompts/worker.md`;
+- opens a worker channel with the `WorkerReport` schema and `prompts/worker.md`. When an earlier worker of the part was stopped in that copy, such as by closing the app, a Claude worker goes on with its session (`KeepSession` in `runner/claude_session.go`): Claude Code keeps it under an ID made from the copy's path, and it is deleted with the copy. Any other Claude session keeps nothing: `Close` asks Claude Code to quit, so that it deletes the session's long outputs, before it stops it. Codex and every other role start a new session;
 - tells the worker to call the app's `run_check` tool after its last edit.
 
 The tools the worker gets come from the MCP proxy:
 
 - `run_check`;
+- `get_finished_work`: its copy starts at what was combined by then, and this brings in what was combined since (`workspace.Update`). The work goes on top as one commit, and `Worktree.Base` moves with it. A conflict leaves the copy as it is, for the combine step to resolve;
 - `run_host_command`, where the project allows commands outside the sandbox;
 - `post_message` and `read_chat` (`chat.go`);
 - `read_history` (`history.go`), which the Lead has too: the latest commits, what one changed, or what differs between two. The app runs that Git command in the operator's repository, whose settings no agent can write (`workspace.History`).
@@ -181,7 +185,9 @@ The commit is the proof, and it is what gets combined and delivered.
 
 On finish, `runPart` requires a passing result for the commit that holds the finished files (`workerCheckTool.result`).
 
-A failed check or a blocked part goes to the Lead as a repair turn (`repairWorkFailure` in `repair.go`). After two repairs in a milestone, or when its turn allowance is used up, the project pauses (`pauseOnFailure`). Resume starts both counts again.
+A part that can't go on holds up only what builds on it (`partStopped` in `repair.go`): the app writes to the Lead, which has to say in that talk how the part goes on (`settled`): with a reply to its worker, a revised plan, or a question to the operator that names the part. The note is the only record. The part waits while it is pending (`stopped`), also over a restart, and then starts again in its folder. A worker that reports `blocked` waits for something and hasn't failed. When the Lead says nothing about it and its own question to the operator is open, the part waits for that answer (`WaitForAnswer`). A failed check, a stalled turn, a finished part that can't be combined or a Deny on the part's access card is a failure, and what else fails before the Lead has looked belongs to the same one. The third in a row, with no part finished in between (`Failures`), pauses the project (`pauseOnFailure`). So a large milestone can have many, but one where nothing works stops early.
+
+When the merged check or the delivery fails, the Lead gets a repair turn (`repairWorkFailure`). A part that is saved as finished but isn't on the integration branch yet gets there too, and nothing new starts before. After two such repairs in a milestone (`Repairs`), the next failure pauses the project. So does a used-up turn allowance, which grows with the parts the Lead adds, except for an open failure or its review (`applyRevision`). Resume starts all three counts again.
 
 For a milestone with several parts, the Lead can add an integration part that depends on all the others. Its check runs on the combined code. Otherwise the delivery reports "merged check skipped" (`plan.sinks` in `delivery.go`).
 
@@ -205,7 +211,7 @@ A Stop ends a look. `finishedBefore` in `parts.go` then takes the part up at its
 
 A part whose check passes without changing a file is finished and has nothing to combine. A milestone in which no part changed anything goes to the Lead as a failure.
 
-`finishPart` saves the receipt first. It then moves the integration ref with Git's compare-and-swap (`update-ref new old`, `workspace.Advance`). After a crash, or once a part has to be redone, `syncIntegration` lines the ref up with the finished parts (`lineUp`): where their commits no longer build on each other, `Combine` puts them on the milestone's start again.
+`finishPart` saves the receipt first. It then moves the integration ref with Git's compare-and-swap (`update-ref new old`, `workspace.Advance`). After a crash, or once a part has to be redone, `syncIntegration` lines the ref up with the finished parts (`lineUp`): they keep the order they were combined in, and where a part between them went, `Combine` puts those after it on the work before it.
 
 ### 7. Review and delivery
 
@@ -347,7 +353,7 @@ Checks run through `codex sandbox` with a permission profile written for each ru
 
 On Windows that profile would need an administrator's setup of Codex's sandbox, so these runs get the write fence instead (see below) and can read the home folder.
 
-Each run gets a private home unless the project has **Use my home folder** on. The run's environment is that home, its TMPDIR, the cache variables, and the operator's `PATH` and locale. As in the agents' own commands, Git settings in it make a push to a server fail (`checkscratch.Env`).
+Each run gets a private home unless the project has **Use my home folder** on. Every command and check takes this switch and the one below as they are when it starts (`currentAccess`), so an Allow counts for the agents that are already at work. An agent's own sandboxed shell keeps the home its session began with. The run's environment is that home, its TMPDIR, the cache variables, and the operator's `PATH` and locale. As in the agents' own commands, Git settings in it make a push to a server fail (`checkscratch.Env`).
 
 ### Outside the sandbox
 
@@ -449,7 +455,7 @@ There are three profiles: Budget, Balanced and All-in. Each sets the allowed mod
 
 At or below a provider's reserve, `usable` refuses new worker turns on that provider. The reserve never stops the Lead. A used-up account gets no new turn at all.
 
-A worker that hits a limit runs again on the other provider when **Switch workers on limit** is on (`switchProvider`). Otherwise the project waits until the reported reset (`provider_wait.go`).
+A worker that hits a limit runs again on the other provider when **Switch workers on limit** is on (`switchProvider`). Otherwise the project waits until the reported reset (`provider_wait.go`), or until the usage is back earlier, such as after a change of plan (`wakeEarly`, every minute).
 
 Image generation is a Codex-only capability (`runner/codex_image.go`).
 
@@ -479,7 +485,7 @@ The library folder is a read root, and the agent opens the files with its own re
 
 - `Proxy.Open` makes one session per channel with a random bearer token.
 - The runner gives that token to Claude in a private config file it can't read (`runner/mcp_proxy.go`), and to Codex as its one `mcp_servers` entry. All of the operator's own Codex servers are disabled for the thread (`codex_mcp.go`).
-- The session serves the app's internal tools (`mcpproxy.Internal`: `run_check`, `run_host_command`, `post_message`, `read_chat`, `read_history`, `save_skill`, `find_programs`, `note_finding`). `openMCP` tells each of them where the calling agent works (`workplace`).
+- The session serves the app's internal tools (`mcpproxy.Internal`: `run_check`, `get_finished_work`, `run_host_command`, `post_message`, `read_chat`, `read_history`, `save_skill`, `find_programs`, `note_finding`). `openMCP` tells each of them where the calling agent works (`workplace`).
 - It forwards `tools/list` and `tools/call` to the operator's servers that are switched on for that role in that project (`project/mcp.go`).
 - On GitHub's MCP host, only read-only tools are offered.
 - A tool description or answer that contains a stored secret is withheld.

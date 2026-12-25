@@ -55,7 +55,7 @@ func (e *Engine) open(ctx context.Context, cwd, role, effort, model string, writ
 	if role == "narrow" {
 		opts.Role, opts.Narrow = "worker", true
 	}
-	opts.ReplyOnly = selected.ReplyOnly
+	opts.ReplyOnly, opts.KeepSession = selected.ReplyOnly, selected.KeepSession
 	opts.Narrow = opts.Narrow || selected.Narrow
 	if opts.Narrow {
 		opts.Effort = "low"
@@ -296,18 +296,23 @@ func (e *Engine) contextPacket(ctx context.Context, state *projectState) (string
 	if err := errors.Join(tipErr, dirErr, answersErr, timesErr); err != nil {
 		return "", err
 	}
+	type note struct{ ID, Text string }
+	notes := make([]note, len(state.Assumptions))
+	for i, text := range state.Assumptions {
+		notes[i] = note{noteID(text), text}
+	}
 	data, err := json.MarshalIndent(struct {
 		Request, Brief, Tip  string
 		Requirements         []requirement
 		Roadmap              []milestone
-		Assumptions          []string
+		Assumptions          []note // oldest first
 		Plan                 plan
 		Answers              []string
 		Completed            map[string]partReceipt
 		WorkersAtOnce        int          `json:"workers_at_once"`
 		WarmFolderCandidates []string     `json:"warm_folder_candidates,omitempty"`
 		Members              []memberView `json:"members,omitempty"`
-	}{state.Request, state.Brief, tip, state.Requirements, state.Roadmap, state.Assumptions, state.Plan, answers, state.Completed, cap(e.slots), e.cfg.Workspaces.WarmDirectoryCandidates(ctx, state.Repository), state.memberViews()}, "", "  ")
+	}{state.Request, state.Brief, tip, state.Requirements, state.Roadmap, notes, state.Plan, answers, state.Completed, cap(e.slots), e.cfg.Workspaces.WarmDirectoryCandidates(ctx, state.Repository), state.memberViews()}, "", "  ")
 	if err != nil {
 		return "", err
 	}

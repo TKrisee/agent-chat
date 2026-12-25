@@ -93,6 +93,26 @@ func TestEveryChatMessageIsSharedAndWaitsForTheMemberItNames(t *testing.T) {
 	}
 }
 
+func TestNobodyAnswersAPressOnResume(t *testing.T) {
+	ctx := t.Context()
+	s := newStore(t)
+	p, _, worker := chatRoomFixture(t, s)
+	press, err := s.QueueControl(ctx, p.ID, "press", "resume")
+	if err != nil {
+		t.Fatal(err)
+	}
+	answer, _, err := s.Post(ctx, ChatPost{ProjectID: p.ID, From: worker, Text: "I go on with the page.", On: press.Seq})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if answer.ReplyTo != nil {
+		t.Fatalf("the press shows as a message that was answered: %+v", answer.ReplyTo)
+	}
+	if log, err := s.ChatLog(ctx, p.ID, worker, "Pause", 10); err != nil || !slices.ContainsFunc(log, func(m Message) bool { return m.ID == press.ID }) {
+		t.Fatalf("the worker doesn't learn of the press: %+v %v", log, err)
+	}
+}
+
 func TestAnEmojiGoesOnTheMessageWithThatNumber(t *testing.T) {
 	ctx := t.Context()
 	s := newStore(t)
@@ -110,6 +130,18 @@ func TestAnEmojiGoesOnTheMessageWithThatNumber(t *testing.T) {
 			t.Fatalf("%+v: %v", post, err)
 		}
 	}
+	later, err := s.Send(ctx, SendInput{ChannelID: room.ID, ClientID: "later", Text: "And round"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, emoji := range []string{"👀", "👍"} {
+		if _, err := s.ReactMessage(ctx, later.ID, Reaction{Emoji: emoji}, true); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if snapshot, err := s.Snapshot(ctx); err != nil || !slices.Equal(snapshot.Reactions, []string{"👍", "👀"}) {
+		t.Fatalf("the customer's most used emojis: %v %v", snapshot.Reactions, err)
+	}
 	// The customer takes only their own back.
 	if _, err := s.ReactMessage(ctx, wish.ID, Reaction{Emoji: "👍"}, false); err != nil {
 		t.Fatal(err)
@@ -125,8 +157,12 @@ func TestAnEmojiGoesOnTheMessageWithThatNumber(t *testing.T) {
 	if want := []Reaction{{"❤️", "Worker 1"}, {"👍", "Worker 1"}}; !slices.Equal(log[0].Reactions, want) {
 		t.Fatalf("reactions: %+v", log[0].Reactions)
 	}
-	if want := []string{"Make it blue", "It is blue.", "🎉", "👀", "😄"}; !slices.Equal(texts, want) {
+	if want := []string{"Make it blue", "It is blue.", "🎉", "👀", "😄", "And round"}; !slices.Equal(texts, want) {
 		t.Fatalf("messages: %q", texts)
+	}
+	// Words on a message are an answer to it.
+	if to := log[1].ReplyTo; to == nil || to.MessageID != wish.ID || to.AuthorKind != "operator" || log[2].ReplyTo != nil || log[3].ReplyTo != nil {
+		t.Fatalf("answers: %+v %+v %+v", to, log[2].ReplyTo, log[3].ReplyTo)
 	}
 }
 
@@ -178,6 +214,70 @@ func TestAMessageCanAnswerTheLeadsQuestion(t *testing.T) {
 	answers, err := s.Answers(ctx, p.ID)
 	if err != nil || len(answers) != 1 || answers[0].Answered != "Green, please" {
 		t.Fatalf("answers: %+v %v", answers, err)
+	}
+}
+
+// What an agent needs the operator's word on stays open until they give it, by
+// a press, an emoji or a reply, and the answer waits for the one who asked.
+func TestAnAgentsQuestionStaysOpenUntilTheOperatorAnswersIt(t *testing.T) {
+	ctx := t.Context()
+	s := newStore(t)
+	p, room, worker := chatRoomFixture(t, s)
+	upload, err := s.SaveAttachment(ctx, room.ID, "door.txt", "text/plain", "text", []byte("oak"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, answer := range map[string]func(question Message) error{
+		"Looks good": func(q Message) error {
+			_, err := s.QueueAnswer(ctx, q.ID, "press", "", "1")
+			return err
+		},
+		"👍": func(q Message) error {
+			_, err := s.ReactMessage(ctx, q.ID, Reaction{Emoji: "👍"}, true)
+			return err
+		},
+		"Make it red": func(q Message) error {
+			_, err := s.QueueAnswer(ctx, q.ID, "typed", "Make it red", "")
+			return err
+		},
+		"Like this": func(q Message) error {
+			_, err := s.Send(ctx, SendInput{ChannelID: room.ID, ClientID: "picture", Text: "Like this", ReplyTo: q.ID, AttachmentIDs: []string{upload.ID}})
+			return err
+		},
+	} {
+		question, _, err := s.Post(ctx, ChatPost{ProjectID: p.ID, From: worker, Text: "Is this door right? " + name, Ask: []string{"Looks good", "Change it"}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := s.ReactMessage(ctx, question.ID, Reaction{Emoji: "👀", By: "Lead"}, true); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := s.SaveQuestion(ctx, QuestionInput{ChannelID: room.ID, ClientID: "card " + name, Question: "Start?", Start: &StartCard{First: name}, Replaces: true}); err != nil {
+			t.Fatal(err)
+		}
+		open := func() bool {
+			items, err := listInbox(ctx, s.db, room.ID, question.Seq-1, question.Seq)
+			if err != nil || len(items) != 1 || items[0].Kind != "question" || items[0].Title != "Question from Worker 1" {
+				t.Fatalf("inbox: %+v %v", items, err)
+			}
+			return !items[0].Resolved
+		}
+		if _, err := s.Send(ctx, SendInput{ChannelID: room.ID, ClientID: "skill " + name, ReplyTo: question.ID, Skill: "bro"}); err != nil {
+			t.Fatal(err)
+		}
+		if !open() {
+			t.Fatalf("%s: closed before the operator answered", name)
+		}
+		if err := answer(question); err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		if question, err = s.Message(ctx, question.ID); err != nil || open() || question.Card.Answered != name {
+			t.Fatalf("%s: %+v %v", name, question.Card, err)
+		}
+		said, err := s.Message(ctx, question.Card.AnswerMessageID)
+		if err != nil || !said.Waiting || !said.ForAgent() || said.TargetMemberID != worker || said.Text != name || said.ReplyTo.MessageID != question.ID {
+			t.Fatalf("%s: the worker gets %+v, %v", name, said, err)
+		}
 	}
 }
 

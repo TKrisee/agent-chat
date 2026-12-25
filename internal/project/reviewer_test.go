@@ -78,6 +78,9 @@ func newReviewedMilestone(t *testing.T, review func(look int, folder string) (fi
 		case strings.HasPrefix(opts.DeveloperInstructions, "# Reviewer turn"):
 			m.reviewers = append(m.reviewers, opts.Provider+":"+opts.Model)
 			m.open = true
+			if opts.KeepSession {
+				t.Error("the Reviewer goes on with the worker's session")
+			}
 			return closingChannel{closed: func() { m.open = false }, scriptedChannel: func(ctx context.Context, turn runner.TurnOptions) (*runner.Turn, error) {
 				m.looks = append(m.looks, turn.Input)
 				m.outside = append(m.outside, leavesSandbox(ctx))

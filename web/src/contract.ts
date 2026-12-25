@@ -26,6 +26,8 @@ export interface Project {
   warmFolders?: WarmFolder[];
   /** Every repository of the project, the main folder first. */
   folders: ProjectFolder[];
+  /** The rules for all work on the project, the oldest first. */
+  rules: Rule[];
   /** The operator's push choice for this project; inherit follows Settings' allowPush. */
   push: ProjectPush;
   /** Effective: whether this project's lead may push delivered milestones (read-only, from push and allowPush). */
@@ -35,6 +37,8 @@ export interface Project {
   /** The local branch where Remove saves an added folder's state. */
   backupBranch: string;
 }
+/** What the operator decided for all work on a project. Every agent gets the rules with its work. */
+export interface Rule { id: string; text: string }
 export type ProjectPush = 'inherit' | 'allowed' | 'denied';
 export interface WarmFolder { path: string }
 /** One git repository of a project. The first is the project's main folder. */
@@ -196,6 +200,8 @@ export interface Snapshot {
   agentProblem?: string;
   /** What is being done in each channel now (as in `activity` events). */
   activity: Record<string, Activity>;
+  /** The operator's own emojis, most used first. */
+  reactions: string[];
 }
 export type EngineEvent =
   | { type: 'message.created' | 'message.updated'; data: Message }

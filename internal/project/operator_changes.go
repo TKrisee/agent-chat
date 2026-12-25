@@ -112,7 +112,11 @@ func (e *Engine) judgeChanges(ctx context.Context, s *projectState, changes []wo
 	if err != nil {
 		return out, err
 	}
-	data, err := json.MarshalIndent(map[string]any{"changes": changes, "not_listed": omitted, "earlier_answers": append(answers, s.Assumptions...)}, "", "  ")
+	rules, err := e.cfg.Store.Rules(ctx, s.ProjectID)
+	if err != nil {
+		return out, err
+	}
+	data, err := json.MarshalIndent(map[string]any{"changes": changes, "not_listed": omitted, "rules": rules, "earlier_answers": append(answers, s.Assumptions...)}, "", "  ")
 	if err != nil {
 		return out, err
 	}
@@ -139,7 +143,7 @@ func (e *Engine) judgeChanges(ctx context.Context, s *projectState, changes []wo
 		"- Editor or tool churn, such as settings an editor rewrites, caches, generated metadata or lock-file noise: leave it out of both lists.\n" +
 		"- The operator's own real work that the project needs, such as documents, code or art they made: put its path in commit and write commit_message in the project's style.\n" +
 		"- When you can't tell, put its path in ask and write one plain question. The operator then chooses to commit, put aside, throw away or leave those files.\n" +
-		"Never commit a file whose contents are withheld. Respect the operator's earlier answers in the file. Use only paths from the file."
+		"Never commit a file whose contents are withheld. Respect the project's rules and the operator's earlier answers in the file. Use only paths from the file."
 	turnCtx, clear := e.activity(ctx, "Lead", "Lead is looking at your uncommitted files", s.ChannelID)
 	defer clear()
 	if err := e.askValid(turnCtx, channel, s, "OperatorChanges", prompt, &out, func() error {
@@ -308,7 +312,7 @@ func (e *Engine) acceptOperatorChangesAnswer(ctx context.Context, s *projectStat
 			return err
 		}
 	}
-	s.Assumptions = append(s.Assumptions, fmt.Sprintf("For %s the operator chose %q.", strings.TrimPrefix(question.Assumption, "Files: "), question.Answered))
+	s.assume(fmt.Sprintf("For %s the operator chose %q.", strings.TrimPrefix(question.Assumption, "Files: "), question.Answered))
 	s.resume()
 	return e.save(ctx, s, answer.ID)
 }

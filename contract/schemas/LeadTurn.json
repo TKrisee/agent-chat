@@ -4,7 +4,9 @@
   "required": [
     "replies",
     "questions",
+    "rules_added",
     "assumptions_changed",
+    "assumptions_dropped",
     "review",
     "start",
     "plan",
@@ -52,7 +54,7 @@
           },
           "on": {
             "type": ["integer", "null"],
-            "description": "Only for a reaction: the number of a message in the chat. The text is then one emoji, which shows on that message"
+            "description": "To the customer: the number of their message this answers, null when it answers none; the chat shows both together. With one emoji as text, any message's number: the emoji shows on that message"
           }
         }
       }
@@ -104,8 +106,23 @@
         }
       }
     },
+    "rules_added": {
+      "type": "array",
+      "description": "New rules: what the customer decided for all work from now on, each in one or two plain sentences. Every agent gets them with its work, and the customer sees them. The earlier ones stay",
+      "items": {
+        "type": "string"
+      }
+    },
     "assumptions_changed": {
       "type": "array",
+      "description": "New notes of yours. The earlier ones stay",
+      "items": {
+        "type": "string"
+      }
+    },
+    "assumptions_dropped": {
+      "type": "array",
+      "description": "IDs of the project's rules and Assumptions that no longer hold. Empty otherwise",
       "items": {
         "type": "string"
       }
@@ -542,7 +559,7 @@
                   }
                 }
               },
-              "description": "The complete current milestone"
+              "description": "The milestone's parts that are new or start again. The app adds the ones named in changes.keep"
             },
             "changes": {
               "type": "object",

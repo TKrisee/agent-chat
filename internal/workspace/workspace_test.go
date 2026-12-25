@@ -253,11 +253,17 @@ func TestAWorkerResolvesAConflictInAFolderOfItsOwn(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	before := prepare(t, m, p, "")
+	gittest.Write(t, before.Path, "old.txt", "replaced later\n")
+	integrate(t, m, p, capture(t, m, before, "old.txt"))
 	a, b := prepare(t, m, p, ""), prepare(t, m, p, "")
 	gittest.Write(t, a.Path, "same.txt", "first\n")
 	gittest.Write(t, b.Path, "same.txt", "second\n")
+	if err := os.Remove(filepath.Join(b.Path, "old.txt")); err != nil {
+		t.Fatal(err)
+	}
 	first := integrate(t, m, p, capture(t, m, a, "same.txt"))
-	_, err = combine(t, m, p, capture(t, m, b, "same.txt"))
+	_, err = combine(t, m, p, capture(t, m, b, "same.txt", "old.txt"))
 	var conflict *ConflictError
 	if !errors.As(err, &conflict) || !errors.Is(err, ErrConflict) || !slices.Equal(conflict.Paths, []string{"same.txt"}) || conflict.Onto != first.Commit {
 		t.Fatalf("expected a conflict: %+v", err)
@@ -281,6 +287,9 @@ func TestAWorkerResolvesAConflictInAFolderOfItsOwn(t *testing.T) {
 		t.Fatal(err)
 	}
 	expectIn(t, p.Folder, second.Commit, "same.txt", "first\nsecond")
+	if left := gittest.Git(t, p.Folder, "ls-tree", "--name-only", second.Commit); strings.Contains(left, "old.txt") {
+		t.Fatalf("the file the part deleted is back: %s", left)
+	}
 	clean(t, m, p)
 	if _, err := os.Stat(filepath.Join(p.Folder, ".git")); err != nil {
 		t.Fatalf("cleanup touched the operator's folder: %v", err)

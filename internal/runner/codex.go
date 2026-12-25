@@ -55,6 +55,9 @@ type SessionOptions struct {
 	AllowWorkerNetwork         bool
 	AllowOutsideWorkerCommands bool
 	AllowWeb                   bool
+	// KeepSession keeps a Claude session for the next one in the same folder,
+	// until ForgetSession.
+	KeepSession bool
 }
 
 type TurnOptions struct {

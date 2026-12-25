@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"time"
 
 	"github.com/TKrisee/agent-chat/internal/debug"
@@ -76,6 +77,20 @@ func (p *lineProcess) serve(read func(io.Reader), ended func()) {
 		ended()
 		close(p.exited)
 	}()
+}
+
+// quit asks the process to end by itself, so that it tidies up first, and stops
+// it when it doesn't in time.
+func (p *lineProcess) quit(ctx context.Context) {
+	if p.cmd.Process.Signal(syscall.SIGTERM) != nil {
+		_ = p.stdin.Close() // Windows has no such signal
+	}
+	select {
+	case <-p.exited:
+	case <-time.After(3 * time.Second):
+	case <-ctx.Done():
+	}
+	p.stop()
 }
 
 // writeLine writes one JSON line. A write that doesn't finish in time stops

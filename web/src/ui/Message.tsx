@@ -94,7 +94,7 @@ function CardView({ c, onChannel, onAnswer, onChooseFolder, onOpenPart, onLaunch
       const files = changedFiles(c);
       const explained = !grantCard(c) && c.options?.some(o => o.detail);
       return (
-      <div class={`card ${c.blocking ? 'bad' : 'men'}`}><div class="ct">{fmt(c.question, onChannel)}</div>
+      <div class={`card ${c.blocking ? 'bad' : 'men'}`}>{isBlock(c.question) ? <Markdown text={c.question} chat onChannel={onChannel} /> : <div class="ct"><span>{fmt(c.question, onChannel)}</span></div>}
         {files.length > 0 ? <p>Files: {files.map((f, i) => <>{i > 0 && ', '}<code>{f.path}</code> {f.change}</>)}</p>
           : c.assumption && <p>{!c.blocking && 'Until you answer, I go on with this: '}{fmt(c.assumption, onChannel)}</p>}
         {!c.answered && c.setup && <ol>{c.setup.map(step => <li key={step.text} class={step.done ? 'done' : ''}>{fmt(step.text, onChannel)}{step.done && <b> ✓ Done</b>}</li>)}</ol>}
@@ -146,6 +146,8 @@ function CardView({ c, onChannel, onAnswer, onChooseFolder, onOpenPart, onLaunch
 }
 
 export interface MessageActions {
+  /** The operator's own emojis, most used first. */
+  favorites?: string[];
   onReply?: (m: M) => void;
   onReact?: (m: M, emoji: string, on: boolean) => void;
   onAnswer?: (m: M, optionId?: string) => void | Promise<unknown>;
@@ -178,8 +180,8 @@ export function messageActions(engine: Engine, markUnread: (m: M) => Promise<voi
   };
 }
 
-const QUICK = ['👍', '🎉', '👀'];
-const PICKER = ['👍', '👎', '🎉', '👀', '✅', '❌'];
+/** The emojis offered without the picker: the most used first, then common ones. */
+const quick = (favorites: string[] = [], count: number) => [...new Set([...favorites, '👍', '🎉', '👀', '👎', '✅', '❌'])].slice(0, count);
 
 function AttachmentList({ m, onOpen }: { m: M; onOpen?: (index: number) => void }) {
   if (!m.attachments.length) return null;
@@ -238,7 +240,7 @@ function Menu({ m, mine, agentMemberId, actions, anchor, close, onOpenThread, on
     <button type="button" role="menuitem" class={`mi${danger ? ' danger' : ''}`} onClick={() => { close(); run(); }}><Icon name={ico} />{label}</button>;
   const link = `${location.origin}${location.pathname}?c=${encodeURIComponent(m.channelId)}${m.threadOf ? `&part=${encodeURIComponent(m.threadOf)}` : ''}#m=${m.id}`;
   return <div ref={box} class="menu msg-menu" role="menu" style={pos ? `top:${pos.top}px;left:${pos.left}px` : 'visibility:hidden;top:0;left:0'}>
-    {actions.onReact && <div class="menu-quick">{PICKER.map(e => <button type="button" class="ib" aria-label={`React ${e}`} onClick={() => { close(); react(e); }}>{e}</button>)}</div>}
+    {actions.onReact && <div class="menu-quick">{quick(actions.favorites, 6).map(e => <button type="button" class="ib" aria-label={`React ${e}`} onClick={() => { close(); react(e); }}>{e}</button>)}</div>}
     {item('smile', 'Add reaction', actions.onReact && onPicker)}
     <div class="sep"></div>
     {item('reply', 'Reply', actions.onReply && (() => actions.onReply!(m)))}
@@ -281,7 +283,8 @@ export function MessageView({ m, me, onChannel, onOpenChannel, linkedKind, onOpe
         <div class="tx gone">Message deleted{m.edited?.consumedBefore ? ' (An agent had already read it. Anything already done stays done.)' : ''}</div></div></div>
   );
   const mine = m.author.kind === 'operator';
-  const cls = ['m', m.replyTo ? 'rep' : '', m.mentionsMe ? 'hl' : '', replying ? 'replying' : '', m.pinned ? 'pinned' : ''].filter(Boolean).join(' ');
+  const answersMe = !mine && !m.targetMemberId && m.replyTo?.authorKind === 'operator';
+  const cls = ['m', m.replyTo ? 'rep' : '', m.mentionsMe || answersMe ? 'hl' : '', replying ? 'replying' : '', m.pinned ? 'pinned' : ''].filter(Boolean).join(' ');
   const text = displayText(m);
   const openThread = m.threadOf ? onOpenPart?.(m.threadOf) : undefined;
   const react = (emoji: string) => actions.onReact?.(m, emoji, !m.reactions.some(r => r.emoji === emoji && !r.by));
@@ -303,7 +306,7 @@ export function MessageView({ m, me, onChannel, onOpenChannel, linkedKind, onOpe
         {m.replyTo && (
           <div class="rp" onClick={() => onJump(m.replyTo!.messageId)}>
             <span class={`av ${avClass(m.replyTo.authorKind)}`}>{m.replyTo.authorKind === 'operator' ? me : m.replyTo.authorName[0]}</span>
-            <b>{m.ping ? '@' : ''}{m.replyTo.authorName}</b><span class="rt">{m.replyTo.excerpt}</span>
+            <b>{m.ping ? '@' : ''}{m.replyTo.authorName}</b><span class="rt">{m.replyTo.excerpt.replace(/\*\*|`/g, '')}</span>
             {m.replyTo.hasAttachment && <span class="rimg">🖼</span>}
           </div>)}
         <div class="mh"><span class="n">{m.author.name}{recipientName && <> → {recipientName}</>}</span>{m.author.kind !== 'operator' && m.author.kind !== 'app' && <span class="tag">agent</span>}
@@ -333,7 +336,7 @@ export function MessageView({ m, me, onChannel, onOpenChannel, linkedKind, onOpe
         })}{actions.onReact && <button type="button" class="react add" {...addReaction}><Icon name="smile" /></button>}</div>}
       </div>
       {editing === null && <div class={`tools-h${menu || picker ? ' open' : ''}`}>
-        {actions.onReact && <span class="quick">{QUICK.map(e => <button type="button" class="ib" aria-label={`React ${e}`} onClick={() => react(e)}>{e}</button>)}</span>}
+        {actions.onReact && <span class="quick">{quick(actions.favorites, 3).map(e => <button type="button" class="ib" aria-label={`React ${e}`} onClick={() => react(e)}>{e}</button>)}</span>}
         {actions.onReact && <button type="button" class="ib" {...addReaction}><Icon name="smile" /></button>}
         {actions.onReply && <button type="button" class="ib" title="Reply" aria-label="Reply" onClick={() => actions.onReply!(m)}><Icon name="reply" /></button>}
         {openThread && <button type="button" class="ib" title="Open thread" aria-label="Open thread" onClick={openThread}><Icon name="thread" /></button>}

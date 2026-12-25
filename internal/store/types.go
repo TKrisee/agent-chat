@@ -42,7 +42,9 @@ type Project struct {
 	Launch       *LaunchPreview      `json:"launch,omitempty"`
 	Detail       string              `json:"detail,omitempty"`
 	// Folders lists every member, the main folder first.
-	Folders    []ProjectFolder   `json:"folders"`
+	Folders []ProjectFolder `json:"folders"`
+	// Rules hold for all work on the project, the oldest first.
+	Rules      []Rule            `json:"rules"`
 	ID         string            `json:"id"`
 	Name       string            `json:"name"`
 	Initials   string            `json:"initials"`
@@ -91,7 +93,7 @@ type ReplyRef struct {
 	HasAttachment bool   `json:"hasAttachment"`
 }
 
-// ChoiceAction marks a message to the Lead that is a press on their question.
+// ChoiceAction marks a message to an agent that is a press on their question.
 const ChoiceAction = "choice"
 
 // ProjectAction marks what the operator pressed. An answer without an option
@@ -402,6 +404,7 @@ type Snapshot struct {
 	Inbox      []InboxItem          `json:"inbox"`
 	Usage      []ProviderUsage      `json:"usage"`
 	Settings   Settings             `json:"settings"`
+	Reactions  []string             `json:"reactions"` // the operator's emojis, most used first
 }
 
 type ProviderStatus struct {

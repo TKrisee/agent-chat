@@ -3,11 +3,12 @@
 // so agent text cannot inject markup. Raw HTML in the source shows as text.
 import type { JSX } from 'preact';
 import { Lexer, type Token, type Tokens } from 'marked';
+import { smileys } from './smileys';
 
 interface MdOptions {
   /** Makes #channel words clickable (chat only). */
   onChannel?: (slug: string) => void;
-  /** Chat style: @mentions and #channels are highlighted, single newlines are line breaks. */
+  /** Chat style: @mentions and #channels are highlighted, smileys show as emojis, single newlines are line breaks. */
   chat?: boolean;
 }
 
@@ -28,6 +29,7 @@ const unescape = (s: string) => s.replace(/&(amp|lt|gt|quot|#39);/g, m => ENTITI
 const CHAT_WORDS = /(?<![\w@])@([A-Za-z][\w-]*(?: \d+\b)?)|(?<![\w&#/])#([a-z0-9][a-z0-9-]*)/g;
 function chatText(text: string, o: MdOptions): Node[] {
   if (!o.chat) return [text];
+  text = smileys(text);
   const out: Node[] = [];
   let last = 0;
   for (const m of text.matchAll(CHAT_WORDS)) {
@@ -134,7 +136,7 @@ export function plain(text: string): string {
     if (t.type === 'br' || t.type === 'space' || t.type === 'hr') return ' ';
     if (t.type === 'checkbox' || t.type === 'def') return '';
     if (t.tokens) return flat(t.tokens) + (t.type === 'paragraph' || t.type === 'heading' ? ' ' : '');
-    return unescape(t.text ?? t.raw);
+    return smileys(unescape(t.text ?? t.raw));
   }).join('');
   return flat(Lexer.lex(text, { gfm: true })).replace(/\s+/g, ' ').trim();
 }

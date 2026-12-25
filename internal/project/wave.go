@@ -3,6 +3,7 @@ package project
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 )
 
@@ -14,9 +15,10 @@ type runningPart struct {
 
 // runParts builds the milestone. It starts every part whose dependencies are
 // done, combines each one as it finishes and starts the next, until all are
-// done, one fails or the work waits. A decision from the chat applies between
-// two of these steps: the parts a new plan drops stop, those it keeps run on,
-// and its new ones start at once. The worker slots bound how many run at the
+// done or the work waits. A part that stops goes to the Lead and holds up only
+// what builds on it. A decision from the chat applies between two of these
+// steps: the parts a new plan drops stop, those it keeps run on, and its new
+// ones start at once. The worker slots bound how many run at the
 // same time across all projects.
 func (e *Engine) runParts(ctx context.Context, s *projectState, packet string) error {
 	if err := e.syncIntegration(ctx, s); err != nil {
@@ -53,14 +55,9 @@ func (e *Engine) runParts(ctx context.Context, s *projectState, packet string) e
 			if err := errors.Join(ctx.Err(), failures); err != nil {
 				return err
 			}
-			if len(s.Completed) < len(s.Plan.Parts) {
-				if !e.parked(ctx, s) {
-					return errors.New("no runnable part remains in this plan")
-				}
-				if s.Control == "" {
-					if err := e.showQuestion(ctx, s); err != nil {
-						return err
-					}
+			if len(s.Completed) < len(s.Plan.Parts) && s.Control == "" && e.hasOpenQuestion(ctx, s) {
+				if err := e.showQuestion(ctx, s); err != nil {
+					return err
 				}
 			}
 			return e.flushCleanup(ctx, s)
@@ -79,16 +76,18 @@ func (e *Engine) runParts(ctx context.Context, s *projectState, packet string) e
 	}
 }
 
-// nextParts are the parts that can start now. Those that wait for the
-// operator can't.
+// nextParts are the parts that can start now. One that waits for the operator
+// or the Lead can't.
 func (e *Engine) nextParts(ctx context.Context, s *projectState, running map[string]*runningPart) ([]partSpec, error) {
-	if err := e.offerPersonalSkills(ctx, s); err != nil {
+	if err := e.offerPersonalSkills(ctx, s); err != nil || e.parked(ctx, s) {
 		return nil, err
 	}
-	if e.parked(ctx, s) {
-		return nil, nil
+	pending, err := e.cfg.Store.PendingProjectInputs(ctx)
+	if err != nil {
+		return nil, err
 	}
 	held, _ := e.heldParts(ctx, s)
+	held = append(held, s.stopped(pending)...)
 	ready := slices.DeleteFunc(readyParts(s.Plan, s.Completed), func(part partSpec) bool {
 		return running[part.ID] != nil || slices.Contains(held, part.ID)
 	})
@@ -99,12 +98,11 @@ func (e *Engine) nextParts(ctx context.Context, s *projectState, running map[str
 		return nil, err
 	}
 	for i, part := range ready {
-		var err error
 		if ready[i], err = e.settlePartSkills(ctx, s, part); err != nil {
 			return ready[:i], err
 		}
 	}
-	_, err := e.contextPacket(ctx, s) // with the answers since the last one
+	_, err = e.contextPacket(ctx, s) // with the answers since the last one
 	return ready, err
 }
 
@@ -163,16 +161,22 @@ func (e *Engine) settlePart(ctx context.Context, s *projectState, item startedPa
 		if asked {
 			return nil
 		}
-		status, detail := "blocked", result.err.Error()
 		if _, limited := limitedProvider(result.err); limited {
-			status, detail = "queued", "Waits for new allowance"
+			return errors.Join(partExecutionError(result.part.ID, result.err),
+				e.partProgress(ctx, s, result.part, "queued", "Waits for new allowance", result.tree, result.provider, result.model))
 		}
-		return errors.Join(partExecutionError(result.part.ID, result.err),
-			e.partProgress(ctx, s, result.part, status, detail, result.tree, result.provider, result.model))
+		return e.partStopped(ctx, s, result)
 	}
 	err := e.combine(ctx, s, result, packet)
-	if err != nil && !errors.Is(err, errInputPending) {
+	if err == nil || errors.Is(err, errInputPending) || ctx.Err() != nil {
+		return err
+	}
+	// A part that is saved as finished but not on the project's tip yet stops
+	// the others from building on a tip without it, until syncIntegration.
+	_, limited := limitedProvider(err)
+	if _, saved := s.Completed[result.part.ID]; saved || limited {
 		return partExecutionError(result.part.ID, err)
 	}
-	return err
+	result.err = fmt.Errorf("the finished part couldn't be combined with the others: %w", err)
+	return e.partStopped(ctx, s, result)
 }

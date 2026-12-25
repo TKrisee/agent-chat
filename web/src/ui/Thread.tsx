@@ -4,6 +4,7 @@ import type { Channel, Engine, Member, Message as M, Part, ProviderStatus, Snaps
 import { Composer } from './Composer';
 import { Doing } from './Doing';
 import { MessageView, hasRow, type MessageActions } from './Message';
+import { unanswered } from './cards';
 import { modelLine } from './providers';
 import { olderPager, prependOlder } from './older';
 
@@ -17,8 +18,8 @@ export function PartThread({ channel, part, s, engine, onClose, actions, focusMe
   const [older, setOlder] = useState<M[]>([]);
   const [exhausted, setExhausted] = useState(false);
   const live = [...(channel ? s.messages[channel.id] ?? [] : []), ...(owner ? (s.messages[owner.id] ?? []).filter(m => m.author.id === workerId || m.targetMemberId === workerId) : [])];
-  const messages = [...new Map([...older, ...live].map(m => [m.id, m])).values()]
-    .sort((a, b) => (a.seq ?? 0) - (b.seq ?? 0) || a.at.localeCompare(b.at));
+  const messages = unanswered([...new Map([...older, ...live].map(m => [m.id, m])).values()]
+    .sort((a, b) => (a.seq ?? 0) - (b.seq ?? 0) || a.at.localeCompare(b.at)));
   const [pager] = useState(() => olderPager(before => engine.history(owner!.id, { threadOf: part.id, before, limit: 100 })));
   const loadOlder = async () => {
     if (!owner || exhausted) return false;

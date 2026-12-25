@@ -154,6 +154,9 @@ func (m *Manager) dropSet(ctx context.Context, set string, trees []Worktree, pro
 	}
 	var failure error
 	for _, tree := range trees {
+		if m.Dropped != nil {
+			failure = errors.Join(failure, m.Dropped(tree.Path))
+		}
 		failure = errors.Join(failure, m.changeWorktrees(ctx, tree.Project.Folder, "remove", "--force", tree.Path))
 	}
 	return errors.Join(failure, checkscratch.RemoveAll(gone))
@@ -184,15 +187,14 @@ func (m *Manager) archive(ctx context.Context, tree Worktree, ref string) error 
 // commitUnsaved makes a commit on head of the folder's files, or returns
 // head when they are the same.
 func (m *Manager) commitUnsaved(ctx context.Context, tree Worktree, head string) (string, error) {
-	paths, err := m.ownChanges(ctx, tree)
+	_, unstaged, err := m.ownChanges(ctx, tree)
 	if err != nil {
 		return "", err
 	}
-	if paths = slices.DeleteFunc(paths, ownRepository); len(paths) == 0 {
-		return head, nil
-	}
-	if err := m.onPaths(ctx, tree, paths, "add"); err != nil {
-		return "", err
+	if unstaged = slices.DeleteFunc(unstaged, ownRepository); len(unstaged) != 0 {
+		if err := m.onPaths(ctx, tree, unstaged, "add"); err != nil {
+			return "", err
+		}
 	}
 	files, err := m.lineIn(ctx, tree, "write-tree")
 	if err != nil {

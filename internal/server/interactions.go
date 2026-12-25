@@ -135,6 +135,20 @@ func (s *Server) projectPreferences(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "project": project})
 }
 
+type projectRuleInput struct {
+	ProjectID string `json:"projectId"`
+	ID        string `json:"id"`
+	Text      string `json:"text"`
+}
+
+func (s *Server) projectRule(ctx context.Context, input projectRuleInput) (any, error) {
+	message, err := s.Store.SetRule(ctx, input.ProjectID, input.ID, input.Text)
+	if err == nil && s.RulesChanged != nil {
+		s.RulesChanged(ctx, message.ChannelID, message.Text)
+	}
+	return map[string]any{"ok": true}, err
+}
+
 type messageMenuInput struct {
 	MessageID string `json:"messageId"`
 	Text      string `json:"text"`

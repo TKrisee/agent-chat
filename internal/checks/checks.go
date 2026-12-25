@@ -56,9 +56,6 @@ type Request struct {
 	// folders, and where Git keeps its data for all of them.
 	Reads                []string
 	ChecksOutsideSandbox bool
-	// OutsideAuthorization confirms, just before the command starts, that the
-	// project still allows running outside the sandbox.
-	OutsideAuthorization func(context.Context) error
 	// TurnHome and TurnTemp are the private home and the TMPDIR of the turn a
 	// worker command belongs to, which its next commands see too.
 	TurnHome, TurnTemp string
@@ -116,12 +113,7 @@ func (e *Executor) Run(ctx context.Context, req Request) (Result, error) {
 		return Result{}, err
 	}
 	run := launch{dir: req.Worktree, argv: argv, useHome: req.UseHomeFolder, cache: req.Cache}
-	if req.ChecksOutsideSandbox {
-		if req.OutsideAuthorization == nil {
-			return Result{}, errors.New("a check outside the sandbox needs the project's approval")
-		}
-		run.authorize = req.OutsideAuthorization
-	} else {
+	if !req.ChecksOutsideSandbox {
 		run.sandbox = &sandbox{reads: append([]string{argv[0], e.programs}, req.Reads...)}
 	}
 	return e.launch(ctx, req.Timeout, req.Command, req.TreeID, run)
@@ -130,7 +122,7 @@ func (e *Executor) Run(ctx context.Context, req Request) (Result, error) {
 // RunWorkerCommand runs a worker's shell command outside the sandbox in its
 // own copy, for a project that allows it.
 func (e *Executor) RunWorkerCommand(ctx context.Context, req Request) (Result, error) {
-	if !req.ChecksOutsideSandbox || req.OutsideAuthorization == nil || req.TreeID != "" || req.Timeout > MaxWorkerCommand {
+	if !req.ChecksOutsideSandbox || req.TreeID != "" || req.Timeout > MaxWorkerCommand {
 		return Result{}, fmt.Errorf("a command outside the sandbox needs an approved worker and at most %v", MaxWorkerCommand)
 	}
 	argv, err := shell.Argv(req.Command)
@@ -138,7 +130,7 @@ func (e *Executor) RunWorkerCommand(ctx context.Context, req Request) (Result, e
 		return Result{}, err
 	}
 	run := launch{dir: req.Worktree, argv: argv, useHome: req.UseHomeFolder, cache: req.Cache,
-		home: req.TurnHome, temp: req.TurnTemp, authorize: req.OutsideAuthorization}
+		home: req.TurnHome, temp: req.TurnTemp}
 	return e.launch(ctx, req.Timeout, req.Command, "", run)
 }
 
@@ -151,8 +143,6 @@ type launch struct {
 	home, temp string
 	// sandbox is nil for a run outside the sandbox.
 	sandbox *sandbox
-	// authorize confirms a run outside the sandbox just before it starts.
-	authorize func(context.Context) error
 }
 
 // launch runs one command with its own scratch folder and TMPDIR, and
@@ -232,11 +222,6 @@ func (e *Executor) launch(ctx context.Context, timeout time.Duration, command, t
 		}
 		argv = append([]string{e.codex, "sandbox", "-P", "agentchat", "-C", dir, "--"}, argv...)
 		env = append(env, "CODEX_HOME="+codexHome)
-	}
-	if run.authorize != nil {
-		if err := run.authorize(ctx); err != nil {
-			return result, err
-		}
 	}
 	cmd := exec.CommandContext(ctx, argv[0], argv[1:]...)
 	cmd.Dir, cmd.Env = dir, env

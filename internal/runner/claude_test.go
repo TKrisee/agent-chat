@@ -2,12 +2,15 @@ package runner
 
 import (
 	"bufio"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
+	"os/signal"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -98,6 +101,16 @@ func claudeProcess() {
 			switch {
 			case input == "hold":
 				held = true
+			case input == "tidy up":
+				quit := make(chan os.Signal, 1)
+				signal.Notify(quit, syscall.SIGTERM)
+				go func() {
+					<-quit
+					time.Sleep(50 * time.Millisecond)
+					_ = os.WriteFile("tidied", nil, 0o600)
+					os.Exit(0)
+				}()
+				result("success", false, map[string]any{"structured_output": map[string]string{"echo": input}})
 			case strings.HasPrefix(input, "steer-"):
 				// The test steers the turn, then marks it with a file in the
 				// working folder; the next tool call runs the hook. With
@@ -276,11 +289,17 @@ func TestClaudeSteeringReachesRunningTurnsThroughTheHook(t *testing.T) {
 			channel := openChannel(t, c, options)
 			defer channel.Close(t.Context())
 			turn := startTurn(t, channel, "steer-hook")
+			// A sender who stops waiting takes the input back.
+			impatient, stop := context.WithTimeout(t.Context(), 50*time.Millisecond)
+			defer stop()
+			if err := turn.Steer(impatient, "Operator message m-0"); !errors.Is(err, context.DeadlineExceeded) {
+				t.Fatalf("Steer returned %v", err)
+			}
 			if err := steerThenMark(t, turn, work, "Operator message m-1: use the blue theme"); err != nil {
 				t.Fatalf("steering was not handed over: %v", err)
 			}
 			events := collect(t, turn, OutcomeCompleted)
-			if !strings.Contains(string(events[len(events)-2].Data), "Operator message m-1: use the blue theme") {
+			if heard := string(events[len(events)-2].Data); !strings.Contains(heard, "Operator message m-1: use the blue theme") || strings.Contains(heard, "m-0") {
 				t.Fatalf("steering did not reach the running %s turn: %+v", role, events)
 			}
 			// Without another tool call, or with only the one that hands in
@@ -297,5 +316,64 @@ func TestClaudeSteeringReachesRunningTurnsThroughTheHook(t *testing.T) {
 				collect(t, turn, OutcomeCompleted)
 			}
 		})
+	}
+}
+
+// Claude Code deletes its own files only when it isn't cut off.
+func TestClaudeTidiesUpBeforeItEnds(t *testing.T) {
+	folder := t.TempDir()
+	channel := openChannel(t, startClaude(t, fakeClaude), SessionOptions{CWD: folder})
+	collect(t, startTurn(t, channel, "tidy up"), OutcomeCompleted)
+	if err := channel.Close(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(folder, "tidied")); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// The next worker in a folder goes on with the session of the one before, until
+// the folder is dropped. Nobody else's session is touched.
+func TestClaudeKeepsAWorkersSessionForItsFolder(t *testing.T) {
+	config, folder := t.TempDir(), t.TempDir()
+	t.Setenv("CLAUDE_CONFIG_DIR", config)
+	c := startClaude(t, fakeClaude)
+	begins := func(keep bool) string {
+		t.Helper()
+		channel, err := c.Open(t.Context(), SessionOptions{CWD: folder, Role: "worker", KeepSession: keep})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer channel.Close(t.Context())
+		args, err := channel.(*claudeChannel).args([]byte(`{}`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return strings.Join(args, " ")
+	}
+	folder, err := filepath.EvalSymlinks(folder)
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := claudeSessionID(folder)
+	if args := begins(true); !strings.Contains(args, " --session-id "+id+" ") || strings.Contains(args, "--no-session-persistence") {
+		t.Fatalf("the first worker begins with %s", args)
+	}
+	sessions := filepath.Join(config, "projects", "folder")
+	others := filepath.Join(sessions, "11111111-2222-4333-8444-555555555555.jsonl")
+	if err := errors.Join(os.MkdirAll(filepath.Join(sessions, id), 0o700), os.WriteFile(filepath.Join(sessions, id+".jsonl"), nil, 0o600), os.WriteFile(others, nil, 0o600)); err != nil {
+		t.Fatal(err)
+	}
+	if args := begins(true); !strings.Contains(args, " --resume "+id+" ") {
+		t.Fatalf("the next worker begins with %s", args)
+	}
+	if args := begins(false); !strings.Contains(args, "--no-session-persistence") {
+		t.Fatalf("another agent in the folder begins with %s", args)
+	}
+	if err := ForgetSession(folder); err != nil {
+		t.Fatal(err)
+	}
+	if left, err := os.ReadDir(sessions); err != nil || len(left) != 1 || left[0].Name() != filepath.Base(others) {
+		t.Fatalf("left behind: %v, %v", left, err)
 	}
 }

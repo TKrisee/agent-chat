@@ -10,6 +10,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"sync"
 
 	"github.com/TKrisee/agent-chat/internal/mcpproxy"
 	"github.com/TKrisee/agent-chat/internal/store"
@@ -72,6 +73,7 @@ func text(description string) map[string]any {
 
 // chatTools let a member write in the project chat and look something up in it.
 func (e *Engine) chatTools(projectID, member string) []mcpproxy.Internal {
+	var shown sync.Map // the other agents' answers the member has been told of
 	return []mcpproxy.Internal{{
 		Name: postTool, Description: "Write a message in the project chat, which the customer reads.",
 		InputSchema: map[string]any{
@@ -82,25 +84,39 @@ func (e *Engine) chatTools(projectID, member string) []mcpproxy.Internal {
 					"description": "The names of the other members it is for, such as Lead or Worker 2. Leave it out to write to the customer."},
 				"detail": text("Only for another agent: exact names, formats or errors it needs. The customer sees it folded away."),
 				"files":  filesArgument,
-				"on":     map[string]any{"type": "integer", "description": "Only for a reaction: the number of a message in the chat. The text is then one emoji, which shows on that message."},
+				"ask": map[string]any{"type": "array", "maxItems": 4, "items": map[string]any{"type": "string"},
+					"description": "Only when you need the customer's word on this, such as their OK on a picture: the short answers they can press, such as \"Looks good\". Each says all you need to go on; \"Change something\" doesn't, and they can answer in words anyway. The question stays in their Inbox until they do, and you get the answer."},
+				"on": map[string]any{"type": "integer", "description": "The number of the customer's message you answer; the chat then shows your answer with it. With one emoji as text, any message's number: the emoji shows on that message."},
 			},
 		},
 		Handle: func(ctx context.Context, args json.RawMessage) (string, error) {
 			var in struct {
-				Text, Detail string
-				To, Files    []string
-				On           int64
+				Text, Detail   string
+				To, Files, Ask []string
+				On             int64
 			}
 			if err := json.Unmarshal(args, &in); err != nil {
-				return "", errors.New("give the message in text, to as a list of names and files as a list of paths")
+				return "", errors.New("give the message in text, to as a list of names and files and ask as lists")
+			}
+			if len(in.Ask) != 0 && len(in.To) != 0 {
+				return "", errors.New("ask is for the customer: leave out to, or ask")
 			}
 			files, err := workplaceOf(ctx).read(in.Files)
 			if err != nil {
 				return "", err
 			}
+			if in.On != 0 && len(in.To)+len(in.Ask)+len(files) == 0 && !store.IsEmoji(in.Text) {
+				other, err := e.cfg.Store.OthersAnswer(ctx, projectID, in.On, member)
+				if err != nil {
+					return "", err
+				}
+				if _, seen := shown.LoadOrStore(other.ID, true); other.ID != "" && !seen {
+					return "", fmt.Errorf("not posted: %s has already answered this, and the customer has read it: “%s” Post only what that leaves out, such as when it will be ready, or nothing", other.Author.Name, other.Text)
+				}
+			}
 			var said []string
 			for _, to := range eachOf(in.To) {
-				told, err := e.tell(ctx, store.ChatPost{ProjectID: projectID, From: member, To: to, Text: in.Text, Detail: in.Detail, Files: files, On: in.On})
+				told, err := e.tell(ctx, store.ChatPost{ProjectID: projectID, From: member, To: to, Text: in.Text, Detail: in.Detail, Files: files, On: in.On, Ask: in.Ask})
 				if err != nil && len(in.To) < 2 {
 					return "", err
 				} else if err != nil {
@@ -184,14 +200,27 @@ func (e *Engine) chatLog(ctx context.Context, projectID, member, find string, sk
 	return strings.Join(lines, "\n"), nil
 }
 
-// chatLine shows a message to an agent as "#12 Worker 1 → Worker 2: text".
+// pressed says what a press on Stop, Pause or Resume means for the agents.
+var pressed = map[string]string{
+	"stop":   "pressed Stop: all work ended there and waits.",
+	"pause":  "pressed Pause: whoever is at work finishes it first, and nothing new starts.",
+	"resume": "pressed Resume: the stop or pause before this is over, and the work goes on.",
+}
+
+// chatLine shows a message to an agent as "#12 2 Jan 15:04 Worker 1 → Worker 2: text".
+// A press has no number: the customer wrote nothing, so nobody answers it.
 func (e *Engine) chatLine(ctx context.Context, projectID string, message store.Message, text string) string {
+	if message.Action != nil && pressed[message.Action.Kind] != "" {
+		return message.At.Local().Format(clock) + " The customer " + pressed[message.Action.Kind]
+	}
 	from := message.Author.Name
 	switch {
 	case message.Author.Kind == "operator":
 		from = "Customer"
-	case message.Kind == "question":
+	case message.Kind == "question" && message.Author.Kind == "app":
 		from = "Question to the customer"
+	case message.Kind == "question":
+		from += " asks the customer"
 	case message.Kind == "delivery":
 		from = "Delivered"
 	}
@@ -216,7 +245,7 @@ func (e *Engine) chatLine(ctx context.Context, projectID string, message store.M
 	for _, reaction := range message.Reactions {
 		text += " [" + reaction.Emoji + " from " + cmp.Or(reaction.By, "the customer") + "]"
 	}
-	return fmt.Sprintf("#%d %s: %s", message.Seq, from, text)
+	return fmt.Sprintf("#%d %s %s: %s", message.Seq, message.At.Local().Format(clock), from, text)
 }
 
 var (
@@ -259,14 +288,21 @@ func (e *Engine) leadChat(ctx context.Context, s *projectState, at *seat) (strin
 	if err != nil {
 		return "", err
 	}
-	text := "\n\n" + members
+	rules, err := e.rulesText(ctx, s.ProjectID, true)
+	if err != nil {
+		return "", err
+	}
+	text := "\n\n" + members + rules
 	for _, card := range cards {
 		kind := "A card that only its buttons answer, not the chat"
 		switch {
 		case card.Card.Start != nil:
 			kind = "The start card that waits for the customer (ID " + card.ID + ")"
-		case card.Card.LeadQuestion():
+		case card.Card.AgentQuestion():
 			kind = "Open question to the customer (ID " + card.ID + ")"
+			if card.Author.Kind == "worker" {
+				kind = "Open question of " + card.Author.Name + " to the customer (ID " + card.ID + "). When they answer it here in the chat, put this ID in answered and tell " + card.Author.Name
+			}
 		}
 		text += "\n" + kind + ": " + card.Card.QuestionCard.Question
 		for _, step := range card.Card.Setup {
@@ -283,10 +319,10 @@ func (e *Engine) leadChat(ctx context.Context, s *projectState, at *seat) (strin
 }
 
 // openQuestions are the cards the customer can answer in their own words: the
-// Lead's own questions, and the start card.
+// agents' questions, and the start card.
 func (e *Engine) openQuestions(ctx context.Context, s *projectState) ([]store.Message, error) {
 	cards, err := e.cfg.Store.OpenQuestions(ctx, s.ChannelID)
-	return slices.DeleteFunc(cards, func(message store.Message) bool { return !message.Card.LeadQuestion() && message.Card.Start == nil }), err
+	return slices.DeleteFunc(cards, func(message store.Message) bool { return !message.Card.AgentQuestion() && message.Card.Start == nil }), err
 }
 
 // validateReplies checks that replies go to agents who are here and that the
@@ -304,7 +340,7 @@ func (e *Engine) validateReplies(ctx context.Context, s *projectState, out *lead
 	}
 	for _, reply := range out.Replies {
 		for _, to := range reply.To {
-			if reply.On == 0 && !slices.ContainsFunc(workers, func(name string) bool { return strings.EqualFold(name, to) }) {
+			if !(reply.On != 0 && store.IsEmoji(reply.Text)) && !slices.ContainsFunc(workers, func(name string) bool { return strings.EqualFold(name, to) }) {
 				return fmt.Errorf("replies.to %q: use an empty list for the customer, or names of: %s", to, strings.Join(workers, ", "))
 			}
 		}
@@ -336,7 +372,7 @@ func (e *Engine) workerChat(ctx context.Context, projectID, member string) (stri
 	if err != nil || log == "" {
 		return members, err
 	}
-	text, waiting := members+"\nWritten to and by you before now:\n"+log, false
+	text, waiting := members+"\nYou start now, so any stop or pause before this is over, whoever wrote that it holds.\nWritten to and by you before now:\n"+log, false
 	for _, message := range pending {
 		if message.TargetMemberID != member || isNonWorkInput(message) {
 			continue

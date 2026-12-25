@@ -4,6 +4,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -144,6 +145,43 @@ func TestPlaceMovesAFolderToOtherCommits(t *testing.T) {
 	if status := gittest.Git(t, tree.Path, "status", "--porcelain"); status != "" {
 		t.Fatalf("the folder isn't at the commit: %s", status)
 	}
+}
+
+// A worker gets what others finished meanwhile, under its own changes. What
+// it makes of it is still combined as only its own work.
+func TestUpdateBringsFinishedWorkIntoAFolder(t *testing.T) {
+	t.Parallel()
+	m, root := testManager(t)
+	parent := filepath.Join(root, "parent")
+	gittest.SubmoduleParent(t, parent, "art")
+	gittest.Commit(t, parent, gittest.Files{".gitignore": "Library/\n", "shared.txt": "old\n"})
+	p := attach(t, m, parent)
+	tree := prepare(t, m, p, "", "art")
+	gittest.Write(t, tree.Path, "mine.txt", "mine\n")
+	gittest.Write(t, tree.Path, "Library/cache", "built\n")
+	if _, files, err := m.Update(t.Context(), tree, "Part"); err != nil || len(files) != 0 {
+		t.Fatalf("nothing was finished: %v %v", files, err)
+	}
+	integratePart(t, m, p, gittest.Files{"shared.txt": "new\n", "art/theirs.txt": "asset\n"}, "art")
+	tree, files, err := m.Update(t.Context(), tree, "Part")
+	if err != nil || !slices.Equal(files, []string{"art", "shared.txt", "art/theirs.txt"}) {
+		t.Fatalf("updated %v: %v", files, err)
+	}
+	expectFile(t, tree.Path, "shared.txt", "new\n")
+	expectFile(t, tree.Path, "art/theirs.txt", "asset\n")
+	expectFile(t, tree.Path, "mine.txt", "mine\n")
+	expectFile(t, tree.Path, "Library/cache", "built\n")
+	gittest.Write(t, tree.Path, "shared.txt", "newer\n")
+	work := capture(t, m, tree, "mine.txt", "shared.txt")
+	if changed, err := m.ChangedFiles(t.Context(), p, tree.Base, work); err != nil || len(changed) != 2 {
+		t.Fatalf("the part's own work is %v: %v", changed, err)
+	}
+	integratePart(t, m, p, gittest.Files{"shared.txt": "other\n"})
+	conflict := (*ConflictError)(nil)
+	if _, _, err := m.Update(t.Context(), tree, "Part"); !errors.As(err, &conflict) || !slices.Equal(conflict.Paths, []string{"shared.txt"}) {
+		t.Fatalf("a conflict wasn't reported: %v", err)
+	}
+	expectFile(t, tree.Path, "shared.txt", "newer\n")
 }
 
 // Both sides changed the same file of a submodule: the worker gets Git's

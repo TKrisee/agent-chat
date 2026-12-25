@@ -80,12 +80,48 @@ func (m *Manager) Place(ctx context.Context, tree Worktree, commits map[string]s
 	return m.Restore(ctx, tree)
 }
 
+// Update brings into a worker's folder what was combined since its work
+// began, with the work itself on top, and lists the files that differ. A
+// conflict with the work leaves the folder as it is.
+func (m *Manager) Update(ctx context.Context, tree Worktree, subject string) (Worktree, []string, error) {
+	var files []string
+	tree.Siblings = slices.Clone(tree.Siblings)
+	base, commits, folders := tree.Base, map[string]string{}, []*Worktree{&tree}
+	for i := range tree.Siblings {
+		folders = append(folders, &tree.Siblings[i])
+	}
+	for _, folder := range folders {
+		tip, err := m.InternalTip(ctx, folder.Project)
+		if err != nil {
+			return tree, nil, err
+		}
+		changed, err := m.ChangedFiles(ctx, folder.Project, folder.Base, tip)
+		if err != nil {
+			return tree, nil, err
+		}
+		folder.Base, commits[folder.Project.CommonDir], files = tip, tip, append(files, changed...)
+	}
+	if len(files) == 0 {
+		return tree, nil, nil
+	}
+	work, err := m.Commit(ctx, tree, subject)
+	if err != nil {
+		return tree, nil, err
+	}
+	combined, err := m.Combine(ctx, tree.Project, tree.Base, base, work, subject)
+	if err != nil {
+		return tree, nil, err
+	}
+	commits[tree.Project.CommonDir] = combined.Commit
+	return tree, files, m.Place(context.WithoutCancel(ctx), tree, commits) // never half of it
+}
+
 // Commit commits every change in the folder that Git doesn't ignore,
 // submodules first, since the project records their commits. A merge in
 // progress there is concluded. It returns the folder's last commit when
 // nothing changed since.
 func (m *Manager) Commit(ctx context.Context, tree Worktree, subject string) (string, error) {
-	paths, err := m.ownChanges(ctx, tree)
+	paths, unstaged, err := m.ownChanges(ctx, tree)
 	if err != nil {
 		return "", err
 	}
@@ -112,7 +148,7 @@ func (m *Manager) Commit(ctx context.Context, tree Worktree, subject string) (st
 		}
 		child := tree.Submodules[at]
 		if child.ReadOnly {
-			files, err := m.ownChanges(ctx, child.Tree)
+			files, _, err := m.ownChanges(ctx, child.Tree)
 			if err != nil {
 				return "", err
 			}
@@ -129,8 +165,8 @@ func (m *Manager) Commit(ctx context.Context, tree Worktree, subject string) (st
 			return "", err
 		}
 	}
-	if len(paths) != 0 {
-		if err := m.onPaths(ctx, tree, paths, "add"); err != nil {
+	if len(unstaged) != 0 {
+		if err := m.onPaths(ctx, tree, unstaged, "add"); err != nil {
 			return "", err
 		}
 	}
@@ -181,17 +217,21 @@ func (m *Manager) onPaths(ctx context.Context, tree Worktree, paths []string, co
 
 // ownChanges are the changed and new files Git doesn't ignore, besides those
 // in submodules. A rename is its old and its new path. Git never enters a
-// submodule here: it would use the .git there, which is the agent's.
-func (m *Manager) ownChanges(ctx context.Context, tree Worktree) ([]string, error) {
+// submodule here: it would use the .git there, which is the agent's. unstaged
+// are those the index doesn't have yet: "git add" fails on a deleted file that
+// is already out of it, as in a folder with a conflict.
+func (m *Manager) ownChanges(ctx context.Context, tree Worktree) (paths, unstaged []string, err error) {
 	out, err := m.gitIn(ctx, tree, nil, "status", "--porcelain=v1", "-z", "--no-renames", "--untracked-files=all", "--ignore-submodules=all")
 	if err != nil {
-		return nil, err
+		return nil, nil, err // the list may be cut off
 	}
-	result := []string{}
 	for _, entry := range splitNUL(out) {
-		result = append(result, entry[min(len(entry), 3):])
+		paths = append(paths, entry[3:])
+		if entry[1] != ' ' {
+			unstaged = append(unstaged, entry[3:])
+		}
 	}
-	return result, nil
+	return paths, unstaged, nil
 }
 
 // ownRepository says whether Git listed path as a repository of its own,

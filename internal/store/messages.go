@@ -18,7 +18,7 @@ coalesce((SELECT part_id FROM channels WHERE id=m.channel_id),''),
 m.interaction,m.detail,
 EXISTS(SELECT 1 FROM handled_inputs WHERE message_id=m.id),
 m.pinned,m.deleted,m.edited_at,m.consumed_before,
-coalesce(r.id,''),coalesce(r.author_name,''),coalesce(r.author_kind,''),coalesce(r.body,''),coalesce(r.deleted,0),
+coalesce(r.id,''),coalesce(r.author_name,''),coalesce(r.author_kind,''),coalesce(nullif(r.body,''),'/'||nullif(json_extract(CAST(r.interaction AS TEXT),'$.Skill'),''),''),coalesce(r.deleted,0),
 EXISTS(SELECT 1 FROM attachments WHERE message_id=r.id AND NOT r.deleted),
 (SELECT json_group_array(json_object('id',id,'name',name,'mime',mime,'kind',kind,'size',size,'url','/api/attachments/'||id))
  FROM (SELECT * FROM attachments WHERE message_id=m.id AND NOT m.deleted ORDER BY position)),
@@ -102,6 +102,19 @@ func (m Message) waits() bool {
 // ForAgent reports whether an agent reads the message, and not only the app.
 func (m Message) ForAgent() bool { return m.Action == nil || m.Action.Kind == ChoiceAction }
 
+// answerTo makes a message the answer to an agent's question. It goes to who
+// asked. A press on a button or an emoji is a choice, which shows on the card.
+func answerTo(question, message Message, pressed string) Message {
+	message.ReplyTo, message.Action = replyTo(question), nil
+	if message.TargetMemberID == "" && question.Author.Kind == "worker" {
+		message.TargetMemberID = question.Author.ID
+	}
+	if pressed != "" {
+		message.Action = &ProjectAction{Kind: ChoiceAction, SourceMessageID: question.ID, OptionID: pressed}
+	}
+	return message
+}
+
 // queryMessage reads the one message a WHERE clause selects.
 func queryMessage(ctx context.Context, q querier, where string, args ...any) (Message, error) {
 	return scanMessage(q.QueryRowContext(ctx, "SELECT "+messageColumns+messageJoin+where, args...))
@@ -153,22 +166,19 @@ func (s *Store) Send(ctx context.Context, input SendInput) (Message, error) {
 			ClientID: input.ClientID, ChannelID: input.ChannelID, Author: Author{Kind: "operator", ID: OperatorID, Name: user.Name},
 			Kind: "text", Text: input.Text, Ping: input.Ping, TargetMemberID: input.TargetMemberID, Action: input.Action, Skill: input.Skill,
 		}
+		var answers *Message
 		if input.ReplyTo != "" {
 			reply, err := queryMessage(ctx, tx, "JOIN channels c ON c.id=m.channel_id WHERE m.id=? AND (m.channel_id=? OR c.project_id=?)", input.ReplyTo, input.ChannelID, channel.ProjectID)
 			if err != nil {
 				return Message{}, err
 			}
 			message.ReplyTo = replyTo(reply)
-			// An answer to the Lead's question is a message to the Lead.
-			if channel.Kind == "project" && input.Action != nil && input.Action.SourceMessageID == reply.ID && reply.Card.LeadQuestion() {
-				message.Action = nil
-				if option := input.Action.OptionID; option != "" {
-					message.Action = &ProjectAction{Kind: ChoiceAction, SourceMessageID: reply.ID, OptionID: option}
+			if channel.Kind == "project" && reply.Card.AgentQuestion() && reply.Card.Answered == "" && input.Skill == "" {
+				pressed := ""
+				if input.Action != nil {
+					pressed = input.Action.OptionID
 				}
-				if message, err = insertMessage(ctx, tx, message); err != nil {
-					return Message{}, err
-				}
-				return message, answerLeadQuestion(ctx, tx, reply, message)
+				message, answers = answerTo(reply, message, pressed), &reply
 			}
 			// Commit project settings with the authenticated button press. The
 			// engine still consumes the saved answer to continue its own work.
@@ -186,6 +196,9 @@ func (s *Store) Send(ctx context.Context, input SendInput) (Message, error) {
 			}
 		}
 		message, err = insertMessage(ctx, tx, message)
+		if err == nil && answers != nil {
+			err = answerAgentQuestion(ctx, tx, *answers, message)
+		}
 		if err != nil || len(input.AttachmentIDs) == 0 {
 			return message, err
 		}
@@ -313,6 +326,9 @@ AND (NOT ? OR m.pinned) AND (?=0 OR m.seq<?) ORDER BY m.seq DESC LIMIT ?`,
 
 // replyTo quotes a message in the reply to it.
 func replyTo(source Message) *ReplyRef {
+	if source.Text == "" && source.Skill != "" {
+		source.Text = "/" + source.Skill
+	}
 	return &ReplyRef{MessageID: source.ID, AuthorName: source.Author.Name, AuthorKind: source.Author.Kind,
 		Excerpt: excerpt(source.Text, 160), HasAttachment: len(source.Attachments) > 0}
 }

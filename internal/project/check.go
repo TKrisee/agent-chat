@@ -8,27 +8,59 @@ import (
 	"time"
 
 	"github.com/TKrisee/agent-chat/internal/checks"
-	"github.com/TKrisee/agent-chat/internal/store"
 	"github.com/TKrisee/agent-chat/internal/workspace"
 )
 
 // checkRequest is how commands and checks run in a part's folder.
-func (e *Engine) checkRequest(projectID string, tree workspace.Worktree, spec checkSpec, settings store.ProjectWorkspace) (checks.Request, error) {
+func (e *Engine) checkRequest(projectID string, tree workspace.Worktree, spec checkSpec) (checks.Request, error) {
 	cache, err := e.cfg.Workspaces.CacheFolder(projectID)
-	req := checks.Request{
+	return checks.Request{
 		Worktree: tree.Path, Command: spec.Command, Cache: cache, Timeout: time.Duration(spec.Timeout) * time.Second,
-		Reads:         append(siblingRoots(tree), tree.GitData()...),
-		UseHomeFolder: settings.UseHomeFolder, ChecksOutsideSandbox: settings.ChecksOutsideSandbox,
+		Reads: append(siblingRoots(tree), tree.GitData()...),
+	}, err
+}
+
+// currentAccess gives a command the access the project has as it starts: the
+// operator can change it while an agent works.
+func (e *Engine) currentAccess(ctx context.Context, projectID string, req *checks.Request) error {
+	settings, err := e.cfg.Store.ProjectWorkspace(ctx, projectID)
+	req.UseHomeFolder, req.ChecksOutsideSandbox = settings.UseHomeFolder, settings.ChecksOutsideSandbox
+	return err
+}
+
+// A command that may take longer than longCommand is a build, a full test or
+// a game engine, which keeps several cores busy. Too many at once slow each
+// other down until they run out of time, so they take turns.
+const longCommand, longestWait = 2 * time.Minute, 10 * time.Minute
+
+// room waits until the computer has room for a command with this time limit.
+// The returned function gives the place back.
+func (e *Engine) room(ctx context.Context, limit time.Duration) func() {
+	if limit <= longCommand {
+		return func() {}
 	}
-	if req.ChecksOutsideSandbox {
-		req.OutsideAuthorization = e.outsideCheckAuthorization(projectID, req.UseHomeFolder)
+	leave := func() { <-e.heavy }
+	select {
+	case e.heavy <- struct{}{}:
+		return leave
+	default:
 	}
-	return req, err
+	defer step(ctx, " waits until the computer has room for the next step")()
+	select {
+	case e.heavy <- struct{}{}:
+		return leave
+	case <-time.After(longestWait):
+	case <-ctx.Done():
+	}
+	return func() {}
 }
 
 // runCheck runs a check on commit, where its folder is. The result keeps the
 // output's tail.
-func (e *Engine) runCheck(ctx context.Context, commit string, req checks.Request) (checks.Result, error) {
+func (e *Engine) runCheck(ctx context.Context, projectID, commit string, req checks.Request) (checks.Result, error) {
+	if err := e.currentAccess(ctx, projectID, &req); err != nil {
+		return checks.Result{}, err
+	}
 	req.TreeID = commit
 	result, err := e.cfg.Checks.Run(ctx, req)
 	result.TreeID = commit
@@ -54,13 +86,10 @@ func (e *Engine) checkAgain(ctx context.Context, s *projectState, part partSpec,
 	if err := e.cfg.Workspaces.Place(ctx, tree, commits); err != nil {
 		return checks.Result{}, err
 	}
-	settings, err := e.cfg.Store.ProjectWorkspace(ctx, s.ProjectID)
+	req, err := e.checkRequest(s.ProjectID, tree, part.Check)
 	if err != nil {
 		return checks.Result{}, err
 	}
-	req, err := e.checkRequest(s.ProjectID, tree, part.Check, settings)
-	if err != nil {
-		return checks.Result{}, err
-	}
-	return e.runCheck(ctx, commits[tree.Project.CommonDir], req)
+	defer e.room(ctx, req.Timeout)()
+	return e.runCheck(ctx, s.ProjectID, commits[tree.Project.CommonDir], req)
 }

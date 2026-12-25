@@ -1,6 +1,7 @@
 package project
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -175,12 +176,16 @@ func validateReview(state *projectState, output leadTurn) error {
 }
 
 // applyRevision makes next the plan. A new milestone starts with fresh
-// turn and repair counts.
+// turn and repair counts. Work the Lead adds to this one brings its turns. What
+// a failure or the Lead's review adds doesn't, or that could go on for ever.
 func applyRevision(s *projectState, next plan) {
 	if next.Milestone.Number != s.Plan.Milestone.Number {
-		s.Turns, s.Allowance, s.Repairs = 0, 3*len(next.Parts)+6, 0
-	} else if next.FollowUpPR == "" {
-		next.FollowUpPR = s.Plan.FollowUpPR
+		s.Turns, s.Allowance, s.Repairs, s.Failures = 0, 3*len(next.Parts)+6, 0, 0
+	} else {
+		next.FollowUpPR = cmp.Or(next.FollowUpPR, s.Plan.FollowUpPR)
+		if s.Failures == 0 && len(s.Completed) < len(s.Plan.Parts) {
+			s.Allowance = max(s.Allowance, 3*len(next.Parts)+6)
+		}
 	}
 	kept := map[string]partReceipt{}
 	attempts := map[string]workspace.Worktree{}
@@ -251,6 +256,7 @@ func (e *Engine) askLead(ctx context.Context, channel runner.Channel, s *project
 			err = e.askValid(ctx, current, s, "LeadTurn", prompt+e.costGuidance(ctx, policy, fmt.Sprintf("lead:%s:%d", s.ProjectID, s.Plan.Revision)), out, func() error {
 				current := s.Plan
 				if out.Plan != nil {
+					out.Plan.fillKept(s.Plan)
 					current = *out.Plan
 				}
 				if out.Start != nil && !s.Starting {
@@ -260,6 +266,9 @@ func (e *Engine) askLead(ctx context.Context, channel runner.Channel, s *project
 					return err
 				}
 				if err := e.validateReplies(ctx, s, out); err != nil {
+					return err
+				}
+				if err := e.validateNotes(ctx, s, out); err != nil {
 					return err
 				}
 				if err := s.validateMemberPlan(out.Plan); err != nil {

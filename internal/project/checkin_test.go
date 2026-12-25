@@ -74,6 +74,46 @@ func TestASilentAgentSaysHowFarItIs(t *testing.T) {
 	leaveWorks()
 }
 
+// When workers are free while more waits than is being done, the Lead looks at
+// its plan again, once for the same state. When that starts more work and
+// workers are still free, it looks once more.
+func TestTheLeadHearsThatWorkersAreFree(t *testing.T) {
+	t.Parallel()
+	f := newChatFixture(t)
+	ctx, start := t.Context(), time.Now()
+	told := func(after time.Duration) int {
+		t.Helper()
+		if err := f.offerWork(ctx, start.Add(after)); err != nil {
+			t.Fatal(err)
+		}
+		return len(f.waiting())
+	}
+	leave := f.listen(&seat{member: f.worker("p-main"), name: "Worker 1", channelID: f.state.ChannelID}, &recordedSteer{})
+	defer leave()
+	if told(0) != 0 || told(time.Hour) != 0 {
+		t.Fatal("one part at work and one that waits is no reason to plan again")
+	}
+	for number := 2; number <= 5; number++ {
+		f.state.Roadmap = append(f.state.Roadmap, milestone{Number: number, Title: "Later"})
+	}
+	if err := f.save(ctx, f.state); err != nil {
+		t.Fatal(err)
+	}
+	if told(2*time.Hour) != 0 || told(2*time.Hour+idleFor-time.Second) != 0 {
+		t.Fatal("told before the time was up")
+	}
+	if told(2*time.Hour+idleFor) != 1 || told(4*time.Hour) != 1 {
+		t.Fatal("not told once")
+	}
+	if note := f.waiting()[0]; note.TargetMemberID != leadID(f.state.ProjectID) || !strings.HasPrefix(note.Text, "Workers are free") {
+		t.Fatalf("told %q to %s", note.Text, note.TargetMemberID)
+	}
+	defer f.listen(&seat{member: f.worker("p-tests"), name: "Worker 2", channelID: f.state.ChannelID}, &recordedSteer{})()
+	if told(5*time.Hour) != 1 || told(5*time.Hour+idleFor) != 2 || told(7*time.Hour) != 2 {
+		t.Fatal("not told once more after the Lead started work")
+	}
+}
+
 func TestShortUpdatesMeanNoCheckIn(t *testing.T) {
 	t.Parallel()
 	f := newChatFixture(t)
@@ -111,7 +151,11 @@ func TestTheLineShowsWhatACommandDoes(t *testing.T) {
 		<-end
 		return checks.Result{}, nil
 	}}
-	tool := &workerCheckTool{engine: f.Engine}
+	on := true
+	if _, err := f.cfg.Store.UpdateProjectSettings(ctx, f.state.ProjectID, nil, nil, nil, &on, nil); err != nil {
+		t.Fatal(err)
+	}
+	tool := &workerCheckTool{engine: f.Engine, project: f.state.ProjectID}
 	defer tool.commands.Open(ctx)()
 	shows(name + " is working on the part")
 	done := make(chan struct{})

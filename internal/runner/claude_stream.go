@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"encoding/json"
 	"errors"
+	"slices"
 )
 
 // claudeSteer is input waiting for a running Claude turn's next tool call.
@@ -16,7 +17,7 @@ type claudeSteer struct {
 // steerTurn queues input for a running Claude turn and returns once the
 // PostToolUse hook (claude_steer.go) has handed it to Claude at the
 // turn's next tool call, or with ErrTurnEnded when the turn ended first. When
-// ctx ends sooner the input stays queued for that tool call.
+// ctx ends sooner the input is taken back, unless it is just being handed over.
 func (s *claudeChannel) steerTurn(ctx context.Context, r *claudeRun, input string) error {
 	s.mu.Lock()
 	if s.active != r || r.interrupted || r.stalled {
@@ -30,6 +31,15 @@ func (s *claudeChannel) steerTurn(ctx context.Context, r *claudeRun, input strin
 	case err := <-steer.delivered:
 		return err
 	case <-ctx.Done():
+		s.mu.Lock()
+		i := slices.Index(r.steered, steer)
+		if i >= 0 {
+			r.steered = slices.Delete(r.steered, i, i+1)
+		}
+		s.mu.Unlock()
+		if i < 0 {
+			return <-steer.delivered
+		}
 		return ctx.Err()
 	}
 }

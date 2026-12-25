@@ -98,7 +98,7 @@ pre.check-output{max-height:220px;overflow:auto;white-space:pre-wrap;overflow-wr
 .m.pinned{box-shadow:inset 2px 0 0 var(--men)}
 .pin-mark{font-size:12px}
 .note.waiting{color:var(--tx3)}
-.att-btn{padding:0;cursor:zoom-in;max-width:420px}
+.att-btn{padding:0;cursor:pointer;max-width:420px}
 .att-btn img{display:block;max-width:420px;max-height:320px;object-fit:contain}
 .link-btn{background:transparent;border:0;padding:0;font:inherit;cursor:pointer;text-align:left}
 .att-meta{min-width:0}
@@ -117,6 +117,7 @@ pre.check-output{max-height:220px;overflow:auto;white-space:pre-wrap;overflow-wr
 .suggest .sg-head{flex:none;font-size:11px;font-weight:600;letter-spacing:.06em;text-transform:uppercase;color:var(--tx3);padding:8px 10px 3px}
 .typing-out{padding:0 24px}
 .load-older{align-self:center;margin:8px}
+.to-latest{position:sticky;bottom:6px;z-index:4;flex:none;align-self:center;margin-top:-28px;border-radius:14px;box-shadow:0 4px 14px rgba(0,0,0,.4)}
 .action-error{padding:0 20px}
 .action-error .x,.popover .x{background:transparent;border:0;color:var(--tx2);cursor:pointer}
 .popover{position:absolute;right:16px;top:60px;width:380px;max-height:80vh;overflow:auto;background:var(--bg1);border:1px solid var(--line2);border-radius:10px;box-shadow:0 14px 40px rgba(0,0,0,.5);padding:12px 14px;z-index:5;font-size:13px}
@@ -130,8 +131,17 @@ pre.check-output{max-height:220px;overflow:auto;white-space:pre-wrap;overflow-wr
 .right-tabs{display:flex;gap:4px;margin-left:auto}
 .right-tabs button{background:transparent;border:0;color:var(--tx3);font:inherit;font-size:12px;cursor:pointer;padding:3px 6px;border-radius:6px}
 .right-tabs button.on{color:var(--acc);font-weight:700}
+.rule{display:flex;align-items:flex-start;gap:4px;border-top:1px solid var(--line)}
+.rule-text{flex:1;min-width:0;background:transparent;border:0;padding:8px 0;color:var(--tx1);font:inherit;font-size:13px;line-height:1.45;text-align:left;overflow-wrap:anywhere;white-space:pre-wrap;cursor:pointer}
+.rule-text:hover{color:var(--tx0)}
+.rule .x{flex:none;width:26px;height:26px;margin-top:4px;border:0;border-radius:6px;background:transparent;color:var(--tx3);font-size:15px;line-height:1;cursor:pointer}
+.rule .x:hover{background:var(--bg4);color:var(--tx0)}
+.rule-text:focus-visible,.rule .x:focus-visible{outline:2px solid var(--acc);outline-offset:1px}
+.pm+.rule,.pm+.rule-field{margin-top:12px}
+.rule-field{border-top:1px solid var(--line);padding-top:8px}
+.rule-acts{display:flex;gap:6px;margin:6px 0 8px}
 .files-grid{display:grid;grid-template-columns:repeat(3,1fr);gap:6px}
-.files-grid button{height:62px;border-radius:6px;border:1px solid var(--line);padding:0;overflow:hidden;cursor:zoom-in;background:var(--bg3)}
+.files-grid button{height:62px;border-radius:6px;border:1px solid var(--line);padding:0;overflow:hidden;cursor:pointer;background:var(--bg3)}
 .files-grid img{width:100%;height:100%;object-fit:cover}
 .file-row{display:flex;gap:8px;align-items:center;width:100%;background:transparent;border:0;border-top:1px solid var(--line);padding:7px 0;color:var(--tx1);font:inherit;font-size:13px;text-align:left;cursor:pointer}
 .viewer .stage video{max-width:90%;max-height:100%}
@@ -152,6 +162,10 @@ pre.check-output{max-height:220px;overflow:auto;white-space:pre-wrap;overflow-wr
 .tools{display:flex;align-items:center;gap:2px}
 .tools .tb.acc{color:var(--acc);font-weight:600}
 .tools .tb .icon{width:16px;height:16px}
+.tools .tb[data-tip]{position:relative}
+/* The header's buttons are icons; their label shows under them on hover. */
+.tools .tb[data-tip]:hover:not([aria-expanded=true])::after,.tools .tb[data-tip]:focus-visible:not([aria-expanded=true])::after{content:attr(data-tip);position:absolute;top:calc(100% + 6px);right:0;z-index:20;width:max-content;max-width:230px;padding:6px 10px;
+  background:var(--bg4);color:var(--tx0);border:1px solid var(--line2);border-radius:8px;box-shadow:0 6px 20px rgba(0,0,0,.35);font-size:12px;font-weight:400;line-height:1.45;white-space:pre-line;text-align:left;pointer-events:none}
 .me .gear:hover{background:var(--bg3);color:var(--tx0)}
 /* System rows share the message grid: icon under the avatar column, text in the message column */
 .sys{display:flex;align-items:flex-start;gap:14px;padding:4px 20px;color:var(--tx2);font-size:13px;line-height:1.45}

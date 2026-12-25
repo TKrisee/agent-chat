@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -96,13 +97,20 @@ func TestTheLeadRunsWhereMostUsageIsLeft(t *testing.T) {
 	if got, err := p.resolve(t.Context(), lead); err != nil || choice(got) != "codex:astra high" {
 		t.Fatalf("at the reserve: %s %v", choice(got), err)
 	}
-	for name, account := range accounts {
-		account.blocked = true
-		accounts[name] = account
-	}
-	var limit *runner.LimitError
-	if _, err := runtimeWith(t, accounts).resolve(t.Context(), lead); !errors.As(err, &limit) {
-		t.Fatalf("both used up: %v", err)
+	// With both used up, the wait is for the one that is back first.
+	for _, first := range []string{"codex", "claude"} {
+		for name, account := range accounts {
+			back := time.Now().Add(48 * time.Hour)
+			if name == first {
+				back = time.Now().Add(time.Hour)
+			}
+			account.blocked, account.windows = true, []store.UsageWindow{{Name: "session", UsedPct: 100, ResetsAt: back.Format(time.RFC3339)}}
+			accounts[name] = account
+		}
+		var limit *runner.LimitError
+		if _, err := runtimeWith(t, accounts).resolve(t.Context(), lead); !errors.As(err, &limit) || limit.Provider != first || !slices.Contains(limit.Also, "codex") || !slices.Contains(limit.Also, "claude") {
+			t.Fatalf("both used up, %s back first: %v", first, err)
+		}
 	}
 	p.setBalanced(t, `{"models":["claude:haiku","codex:terra"]}`)
 	if got, err := p.resolve(t.Context(), lead); err == nil {
@@ -111,6 +119,20 @@ func TestTheLeadRunsWhereMostUsageIsLeft(t *testing.T) {
 	p.setBalanced(t, `{"leadModel":"claude:haiku"}`)
 	if got, err := p.resolve(t.Context(), lead); err != nil || choice(got) != "claude:haiku high" {
 		t.Fatalf("the operator's lead: %s %v", choice(got), err)
+	}
+}
+
+func TestAProviderIsLimitedUntilItsUsageIsBack(t *testing.T) {
+	accounts := both(20, 100)
+	p := runtimeWith(t, accounts)
+	if p.limited(t.Context(), "codex") || !p.limited(t.Context(), "claude") {
+		t.Fatal("the usage that is left was judged wrongly")
+	}
+	old := accounts["codex"]
+	old.at = time.Now().Add(-time.Hour)
+	accounts["codex"] = old
+	if !runtimeWith(t, accounts).limited(t.Context(), "codex") {
+		t.Fatal("unknown usage counted as back")
 	}
 }
 

@@ -16,7 +16,10 @@ var (
 )
 
 // LimitError is a provider that takes no new turn before its usage resets.
-type LimitError struct{ Provider, Reason string }
+type LimitError struct {
+	Provider, Reason string
+	Also             []string // others that could have taken the turn, out of usage as well
+}
 
 func (e *LimitError) Error() string { return e.Provider + " " + e.Reason }
 
@@ -27,6 +30,7 @@ type Router struct {
 	Resolve   func(context.Context, SessionOptions) (SessionOptions, error)
 	Validate  func(context.Context, SessionOptions) error
 	ResetAt   func(context.Context, string) (time.Time, error)
+	Limited   func(context.Context, string) bool
 }
 
 var _ Runner = (*Router)(nil)
@@ -68,6 +72,12 @@ func (r *Router) ProviderReset(ctx context.Context, provider string) (time.Time,
 		return time.Time{}, nil
 	}
 	return r.ResetAt(ctx, provider)
+}
+
+// ProviderLimited says whether a provider is still out of usage, also when
+// that isn't known.
+func (r *Router) ProviderLimited(ctx context.Context, provider string) bool {
+	return r.Limited == nil || r.Limited(ctx, provider)
 }
 
 func (r *Router) Close() error {

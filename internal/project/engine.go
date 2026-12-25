@@ -2,6 +2,7 @@ package project
 
 import (
 	"context"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -9,6 +10,7 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -54,6 +56,7 @@ type Engine struct {
 	prompts  map[string]string
 	wake     chan struct{}
 	slots    chan struct{}
+	heavy    chan struct{} // places for commands that may take long
 	leadMu   sync.Mutex
 	leads    map[string]runner.Channel
 	leadMCP  map[string]string
@@ -61,11 +64,14 @@ type Engine struct {
 	active   map[string]func(command string) // passes a control to a project's running job
 	live     map[string]*liveTurn            // running turns by member
 	given    map[string]bool                 // waiting messages an agent has, by message
+	unheard  map[string]bool                 // the customer's messages a busy Lead didn't hear in time: true until answerOnce has answered
+	patience time.Duration                   // how long the customer waits for that
 	seats    map[string]bool                 // projects whose Lead is at work, by channel
 	handed   map[string][]stateChange        // changes for the job that writes the project's state, by channel
 	builds   map[string]chan struct{}        // running builds, by channel
 	tests    map[string]*testRun             // the Tester's runs since the app started, by project
 	reviews  map[string]int                  // parts the Reviewer looks at now, by project
+	idle     map[string]idling               // projects with free workers, by channel; only the run loop uses it
 }
 
 type projectState struct {
@@ -91,11 +97,12 @@ type projectState struct {
 	Turns, Allowance     int
 	Starting             bool `json:",omitempty"` // the customer hasn't pressed Start yet
 	Done                 bool
-	Control              string // "stop" or "pause", as the customer pressed
-	ControlSeq           int64  // where in the chat they did
-	Repairs              int
+	Control              string                        // "stop" or "pause", as the customer pressed
+	ControlSeq           int64                         // where in the chat they did
+	Repairs              int                           // failures of the milestone as a whole
+	Failures             int                           // parts that failed since the last one finished
 	limited              map[string]*modelOutcomeError // a part's usage limit, for its next attempt only
-	held                 []string                      // the parts that waited for an answer when this was loaded
+	held                 []string                      // the parts that waited for an answer or the Lead when this was loaded
 	allHeld              bool                          // all of them did
 }
 
@@ -129,6 +136,8 @@ type waitPayload struct {
 	// when the work it interrupted wakes again, such as at a provider reset.
 	Until time.Time `json:",omitzero"`
 	Why   string    `json:",omitempty"` // what paused the work, for the Lead
+	// Whose allowance the wait is for. One can be back before Until.
+	Providers []string `json:",omitempty"`
 }
 
 // asks reports whether the operator answers the wait on a card.
@@ -163,7 +172,7 @@ func (s *projectState) goOn(asked store.Message) {
 		return
 	}
 	s.Control = ""
-	s.Turns, s.Repairs = 0, 0
+	s.Turns, s.Repairs, s.Failures = 0, 0, 0
 	s.resume()
 }
 
@@ -234,10 +243,10 @@ func New(cfg Config) (*Engine, error) {
 func newEngine(cfg Config) *Engine {
 	return &Engine{
 		cfg: cfg, schemas: map[string][]byte{}, prompts: map[string]string{},
-		wake: make(chan struct{}, 1), slots: make(chan struct{}, cfg.WorkerLimit),
+		wake: make(chan struct{}, 1), slots: make(chan struct{}, cfg.WorkerLimit), heavy: make(chan struct{}, max(2, runtime.NumCPU()/2)),
 		leads: map[string]runner.Channel{}, leadMCP: map[string]string{}, active: map[string]func(string){},
-		live: map[string]*liveTurn{}, given: map[string]bool{}, seats: map[string]bool{},
-		handed: map[string][]stateChange{}, builds: map[string]chan struct{}{}, reviews: map[string]int{},
+		live: map[string]*liveTurn{}, given: map[string]bool{}, unheard: map[string]bool{}, patience: 20 * time.Second, seats: map[string]bool{},
+		handed: map[string][]stateChange{}, builds: map[string]chan struct{}{}, reviews: map[string]int{}, idle: map[string]idling{},
 	}
 }
 
@@ -294,8 +303,9 @@ func (e *Engine) Run(stop context.Context) (runErr error) {
 	finished := make(chan done)
 	busy := map[string]bool{}
 	failed := map[string]bool{}
-	resting := map[string]time.Time{} // when a Lead out of allowance can answer again, by channel
+	resting := map[string]*leadRests{} // the Leads out of allowance, by channel
 	stackChecked := map[string]bool{}
+	deferred := map[string]bool{} // jobs whose next step needs the Lead, which still has messages to read
 	talks := 0
 	start := func(key, id string, interruptible bool, job func(context.Context) error) {
 		busy[key] = true
@@ -347,6 +357,9 @@ func (e *Engine) Run(stop context.Context) (runErr error) {
 			e.signal()
 		case now := <-checkIns.C:
 			e.checkIn(ctx, now)
+			if err := errors.Join(e.offerWork(ctx, now), e.wakeEarly(ctx, resting)); err != nil {
+				return err
+			}
 		case <-e.cfg.Store.ProjectAccessChanges():
 			e.signal()
 		case result := <-finished:
@@ -358,10 +371,11 @@ func (e *Engine) Run(stop context.Context) (runErr error) {
 				}
 			}
 			if rest := (*leadRests)(nil); errors.As(result.err, &rest) {
-				resting[rest.channelID] = rest.until
+				resting[rest.channelID] = rest
 			} else if result.err != nil && !errors.Is(result.err, errInputPending) && !errors.Is(result.err, context.Canceled) {
 				failed[result.id] = true
 			}
+			deferred[result.key] = errors.Is(result.err, errInputPending)
 			e.signal()
 		case <-e.wake:
 			states, err := e.load(ctx)
@@ -451,7 +465,7 @@ func (e *Engine) Run(stop context.Context) (runErr error) {
 				if removals[message.ChannelID] || message.ChannelID == store.ShopID && len(removals) > 0 {
 					continue
 				}
-				if isNonWorkInput(message) && !e.workerAnswers(states[message.ChannelID], message) {
+				if e.isUnheard(message) || isNonWorkInput(message) && !e.workerAnswers(states[message.ChannelID], message) {
 					key := "reply:" + message.Skill + ":" + message.ChannelID
 					if !busy[key] && !failed[message.ID] {
 						state := states[message.ChannelID]
@@ -495,9 +509,10 @@ func (e *Engine) Run(stop context.Context) (runErr error) {
 				if err != nil {
 					return err
 				}
-				rests := resting[key].After(now)
+				rest := resting[key]
+				rests := rest != nil && rest.until.After(now)
 				if talk && rests {
-					wakeAt(resting[key])
+					wakeAt(rest.until)
 				}
 				if talk && !rests && !failed[leadID(state.ProjectID)] {
 					if at := e.takeLead(state); at != nil {
@@ -524,8 +539,9 @@ func (e *Engine) Run(stop context.Context) (runErr error) {
 					start(key, state.ProjectID, true, func(jobCtx context.Context) error { return e.applyHanded(jobCtx, state) })
 					continue
 				}
-				// Work starts once the Lead has answered what waits for it.
-				if e.inputQueued(ctx, state) != nil {
+				// A milestone's parts go on beside the Lead's answers, also after a
+				// restart. Other work starts once it has answered what waits for it.
+				if e.inputQueued(ctx, state) != nil && (deferred[key] || !state.building()) {
 					continue
 				}
 				w := state.Wait
@@ -557,6 +573,10 @@ func (e *Engine) load(ctx context.Context) (map[string]*projectState, error) {
 	if err != nil {
 		return nil, err
 	}
+	pending, err := e.cfg.Store.PendingProjectInputs(ctx)
+	if err != nil {
+		return nil, err
+	}
 	states := map[string]*projectState{}
 	for _, raw := range rows {
 		state := &projectState{}
@@ -564,6 +584,7 @@ func (e *Engine) load(ctx context.Context) (map[string]*projectState, error) {
 			return nil, fmt.Errorf("read durable project state: %w", err)
 		}
 		state.held, state.allHeld = e.heldParts(ctx, state)
+		state.held = append(state.held, state.stopped(pending)...)
 		states[state.ChannelID] = state
 	}
 	return states, nil
@@ -597,8 +618,9 @@ func safeID(id string) string {
 }
 
 // writeStateFile replaces a file in one step, so an agent never reads half.
+// The Lead's talk and the work may write the same one at once.
 func writeStateFile(path string, data []byte) error {
-	temp := path + ".new"
+	temp := path + "." + rand.Text()
 	if err := os.WriteFile(temp, data, 0600); err != nil {
 		return err
 	}

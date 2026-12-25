@@ -163,7 +163,9 @@ type leadTurn struct {
 	Replies     []reply        `json:"replies"`
 	Questions   []question     `json:"questions"`
 	Answered    []string       `json:"answered"` // the open questions the chat answered, by ID
+	Rules       []string       `json:"rules_added"`
 	Assumptions []string       `json:"assumptions_changed"`
+	Dropped     []string       `json:"assumptions_dropped"` // rules and earlier notes that no longer hold, by ID
 	Review      *review        `json:"review"`
 	Plan        *plan          `json:"plan"`
 	Roadmap     *roadmapChange `json:"roadmap,omitempty"`
@@ -249,6 +251,10 @@ func validateRoadmap(requirements []requirement, roadmap []milestone) error {
 	}
 	return nil
 }
+
+// noteID names an assumption by its text, so that the Lead can drop it while
+// others come and go.
+func noteID(text string) string { return "n" + safeID(text)[:8] }
 
 // changedRoadmap is the project's requirements and milestones after change.
 // The delivered milestones stay as they are.
@@ -381,6 +387,25 @@ func validateChanges(next plan, before *plan) error {
 		}
 	}
 	return nil
+}
+
+// fillKept adds the parts the Lead keeps and didn't write out again, each part
+// in its old place. In a large milestone they are most of the plan, and no
+// message reaches the Lead while it writes.
+func (p *plan) fillKept(before plan) {
+	if p.Milestone.Number != before.Milestone.Number {
+		p.Changes = planChanges{} // a new milestone keeps nothing
+		return
+	}
+	var parts []partSpec
+	for _, part := range before.Parts {
+		if i := slices.IndexFunc(p.Parts, func(own partSpec) bool { return own.ID == part.ID }); i >= 0 {
+			parts, p.Parts = append(parts, p.Parts[i]), slices.Delete(slices.Clone(p.Parts), i, i+1)
+		} else if slices.Contains(p.Changes.Keep, part.ID) {
+			parts = append(parts, part)
+		}
+	}
+	p.Parts = append(parts, p.Parts...)
 }
 
 // settleChanges starts a kept part again when a part it builds on does.

@@ -192,6 +192,10 @@ export function httpEngine() {
     async signInMcpServer(id: string) {
       return post<McpSignIn>('/api/mcp/servers/signin', { id });
     },
+    /** Changes one rule. Without an id it is a new one, and without a text it goes. */
+    async changeRule(projectId: string, id: string, text: string) {
+      await post('/api/project/rule', { projectId, id, text });
+    },
     async updateProject(projectId: string, patch: ProjectPatch) {
       await post('/api/project', { projectId, ...patch });
     },

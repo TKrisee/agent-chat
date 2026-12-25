@@ -159,6 +159,7 @@ type claudeChannel struct {
 	mu           sync.Mutex
 	startMu      sync.Mutex
 	closed       bool
+	resumed      bool // goes on with a kept session
 	proc         *lineProcess
 	schema       []byte
 	home         string
@@ -250,10 +251,19 @@ func (s *claudeChannel) args(schema []byte) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	args := []string{"-p", "--verbose", "--input-format", "stream-json", "--output-format", "stream-json",
-		"--no-session-persistence", "--restricted", "--strict-mcp-config", "--mcp-config", mcpConfig,
+	args := []string{"-p", "--verbose", "--input-format", "stream-json", "--output-format", "stream-json"}
+	s.resumed = s.opts.KeepSession && len(keptSession(s.opts.CWD)) != 0
+	switch {
+	case s.resumed:
+		args = append(args, "--resume", claudeSessionID(s.opts.CWD))
+	case s.opts.KeepSession:
+		args = append(args, "--session-id", claudeSessionID(s.opts.CWD))
+	default:
+		args = append(args, "--no-session-persistence")
+	}
+	args = append(args, "--restricted", "--strict-mcp-config", "--mcp-config", mcpConfig,
 		"--setting-sources", "", "--settings", string(settings), "--disable-slash-commands", "--no-chrome",
-		"--permission-mode", "dontAsk", "--permission-prompts", "none", "--tools", tools, "--json-schema", string(schema)}
+		"--permission-mode", "dontAsk", "--permission-prompts", "none", "--tools", tools, "--json-schema", string(schema))
 	if s.opts.DeveloperInstructions != "" {
 		args = append(args, "--append-system-prompt", s.opts.DeveloperInstructions)
 	}
@@ -408,7 +418,7 @@ func (s *claudeChannel) Close(ctx context.Context) error {
 		_ = active.stopAndWait(ctx, "Claude channel closed", func(detail string) { s.disconnect(active, detail) })
 	}
 	if proc != nil {
-		proc.stop()
+		proc.quit(ctx) // Claude Code deletes the long outputs of a session that isn't kept
 		select {
 		case <-proc.exited:
 		case <-ctx.Done():
@@ -447,6 +457,9 @@ func (s *claudeChannel) ended(class string) {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.resumed && !s.closed && s.active != nil {
+		_ = ForgetSession(s.opts.CWD) // the next one doesn't fail on it again
+	}
 	s.closed = true
 	if s.active != nil {
 		s.finishLocked(s.active, OutcomeDisconnected, "Claude stream ended without a terminal result ("+class+")")

@@ -1,9 +1,10 @@
-import { useEffect, useState } from 'preact/hooks';
+import { useEffect, useRef, useState } from 'preact/hooks';
 import { usageWindowNotes, windowName } from './when';
 import type { JSX } from 'preact';
 import type { Engine, Part, ProjectFile, Snapshot } from '../contract';
 import { Doing } from './Doing';
 import type { ViewerItem } from './Overlays';
+import { RulesTab } from './Rules';
 import { fmt, partLabel, partPill, projectDot, tildeHome } from './format';
 import { byProviderName, modelLine, providerName } from './providers';
 
@@ -78,9 +79,10 @@ export function ShopLive({ s, go }: { s: Snapshot; go: (id: string) => void }) {
 export function ProjectPanel({ s, engine, projectId, onOpenPart, onOpenFile }: {
   s: Snapshot; engine: Engine; projectId: string; onOpenPart: (id: string) => void; onOpenFile: (items: ViewerItem[], index: number) => void;
 }) {
-  const [tab, setTab] = useState<'live' | 'files'>('live');
-  const tabs = <span class="right-tabs"><button type="button" class={tab === 'live' ? 'on' : ''} onClick={() => setTab('live')}>Live</button>
-    <button type="button" class={tab === 'files' ? 'on' : ''} onClick={() => setTab('files')}>Files</button></span>;
+  const [tab, setTab] = useState<'live' | 'rules' | 'files'>('live');
+  const tabs = <span class="right-tabs">{([['live', 'Live'], ['rules', 'Rules'], ['files', 'Files']] as const).map(([id, label]) =>
+    <button type="button" class={tab === id ? 'on' : ''} onClick={() => setTab(id)}>{label}</button>)}</span>;
+  if (tab === 'rules') return <RulesTab key={projectId} engine={engine} projectId={projectId} rules={s.projects.find(x => x.id === projectId)!.rules} tabs={tabs} />;
   return tab === 'live' ? <ProjectLive s={s} projectId={projectId} onOpenPart={onOpenPart} tabs={tabs} />
     : <FilesTab engine={engine} projectId={projectId} tabs={tabs} onOpenFile={onOpenFile} seq={s.seq} />;
 }
@@ -127,6 +129,9 @@ function ProjectLive({ s, projectId, onOpenPart, tabs }: { s: Snapshot; projectI
   const members = s.members.filter(m => m.projectId === projectId && (m.kind === 'lead' || m.state !== 'offline'));
   const done = ms.filter(m => m.state === 'done').length;
   const count = (st: string) => parts.filter(x => x.status === st).length;
+  const current = useRef<HTMLDivElement>(null);
+  // The list of milestones opens at the current one, with the one before it.
+  useEffect(() => { const row = current.current, list = row?.parentElement; if (row && list) list.scrollTop = row.offsetTop - list.offsetTop - 30; }, [projectId, active]);
   return (
     <aside class="right" aria-label="Project live status"><div class="rh">Live {p.rev > 0 && <span class="pill acc">rev {p.rev}</span>}{tabs}</div><div class="rb">
       <p class="pm"><span class={`dot ${projectDot(p.status)}`}></span> {p.statusText}</p>
@@ -134,13 +139,13 @@ function ProjectLive({ s, projectId, onOpenPart, tabs }: { s: Snapshot; projectI
       {p.folders.map((f, i) => <FolderLine key={f.id} path={f.path} label={p.folders.length === 1 ? 'Folder' : i === 0 ? `${f.name} (main folder)` : f.name} />)}
       {ms.length > 0 && <>
         <div class="lbl"><span>Milestones</span><span>{done} / {ms.length}</span></div>
-        <div class="ms">{ms.map(m => <div class="r" style={m.state === 'next' ? 'color:var(--tx3)' : ''}><span class={`ck ${m.state === 'done' ? 'y' : m.state === 'current' ? 'c' : 'n'}`}>{m.state === 'done' ? '✓' : ''}</span>{m.state === 'current' ? <b style="color:var(--tx0)">M{m.index} {m.title}</b> : `M${m.index} ${m.title}`}</div>)}</div>
+        <div class="ms long">{ms.map(m => <div class="r" ref={m.state === 'current' ? current : undefined} style={m.state === 'next' ? 'color:var(--tx3)' : ''}><span class={`ck ${m.state === 'done' ? 'y' : m.state === 'current' ? 'c' : 'n'}`}>{m.state === 'done' ? '✓' : ''}</span>{m.state === 'current' ? <b style="color:var(--tx0)">M{m.index} {m.title}</b> : `M${m.index} ${m.title}`}</div>)}</div>
         <div class="bar"><i style={`width:${Math.min(100, Math.round((done + (active && done < ms.length && parts.length ? count('merged') / parts.length : 0)) / ms.length * 100))}%`}></i></div>
       </>}
       {parts.length > 0 && <>
         <div class="lbl"><span>Parts</span><span>{count('merged')} of {parts.length} done</span></div>
         <p class="pm">Finished parts are delivered together when the milestone is ready.</p>
-        {parts.map(x => {
+        <div class="long most">{parts.map(x => {
           const thread = s.channels.find(channel => channel.kind === 'thread' && channel.partId === x.id);
           const agent = [x.folder && `in ${x.folder}`, x.worker, modelLine(x, s.settings.providers)].filter(Boolean).join(', ');
           return <div key={x.id} class="part" data-part-status={x.status}>
@@ -152,13 +157,13 @@ function ProjectLive({ s, projectId, onOpenPart, tabs }: { s: Snapshot; projectI
             {thread && s.activity[thread.id] && <div class="pm part-now"><Doing activity={s.activity[thread.id]} beside={x.worker} /></div>}
             {x.note && <div class="pm part-note" title={x.note}>{fmt(x.note)}</div>}
           </div>;
-        })}
+        })}</div>
       </>}
       <Slots s={s} />
       <div class="lbl"><span>Members</span></div>
-      {members.map(m => <div key={m.id} class="member"><div class={`av ${m.kind === 'lead' ? 'lead' : 'w'}`}>{m.name[0] + m.name.replace(/\D/g, '')}<span class="pres" style={`background:${m.state === 'running' ? 'var(--acc)' : 'var(--tx3)'}`}></span></div>
+      <div class="long">{members.map(m => <div key={m.id} class="member"><div class={`av ${m.kind === 'lead' ? 'lead' : 'w'}`}>{m.name[0] + m.name.replace(/\D/g, '')}<span class="pres" style={`background:${m.state === 'running' ? 'var(--acc)' : 'var(--tx3)'}`}></span></div>
         <div><div class="nm2">{m.name}{m.kind === 'worker' && m.doing && <span class="doing">: {m.doing}</span>}</div>
-          <div class="ms2"><span>{modelLine(m, s.settings.providers)}</span> <span class={m.state}>{m.state}</span></div></div></div>)}
+          <div class="ms2"><span>{modelLine(m, s.settings.providers)}</span> <span class={m.state}>{m.state}</span></div></div></div>)}</div>
     </div></aside>
   );
 }

@@ -249,7 +249,7 @@ func TestSayingYesInTheChatStartsTheWork(t *testing.T) {
 	handled(t, e.execute(ctx, s))
 	leadReads(t, e, s, "does it work on a phone?")
 	card := openCard(t, e, s.ChannelID)
-	yes := leadTurn{Answered: []string{card.ID}, Replies: []reply{{Text: "I'm starting."}}}
+	yes := leadTurn{Answered: []string{card.ID}, Replies: []reply{{Text: "I'm starting."}}, Assumptions: []string{"Metric units."}}
 	agents.answers["lead"] = []any{yes, yes}
 	handled(t, e.cfg.Store.UpdateMember(ctx, store.Member{ID: testerID(s.ProjectID), ProjectID: s.ProjectID, Name: "Tester", Kind: "tester", State: "running"}))
 	if _, _, err := e.say(ctx, store.ChatPost{ProjectID: s.ProjectID, From: testerID(s.ProjectID), To: "Lead", Text: "Start it."}); err != nil {
@@ -259,9 +259,12 @@ func TestSayingYesInTheChatStartsTheWork(t *testing.T) {
 	if openCard(t, e, s.ChannelID).ID != card.ID || !s.Starting {
 		t.Fatal("another agent started the work")
 	}
-	leadReads(t, e, s, "looks good, go ahead")
+	leadReads(t, e, s, "looks good, go ahead, in metric units")
 	if !strings.Contains(agents.inputs[len(agents.inputs)-1], card.ID) || s.Starting || e.parked(ctx, s) || loadState(t, e, s.ChannelID).Starting {
 		t.Fatal("the customer's yes didn't start the work")
+	}
+	if notes := loadState(t, e, s.ChannelID).Assumptions; !slices.Equal(notes, []string{"Metric units."}) {
+		t.Fatalf("what they said with their yes is lost: %q", notes)
 	}
 	noPending(t, e)
 }

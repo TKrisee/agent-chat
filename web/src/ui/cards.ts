@@ -1,11 +1,14 @@
 // What a question card asks of the operator.
-import type { Card, ChangedFile, Message } from '../contract';
+import type { Card, ChangedFile, InboxItem, Message } from '../contract';
 
 type StartCard = NonNullable<Extract<Card, { type: 'question' }>['start']>;
 
 /** A card only the operator's own button press resolves: an access grant or
  *  the start of a project. A typed reply to one is a normal message. */
 export const grantCard = (c?: Card) => c?.type === 'question' && Boolean(c.permission || c.start);
+
+/** The Inbox's number: what is new, and every question until it is answered, also one that was read in the chat. */
+export const waitsForYou = (inbox: InboxItem[]) => inbox.filter(i => !i.resolved && (i.unread || i.kind === 'question')).length;
 
 /** The lines of a start card under what the lead understood. */
 export function startLines({ existing, adding, first, assuming, installs }: StartCard): { label: string; text: string }[] {
@@ -51,4 +54,11 @@ export function together(list: Message[]): { m: Message; copies: Message[] }[] {
     else rows.push({ m, copies: [] });
   }
   return rows;
+}
+
+/** The messages without "Waiting for …" where an agent has answered the operator, in words or with an
+ *  emoji. It may still be at work on what they ask for. */
+export function unanswered(messages: Message[]): Message[] {
+  const answered = new Set(messages.filter(m => !m.targetMemberId && (m.author.kind === 'lead' || m.author.kind === 'worker')).map(m => m.replyTo?.messageId));
+  return messages.map(m => m.waiting && (answered.has(m.id) || m.reactions.some(r => r.by)) ? { ...m, waiting: false } : m);
 }

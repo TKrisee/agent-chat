@@ -152,6 +152,12 @@ func (s *Store) Snapshot(ctx context.Context) (Snapshot, error) {
 		if snapshot.Members, err = listProjectRecords[Member](ctx, tx, "project_members"); err != nil {
 			return Snapshot{}, err
 		}
+		// An agent's reaction has its name after the emoji.
+		if snapshot.Reactions, err = queryAll(ctx, tx, func(row scanner) (emoji string, err error) { return emoji, row.Scan(&emoji) }, `
+SELECT r.emoji FROM message_reactions r JOIN messages m ON m.id=r.message_id
+WHERE instr(r.emoji,' ')=0 GROUP BY r.emoji ORDER BY count(*) DESC,max(m.seq) DESC LIMIT 6`); err != nil {
+			return Snapshot{}, err
+		}
 		active, _ := s.activity.view()
 		snapshot.Activity = map[string]Activity{}
 		for _, channel := range snapshot.Channels {
@@ -171,14 +177,17 @@ func (s *Store) Snapshot(ctx context.Context) (Snapshot, error) {
 const projectColumns = `id,name,initials,color,folder,status,status_text,milestone_index,milestone_total,milestone_title,rev,detail,cost_profile,use_home_folder,warm_folders,checks_outside_sandbox,
  push, ` + projectPushAllowedSQL + `,
  COALESCE((SELECT json_extract(CAST(state AS TEXT),'$.Repository.AppCreated') FROM project_states WHERE project_id=projects.id),0),
- (SELECT json_group_object(server_id,json_object('lead',json(CASE WHEN lead THEN 'true' ELSE 'false' END),'worker',json(CASE WHEN worker THEN 'true' ELSE 'false' END))) FROM project_mcp WHERE project_id=projects.id)`
+ (SELECT json_group_object(server_id,json_object('lead',json(CASE WHEN lead THEN 'true' ELSE 'false' END),'worker',json(CASE WHEN worker THEN 'true' ELSE 'false' END))) FROM project_mcp WHERE project_id=projects.id), ` + projectRulesSQL
 
 func scanProject(row scanner) (Project, error) {
 	var project Project
 	var milestone MilestoneSummary
-	var mcp, folders []byte
+	var mcp, folders, rules []byte
 	err := row.Scan(&project.ID, &project.Name, &project.Initials, &project.Color, &project.Folder,
-		&project.Status, &project.StatusText, &milestone.Index, &milestone.Total, &milestone.Title, &project.Rev, &project.Detail, &project.Profile, &project.UseHomeFolder, &folders, &project.ChecksOutsideSandbox, &project.Push, &project.PushAllowed, &project.CreatedFolder, &mcp)
+		&project.Status, &project.StatusText, &milestone.Index, &milestone.Total, &milestone.Title, &project.Rev, &project.Detail, &project.Profile, &project.UseHomeFolder, &folders, &project.ChecksOutsideSandbox, &project.Push, &project.PushAllowed, &project.CreatedFolder, &mcp, &rules)
+	if err == nil {
+		err = json.Unmarshal(rules, &project.Rules)
+	}
 	if err == nil && len(mcp) != 0 {
 		err = json.Unmarshal(mcp, &project.MCPServers)
 	}

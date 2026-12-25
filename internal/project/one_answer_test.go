@@ -47,7 +47,7 @@ func TestAQuestionCommandGetsOneAnswer(t *testing.T) {
 		}
 		messages, err := db.FilterMessages(ctx, state.ChannelID, "", false, 0, 20)
 		if err != nil || !slices.ContainsFunc(messages, func(m store.Message) bool {
-			return m.Author.Kind == "lead" && m.Text == "We wait for the output format."
+			return m.Author.Kind == "lead" && m.Text == "We wait for the output format." && m.ReplyTo != nil && m.ReplyTo.Excerpt == "/"+skill
 		}) {
 			t.Fatalf("/%s has no answer: %v", skill, err)
 		}

@@ -13,16 +13,21 @@ import (
 // ChatPost is a message a project member writes in the project chat, to
 // everyone or to the one member it names. Detail is what only another agent
 // needs; the chat shows it folded. A post with a ClientID is made once. A
-// Given one doesn't wait for its member, who has it from the app. An emoji On
-// the message with that number, and nothing else, goes on it and wakes nobody.
+// Given one doesn't wait for its member, who has it from the app. On is the
+// number of the message it answers. An emoji alone goes on that message
+// instead and wakes nobody.
 type ChatPost struct {
 	ProjectID, From, To, ClientID, Text, Detail string
 	Files                                       []WorkerAttachment
 	Given                                       bool
 	On                                          int64
+	Ask                                         []string // answers the operator can press; makes it a question
 }
 
 var emojiOnly = regexp.MustCompile(`^\p{So}[\p{So}\p{Sk}\x{200D}\x{FE0F}]{0,10}$`)
+
+// IsEmoji says whether a text is one emoji and nothing else.
+func IsEmoji(text string) bool { return emojiOnly.MatchString(strings.TrimSpace(text)) }
 
 // ChatMembers are the project's current members: the Lead, and the workers of
 // the milestone's parts, whether they are waiting, running or finished.
@@ -48,17 +53,21 @@ func (s *Store) Post(ctx context.Context, in ChatPost) (Message, *Member, error)
 	if strings.TrimSpace(in.Text) == "" {
 		return Message{}, nil, ErrInvalid
 	}
-	if emoji := strings.TrimSpace(in.Text); in.On != 0 && in.Detail == "" && len(in.Files) == 0 && emojiOnly.MatchString(emoji) {
+	var answers *ReplyRef
+	if in.On != 0 {
 		on, err := queryMessage(ctx, s.db, "WHERE m.seq=? AND NOT m.deleted AND m.channel_id=(SELECT id FROM channels WHERE project_id=? AND part_id IS NULL)", in.On, in.ProjectID)
-		if err == nil {
-			if on.Action != nil && on.Action.OptionID != "" { // the chat shows a press on its card
-				on.ID = on.Action.SourceMessageID
-			}
+		if err == nil && on.Action != nil && on.Action.OptionID != "" { // the chat shows a press on its card
+			on, err = s.Message(ctx, on.Action.SourceMessageID)
+		}
+		if err == nil && in.Detail == "" && len(in.Files) == 0 && IsEmoji(in.Text) {
 			author, err := s.Member(ctx, in.ProjectID, in.From)
 			if err == nil {
-				on, err = s.ReactMessage(ctx, on.ID, Reaction{Emoji: emoji, By: author.Name}, true)
+				on, err = s.ReactMessage(ctx, on.ID, Reaction{Emoji: strings.TrimSpace(in.Text), By: author.Name}, true)
 			}
 			return on, nil, err
+		}
+		if err == nil && on.ForAgent() { // nobody answers a press on Resume: the customer wrote nothing
+			answers = replyTo(on)
 		}
 	}
 	var target *Member
@@ -76,8 +85,15 @@ func (s *Store) Post(ctx context.Context, in ChatPost) (Message, *Member, error)
 		if err != nil {
 			return Message{}, err
 		}
-		message := Message{ChannelID: channel.ID, ClientID: in.ClientID, Kind: "text", Text: strings.TrimSpace(in.Text), Detail: strings.TrimSpace(in.Detail),
+		message := Message{ChannelID: channel.ID, ClientID: in.ClientID, Kind: "text", Text: strings.TrimSpace(in.Text), Detail: strings.TrimSpace(in.Detail), ReplyTo: answers,
 			Author: Author{ID: author.ID, Kind: author.Kind, Name: author.Name, Provider: author.Provider, Model: author.Model}}
+		if len(in.Ask) != 0 {
+			card := &QuestionCard{Question: message.Text}
+			for i, label := range in.Ask {
+				card.Options = append(card.Options, QuestionOption{ID: fmt.Sprint(i + 1), Label: label})
+			}
+			message.Kind, message.MentionsMe, message.Card = "question", true, &MessageCard{Type: "question", QuestionCard: card}
+		}
 		if in.To != "" {
 			members, err := chatMembers(ctx, tx, in.ProjectID)
 			if err != nil {
@@ -102,12 +118,39 @@ func (s *Store) Post(ctx context.Context, in ChatPost) (Message, *Member, error)
 			return last, nil
 		}
 		message, err = insertWorkerMessage(ctx, tx, channel.ID, message, in.Files)
+		if err == nil && message.Card != nil {
+			err = insertInbox(ctx, tx, message, "question", "Question from "+author.Name)
+		}
 		if err == nil && (in.Given || target != nil && (target.Kind == "reviewer" || author.Kind == "lead" && target.State == "offline")) {
 			_, err = markInput(ctx, tx, message.ID)
 		}
 		return message, err
 	})
 	return message, target, err
+}
+
+// AnswerTo is what a member last wrote on a message, or empty.
+func (s *Store) AnswerTo(ctx context.Context, messageID, member string) (string, error) {
+	answer, err := queryMessage(ctx, s.db, "WHERE m.reply_to=? AND m.author_id=? AND NOT m.deleted ORDER BY m.seq DESC LIMIT 1", messageID, member)
+	if errors.Is(err, ErrNotFound) {
+		err = nil
+	}
+	return answer.Text, err
+}
+
+// OthersAnswer is what another agent last answered the operator's message with
+// this number, or the one that the message with it is about, unless the member
+// has answered it too.
+func (s *Store) OthersAnswer(ctx context.Context, projectID string, number int64, member string) (Message, error) {
+	answer, err := queryMessage(ctx, s.db, `
+WHERE m.reply_to=(SELECT CASE author_kind WHEN 'operator' THEN id ELSE reply_to END FROM messages WHERE seq=? AND channel_id=(SELECT id FROM channels WHERE project_id=? AND part_id IS NULL))
+ AND m.author_kind IN ('lead','worker') AND NOT m.deleted AND coalesce(json_extract(CAST(m.interaction AS TEXT),'$.TargetMemberID'),'')=''
+ AND NOT EXISTS(SELECT 1 FROM messages own WHERE own.reply_to=m.reply_to AND own.author_id=?)
+ORDER BY m.seq DESC LIMIT 1`, number, projectID, member)
+	if errors.Is(err, ErrNotFound) {
+		err = nil
+	}
+	return answer, err
 }
 
 func memberNames(members []Member) string {
@@ -120,18 +163,22 @@ func memberNames(members []Member) string {
 
 // ChatLog is the latest of what people and agents wrote in the project chat,
 // oldest first: all of it, or only what was written to or by one member or
-// contains a text.
+// contains a text. A press on Stop, Pause or Resume concerns every member,
+// and whoever looks for one finds them all, so that nobody takes a pause that is
+// over for a current one.
 func (s *Store) ChatLog(ctx context.Context, projectID, member, find string, limit int) ([]Message, error) {
 	messages, err := queryMessages(ctx, s.db, `
 JOIN channels c ON c.id=m.channel_id
 WHERE c.project_id=? AND c.part_id IS NULL AND NOT m.deleted AND m.kind IN ('text','question','delivery') AND m.body<>''
-AND (?='' OR m.author_id=? OR json_extract(CAST(m.interaction AS TEXT),'$.TargetMemberID')=?)
-AND instr(lower(m.body),lower(?))>0 ORDER BY m.seq DESC LIMIT ?`, projectID, member, member, member, find, limit)
+AND coalesce(json_extract(CAST(m.interaction AS TEXT),'$.Action.kind'),'')<>'remove'
+AND (?='' OR m.author_id=? OR json_extract(CAST(m.interaction AS TEXT),'$.TargetMemberID')=?
+ OR json_extract(CAST(m.interaction AS TEXT),'$.Action.kind') IN ('stop','pause','resume'))
+AND instr(CASE WHEN json_extract(CAST(m.interaction AS TEXT),'$.Action.kind') IN ('stop','pause','resume') THEN '/stop /pause /resume' ELSE lower(m.body) END,lower(?))>0 ORDER BY m.seq DESC LIMIT ?`, projectID, member, member, member, find, limit)
 	slices.Reverse(messages)
 	return messages, err
 }
 
-// Answers are the Lead's questions the operator answered, with the answer.
+// Answers are the agents' questions the operator answered, with the answer.
 func (s *Store) Answers(ctx context.Context, projectID string) ([]QuestionCard, error) {
 	return readRecords[QuestionCard](ctx, s.db, `
 SELECT m.card FROM messages m JOIN channels c ON c.id=m.channel_id

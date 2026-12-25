@@ -33,6 +33,7 @@ const correctGuidance = "\n/correct is a checked work request. Use the recent lo
 // leadRests is a talk whose provider has no allowance left before until.
 type leadRests struct {
 	channelID string
+	providers []string
 	until     time.Time
 }
 
@@ -79,7 +80,7 @@ func (e *Engine) talk(ctx context.Context, at *seat) error {
 		defer e.letGo(asked)
 		return e.operatorImage(ctx, s, asked, *out.Image)
 	}
-	if out.Plan == nil && !out.GoOn && change.begin == "" && len(out.Questions)+len(out.Assumptions) == 0 {
+	if out.Plan == nil && !out.GoOn && change.begin == "" && len(out.Questions)+len(out.Assumptions)+len(out.Dropped) == 0 {
 		if answered {
 			if err := e.restStatus(ctx, s); err != nil {
 				return err
@@ -136,9 +137,14 @@ func (e *Engine) unreadable(ctx context.Context, s *projectState, at *seat, caus
 		if until := e.providerWakeAt(ctx, provider); !until.IsZero() {
 			_, err := e.cfg.Store.SendAppMessage(ctx, store.AppMessageInput{ChannelID: s.ChannelID, ClientID: "lead-rests:" + until.UTC().Format(time.RFC3339),
 				Text: "The Lead has used up its allowance for now. It answers when that resets, " + localTime(until) + "."})
-			return errors.Join(err, &leadRests{at.channelID, until})
+			return errors.Join(err, &leadRests{at.channelID, limitedProviders(cause), until})
 		}
 		notice.Text = "The Lead has used up its allowance. Please send your message again once it is back."
+	}
+	if len(s.stopped(at.heard)) != 0 { // the work can't go on without the Lead
+		e.hand(s.ChannelID, func(ctx context.Context, s *projectState) error {
+			return e.pauseOnFailure(ctx, s, cause)
+		})
 	}
 	if asked.ID == "" {
 		slog.Warn("The Lead could not answer another agent", "project", s.ProjectID, "error", cause)
@@ -195,7 +201,7 @@ func (e *Engine) readChat(ctx context.Context, s *projectState, at *seat) (chang
 			return change, err
 		}
 		for _, message := range at.heard {
-			line := e.chatLine(ctx, s.ProjectID, message, message.Text)
+			line := e.leadLine(ctx, s, message, message.Text)
 			if message.Author.ID == at.member {
 				line = "Your message came too late, so plan the work if it is still needed. " + line
 			}
@@ -231,6 +237,9 @@ func (e *Engine) readChat(ctx context.Context, s *projectState, at *seat) (chang
 	case s.Delivery != nil:
 		prompt += "\nThe finished milestone is being checked and delivered. If a message changes it, return a corrected plan for this milestone. To hold the delivery for the customer, ask a blocking question."
 	}
+	if len(s.stopped(at.heard)) != 0 {
+		prompt += "\nThe work on a part stopped, and it waits until you say how it goes on; the rest runs on. Look at why, then do one of these: write its worker what it needs to go on, in a reply to it; return a revised plan; or, when only the customer can decide, ask one blocking question that names the part in parts. When all it waits for is the answer to its worker's own open question, do nothing: it goes on with that answer by itself."
+	}
 	switch {
 	case s.Starting:
 	case s.paused():
@@ -257,7 +266,7 @@ func (e *Engine) readChat(ctx context.Context, s *projectState, at *seat) (chang
 		case bare && out.Plan != nil:
 			return errors.New("a contextual skill request needs a reply without a new plan")
 		case out.Plan == nil && out.Roadmap == nil:
-			return nil
+			return e.settled(ctx, s, *out, at.heard)
 		case !s.Done || out.Plan == nil:
 			return s.validateRevision(*out, s.Plan.Milestone.Number)
 		}
@@ -287,6 +296,11 @@ func (e *Engine) readChat(ctx context.Context, s *projectState, at *seat) (chang
 func (e *Engine) applyChange(ctx context.Context, s *projectState, change leadChange, source leadSource) error {
 	if change.starting {
 		asked := operatorMessage(source.messages)
+		if change.begin != "" {
+			s.mu.Lock()
+			s.keepNotes(change.out)
+			s.mu.Unlock()
+		}
 		switch {
 		case !s.Starting && change.begin != "":
 			return e.save(ctx, s, messageIDs(source.messages)...) // the button was as quick
@@ -327,8 +341,12 @@ func (e *Engine) applyChange(ctx context.Context, s *projectState, change leadCh
 }
 
 // speak posts the Lead's replies, each to the customer or to the agents it
-// names, and closes the questions the messages answered.
+// names, and closes the questions the messages answered. The project's rules
+// change before that, so that whoever hears of it finds them changed.
 func (e *Engine) speak(ctx context.Context, s *projectState, out *leadTurn, key string, heard []store.Message) error {
+	if err := e.keepRules(ctx, s, out); err != nil {
+		return err
+	}
 	for i, reply := range out.Replies {
 		if strings.TrimSpace(reply.Text) == "" {
 			continue

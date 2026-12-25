@@ -119,14 +119,14 @@ func (e *Engine) showQuestion(ctx context.Context, s *projectState) error {
 	return errors.Join(err, e.progress(ctx, s, "waiting", text))
 }
 
-// answers are the Lead's questions the operator answered so far.
+// answers are the agents' questions the operator answered so far.
 func (e *Engine) answers(ctx context.Context, s *projectState) ([]string, error) {
 	cards, err := e.cfg.Store.Answers(ctx, s.ProjectID)
 	out := make([]string, len(cards))
 	for i, card := range cards {
 		out[i] = fmt.Sprintf("Answer to %q: %s", card.Question, card.Answered)
 		for _, option := range card.Options {
-			if option.Label == card.Answered {
+			if option.Label == card.Answered && option.Detail != "" {
 				out[i] += " (" + option.Detail + ")"
 			}
 		}
@@ -138,9 +138,16 @@ func (e *Engine) answers(ctx context.Context, s *projectState) ([]string, error)
 func (s *projectState) assume(text string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if !slices.Contains(s.Assumptions, text) {
-		s.Assumptions = append(s.Assumptions, text)
-	}
+	s.keepNotes(leadTurn{Assumptions: []string{text}})
+}
+
+// keepNotes takes a Lead turn's notes and drops the ones it takes back. One
+// said again counts as the latest. The caller holds the state's lock.
+func (s *projectState) keepNotes(out leadTurn) {
+	kept := slices.DeleteFunc(slices.Clone(s.Assumptions), func(text string) bool {
+		return slices.Contains(out.Dropped, noteID(text)) || slices.Contains(out.Assumptions, text)
+	})
+	s.Assumptions = append(kept, out.Assumptions...)
 }
 
 // answerCard applies the answer to a card of the app: the start card, a project

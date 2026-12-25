@@ -32,6 +32,8 @@ var (
 type Manager struct {
 	root    string
 	listing sync.Mutex // held to change Git's list of worktrees
+	// Dropped, when set, hears of each folder that is removed.
+	Dropped func(folder string) error
 }
 
 type Project struct {

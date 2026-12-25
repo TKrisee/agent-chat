@@ -2,6 +2,8 @@ package project
 
 import (
 	"context"
+	"errors"
+	"slices"
 
 	"github.com/TKrisee/agent-chat/internal/store"
 )
@@ -42,22 +44,26 @@ func (e *Engine) applyLead(ctx context.Context, s *projectState, out leadTurn, s
 		s.Delivery = nil
 		applyRevision(s, *out.Plan)
 		if asked := operatorMessage(source.messages); asked.ID != "" {
-			s.Turns, s.Allowance, s.Repairs = 0, 3*len(s.Plan.Parts)+6, 0
+			s.Turns, s.Allowance, s.Repairs, s.Failures = 0, 3*len(s.Plan.Parts)+6, 0, 0
 			s.LearningCorrections = append(s.LearningCorrections, learningTail(asked.Text))
 		}
 		s.resume() // the Lead has planned the work again, which ends a pause
 		card = s.dropCard()
 	}
-	s.Assumptions = append(s.Assumptions, out.Assumptions...)
+	s.keepNotes(out)
 	err := e.saveLocked(ctx, s, messageIDs(source.messages)...)
 	s.mu.Unlock()
 	if err != nil || !revise {
 		return err
 	}
-	if card != "" {
-		if err := e.cfg.Store.CloseQuestion(ctx, card, "No longer needed."); err != nil {
-			return err
+	open, err := e.cfg.Store.OpenQuestions(ctx, s.ChannelID)
+	for _, question := range open {
+		if question.ID == card || slices.ContainsFunc(out.Plan.Changes.Cancel, func(id string) bool { return question.Author.ID == workerID(s.partID(id)) }) {
+			err = errors.Join(err, e.cfg.Store.CloseQuestion(ctx, question.ID, "No longer needed."))
 		}
+	}
+	if err != nil {
+		return err
 	}
 	return e.projectPlan(ctx, s)
 }

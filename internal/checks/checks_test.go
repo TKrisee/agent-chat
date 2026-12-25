@@ -30,8 +30,7 @@ func fixture(t *testing.T) (*Executor, Request, string) {
 	if err != nil {
 		t.Skip(err)
 	}
-	return executor, Request{Worktree: work, TreeID: "tree", Timeout: time.Minute,
-		ChecksOutsideSandbox: true, OutsideAuthorization: func(context.Context) error { return nil }}, root
+	return executor, Request{Worktree: work, TreeID: "tree", Timeout: time.Minute, ChecksOutsideSandbox: true}, root
 }
 
 // A run's scratch folder that a crash left goes when the app starts.
@@ -57,7 +56,7 @@ func TestCheckRunsOnlyOnASubmittedTree(t *testing.T) {
 	}
 }
 
-func TestOutsideCheckNeedsApprovalAndGetsOnlyItsOwnFolders(t *testing.T) {
+func TestOutsideCheckGetsOnlyItsOwnFolders(t *testing.T) {
 	executor, req, root := fixture(t)
 	t.Setenv("HOME", filepath.Join(root, "operator-home"))
 	t.Setenv("TMPDIR", root)
@@ -67,14 +66,6 @@ func TestOutsideCheckNeedsApprovalAndGetsOnlyItsOwnFolders(t *testing.T) {
 	req.Command = `test -z "${AGENTCHAT_PRIVATE_TEST_SECRET-}" && test -d "$HOME" && test "$HOME" != ` + strconv.Quote(os.Getenv("HOME")) +
 		` && test "$TMPDIR" = "$TMP" && test "$TMPDIR" = "$TEMP" && test "${#TMPDIR}" -lt 32` +
 		` && ! echo x > ` + strconv.Quote(outside) + ` && echo x > "$HOME/x" && echo x > "$TMPDIR/x" && printf %s "$TMPDIR" > ` + strconv.Quote(marker)
-	denied := req
-	denied.OutsideAuthorization = func(context.Context) error { return errors.New("approval was revoked") }
-	if result, err := executor.Run(t.Context(), denied); err == nil || result.OutsideSandbox {
-		t.Fatalf("revoked approval started a check: %+v %v", result, err)
-	}
-	if _, err := os.Stat(marker); !os.IsNotExist(err) {
-		t.Fatal("a refused check ran")
-	}
 	result, err := executor.Run(t.Context(), req)
 	if err != nil || !result.Passed || !result.OutsideSandbox || result.TreeID != req.TreeID || result.Command != req.Command {
 		t.Fatalf("approved check failed: %+v %v", result, err)
@@ -167,17 +158,11 @@ func TestWorkerCommandOutsideTheSandbox(t *testing.T) {
 		t.Fatal(err)
 	}
 	req.Command = `echo x >> "$HOME/seen"; echo x >> "$TMPDIR/seen"; printf '%s\n' "$HOME" "$TMPDIR" "$PWD"`
-	allow := false
-	req.OutsideAuthorization = func(context.Context) error {
-		if !allow {
-			return errors.New("revoked")
-		}
-		return nil
+	denied := req
+	denied.ChecksOutsideSandbox = false
+	if result, err := executor.RunWorkerCommand(t.Context(), denied); err == nil || result.OutsideSandbox {
+		t.Fatal("a worker command ran without the project's approval")
 	}
-	if result, err := executor.RunWorkerCommand(t.Context(), req); err == nil || result.OutsideSandbox {
-		t.Fatal("a revoked worker command ran")
-	}
-	allow = true
 	result, err := executor.RunWorkerCommand(t.Context(), req)
 	if err != nil || !result.OutsideSandbox || !result.Passed ||
 		result.Stdout != req.TurnHome+"\n"+req.TurnTemp+"\n<worktree>\n" {

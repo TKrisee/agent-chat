@@ -37,14 +37,14 @@ Options:
 
 `make build-service` builds a development binary without the browser app. Agents stay off in it unless you add `--enable-agent-runs`.
 
-Agent Chat keeps its data in an `AgentChat` folder in your user settings folder (on macOS, `~/Library/Application Support/AgentChat`), or in the `--data-dir` folder. Agent Chat reads only data this version wrote: it stops on a database from any other version and names the file, so move that folder aside and start again.
+Agent Chat keeps its data in an `AgentChat` folder in your user settings folder (on macOS, `~/Library/Application Support/AgentChat`), or in the `--data-dir` folder. Agent Chat reads only data this version wrote: it stops on a database from any other version and names the file, so move that folder aside and start again. While a part is being built, Claude Code also keeps its worker's session in its own folder (`~/.claude`), so that after you close and reopen the app the worker goes on where it was. The app deletes it with the worker's copy.
 
 ## The app at a glance
 
 The sidebar has the **Shop**, the **Inbox**, your projects, and **Search everything** (⌘K or Ctrl+K).
 
 - The **Shop** is where you ask for new work. Its right side shows each provider's remaining usage.
-- The **Inbox** has three groups: **Needs you** (open questions), **Mentions and deliveries**, and **Done**.
+- The **Inbox** shows a number for what is new and for every question you haven't answered yet. It has three groups: **Needs you** (open questions), **Mentions and deliveries**, and **Done**. When an agent needs your word, such as an OK on a picture, its message has buttons and stays under **Needs you** until you press one, react with an emoji or reply.
 - Each project has a chat with a status dot and unread and mention counts.
 - Search covers messages, cards, file names and commits. You can limit it to one project.
 
@@ -81,9 +81,10 @@ For a project you had before, a **Tester** starts its local version in a copy of
 
 The dot beside a project is teal while it runs, green when it is done, amber when it is paused or waiting, and red when it is blocked.
 
-The project header shows the current milestone, **Open project** or **Run project**, **Pause**, **Stop** or **Resume**, **Pins**, **Settings** and **Search**. The right panel has two tabs:
+The project header shows the current milestone, **Open project** or **Run project**, **Pause**, **Stop** or **Resume**, **Pins**, **Settings** and **Search**. From **Pause** on they are icons, with the label on hover. The right panel has three tabs:
 
 - **Live**: the status, folders, milestones, parts, finished ones last (with the folder in a multi-folder project, the worker and provider, the model on hover, what its agent is doing right now and for how many minutes, and the latest note), worker slots and the project's agents.
+- **Rules**: what you decided for all work on the project. The Lead writes down the rules you tell it in the chat, and you can add, change or remove one here. Every agent gets them with its work, and the ones at work hear of a change at once.
 - **Files**: every file attached in the project.
 
 Each part has its own thread with its requirements, check, skills, agent and copy.
@@ -92,13 +93,13 @@ A project can span several Git repositories. Add or remove folders in the projec
 
 ## Milestones
 
-The lead splits the work into milestones, smallest useful version first, and runs them one after another without waiting for you.
+The lead splits the work into milestones, smallest useful version first, and runs them one after another without waiting for you. When workers are free for five minutes while a lot still waits, the app tells the lead, and it plans what can start now, also from a later milestone.
 
 Plan cards show the parts and their states. When this milestone's parts change, a card shows which are new, dropped or go on. What changes in a later milestone, the lead tells you.
 
 ## Lead, workers and the chat
 
-The lead plans, reviews every milestone and answers you. It can look in the project's folders at any time, but not change them. Workers build one part each, each in its own copy of the project. Up to **Worker limit** workers (default 4) run at the same time across all projects.
+The lead plans, reviews every milestone and answers you. It can look in the project's folders at any time, but not change them. Workers build one part each, each in its own copy of the project. Up to **Worker limit** workers (default 4) run at the same time across all projects. Their short commands start at once. Long ones, such as builds and full tests, take turns when the computer is busy, and the line under the chat says so.
 
 The lead picks the model and effort for each part within the project's cost profile. The panel on the right shows them for every agent. Small edits, such as another text or colour, use the small-edit model at low effort. A part can also name up to three skills, an MCP server it needs, and ignored folders to copy into the worker's copy, such as build caches. Project settings show those folders under "Worker copies start with".
 
@@ -108,11 +109,15 @@ When a worker has finished a part, the **Reviewer** tries it out in the worker's
 
 Everyone writes in one chat, and you see all of it. "Worker 1 → Worker 2" shows who a message is for.
 
-- Write without a tag and the lead answers right away, also while the workers build. It changes the work only when your message calls for it. A small correction reaches the workers it concerns at once. When you change direction, only the work that no longer fits stops, and the new work starts beside the rest. Several messages in a row get one answer.
+- Write without a tag and the lead answers right away, also while the workers build and, when it runs on Claude, while it works on a big plan. It changes the work only when your message calls for it. A small correction reaches the workers it concerns at once. When you change direction, only the work that no longer fits stops, and the new work starts beside the rest. Each message gets its own answer, and several about the same thing share one.
 - Type `@` and pick an agent to write to that agent alone. It gets your message in the middle of its work, usually within seconds, and answers in the chat. Its check, or a long command that it runs outside the sandbox, goes on meanwhile. An agent that hasn't started gets it when it starts, and one whose part the Reviewer is trying, once that is done. For one that has finished, or can't go on because the work is stopped or waits for you, the lead answers.
+- On the right you see how the project stands. Milestones, parts and members scroll on their own when they get long.
+- An answer to one of your messages is highlighted and shows your message above it. Click that to go there.
+- While you are scrolled up, a button takes you back to the latest messages. It says how many have arrived since.
 - "Waiting for the Lead" under your message means that nobody has answered it yet. No message is lost when the app stops.
-- Agents tell you when they start something and why, when there is something to see, when something goes wrong and when they are done. They write to each other to make their parts fit together. Exact names and formats they exchange are under **Details**. Passwords and keys are hidden.
-- React to any message with an emoji. The agent that wrote the message and the lead get your reaction right away when they are working, and the others see it the next time they read the chat. A reaction counts like words but gets no answer: for that, write. The lead and the workers react too, to your messages and to each other's, when an emoji says it all: a 👍 from Worker 1 means that it has read your message and does what you ask. The number beside the emoji says how many reacted; hover over it to see who.
+- Agents tell you when they start something and why, when there is something to see, when something goes wrong and when they are done. They write to each other to make their parts fit together, but only the lead gives out work. What you have approved, they change only after asking you. Exact names and formats they exchange are under **Details**. Passwords and keys are hidden.
+- Typed smileys such as `:D`, `;)` or `<3` show as emojis.
+- React to any message with an emoji. The three you use most are one click away, and the order is updated when you open or reload the page. The agent that wrote the message and the lead get your reaction right away when they are working, and the others see it the next time they read the chat. A reaction counts like words but gets no answer: for that, write. The lead and the workers react too, to your messages and to each other's, when an emoji says it all: a 👍 from Worker 1 means that it has read your message and does what you ask. The number beside the emoji says how many reacted; hover over it to see who.
 - When there is something to see, they show it: a picture, a video or a sound stands right in the message, several pictures and videos share a small grid where a click opens one in full, and any other file can be opened there. After a fix you see before and after.
 
 ### Commands
@@ -146,7 +151,7 @@ A check runs in the worker's own copy on exactly what the worker submitted, whic
 
 Checks have network access. They run with a private home folder unless **Use my home folder** is on. Each run gets its own temporary folder, removed when it ends. Workers install the packages the project needs themselves, inside their copy. They and the checks share the project's package caches (Go, npm and pip), so nothing is downloaded twice. The project's caches go when its last copy does. In Codex's sandbox a check can read your computer except your home folder, apart from the toolchains your `PATH` runs from there, and writes only to its copy and its own folders. On Windows it runs within the limits of [commands outside the sandbox](#commands-outside-the-sandbox) instead, so there it can read your home folder.
 
-The worker runs its own check and fixes what fails within its turn, as you would by hand. When a part still fails its check, stalls or is blocked, the lead gets a repair turn to revise it. After two repairs in a milestone the project pauses and the chat says why. Choose **Resume** when you're ready: the milestone gets two new repairs.
+The worker runs its own check and fixes what fails within its turn, as you would by hand. When a part still fails its check, stalls or needs an answer, the lead decides at once how it goes on, and asks you if only you can say. The other parts run on meanwhile. When three fail in a row and nothing gets finished in between, the project pauses, and the chat says why. It also pauses when the finished parts still don't work together after two repairs. Choose **Resume** when you're ready: the count starts again.
 
 ## Your uncommitted files
 
@@ -340,7 +345,7 @@ The Shop's right side shows each provider's usage windows with the percentage le
 
 - Each provider's CLI, version and sign-in.
 - **Reserve** per provider (default 5%). At or below it, no new workers start on that provider.
-- **Switch workers on limit** (default on): a worker that hits a limit starts again on the other provider. When it's off, the project waits: "The AI allowance is used up for now. Work goes on by itself on Monday at 15:04." The lead goes on with another provider too, except when a limit stops it in the middle of a turn: then it waits.
+- **Switch workers on limit** (default on): a worker that hits a limit starts again on the other provider. When it's off, the project waits: "The AI allowance is used up for now. Work goes on by itself on Monday at 15:04." The lead goes on with another provider too, except when a limit stops it in the middle of a turn: then it waits. If your allowance is back earlier, for example because you changed your plan, the work goes on within a minute or two.
 
 ## Models and cost profiles
 

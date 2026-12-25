@@ -3,6 +3,7 @@ package project
 import (
 	"context"
 	"errors"
+	"slices"
 	"time"
 
 	"github.com/TKrisee/agent-chat/internal/runner"
@@ -21,6 +22,17 @@ func limitedProvider(cause error) (string, bool) {
 	return "", false
 }
 
+// limitedProviders are all that could have taken the work. The first one that
+// is back ends the wait.
+func limitedProviders(cause error) []string {
+	provider, _ := limitedProvider(cause)
+	providers := []string{provider}
+	if limit := (*runner.LimitError)(nil); errors.As(cause, &limit) {
+		providers = append(append(providers, limit.Provider), limit.Also...)
+	}
+	return providers
+}
+
 func (e *Engine) waitForProvider(ctx context.Context, s *projectState, cause error) (bool, error) {
 	provider, limited := limitedProvider(cause)
 	if !limited {
@@ -32,6 +44,9 @@ func (e *Engine) waitForProvider(ctx context.Context, s *projectState, cause err
 		message = "The AI allowance is used up for now. Work goes on by itself on " + localTime(until) + "."
 	}
 	s.pause(until, message)
+	s.mu.Lock()
+	s.Wait.Payload.Providers = limitedProviders(cause)
+	s.mu.Unlock()
 	if err := e.save(ctx, s); err != nil {
 		return true, err
 	}
@@ -58,6 +73,36 @@ func (e *Engine) providerWakeAt(ctx context.Context, provider string) time.Time 
 		return reset
 	}
 	return time.Time{}
+}
+
+// wakeEarly ends the waits for an allowance that is back before its reset,
+// such as after the customer changed their plan.
+func (e *Engine) wakeEarly(ctx context.Context, resting map[string]*leadRests) error {
+	router, ok := e.cfg.Runner.(interface {
+		ProviderLimited(context.Context, string) bool
+	})
+	if !ok {
+		return nil
+	}
+	back := func(provider string) bool { return !router.ProviderLimited(ctx, provider) }
+	for channel, rest := range resting {
+		if slices.ContainsFunc(rest.providers, back) {
+			delete(resting, channel)
+			e.signal()
+		}
+	}
+	states, err := e.load(ctx)
+	for channel, s := range states {
+		if s.Control == "" && !s.until().IsZero() && slices.ContainsFunc(s.Wait.Payload.Providers, back) {
+			e.hand(channel, func(ctx context.Context, s *projectState) error {
+				s.mu.Lock()
+				s.resume()
+				s.mu.Unlock()
+				return e.save(ctx, s)
+			})
+		}
+	}
+	return err
 }
 
 // waitOn turns a failure into the wait it calls for and says which it chose:

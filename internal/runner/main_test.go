@@ -66,6 +66,7 @@ if [ "$1" = "--version" ]; then
 fi
 case " $* " in
  *' --no-session-persistence --restricted --strict-mcp-config '* ) ;;
+ *' --session-id '*' --restricted --strict-mcp-config '* | *' --resume '*' --restricted --strict-mcp-config '* ) ;;
  *) exit 82 ;;
 esac
 case " $* " in

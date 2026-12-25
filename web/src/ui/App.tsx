@@ -140,7 +140,7 @@ export function App({ engine }: { engine: Engine }) {
     try { await engine.markUnread(m.id); }
     catch (error) { unreadHold.current = undefined; throw error; }
   };
-  const threadActions = messageActions(engine, markUnread, openAttachment, () => undefined);
+  const threadActions = { ...messageActions(engine, markUnread, openAttachment, () => undefined), favorites: s.reactions };
   const page = PAGES.includes(channelId);
   return (
     <div class={`app${page ? ' no-right' : ''}`}>

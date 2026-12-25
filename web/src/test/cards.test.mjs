@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { it } from 'node:test';
-import { changedFiles, grantCard, receivedAnswers, startLines, together } from '../ui/cards.ts';
+import { changedFiles, grantCard, receivedAnswers, startLines, together, unanswered, waitsForYou } from '../ui/cards.ts';
 
 it('shows only what a start card says, and takes no typed text as its Start', () => {
   const start = { adding: 'A reminder the day before.', first: 'A booking page.', assuming: 'One barber.' };
@@ -36,4 +36,17 @@ it('shows an agent\'s message to several others once, with everyone it is for', 
   assert.deepEqual(rows.map(row => [row.m.id, row.copies.map(copy => copy.id)]), [['a', ['b']], ['c', []], ['d', []], ['e', []]]);
   // A reaction to any of the copies shows on the one message.
   assert.deepEqual(rows[0].m.reactions, ['a', 'b']);
+});
+
+it('stops waiting for an answer once an agent has given one', () => {
+  const said = (id, kind, replyTo, reactions = []) => ({ id, author: { kind }, replyTo: replyTo && { messageId: replyTo }, waiting: kind === 'operator', reactions });
+  const seen = unanswered([said('a', 'operator'), said('b', 'operator'), said('c', 'operator', undefined, [{ emoji: '👍', by: 'Worker 1' }]),
+    said('d', 'operator', 'b', [{ emoji: '🎉' }]), said('e', 'lead', 'a'), { ...said('f', 'worker', 'b'), targetMemberId: 'lead:1' }]);
+  assert.deepEqual(seen.filter(m => m.waiting).map(m => m.id), ['b', 'd']);
+});
+
+it('counts a question in the Inbox until it is answered, not until it is read', () => {
+  const item = (kind, unread, resolved = false) => ({ kind, unread, resolved });
+  assert.equal(waitsForYou([item('question', false), item('question', true), item('delivery', true)]), 3);
+  assert.equal(waitsForYou([item('question', false, true), item('delivery', false), item('mention', false)]), 0);
 });

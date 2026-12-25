@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
 )
 
 func (m *Manager) Create(ctx context.Context, folder string) (Project, error) {
@@ -142,6 +143,15 @@ func (m *Manager) InternalTip(ctx context.Context, project Project) (string, err
 		return "", err
 	}
 	return m.integrationTip(ctx, project)
+}
+
+// Depth is how many commits lead to one, itself included.
+func (m *Manager) Depth(ctx context.Context, project Project, commit string) (int, error) {
+	count, err := m.line(ctx, project.Folder, "rev-list", "--count", "--first-parent", commit)
+	if err != nil {
+		return 0, err
+	}
+	return strconv.Atoi(count)
 }
 
 // Advance moves the private integration ref from expected to next. Git's

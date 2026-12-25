@@ -168,7 +168,7 @@ func (p *providerRuntime) router() *runner.Router {
 			providers[provider.name] = provider.cli
 		}
 	}
-	return &runner.Router{Providers: providers, Resolve: p.resolve, Validate: p.validate, ResetAt: p.resetAt}
+	return &runner.Router{Providers: providers, Resolve: p.resolve, Validate: p.validate, ResetAt: p.resetAt, Limited: p.limited}
 }
 
 func (p *providerRuntime) view(ctx context.Context) store.RuntimeView {

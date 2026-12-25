@@ -2,14 +2,90 @@ package project
 
 import (
 	"context"
+	"crypto/rand"
 	"errors"
 	"fmt"
 	"path/filepath"
+	"slices"
+	"strings"
+
+	"github.com/TKrisee/agent-chat/internal/store"
 )
 
-// workFailure is the milestone's work failing: a part that failed, blocked
-// or stalled, or a failing milestone check. The Lead decides what happens
-// next, up to twice per milestone.
+// errBlocked is a worker that can't go on without an answer or something else
+// it lacks. It hasn't failed.
+var errBlocked = errors.New("worker blocked")
+
+// stoppedNote begins the ID of the app's note to the Lead that a part stopped.
+// The part waits until the Lead has handled the note, its one record.
+const stoppedNote = "stopped:"
+
+// stopped lists the plan's parts that wait for the Lead's word on how they go
+// on.
+func (s *projectState) stopped(pending []store.Message) (parts []string) {
+	for _, part := range s.Plan.Parts {
+		if slices.ContainsFunc(pending, func(m store.Message) bool {
+			return m.ChannelID == s.ChannelID && strings.HasPrefix(m.ClientID, stoppedNote+part.ID+":")
+		}) {
+			parts = append(parts, part.ID)
+		}
+	}
+	return parts
+}
+
+// partStopped has the Lead decide at once how a part goes on, while the rest
+// of the milestone runs. The third failure in a row, with no part finished in
+// between, pauses the project: a large milestone may have more of them, but not
+// one where nothing works. Several before the Lead has looked count as one.
+func (e *Engine) partStopped(ctx context.Context, s *projectState, r partResult) error {
+	pending, err := e.cfg.Store.PendingProjectInputs(ctx)
+	err = errors.Join(err, e.partProgress(ctx, s, r.part, "blocked", r.err.Error(), r.tree, r.provider, r.model))
+	if err != nil || s.paused() {
+		return err
+	}
+	if !errors.Is(r.err, errBlocked) && len(s.stopped(pending)) == 0 {
+		if s.Failures >= 2 || errors.Is(r.err, errAllowance) {
+			return e.pauseOnFailure(ctx, s, r.err)
+		}
+		s.mu.Lock()
+		s.Failures++
+		err = e.saveLocked(ctx, s)
+		s.mu.Unlock()
+	}
+	_, sendErr := e.cfg.Store.SendAppMessage(ctx, store.AppMessageInput{ChannelID: s.ChannelID, ClientID: stoppedNote + r.part.ID + ":" + rand.Text(), TargetMemberID: leadID(s.ProjectID),
+		Text: "The work on “" + r.part.Title + "” can't go on yet. The Lead looks at it.", Detail: "Part " + r.part.ID + ": " + learningTail(r.err.Error())})
+	e.signal()
+	return errors.Join(err, sendErr)
+}
+
+// settled checks that the Lead's turn says how each part goes on that stopped.
+// One it says nothing about waits for the answer to its worker's own question.
+func (e *Engine) settled(ctx context.Context, s *projectState, out leadTurn, heard []store.Message) error {
+	stopped := s.stopped(heard)
+	held, all := e.heldParts(ctx, s)
+	if out.Plan != nil || all || len(stopped) == 0 {
+		return nil
+	}
+	pending, err := e.cfg.Store.PendingProjectInputs(ctx)
+	for _, id := range stopped {
+		worker, memberErr := e.cfg.Store.Member(ctx, s.ProjectID, workerID(s.partID(id)))
+		if memberErr == nil && !slices.Contains(held, id) &&
+			!slices.ContainsFunc(out.Questions, func(q question) bool { return q.Blocking && (len(q.Parts) == 0 || slices.Contains(q.Parts, id)) }) &&
+			!slices.ContainsFunc(out.Replies, func(r reply) bool { return slices.Contains(r.To, worker.Name) }) &&
+			!slices.ContainsFunc(pending, func(m store.Message) bool { return m.TargetMemberID == worker.ID }) {
+			waits, waitErr := e.cfg.Store.WaitForAnswer(ctx, s.ChannelID, worker.ID, id)
+			if err = errors.Join(err, waitErr); waits {
+				continue
+			}
+			err = errors.Join(err, fmt.Errorf("say how the stopped part %s goes on: a reply to %s, a revised plan, or a blocking question that names it in parts", id, worker.Name))
+		}
+	}
+	return err
+}
+
+// workFailure is the milestone's work failing: a finished part that isn't on
+// the project's tip yet, or a failing milestone check. The Lead decides what
+// happens next, up to twice per milestone.
 type workFailure struct{ cause error }
 
 func (f *workFailure) Error() string { return f.cause.Error() }

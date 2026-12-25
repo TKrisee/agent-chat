@@ -254,10 +254,11 @@ func (s *Store) create(ctx context.Context, path string) error {
 	}
 	switch version {
 	case schemaVersion:
-		return nil
+		_, err := s.db.ExecContext(ctx, rulesTable)
+		return err
 	case 0:
 		return s.write(ctx, func(tx *sql.Tx) error {
-			_, err := tx.ExecContext(ctx, schema)
+			_, err := tx.ExecContext(ctx, schema+rulesTable)
 			return err
 		})
 	}

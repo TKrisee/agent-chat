@@ -447,6 +447,12 @@ func TestANewPlanClosesTheCardItDoesNotNeed(t *testing.T) {
 			t.Fatalf("a message for the worker of %s goes to %s", part, to)
 		}
 	}
+	questions := map[string]string{}
+	for _, part := range []string{"p-main", "p-tests"} {
+		question, _, err := e.say(ctx, store.ChatPost{ProjectID: s.ProjectID, From: workerID(s.partID(part)), Text: "Is this door right?", Ask: []string{"Looks good"}})
+		handled(t, err)
+		questions[part] = question.ID
+	}
 	next := s.Plan
 	next.Parts = slices.Clone(next.Parts)
 	prior := next.Revision
@@ -457,6 +463,12 @@ func TestANewPlanClosesTheCardItDoesNotNeed(t *testing.T) {
 	if err != nil || closed.Card.Answered == "" || s.Wait != nil || e.parked(ctx, s) {
 		t.Fatalf("the card still holds the project: %+v %+v %v", closed.Card.QuestionCard, s.Wait, err)
 	}
+	for part, id := range questions {
+		if question, err := e.cfg.Store.Message(ctx, id); err != nil || (question.Card.Answered != "") != (part == "p-main") {
+			t.Fatalf("the question of the worker of %s: %+v %v", part, question.Card.QuestionCard, err)
+		}
+	}
+	handled(t, e.cfg.Store.CloseQuestion(ctx, questions["p-tests"], "Yes."))
 	// Work that needs it after all asks again.
 	if asked, err := e.pauseForPermission(ctx, s, need, "p-without"); err != nil || !asked || openCard(t, e, s.ChannelID).ID == card.ID {
 		t.Fatalf("the need wasn't asked again: %v", err)

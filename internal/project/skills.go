@@ -24,6 +24,7 @@ type turnScope struct {
 	Picks                      []skills.Skill // to read and follow in this turn
 	PicksOnly                  bool           // without the role's skills and the library
 	ReplyOnly, Narrow          bool
+	KeepSession                bool // for the next worker in the folder
 	Image, AttachmentOnly      bool
 	mcpDirectory               string
 	// appTools are app-served MCP tools for this session.

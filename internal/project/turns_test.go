@@ -73,20 +73,22 @@ func failingWorkerRunner(worker *workerReport, outcome string, leadPrompts *[]st
 	}
 }
 
-// A part that fails in any way goes to one Lead repair turn that names the
-// failure, so an unattended milestone does not stop for the operator.
-func TestFailedPartGoesToALeadRepairTurn(t *testing.T) {
+// A part that can't go on for any reason goes to the Lead with that reason, so
+// an unattended milestone does not stop for the operator. Only a failure
+// counts as one, not a worker that waits for something.
+func TestAPartThatStopsGoesToTheLead(t *testing.T) {
 	t.Parallel()
 	blocked := &workerReport{Status: "blocked", Summary: "Stopped before editing.",
 		Blocker: &blocker{Detail: "the API key file named in the goal does not exist"}}
 	for name, tc := range map[string]struct {
-		worker  *workerReport
-		outcome string
-		want    string
+		worker   *workerReport
+		outcome  string
+		want     string
+		failures int
 	}{
-		"stalled":           {nil, runner.OutcomeStalled, runner.OutcomeStalled},
-		"blocked":           {blocked, "", "the API key file named in the goal does not exist"},
-		"no terminal event": {nil, "", "closed without a terminal event"},
+		"stalled":           {nil, runner.OutcomeStalled, runner.OutcomeStalled, 1},
+		"blocked":           {blocked, "", "the API key file named in the goal does not exist", 0},
+		"no terminal event": {nil, "", "closed without a terminal event", 1},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -97,12 +99,15 @@ func TestFailedPartGoesToALeadRepairTurn(t *testing.T) {
 			if err := p.engine.execute(t.Context(), p.state); err != nil {
 				t.Fatalf("a %s worker stopped the milestone instead of reaching the Lead: %v", name, err)
 			}
-			if len(leadPrompts) != 1 || !strings.Contains(leadPrompts[0], tc.want) ||
-				!strings.Contains(leadPrompts[0], "Return a revised plan for this milestone") {
-				t.Fatalf("expected one Lead repair turn naming %q, got %q", tc.want, leadPrompts)
+			if err := answerChat(t, p.engine, p.state); err != nil {
+				t.Fatal(err)
 			}
-			if p.state.Repairs != 1 || p.state.Wait != nil || p.state.Control != "" {
-				t.Fatalf("the %s worker was not handled as a part failure: repairs=%d wait=%+v", name, p.state.Repairs, p.state.Wait)
+			if len(leadPrompts) != 1 || !strings.Contains(leadPrompts[0], tc.want) ||
+				!strings.Contains(leadPrompts[0], "it waits until you say how it goes on") {
+				t.Fatalf("expected one Lead turn naming %q, got %q", tc.want, leadPrompts)
+			}
+			if p.state.Failures != tc.failures || p.state.Wait != nil || p.state.Control != "" {
+				t.Fatalf("the %s worker was not handled as a part failure: failures=%d wait=%+v", name, p.state.Failures, p.state.Wait)
 			}
 		})
 	}
@@ -135,8 +140,9 @@ func TestPartThatChangesNothingIsFinishedWhenItsCheckPasses(t *testing.T) {
 	if err := p.engine.projectPlan(ctx, p.state); err != nil {
 		t.Fatal(err)
 	}
-	if err := p.engine.runParts(ctx, p.state, "context"); err != nil || len(p.state.Completed) != 2 {
-		t.Fatalf("finished %d parts: %v", len(p.state.Completed), err)
+	p.state.Failures = 2 // a finished part ends the row
+	if err := p.engine.runParts(ctx, p.state, "context"); err != nil || len(p.state.Completed) != 2 || p.state.Failures != 0 {
+		t.Fatalf("finished %d parts, %d failures still count: %v", len(p.state.Completed), p.state.Failures, err)
 	}
 	// A revision that keeps the part re-applies nothing for it. Without the
 	// saved plan, as after a crash, the next pass restores the saved parts.
@@ -183,17 +189,17 @@ func TestMilestoneThatChangesNothingRunsItsPartsAgain(t *testing.T) {
 	}
 }
 
-// After two repairs in a milestone the next failure pauses the project with
-// a message instead of asking the Lead again. Resume gives the milestone its
-// repairs and turns back.
-func TestThirdFailureInAMilestonePauses(t *testing.T) {
+// The third failure in a row pauses the project with a message instead of
+// asking the Lead again. Resume starts the count and the milestone's turns
+// again.
+func TestThirdFailureInARowPauses(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
 	p := newAnyRemoteProject(t, false, nil)
 	var leadPrompts []string
 	fake := failingWorkerRunner(nil, runner.OutcomeStalled, &leadPrompts)
 	p.engine.cfg.Runner = &runner.Router{Providers: map[string]runner.Runner{"codex": fake}}
-	p.state.Repairs = 2
+	p.state.Failures = 2
 	if err := p.engine.execute(ctx, p.state); err != nil {
 		t.Fatal(err)
 	}
@@ -208,9 +214,35 @@ func TestThirdFailureInAMilestonePauses(t *testing.T) {
 	if err := p.engine.handleControl(ctx, p.state, resume, "resume"); err != nil {
 		t.Fatal(err)
 	}
-	_ = p.engine.execute(ctx, p.state)
+	if err := errors.Join(p.engine.execute(ctx, p.state), answerChat(t, p.engine, p.state)); err != nil {
+		t.Fatal(err)
+	}
 	if len(leadPrompts) != 1 {
 		t.Fatalf("after Resume the Lead was asked %d times", len(leadPrompts))
+	}
+}
+
+// Work the Lead adds to a running milestone brings its turns with it. Another
+// try at what failed doesn't.
+func TestAddedWorkBringsItsTurns(t *testing.T) {
+	t.Parallel()
+	s := &projectState{Plan: plan{Milestone: milestone{Number: 1}, Parts: make([]partSpec, 2)}, Roadmap: make([]milestone, 1), Allowance: 12, Turns: 5}
+	grow := func(parts int) int {
+		next := s.Plan
+		next.Parts = make([]partSpec, parts)
+		applyRevision(s, next)
+		return s.Allowance
+	}
+	if got := grow(14); got != 48 || s.Turns != 5 {
+		t.Fatalf("%d turns for 14 parts, %d used", got, s.Turns)
+	}
+	s.Failures = 1
+	if got := grow(15); got != 48 {
+		t.Fatalf("another try brought turns: %d", got)
+	}
+	s.Failures, s.Plan.Parts = 0, nil // nothing is left to do, and the review wants more
+	if got := grow(20); got != 48 {
+		t.Fatalf("the review's work brought turns: %d", got)
 	}
 }
 
@@ -227,7 +259,7 @@ func TestPauseRefusesARepairTurn(t *testing.T) {
 		}
 		return fake(ctx, opts)
 	})}}
-	if err := p.engine.execute(context.WithValue(t.Context(), pausingKey{}, untilPause.Done()), p.state); !errors.Is(err, errInputPending) {
+	if _, err := p.engine.repairWorkFailure(context.WithValue(t.Context(), pausingKey{}, untilPause.Done()), p.state, &workFailure{errors.New("the check failed")}); !errors.Is(err, errInputPending) {
 		t.Fatal(err)
 	}
 	if untilPause.Err() == nil || len(leadPrompts) != 0 || p.state.Wait != nil {
@@ -252,7 +284,7 @@ func TestFailureWithAnOpenAccessCardSaysAnsweringGoesOn(t *testing.T) {
 }
 
 // A pending /how explanation is not work input: it does not hold the Lead's
-// repair of a failed part until Resume.
+// repair of a failed milestone until Resume.
 func TestPendingExplanationDoesNotHoldARepair(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -265,7 +297,7 @@ func TestPendingExplanationDoesNotHoldARepair(t *testing.T) {
 	var leadPrompts []string
 	fake := failingWorkerRunner(nil, runner.OutcomeStalled, &leadPrompts)
 	p.engine.cfg.Runner = &runner.Router{Providers: map[string]runner.Runner{"codex": fake}}
-	if err := p.engine.execute(ctx, p.state); err != nil {
+	if _, err := p.engine.repairWorkFailure(ctx, p.state, &workFailure{errors.New("the check failed")}); err != nil {
 		t.Fatal(err)
 	}
 	if p.state.Repairs != 1 || len(leadPrompts) != 1 {

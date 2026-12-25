@@ -59,6 +59,7 @@ func openAgentRuns(ctx context.Context, providers *providerRuntime, platformRunt
 	if err != nil {
 		return nil, err
 	}
+	workspaces.Dropped = runner.ForgetSession
 	router := providers.router()
 	if len(router.Providers) == 0 {
 		return nil, errors.New("no installed provider passed its local startup probe")

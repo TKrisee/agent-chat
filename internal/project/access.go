@@ -296,6 +296,16 @@ func (e *Engine) settleAccess(ctx context.Context, s *projectState, allowed bool
 		Text: "OK, I'll do the work without it."}); err != nil || delivering != nil {
 		return err
 	}
+	if len(card.Parts) != 0 { // the rest goes on
+		var err error
+		for _, part := range s.Plan.Parts {
+			if slices.Contains(card.Parts, part.ID) {
+				err = errors.Join(err, e.partStopped(ctx, s, partResult{part: part,
+					err: errors.New(declined + " Return a revised plan in which the part neither needs nor names it.")}))
+			}
+		}
+		return err
+	}
 	cause := &workFailure{cause: errors.New(declined)}
 	if handled, err := e.repairWorkFailure(ctx, s, cause); handled {
 		return err

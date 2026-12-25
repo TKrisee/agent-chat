@@ -54,16 +54,16 @@ func (e *Engine) reviewPart(ctx context.Context, s *projectState, result *partRe
 		return err
 	}
 	r := &partReview{Engine: e, state: s, result: result, member: workerID(s.partID(part.ID)), file: filepath.Join(dir, "review-"+part.ID+".diff")}
-	scope.Image, scope.AllowOutsideWorkerCommands, scope.AvoidProvider, scope.Picks = false, false, "", nil
+	scope.Image, scope.AllowOutsideWorkerCommands, scope.KeepSession, scope.AvoidProvider, scope.Picks = false, false, false, "", nil
 	scope.ReadRoots, scope.appTools = append(scope.ReadRoots, dir), e.chatTools(s.ProjectID, reviewerID(s.ProjectID))[1:] // to read the chat
 	r.scope = scope
 	defer os.Remove(r.file)
 
 	result.review = "The Reviewer couldn't look at it, so nobody has tried this part besides its worker."
-	r.about = fmt.Sprintf("Try part %s (%s), which %s has finished. Goal: %s Requirements: %s. Their text and what the customer asked for are in %s. You are in the part's folder, %s.",
-		part.ID, part.Title, result.workerName, part.Goal, strings.Join(part.Requirements, ", "), packet, tree.Path)
+	r.about = fmt.Sprintf("Try part %s (%s), which %s has finished. You are in its folder, %s.\nGoal: %s\nRequirements:\n- %s\nWhat the customer asked for is in %s. It is long, so search it for what you miss here.",
+		part.ID, part.Title, result.workerName, tree.Path, part.Goal, s.needs(part), packet)
 	if roots := siblingRoots(tree); len(roots) != 0 {
-		r.about += " The project's other folders, read-only: " + strings.Join(roots, ", ") + "."
+		r.about += "\nThe project's other folders, read-only: " + strings.Join(roots, ", ") + "."
 	}
 	found, err := r.look(ctx, "")
 	if err != nil || found == nil {
@@ -129,11 +129,13 @@ func (r *partReview) try(ctx context.Context, commit, input string) (found findi
 	defer cancel()
 	changes, diffErr := r.cfg.Workspaces.Diff(ctx, r.result.tree, commit)
 	chat, chatErr := r.chatLog(ctx, r.state.ProjectID, r.member, "", nil)
+	rules, rulesErr := r.rulesText(ctx, r.state.ProjectID, false)
 	settings, settingsErr := r.cfg.Store.ProjectWorkspace(ctx, r.state.ProjectID)
-	if err := errors.Join(diffErr, chatErr, settingsErr, os.WriteFile(r.file, changes, 0o600)); err != nil {
+	if err := errors.Join(diffErr, chatErr, rulesErr, settingsErr, os.WriteFile(r.file, changes, 0o600)); err != nil {
 		return found, err
 	}
 	scope := r.scope
+	scope.UseHomeFolder = settings.UseHomeFolder // it may have changed since the worker began
 	if ctx, err = r.letOutside(ctx, &scope, r.result.tree, settings); err != nil {
 		return found, err
 	}
@@ -147,7 +149,7 @@ func (r *partReview) try(ctx context.Context, commit, input string) (found findi
 	}
 	defer r.reviewing(context.WithoutCancel(ctx), r.state.ProjectID, -1, nil)
 	check := r.result.check
-	input = strings.TrimSpace(r.about+"\n"+input) + fmt.Sprintf("\nEverything the part changed: %s\nIts check %q passed. The end of its output:\n%s\n\nThe chat with %s so far:\n%s",
+	input = strings.TrimSpace(r.about+rules+"\n"+input) + fmt.Sprintf("\nEverything the part changed: %s\nIts check %q passed. The end of its output:\n%s\n\nThe chat with %s so far:\n%s",
 		r.file, check.Command, check.Stdout+check.Stderr, r.result.workerName, chat)
 	if err := r.askValid(ctx, channel, nil, "Reviewer", input, &found, func() error { return nil }); err != nil {
 		return found, err

@@ -145,3 +145,22 @@ func TestAPlanUsesTheCostProfile(t *testing.T) {
 		t.Error("a small edit without a small-edit model was accepted")
 	}
 }
+
+// The Lead writes out only the parts that are new or start again.
+func TestTheAppAddsThePartsTheLeadKeeps(t *testing.T) {
+	before := plan{Milestone: milestone{Number: 1}, Parts: []partSpec{{ID: "p-one", Goal: "a"}, {ID: "p-two", Goal: "b"}, {ID: "p-three"}}}
+	next := plan{Milestone: milestone{Number: 1}, Parts: []partSpec{{ID: "p-new"}, {ID: "p-one", Goal: "again"}},
+		Changes: planChanges{Keep: []string{"p-two"}, Cancel: []string{"p-one", "p-three"}}}
+	next.fillKept(before)
+	var got []string
+	for _, part := range next.Parts {
+		got = append(got, part.ID+" "+part.Goal)
+	}
+	if want := []string{"p-one again", "p-two b", "p-new "}; !slices.Equal(got, want) {
+		t.Fatalf("got %q", got)
+	}
+	next = plan{Milestone: milestone{Number: 2}, Parts: []partSpec{{ID: "p-new"}}, Changes: planChanges{Keep: []string{"p-two"}}}
+	if next.fillKept(before); len(next.Parts) != 1 || len(next.Changes.Keep) != 0 {
+		t.Fatalf("a new milestone keeps %+v", next)
+	}
+}

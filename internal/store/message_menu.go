@@ -47,7 +47,7 @@ func (s *Store) PinMessage(ctx context.Context, id string, on bool) (Message, er
 }
 
 // ReactMessage puts an emoji on a message or takes it off. An agent's is saved
-// with its name behind it.
+// with its name behind it. The operator's on an open question answers it.
 func (s *Store) ReactMessage(ctx context.Context, id string, reaction Reaction, on bool) (Message, error) {
 	emoji := reaction.Emoji
 	if emoji == "" || len(emoji) > 64 || strings.IndexFunc(emoji, func(r rune) bool { return unicode.IsSpace(r) || unicode.IsControl(r) || r == utf8.RuneError }) >= 0 {
@@ -56,6 +56,17 @@ func (s *Store) ReactMessage(ctx context.Context, id string, reaction Reaction, 
 	return s.mutateMessage(ctx, id, func(tx *sql.Tx, message Message) error {
 		if message.Deleted {
 			return ErrInvalid
+		}
+		if on && reaction.By == "" && message.Card.AgentQuestion() && message.Card.Answered == "" {
+			answer, err := insertMessage(ctx, tx, answerTo(message, Message{
+				ClientID: "react:" + id, ChannelID: message.ChannelID, Author: Author{Kind: "operator", ID: OperatorID, Name: operator().Name}, Kind: "text", Text: emoji,
+			}, emoji))
+			if err == nil {
+				err = answerAgentQuestion(ctx, tx, message, answer)
+			}
+			if err != nil {
+				return err
+			}
 		}
 		emoji := strings.TrimSpace(emoji + " " + reaction.By)
 		if on {

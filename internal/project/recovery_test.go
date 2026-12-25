@@ -130,6 +130,39 @@ func (l limitedLead) ProviderReset(context.Context, string) (time.Time, error) {
 	return l.reset, nil
 }
 
+// changedPlan is a provider whose allowance came back before its reset.
+type changedPlan struct {
+	limitedLead
+	back *bool
+}
+
+func (c changedPlan) ProviderLimited(_ context.Context, provider string) bool {
+	return provider != "claude" || !*c.back
+}
+
+func TestWorkGoesOnOnceTheAllowanceIsBackEarly(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	engine, state, _ := checkedDelivery(t)
+	reset, back := time.Now().Add(48*time.Hour), false
+	engine.cfg.Runner = changedPlan{limitedLead{reset}, &back}
+	if waits, err := engine.waitForProvider(ctx, state, &runner.LimitError{Provider: "codex", Also: []string{"claude"}}); !waits || err != nil {
+		t.Fatal(waits, err)
+	}
+	for _, back = range []bool{false, true} {
+		resting := map[string]*leadRests{state.ChannelID: {state.ChannelID, []string{"codex", "claude"}, reset}, "other": {"other", []string{"codex"}, reset}}
+		if err := engine.wakeEarly(ctx, resting); err != nil {
+			t.Fatal(err)
+		}
+		if err := engine.applyHanded(ctx, loadState(t, engine, state.ChannelID)); err != nil {
+			t.Fatal(err)
+		}
+		if paused := loadState(t, engine, state.ChannelID).paused(); paused == back || resting["other"] == nil || (resting[state.ChannelID] == nil) != back {
+			t.Fatalf("allowance back %v: paused %v, resting %v", back, paused, resting)
+		}
+	}
+}
+
 // runEngine runs the engine's loop until the test ends and returns the
 // loop's context.
 func runEngine(t *testing.T, e *Engine) context.Context {
@@ -521,6 +554,56 @@ func TestRevisionRebuildPreservesKeptPartAndDropsCanceledPart(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(state.Repository.Folder, "kept.txt")); !os.IsNotExist(err) {
 		t.Fatalf("revision touched the user's checkout: %v", err)
+	}
+}
+
+// The plan lists a part before the one whose file it changed. When a third part
+// goes, both stay done, and what lies before it isn't touched.
+func TestKeptPartsGoTogetherInTheirFirstOrder(t *testing.T) {
+	t.Parallel()
+	engine, state, _ := checkedDelivery(t)
+	ctx := t.Context()
+	git := engine.cfg.Workspaces
+	part, tip := state.Plan.Parts[0], state.Members[0].Anchor
+	if err := git.Advance(ctx, state.Repository, candidateOf(state).Tip, tip); err != nil {
+		t.Fatal(err)
+	}
+	state.Delivery, state.Plan.Parts, state.Completed = nil, nil, map[string]partReceipt{}
+	for _, work := range []struct{ id, file, content string }{
+		{"p-drawing", "drawing.txt", "one\n"}, {"p-redrawn", "drawing.txt", "one\ntwo\n"}, {"p-sounds", "sounds.txt", "la\n"}, {"p-joined", "game.txt", "joined\n"},
+	} {
+		tree, err := git.Prepare(ctx, state.Repository, tip)
+		if err != nil {
+			t.Fatal(err)
+		}
+		gittest.Write(t, tree.Path, work.file, work.content)
+		commit, err := git.Commit(ctx, tree, work.id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		combined, err := git.Combine(ctx, state.Repository, tip, tip, commit, work.id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := git.Advance(ctx, state.Repository, tip, combined.Commit); err != nil {
+			t.Fatal(err)
+		}
+		tip, part.ID = combined.Commit, work.id
+		state.Plan.Parts = append([]partSpec{part}, state.Plan.Parts...)
+		state.Completed[work.id] = partReceipt{ID: work.id, Integration: combined}
+	}
+	redrawn := state.Completed["p-redrawn"].Integration.Commit
+	delete(state.Completed, "p-sounds")
+	if err := engine.syncIntegration(ctx, state); err != nil {
+		t.Fatal(err)
+	}
+	joined := state.Completed["p-joined"].Integration
+	if len(state.Completed) != 3 || state.Completed["p-redrawn"].Integration.Commit != redrawn || joined.Worktree.Base != redrawn {
+		t.Fatalf("finished work was taken back or moved: %+v", state.Completed)
+	}
+	if tip, err := git.InternalTip(ctx, state.Repository); err != nil || tip != joined.Commit ||
+		gittest.Git(t, state.Repository.Folder, "ls-tree", "--name-only", tip, "drawing.txt", "sounds.txt", "game.txt") != "drawing.txt\ngame.txt" {
+		t.Fatalf("the combined work isn't the kept parts: %s %v", tip, err)
 	}
 }
 

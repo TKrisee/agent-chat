@@ -1,6 +1,7 @@
 package project
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -32,7 +33,8 @@ func (e *Engine) workerAnswers(s *projectState, message store.Message) bool {
 }
 
 // answerOnce has the Lead answer such a command in one turn of its own, beside
-// whatever the project does.
+// whatever the project does. A message that a busy Lead didn't hear gets an
+// answer the same way, and then goes to the busy turn with that answer.
 func (e *Engine) answerOnce(ctx context.Context, s *projectState, message store.Message) error {
 	if s == nil {
 		return e.rejectSkillCommand(ctx, message, fmt.Errorf("open a project chat and send /%s there", message.Skill))
@@ -41,19 +43,34 @@ func (e *Engine) answerOnce(ctx context.Context, s *projectState, message store.
 	if s == nil {
 		return err
 	}
+	unheard := !isNonWorkInput(message)
+	if unheard {
+		defer func() {
+			e.activeMu.Lock()
+			e.unheard[message.ID] = false
+			e.activeMu.Unlock()
+			e.letGo(message)
+			e.signal()
+		}()
+	}
 	answer, err := e.leadAnswer(ctx, s, message)
 	if ctx.Err() != nil {
 		return ctx.Err()
 	}
 	switch {
+	case err != nil && unheard:
+		slog.Warn("The Lead could not answer beside its work", "project", s.ProjectID, "error", err)
 	case err != nil && message.Author.Kind == "app":
 		slog.Warn("The Lead could not learn from a milestone", "project", s.ProjectID, "error", err)
 	case err != nil:
 		return e.rejectSkillCommand(ctx, message, err)
 	case answer != "":
-		if _, _, err := e.say(ctx, store.ChatPost{ProjectID: s.ProjectID, From: leadID(s.ProjectID), ClientID: message.Skill + ":" + message.ID, Text: answer}); err != nil {
+		if _, _, err := e.say(ctx, store.ChatPost{ProjectID: s.ProjectID, From: leadID(s.ProjectID), ClientID: cmp.Or(message.Skill, "meanwhile") + ":" + message.ID, Text: answer, On: message.Seq}); err != nil {
 			return err
 		}
+	}
+	if unheard {
+		return nil
 	}
 	return e.cfg.Store.MarkProjectInput(ctx, message.ID)
 }
@@ -65,6 +82,10 @@ func (e *Engine) leadAnswer(ctx context.Context, s *projectState, message store.
 	}
 	e.keepFiles(ctx, s.ProjectID, message.Attachments)
 	request += e.attachedTo(s.ProjectID, message.Attachments)
+	if !isNonWorkInput(message) {
+		request = "You are busy with a longer step, such as planning, and can't hear anyone. This is a short turn beside it, because the customer has just written:\n" + e.chatLine(ctx, s.ProjectID, message, message.Text) +
+			"\n\nThe longer step gets their message too, with your answer. Answer in one to three sentences. When they want something changed or made, say that you have it and take it up once that step is done, not how or when."
+	}
 	folders := s.folders()
 	if info, err := os.Stat(message.Text); err == nil && filepath.IsAbs(message.Text) && info.IsDir() {
 		folders = append(folders, message.Text) // one the customer names to learn from

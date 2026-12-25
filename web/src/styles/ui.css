@@ -60,7 +60,7 @@ html,body{width:100vw;height:100vh;overflow:hidden;background:var(--bg0);color:v
 .head{height:56px;border-bottom:1px solid var(--line);display:flex;align-items:center;gap:12px;padding:0 20px;flex:none;background:var(--bg2)}
 .head .t{font-weight:650;color:var(--tx0);font-size:15px}
 .head .sub{color:var(--tx3);font-size:13px;white-space:nowrap}
-.head .tools{margin-left:auto;display:flex;gap:16px;color:var(--tx2);font-size:13px;align-items:center}
+.head .tools{margin-left:auto;color:var(--tx2);font-size:13px}
 .pill{display:inline-flex;align-items:center;gap:6px;height:24px;padding:0 9px;border-radius:12px;background:var(--bg3);color:var(--tx1);font-size:12px;font-weight:550;white-space:nowrap}
 .pill.acc{background:var(--acc-bg);color:var(--acc)} .pill.men{background:var(--men-bg);color:var(--men)}
 .pill.ok{background:var(--ok-bg);color:var(--ok)} .pill.bad{background:var(--bad-bg);color:var(--bad)}
@@ -125,6 +125,10 @@ pre{font:12.5px/1.5 var(--mono);background:var(--bg0);border:1px solid var(--lin
 .right{background:var(--bg1);border-left:1px solid var(--line);display:flex;flex-direction:column;min-height:0}
 .right .rh{height:56px;border-bottom:1px solid var(--line);display:flex;align-items:center;padding:0 16px;font-weight:650;color:var(--tx0);gap:8px}
 .right .rb{padding:14px 16px;overflow-x:hidden;overflow-y:auto;flex:1}
+/* A project's long lists scroll on their own, so the end of the panel is never far. */
+.long{max-height:57vh;overflow-y:auto}
+.ms.long{max-height:42vh}
+.long.most{max-height:90vh}
 .lbl{font-size:11px;font-weight:650;letter-spacing:.6px;text-transform:uppercase;color:var(--tx3);margin:16px 0 8px;display:flex;justify-content:space-between}
 .lbl:first-child{margin-top:0}
 .ms{display:flex;flex-direction:column;gap:6px}
@@ -182,7 +186,7 @@ pre{font:12.5px/1.5 var(--mono);background:var(--bg0);border:1px solid var(--lin
 /* ---------- attachments (Claude, screens 11-12) ---------- */
 .att-img{margin-top:8px;border-radius:8px;overflow:hidden;border:1px solid var(--line);display:inline-block;position:relative;background:#fff}
 .att-played{margin:8px 0 0;width:fit-content;max-width:100%}
-.att-played video{display:block;max-width:min(560px,100%);max-height:420px;border-radius:8px;border:1px solid var(--line);background:#000}
+.att-played video{display:block;max-width:min(560px,100%);max-height:420px;border-radius:8px;border:1px solid var(--line);background:#000;cursor:pointer}
 .att-played figcaption{margin-top:4px;font-size:12px;color:var(--tx3)}
 .att-played a{color:var(--info)}
 /* Several pictures: rows of three. One or two that are left over go first, wider. Four are two by two. */

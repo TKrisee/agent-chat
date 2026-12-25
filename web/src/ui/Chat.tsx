@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'preact/hooks';
 import type { ControlAction, Engine, Member, Message as M, Snapshot } from '../contract';
 import { olderPager, prependOlder } from './older';
 import { MessageView, type MessageActions, hasRow, isGrant, messageActions, pressed, presses } from './Message';
-import { receivedAnswers, together } from './cards';
+import { receivedAnswers, together, unanswered } from './cards';
 import { Composer } from './Composer';
 import { Doing } from './Doing';
 import { FolderBrowser } from './FolderBrowser';
@@ -59,9 +59,11 @@ export function Chat({ s, engine, channelId, onChannel, onOpenChannel, onOpenPar
   const [problem, setProblem] = useState('');
   const list = useRef<HTMLDivElement>(null);
   const stick = useRef(true);
+  // The newest message when the operator scrolled up: a button leads back from there.
+  const [left, setLeft] = useState<number | null>(null);
   // The unread divider sits where the operator's read position was when the chat opened.
   const [divider] = useState(() => ch && ch.unread > 0 ? ch.lastReadSeq : null);
-  const msgs = [...older.filter(o => !live.some(l => l.id === o.id)), ...live];
+  const msgs = unanswered([...older.filter(o => !live.some(l => l.id === o.id)), ...live]);
   // The press on Stop, Pause or Resume, or the slash command, that the app is still at.
   const press = msgs.filter(m => m.waiting && pressed(m)).pop();
   const said = pressed(press);
@@ -104,9 +106,9 @@ export function Chat({ s, engine, channelId, onChannel, onOpenChannel, onOpenPar
   const finishing = project?.status === 'paused' && members.some(m => m.kind === 'worker' && m.state === 'running');
   const control = (action: ControlAction, icon: string, label: string, title: string) => {
     const at = press?.action?.kind ?? (finishing ? 'pause' : undefined);
-    return <button type="button" class="tb" title={title} aria-busy={at === action} disabled={Boolean(at) && (at !== 'pause' || action === 'pause')}
+    return <button type="button" class="tb" aria-label={at === action ? undefined : label} data-tip={`${label}\n${title}`} aria-busy={at === action} disabled={Boolean(at) && (at !== 'pause' || action === 'pause')}
       onClick={() => void engine.control(project!.id, action).catch(fail)}>
-      {at === action ? <><i class="spin"></i> {presses[action]}</> : <><Icon name={icon} /> {label}</>}</button>;
+      {at === action ? <><i class="spin"></i> {presses[action]}</> : <Icon name={icon} />}</button>;
   };
   const launching = useRef(false);
   const launch = () => {
@@ -123,6 +125,7 @@ export function Chat({ s, engine, channelId, onChannel, onOpenChannel, onOpenPar
   const received = receivedAnswers(msgs);
   const actions: MessageActions = {
     ...messageActions(engine, onMarkUnread, onOpenAttachment, fail),
+    favorites: s.reactions,
     answerReceived: m => received.get(m.id),
     onReply: m => { setReplyTo(m); stick.current = true; },
     onAnswer: (m, optionId) => {
@@ -149,6 +152,7 @@ export function Chat({ s, engine, channelId, onChannel, onOpenChannel, onOpenPar
 
   // Rows as shown: a button answer its card already records is left out (the New divider counts these).
   const shown = together(msgs.filter(hasRow));
+  const arrived = left === null ? 0 : shown.filter(({ m }) => (m.seq ?? 0) > left && m.author.kind !== 'operator').length;
   const isShop = channelId === 'shop';
   const memberFor = (m: M) => members.find(x => x.name === m.author.name && (x.kind === m.author.kind))?.id;
   const parts = project ? s.parts.filter(p => p.projectId === project.id) : [];
@@ -159,7 +163,7 @@ export function Chat({ s, engine, channelId, onChannel, onOpenChannel, onOpenPar
     <main class="main">
       {isShop
         ? <div class="head"><span class="t shop-title"><Icon name="sparkle" size={15} /> Shop</span><span class="sub">{s.agentRuns ? 'Type what you want. The Shop sets it up and starts work.' : s.agentProblem ? `Agent work paused: ${s.agentProblem}` : 'Messages are saved locally. Agents aren’t connected.'}</span>
-            <div class="tools"><button type="button" class="tb" data-panel-toggle onClick={openPins}><Icon name="pin" /> Pins</button><button type="button" class="tb" aria-label="Search" title="Search (⌘K)" onClick={onSearch}><Icon name="search" /></button></div></div>
+            <div class="tools"><button type="button" class="tb" aria-label="Pins" data-tip="Pins" aria-expanded={panel === 'pins'} data-panel-toggle onClick={openPins}><Icon name="pin" /></button><button type="button" class="tb" aria-label="Search" data-tip="Search (⌘K)" onClick={onSearch}><Icon name="search" /></button></div></div>
         : <div class="head project-header"><span class="t" title={project?.name}>{project?.name}</span>{project?.milestone && <span class="pill acc" title={project.milestone.title}>M{project.milestone.index} {project.milestone.title}</span>}
             <div class="tools">
               {project?.launch && (project.launch.running
@@ -169,9 +173,9 @@ export function Chat({ s, engine, channelId, onChannel, onOpenChannel, onOpenPar
               {project && (project.status === 'running' || project.status === 'waiting' || finishing) && <>{control('pause', 'pause', 'Pause', 'Everyone finishes what they are at, which can take a while. Nothing new starts.')}
                     {control('stop', 'stop', 'Stop', 'Stops everyone at once. Their files stay, but a test that was running starts over later.')}</>}
               {project && (project.status === 'paused' || project.status === 'blocked') && control('resume', 'play', 'Resume', 'Goes on with the work')}
-              <button type="button" class="tb" data-panel-toggle onClick={openPins}><Icon name="pin" /> Pins</button>
-              <button type="button" class="tb" data-panel-toggle onClick={() => setPanel(panel === 'model' ? '' : 'model')}><Icon name="sliders" /> Settings</button>
-              <button type="button" class="tb" aria-label="Search" title="Search (⌘K)" onClick={onSearch}><Icon name="search" /></button>
+              <button type="button" class="tb" aria-label="Pins" data-tip="Pins" aria-expanded={panel === 'pins'} data-panel-toggle onClick={openPins}><Icon name="pin" /></button>
+              <button type="button" class="tb" aria-label="Settings" data-tip="Settings" aria-expanded={panel === 'model'} data-panel-toggle onClick={() => setPanel(panel === 'model' ? '' : 'model')}><Icon name="sliders" /></button>
+              <button type="button" class="tb" aria-label="Search" data-tip="Search (⌘K)" onClick={onSearch}><Icon name="search" /></button>
             </div></div>}
       {panel === 'pins' && <div class="popover pins-pop" ref={panelRef}>
         <div class="lbl"><span>Pinned</span><button type="button" class="x" onClick={() => setPanel('')}>✕</button></div>
@@ -179,7 +183,12 @@ export function Chat({ s, engine, channelId, onChannel, onOpenChannel, onOpenPar
         {pins.map(p => <button type="button" class="pin-row" onClick={() => { setPanel(''); jumpTo(p.id); }}><b>{p.author.name}</b> {p.text.slice(0, 140) || p.card?.type}<span class="tm">{time(p.at)}</span></button>)}
       </div>}
       {panel === 'model' && project && <div class="popover" ref={panelRef}><ProjectSettings s={s} engine={engine} project={project} onClose={() => setPanel('')} /></div>}
-      <div class="msgs" ref={list} onScroll={e => { const el = e.currentTarget; stick.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80; if (el.scrollTop < 40) void loadOlder(); }}>
+      <div class="msgs" ref={list} onScroll={e => {
+        const el = e.currentTarget;
+        stick.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80;
+        setLeft(was => stick.current ? null : was ?? [...msgs].reverse().find(m => m.seq)?.seq ?? 0);
+        if (el.scrollTop < 40) void loadOlder();
+      }}>
         <div class="spacer"></div>
         {!noMore && msgs.length >= 100 && <button type="button" class="btn load-older" onClick={() => void loadOlder()}>Load older messages</button>}
         {shown.map(({ m, copies }, i) => {
@@ -195,6 +204,8 @@ export function Chat({ s, engine, channelId, onChannel, onOpenChannel, onOpenPar
             recipientName={[m, ...copies].map(x => members.find(member => member.id === x.targetMemberId)?.name).filter(Boolean).join(', ') || undefined} />
           </>;
         })}
+        {left !== null && <button type="button" class={`btn to-latest${arrived ? ' pri' : ''}`} onClick={() => { const el = list.current!; el.scrollTop = el.scrollHeight; }}>
+          <Icon name="chevron" size={14} /> {arrived ? `${arrived} new message${arrived === 1 ? '' : 's'}` : 'Latest messages'}</button>}
       </div>
       {problem && <p class="send-error action-error" role="alert">{problem} <button type="button" class="x" onClick={() => setProblem('')}>✕</button></p>}
       <div class="typing typing-out" role="status">{activity && <><i></i><i></i><i></i><Doing activity={activity} /></>}</div>

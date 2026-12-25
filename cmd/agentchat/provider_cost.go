@@ -84,8 +84,16 @@ func (p *providerRuntime) resolve(ctx context.Context, opts runner.SessionOption
 		others = policy.Small
 	}
 	for _, model := range costprofile.Neutral(seed, others) {
-		if next := on(opts, model, opts.Effort); check(policy, next) == nil && p.usable(next, settings) == nil {
+		next := on(opts, model, opts.Effort)
+		if check(policy, next) != nil {
+			continue
+		}
+		err := p.usable(next, settings)
+		if err == nil {
 			return next, nil
+		}
+		if other := (*runner.LimitError)(nil); errors.As(err, &other) {
+			limit.Also = append(limit.Also, other.Provider)
 		}
 	}
 	return opts, err
@@ -160,6 +168,9 @@ func (p *providerRuntime) chooseLead(opts runner.SessionOptions, policy costprof
 	if !slices.ContainsFunc(p.providers, func(known *provider) bool { return p.account(known.name).status.SignInState != "signed_out" }) {
 		problem = errors.New("Sign in to Codex or Claude on this computer first, then send your message again")
 	}
+	var first *runner.LimitError
+	var back time.Time
+	var out []string
 	for _, model := range policy.Leads {
 		next := on(opts, model, policy.LeadAt(model, leadEffort(opts, policy)))
 		if next.Effort == "" {
@@ -170,8 +181,17 @@ func (p *providerRuntime) chooseLead(opts runner.SessionOptions, policy costprof
 			fit = append(fit, next)
 		}
 		if limit := (*runner.LimitError)(nil); errors.As(err, &limit) {
-			problem = err
+			// Without a Lead the wait is for the first one that is back.
+			out = append(out, limit.Provider)
+			reset := p.account(next.Provider).resets(settings.ReservePct[next.Provider])
+			if first == nil || back.IsZero() || !reset.IsZero() && reset.Before(back) {
+				first, back = limit, reset
+			}
 		}
+	}
+	if len(fit) == 0 && first != nil {
+		first.Also = out
+		return opts, first
 	}
 	if len(fit) == 0 {
 		return opts, problem
@@ -193,15 +213,28 @@ func (p *providerRuntime) resetAt(ctx context.Context, name string) (time.Time, 
 	if err != nil || !account.fresh() {
 		return time.Time{}, err
 	}
-	full := float64(100 - settings.ReservePct[name])
-	if account.blocked {
+	return account.resets(settings.ReservePct[name]), nil
+}
+
+// limited reports whether a provider still has no usage for a worker, also
+// when its usage isn't known.
+func (p *providerRuntime) limited(ctx context.Context, name string) bool {
+	settings, err := p.database.Settings(ctx)
+	account := p.account(name)
+	return err != nil || !account.fresh() || account.atReserve(settings.ReservePct[name])
+}
+
+// resets is when the used-up windows are full again, or zero when that isn't
+// known.
+func (a account) resets(reserve int) (until time.Time) {
+	full := float64(100 - reserve)
+	if a.blocked {
 		full = 100
 	}
-	var until time.Time
-	for _, window := range account.windows {
+	for _, window := range a.windows {
 		if reset, err := time.Parse(time.RFC3339, window.ResetsAt); err == nil && window.UsedPct >= full && reset.After(until) {
 			until = reset
 		}
 	}
-	return until, nil
+	return until
 }

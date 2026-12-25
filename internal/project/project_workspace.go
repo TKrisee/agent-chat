@@ -1,8 +1,6 @@
 package project
 
 import (
-	"context"
-	"errors"
 	"fmt"
 	"strings"
 
@@ -22,20 +20,4 @@ func validateWarmFolders(folders []store.WarmFolder) error {
 		}
 	}
 	return nil
-}
-
-func (e *Engine) outsideCheckAuthorization(projectID string, useHome bool) func(context.Context) error {
-	return func(ctx context.Context) error {
-		settings, err := e.cfg.Store.ProjectWorkspace(ctx, projectID)
-		if err != nil {
-			return err
-		}
-		if !settings.ChecksOutsideSandbox {
-			return &accessNeed{access: "outside_sandbox"}
-		}
-		if settings.UseHomeFolder != useHome {
-			return errors.New("project home folder access changed. Resume to use the current setting")
-		}
-		return nil
-	}
 }

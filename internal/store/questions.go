@@ -1,6 +1,7 @@
 package store
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"encoding/json"
@@ -84,6 +85,9 @@ func (s *Store) saveInteractionCard(ctx context.Context, title string, message M
 				return Message{}, err
 			}
 			for _, prior := range open {
+				if prior.Author.Kind != "app" {
+					continue // what an agent asked about its own work stands
+				}
 				prior.Card.Answered = replacedCard
 				if err := saveResolvedQuestion(ctx, tx, prior); err != nil {
 					return Message{}, err
@@ -228,13 +232,14 @@ func resolveQuestion(ctx context.Context, tx *sql.Tx, question, answer Message) 
 	return question, nil
 }
 
-// LeadQuestion reports a question of the Lead: the operator answers it in
-// their own words, and the Lead reads the answer like any message.
-func (c *MessageCard) LeadQuestion() bool {
+// AgentQuestion reports a question of the Lead or a worker: the operator
+// answers it in their own words too, and the one who asked reads the answer
+// like any message.
+func (c *MessageCard) AgentQuestion() bool {
 	return c != nil && c.QuestionCard != nil && c.Permission == nil && c.Start == nil && !c.FolderPicker && len(c.Changes) == 0
 }
 
-// AnswerQuestion closes a question of the Lead with the message that answered
+// AnswerQuestion closes a question of an agent with the message that answered
 // it: the operator's, or the app's news that what it asked for can be used.
 func (s *Store) AnswerQuestion(ctx context.Context, questionID, messageID string) error {
 	return s.write(ctx, func(tx *sql.Tx) error {
@@ -243,11 +248,30 @@ func (s *Store) AnswerQuestion(ctx context.Context, questionID, messageID string
 			return err
 		}
 		answer, err := queryMessage(ctx, tx, "WHERE m.id=? AND m.channel_id=? AND m.author_id IN (?,?)", messageID, question.ChannelID, OperatorID, appAuthor.ID)
-		if err != nil || !question.Card.LeadQuestion() || question.Card.Answered != "" {
+		if err != nil || !question.Card.AgentQuestion() || question.Card.Answered != "" {
 			return err
 		}
-		return answerLeadQuestion(ctx, tx, question, answer)
+		return answerAgentQuestion(ctx, tx, question, answer)
 	})
+}
+
+// WaitForAnswer makes a part wait for what its worker still asks the operator,
+// and reports whether there is such a question.
+func (s *Store) WaitForAnswer(ctx context.Context, channelID, worker, part string) (waits bool, err error) {
+	err = s.write(ctx, func(tx *sql.Tx) error {
+		open, err := openQuestions(ctx, tx, channelID)
+		for _, question := range open {
+			if question.Author.ID != worker {
+				continue
+			}
+			waits = true
+			question.Card.Blocking, question.Card.WaitingParts = true, []string{part}
+			question.Card.Continuing = "Only the work that depends on this waits."
+			err = errors.Join(err, saveQuestionCard(ctx, tx, question))
+		}
+		return err
+	})
+	return waits, err
 }
 
 // CloseQuestion closes an open card without an answer; note says why.
@@ -262,8 +286,8 @@ func (s *Store) CloseQuestion(ctx context.Context, questionID, note string) erro
 	})
 }
 
-func answerLeadQuestion(ctx context.Context, tx *sql.Tx, question, answer Message) error {
-	question.Card.AnswerMessageID, question.Card.Answered = answer.ID, answer.Text
+func answerAgentQuestion(ctx context.Context, tx *sql.Tx, question, answer Message) error {
+	question.Card.AnswerMessageID, question.Card.Answered = answer.ID, cmp.Or(answer.Text, "See your message")
 	return saveResolvedQuestion(ctx, tx, question)
 }
 

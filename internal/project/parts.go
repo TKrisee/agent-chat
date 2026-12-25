@@ -1,6 +1,7 @@
 package project
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -43,6 +44,13 @@ func readyParts(p plan, completed map[string]partReceipt) []partSpec {
 		}
 	}
 	return ready
+}
+
+// building reports whether the milestone has begun and some of its parts can
+// run now.
+func (s *projectState) building() bool {
+	return s.BranchMode != nil && s.BranchMode.Number == s.Plan.Milestone.Number && s.Delivery == nil &&
+		slices.ContainsFunc(readyParts(s.Plan, s.Completed), func(part partSpec) bool { return !slices.Contains(s.held, part.ID) })
 }
 
 // subject is the message of the part's commit.
@@ -115,15 +123,15 @@ func (e *Engine) runPart(ctx context.Context, s *projectState, part partSpec, tr
 	limited := s.limited[part.ID]
 	s.mu.Unlock()
 	picks, _ := e.cfg.Skills.Pick(part.Skills)
-	scope := turnScope{ProjectID: s.ProjectID, Image: part.Image, CompositeReadRoots: siblingRoots, GitData: tree.GitData(), UseHomeFolder: workspaceConfig.UseHomeFolder, mcpDirectory: tree.Path, ReadRoots: []string{filepath.Dir(packet)}, Picks: picks}
-	checkTool, err := e.workerCheckTool(s, part, tree, workspaceConfig)
+	scope := turnScope{ProjectID: s.ProjectID, Image: part.Image, KeepSession: true, CompositeReadRoots: siblingRoots, GitData: tree.GitData(), UseHomeFolder: workspaceConfig.UseHomeFolder, mcpDirectory: tree.Path, ReadRoots: []string{filepath.Dir(packet)}, Picks: picks}
+	checkTool, err := e.workerCheckTool(s, part, tree)
 	if err != nil {
 		result.err = err
 		return
 	}
 	scope.Cache = checkTool.request.Cache
 	scope.AllowOutsideWorkerCommands = workspaceConfig.ChecksOutsideSandbox && normalWorkerAccess(role, true, scope)
-	scope.appTools = append(e.chatTools(s.ProjectID, member), checkTool.tool(), e.historyTool(s))
+	scope.appTools = append(e.chatTools(s.ProjectID, member), checkTool.tool(), checkTool.updateTool(s), e.historyTool(s))
 	if scope.AllowOutsideWorkerCommands {
 		scope.appTools = append(scope.appTools, checkTool.hostCommandTool())
 	}
@@ -134,7 +142,7 @@ func (e *Engine) runPart(ctx context.Context, s *projectState, part partSpec, tr
 	if err != nil {
 		result.err = err
 		if limited != nil {
-			result.err = limited // no other provider: the usage limit waits
+			result.err = errors.Join(limited, err) // no other provider: the usage limit waits
 		}
 		return
 	}
@@ -176,22 +184,27 @@ func (e *Engine) runPart(ctx context.Context, s *projectState, part partSpec, tr
 	// turn has the worker work until its check passes. Its message is for the
 	// customer, or for the member it answers.
 	turn := func(input, to string) error {
+		defer func() { result.tree = checkTool.tree }() // it may have been brought up to date
 		setActor(ctx, actor, "is working on the part")
 		if !briefed {
 			chat, err := e.workerChat(ctx, s.ProjectID, member)
 			if err != nil {
 				return err
 			}
-			brief := workerPartInput(packet, tree.Path, part) + workerSubmoduleContext(tree, part) + "\n" + chat
+			brief := workerPartInput(packet, tree.Path, s.needs(part), part) + workerSubmoduleContext(tree, part) + "\n" + chat
 			if len(siblingRoots) != 0 {
 				brief += "\nRead-only sibling checkouts at frozen integration tips:\n" + strings.Join(siblingRoots, "\n")
 			}
 			if resumed {
-				brief += "\nThis part was worked on before, and that work is still in this folder. Look at it first and keep what fits the assignment."
+				brief += "\nThis part was worked on before, and that work is still in this folder. If you remember doing it, go on where you were: what ran then has ended, and your $TMPDIR is empty. If not, look at it first. Keep what fits the assignment. The customer knows that the work goes on, so don't write that you're back."
 			}
 			input, briefed = strings.TrimSpace(brief+"\n"+input), true
 		}
-		input += "\nAfter your final edit, call the project tool run_check with no arguments and wait for its result. Do not separately run the planned check in a shell. Only report completion after the tool confirms success."
+		rules, err := e.rulesText(ctx, s.ProjectID, false) // they may have changed since its last turn
+		if err != nil {
+			return err
+		}
+		input += rules + "\nAfter your final edit, call the project tool run_check with no arguments and wait for its result. Do not separately run the planned check in a shell. Only report completion after the tool confirms success."
 		if err := e.askValid(turnCtx, channel, s, "WorkerReport", input, &report, func() error { return validateReport(report) }); err != nil {
 			return err
 		}
@@ -201,7 +214,7 @@ func (e *Engine) runPart(ctx context.Context, s *projectState, part partSpec, tr
 		}
 		if report.Status == "blocked" {
 			e.sayReport(ctx, s, member, "", report)
-			err := fmt.Errorf("worker blocked: %s", report.Blocker.Detail)
+			err := fmt.Errorf("%w: %s", errBlocked, report.Blocker.Detail)
 			if report.Blocker.Access != "" && normalWorkerAccess(role, true, scope) {
 				err = errors.Join(err, &accessNeed{access: report.Blocker.Access, what: report.Blocker.What})
 			}
@@ -347,7 +360,7 @@ func (e *Engine) resolveConflicts(ctx context.Context, s *projectState, channel 
 // settled from the saved parts by syncIntegration.
 func (e *Engine) finishPart(ctx context.Context, s *projectState, item partReceipt) error {
 	s.mu.Lock()
-	s.Completed[item.ID] = item
+	s.Completed[item.ID], s.Failures = item, 0
 	delete(s.Attempts, item.ID)
 	err := e.saveLocked(ctx, s)
 	s.mu.Unlock()
@@ -397,10 +410,11 @@ func (e *Engine) syncIntegration(ctx context.Context, s *projectState) error {
 }
 
 // lineUp puts each folder's private integration ref on the combined work of
-// the kept parts, with Git's compare-and-swap (`update-ref new old`). Where
-// their commits no longer build on each other, because a part between them
-// went, Git combines them again from the milestone's start, in plan order. A
-// part Git can't re-apply is no longer done, so its worker builds it again.
+// the kept parts, with Git's compare-and-swap (`update-ref new old`). They go
+// on each other in the order they were combined in before, since a part may
+// rest on what another one did without the plan saying so. Where a part between
+// them went, Git combines those after it again. A part Git can't re-apply is
+// no longer done, so its worker builds it again.
 // It reports whether the finished parts changed, which the caller saves; after
 // a crash before that, syncIntegration does the same from the saved ones.
 func (e *Engine) lineUp(ctx context.Context, s *projectState, next plan, kept map[string]bool) (changed bool, err error) {
@@ -410,43 +424,47 @@ func (e *Engine) lineUp(ctx context.Context, s *projectState, next plan, kept ma
 			return changed, err
 		}
 		var parts []partSpec
-		combined := map[string]string{} // each kept part's commit by the one under it
+		depth := map[string]int{}
 		for _, part := range next.Parts {
 			receipt, done := s.Completed[part.ID]
 			project := receipt.Integration.Worktree.Project
 			here := project.Equal(member.Repository) || len(s.Members) == 1 && project.Equal(workspace.Project{})
 			if done && kept[part.ID] && here && receipt.Integration.Commit != receipt.Integration.Worktree.Base {
 				parts = append(parts, part)
-				combined[receipt.Integration.Worktree.Base] = receipt.Integration.Commit
+				if depth[part.ID], err = e.cfg.Workspaces.Depth(ctx, member.Repository, receipt.Integration.Commit); err != nil {
+					return changed, err
+				}
 			}
 		}
-		tip := member.start()
-		for range parts {
-			tip = combined[tip]
-		}
-		if tip == "" {
-			tip = member.start()
-			for _, part := range parts {
-				receipt := s.Completed[part.ID]
-				integration, err := e.cfg.Workspaces.Combine(ctx, member.Repository, tip, receipt.Integration.Worktree.Base, receipt.Integration.Commit, part.subject())
-				if errors.Is(err, workspace.ErrConflict) {
-					// Parts that built on it go too, in any folder.
-					s.mu.Lock()
-					s.reopen(next, part.ID)
-					s.mu.Unlock()
-					_, err := e.lineUp(ctx, s, next, kept)
-					return true, err
-				}
-				if err != nil {
-					return changed, fmt.Errorf("re-applying part %s: %w", part.ID, err)
-				}
-				receipt.Integration, changed = integration, true
+		slices.SortStableFunc(parts, func(a, b partSpec) int { return cmp.Compare(depth[a.ID], depth[b.ID]) })
+		tip, moved := member.start(), map[string]workspace.Integration{}
+		for _, part := range parts {
+			before := s.Completed[part.ID].Integration
+			if before.Worktree.Base == tip {
+				tip = before.Commit
+				continue
+			}
+			integration, err := e.cfg.Workspaces.Combine(ctx, member.Repository, tip, before.Worktree.Base, before.Commit, part.subject())
+			if errors.Is(err, workspace.ErrConflict) {
+				// Parts that built on it go too, in any folder.
 				s.mu.Lock()
-				s.Completed[part.ID] = receipt
+				s.reopen(next, part.ID)
 				s.mu.Unlock()
-				tip = integration.Commit
+				_, err := e.lineUp(ctx, s, next, kept)
+				return true, err
 			}
+			if err != nil {
+				return changed, fmt.Errorf("re-applying part %s: %w", part.ID, err)
+			}
+			moved[part.ID], tip = integration, integration.Commit
 		}
+		s.mu.Lock()
+		for id, integration := range moved {
+			receipt := s.Completed[id]
+			receipt.Integration, changed = integration, true
+			s.Completed[id] = receipt
+		}
+		s.mu.Unlock()
 		if err := e.cfg.Workspaces.Advance(ctx, member.Repository, expected, tip); err != nil {
 			return changed, err
 		}
@@ -473,9 +491,9 @@ func checkFailure(result checks.Result) error {
 	return fmt.Errorf("check %q failed: %s", result.Command, strings.TrimSpace(result.Stdout+"\n"+result.Stderr))
 }
 
-func workerPartInput(packet, worktree string, part partSpec) string {
-	input := fmt.Sprintf("Read the project context at %s. Your part is %s (%s). Goal: %s. Requirements: %s. Work only in %s.",
-		packet, part.ID, part.Title, part.Goal, strings.Join(part.Requirements, ", "), worktree)
+func workerPartInput(packet, worktree, needs string, part partSpec) string {
+	input := fmt.Sprintf("Your part is %s (%s). Work only in %s.\nGoal: %s\nRequirements:\n- %s\nThe rest of the project's state is in %s: the request, the plan, the Lead's notes and the finished parts. It is long, so search it for what you miss here.",
+		part.ID, part.Title, worktree, part.Goal, needs, packet)
 	if len(part.Submodules)+len(part.ReadSubmodules) > 0 {
 		input += fmt.Sprintf("\nWritable submodules: %v. Read-only submodules: %v. These are local paths under your checkout; the app commits child changes and records the pointers.", part.Submodules, part.ReadSubmodules)
 	}
