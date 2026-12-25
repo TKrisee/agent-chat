@@ -266,6 +266,41 @@ func TestPauseRefusesARepairTurn(t *testing.T) {
 	}
 }
 
+// The third failure holds the whole project, also when another part needs an
+// access before or after it. A Deny ends that, and the Lead hears of it at once.
+func TestADenyAfterTheThirdFailureReachesTheLead(t *testing.T) {
+	t.Parallel()
+	for name, cardFirst := range map[string]bool{"the card first": true, "the failure first": false} {
+		t.Run(name, func(t *testing.T) {
+			p := newAnyRemoteProject(t, false, nil)
+			ctx, _ := withPause(t.Context())
+			var leadPrompts []string
+			p.engine.cfg.Runner = &runner.Router{Providers: map[string]runner.Runner{"codex": failingWorkerRunner(nil, runner.OutcomeStalled, &leadPrompts)}}
+			ask := func() {
+				if asked, err := p.engine.pauseForPermission(ctx, p.state, &accessNeed{access: "home_folder", role: "worker"}, "p-main"); err != nil || !asked {
+					t.Fatalf("no card: %v", err)
+				}
+			}
+			if cardFirst {
+				ask()
+			}
+			handled(t, p.engine.pauseOnFailure(ctx, p.state, errors.New("the check failed")))
+			if !cardFirst {
+				ask()
+			}
+			p.state.setPause(ctx)
+			if !p.state.Wait.asks() || !p.state.onHold() {
+				t.Fatalf("the rest goes on: %+v", p.state.Wait)
+			}
+			answer, err := p.db.QueueAnswer(ctx, p.state.Wait.CardID, "deny", "", "decline_permission")
+			handled(t, err)
+			if err := p.engine.answerCard(ctx, p.state, answer); err != nil || len(leadPrompts) != 1 {
+				t.Fatalf("the Lead was asked %d times: %v", len(leadPrompts), err)
+			}
+		})
+	}
+}
+
 // A failure while an access card is open keeps the card as the wait, and
 // answering it lets the work go on, so the message says so instead of
 // asking for a Resume that would change nothing.

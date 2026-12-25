@@ -158,10 +158,10 @@ func (e *Engine) pauseForPermission(ctx context.Context, s *projectState, cause 
 		return false, err
 	}
 	// One card at a time: it replaces a pause, and a part with the same need
-	// joins an open card. One with another need asks once that is answered. A
-	// card without parts already holds them all.
+	// joins an open card. One with another need asks once that is answered.
+	// What held the whole project still does.
 	s.mu.Lock()
-	all := s.Wait.asks() && len(s.Wait.Payload.Parts) == 0
+	all := s.paused() || s.Wait.asks() && len(s.Wait.Payload.Parts) == 0
 	if !s.Wait.asks() {
 		s.Wait = wait
 	}
@@ -276,6 +276,7 @@ func (e *Engine) settleAccess(ctx context.Context, s *projectState, allowed bool
 	s.mu.Lock()
 	s.Wait = nil
 	s.mu.Unlock()
+	s.setPause(ctx) // the Lead may get a turn for it below
 	if allowed {
 		if programs := wait.Payload.Grant.Programs; programs != "" {
 			e.cfg.Programs.Allow(strings.Fields(programs)...)

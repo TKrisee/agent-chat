@@ -24,9 +24,8 @@ func (e *Engine) runParts(ctx context.Context, s *projectState, packet string) e
 	if err := e.syncIntegration(ctx, s); err != nil {
 		return err
 	}
-	pause, ok := ctx.Value(pausingKey{}).(*pauseSwitch)
-	if !ok {
-		ctx, pause = withPause(ctx)
+	if pausing(ctx) == nil {
+		ctx, _ = withPause(ctx)
 	}
 	changed, closeBuild := e.openBuild(s.ChannelID)
 	defer closeBuild()
@@ -69,7 +68,7 @@ func (e *Engine) runParts(ctx context.Context, s *projectState, packet string) e
 		select {
 		case <-changed:
 			failures = errors.Join(failures, e.applyHanded(ctx, s))
-			pause.turn(s.onHold())
+			s.setPause(ctx)
 		case item := <-finished:
 			part := running[item.result.part.ID]
 			part.stop()
@@ -81,7 +80,7 @@ func (e *Engine) runParts(ctx context.Context, s *projectState, packet string) e
 				}
 			}
 			if s.onHold() { // by the third failure in a row
-				pause.turn(true)
+				s.setPause(ctx)
 			}
 		}
 	}

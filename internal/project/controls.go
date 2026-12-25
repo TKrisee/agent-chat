@@ -49,6 +49,13 @@ func (p *pauseSwitch) turn(on bool) {
 	}
 }
 
+// setPause turns the job's pause on or off, as the project's state says.
+func (s *projectState) setPause(ctx context.Context) {
+	if pause, ok := ctx.Value(pausingKey{}).(*pauseSwitch); ok {
+		pause.turn(s.onHold())
+	}
+}
+
 // pausing is closed while the job is paused.
 func pausing(ctx context.Context) <-chan struct{} {
 	p, _ := ctx.Value(pausingKey{}).(*pauseSwitch)
