@@ -4,7 +4,7 @@ import (
 	"context"
 	"errors"
 
-	"github.com/TKrisee/agent-chat/internal/store"
+	"github.com/TKrisee/slop-machine/internal/store"
 )
 
 var errInputPending = errors.New("work deferred until queued project input is handled")

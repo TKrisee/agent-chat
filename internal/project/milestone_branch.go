@@ -7,9 +7,9 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/TKrisee/agent-chat/internal/githubpr"
-	"github.com/TKrisee/agent-chat/internal/store"
-	"github.com/TKrisee/agent-chat/internal/workspace"
+	"github.com/TKrisee/slop-machine/internal/githubpr"
+	"github.com/TKrisee/slop-machine/internal/store"
+	"github.com/TKrisee/slop-machine/internal/workspace"
 )
 
 // milestoneBranchMode is decided once per milestone, before any part runs:

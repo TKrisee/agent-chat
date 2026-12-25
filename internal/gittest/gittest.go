@@ -22,14 +22,14 @@ func Main(m *testing.M) {
 }
 
 func run(m *testing.M) int {
-	home, err := os.MkdirTemp("", "agentchat-git-home-")
+	home, err := os.MkdirTemp("", "slop-machine-git-home-")
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		return 1
 	}
 	defer os.RemoveAll(home)
 	config := filepath.Join(home, ".gitconfig")
-	identity := "[user]\n\tname = Agent Chat Test\n\temail = test@example.invalid\n"
+	identity := "[user]\n\tname = Slop Machine Test\n\temail = test@example.invalid\n"
 	if err := os.WriteFile(config, []byte(identity), 0o600); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		return 1

@@ -17,7 +17,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/TKrisee/agent-chat/internal/platform"
+	"github.com/TKrisee/slop-machine/internal/platform"
 )
 
 // Claude opens isolated, ephemeral, structured-input CLI processes.

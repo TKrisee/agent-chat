@@ -15,22 +15,22 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/TKrisee/agent-chat/internal/credential"
-	"github.com/TKrisee/agent-chat/internal/debug"
-	"github.com/TKrisee/agent-chat/internal/launch"
-	"github.com/TKrisee/agent-chat/internal/mcpproxy"
-	"github.com/TKrisee/agent-chat/internal/platform"
-	"github.com/TKrisee/agent-chat/internal/server"
-	"github.com/TKrisee/agent-chat/internal/skills"
-	"github.com/TKrisee/agent-chat/internal/store"
-	"github.com/TKrisee/agent-chat/internal/update"
-	"github.com/TKrisee/agent-chat/internal/workspace"
-	"github.com/TKrisee/agent-chat/seed"
-	"github.com/TKrisee/agent-chat/web"
+	"github.com/TKrisee/slop-machine/internal/credential"
+	"github.com/TKrisee/slop-machine/internal/debug"
+	"github.com/TKrisee/slop-machine/internal/launch"
+	"github.com/TKrisee/slop-machine/internal/mcpproxy"
+	"github.com/TKrisee/slop-machine/internal/platform"
+	"github.com/TKrisee/slop-machine/internal/server"
+	"github.com/TKrisee/slop-machine/internal/skills"
+	"github.com/TKrisee/slop-machine/internal/store"
+	"github.com/TKrisee/slop-machine/internal/update"
+	"github.com/TKrisee/slop-machine/internal/workspace"
+	"github.com/TKrisee/slop-machine/seed"
+	"github.com/TKrisee/slop-machine/web"
 )
 
 func main() {
-	dataDirectory := flag.String("data-dir", "", "data directory (default: user configuration directory/AgentChat)")
+	dataDirectory := flag.String("data-dir", "", "data directory (default: user configuration directory/SlopMachine)")
 	noBrowser := flag.Bool("no-browser", false, "at start, print the one-use launch URL instead of opening a browser")
 	enableAgentRuns := flag.Bool("enable-agent-runs", defaultAgentRuns, "run agents on project requests in this app data directory")
 	manageLogin := flag.Bool("manage-login-item", false, "allow explicit Settings changes to manage this installed app's login item")
@@ -60,7 +60,7 @@ func runWithOptions(ctx context.Context, dataDirectory string, noBrowser, enable
 		if err != nil {
 			return fmt.Errorf("locate data directory: %w", err)
 		}
-		dataDirectory = filepath.Join(configDirectory, "AgentChat")
+		dataDirectory = filepath.Join(configDirectory, "SlopMachine")
 	}
 	dataDirectory, err := privateDataDirectory(dataDirectory)
 	if err != nil {
@@ -72,11 +72,11 @@ func runWithOptions(ctx context.Context, dataDirectory string, noBrowser, enable
 			return nil
 		}
 		if noBrowser {
-			fmt.Println("Agent Chat is already running. Start it without --no-browser to open it in your browser.")
+			fmt.Println("Slop Machine is already running. Start it without --no-browser to open it in your browser.")
 			return nil
 		}
 		if err := requestOpen(ctx, dataDirectory); err != nil {
-			return fmt.Errorf("Agent Chat is already running but could not open your browser: %w", err)
+			return fmt.Errorf("Slop Machine is already running but could not open your browser: %w", err)
 		}
 		return nil
 	}
@@ -254,7 +254,7 @@ func runWithOptions(ctx context.Context, dataDirectory string, noBrowser, enable
 // returns the notice the app shows.
 func reportAgentStartupProblem(ctx context.Context, database *store.Store, startupErr error) string {
 	const title = "Agent providers could not start"
-	message := "Agent work is paused. Check the provider installation and check sandbox, then restart Agent Chat. Chat messages are still saved."
+	message := "Agent work is paused. Check the provider installation and check sandbox, then restart Slop Machine. Chat messages are still saved."
 	if errors.Is(startupErr, workspace.ErrGit) {
 		message = startupErr.Error()
 	}
@@ -284,7 +284,7 @@ func openBrowser(ctx context.Context, url string) error {
 	return platform.OpenWithSystem(ctx, url)
 }
 
-var errInstanceRunning = errors.New("Agent Chat is already running for this data directory")
+var errInstanceRunning = errors.New("Slop Machine is already running for this data directory")
 
 func lockDirectory(directory string) (*os.File, error) {
 	file, err := os.OpenFile(filepath.Join(directory, ".instance.lock"), os.O_CREATE|os.O_RDWR, 0600)

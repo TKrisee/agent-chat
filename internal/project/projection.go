@@ -6,10 +6,10 @@ import (
 	"strings"
 	"time"
 
-	"github.com/TKrisee/agent-chat/internal/checks"
-	"github.com/TKrisee/agent-chat/internal/runner"
-	"github.com/TKrisee/agent-chat/internal/store"
-	"github.com/TKrisee/agent-chat/internal/workspace"
+	"github.com/TKrisee/slop-machine/internal/checks"
+	"github.com/TKrisee/slop-machine/internal/runner"
+	"github.com/TKrisee/slop-machine/internal/store"
+	"github.com/TKrisee/slop-machine/internal/workspace"
 )
 
 func (e *Engine) projectPlan(ctx context.Context, state *projectState) error {

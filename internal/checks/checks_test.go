@@ -60,10 +60,10 @@ func TestOutsideCheckGetsOnlyItsOwnFolders(t *testing.T) {
 	executor, req, root := fixture(t)
 	t.Setenv("HOME", filepath.Join(root, "operator-home"))
 	t.Setenv("TMPDIR", root)
-	t.Setenv("AGENTCHAT_PRIVATE_TEST_SECRET", "synthetic-secret")
+	t.Setenv("SLOP_MACHINE_PRIVATE_TEST_SECRET", "synthetic-secret")
 	req.Cache = filepath.Join(root, "cache")
 	marker, outside := filepath.Join(req.Cache, "temp-path"), filepath.Join(root, "outside")
-	req.Command = `test -z "${AGENTCHAT_PRIVATE_TEST_SECRET-}" && test -d "$HOME" && test "$HOME" != ` + strconv.Quote(os.Getenv("HOME")) +
+	req.Command = `test -z "${SLOP_MACHINE_PRIVATE_TEST_SECRET-}" && test -d "$HOME" && test "$HOME" != ` + strconv.Quote(os.Getenv("HOME")) +
 		` && test "$TMPDIR" = "$TMP" && test "$TMPDIR" = "$TEMP" && test "${#TMPDIR}" -lt 32` +
 		` && ! echo x > ` + strconv.Quote(outside) + ` && echo x > "$HOME/x" && echo x > "$TMPDIR/x" && printf %s "$TMPDIR" > ` + strconv.Quote(marker)
 	result, err := executor.Run(t.Context(), req)

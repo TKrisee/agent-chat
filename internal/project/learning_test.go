@@ -5,7 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/TKrisee/agent-chat/internal/runner"
+	"github.com/TKrisee/slop-machine/internal/runner"
 )
 
 // After a milestone the Lead looks at what went wrong in it, in a turn of its

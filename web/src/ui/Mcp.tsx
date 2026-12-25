@@ -98,7 +98,7 @@ export function McpSection({ engine }: { engine: Engine }) {
           {s.locked ? <span class="pill men" style="margin-left:6px">locked</span>
             : s.auth === 'oauth' && <span class={`pill ${s.signedIn ? 'ok' : 'men'}`} style="margin-left:6px">{s.signedIn ? 'signed in' : 'not signed in'}</span>}</h2>
           <p><code class="mcp-target" title={target(s)}>{shown(s)}</code></p>
-          {s.locked && <p class="d">Agent Chat can't read this server's secrets. Unlock your system's password store and restart Agent Chat, or enter them again.</p>}
+          {s.locked && <p class="d">Slop Machine can't read this server's secrets. Unlock your system's password store and restart Slop Machine, or enter them again.</p>}
           {Boolean(s.envKeys?.length || s.headerKeys?.length) && <p class="d">Secrets: {[...(s.envKeys ?? []), ...(s.headerKeys ?? [])].map(k => `${k} ••••`).join(', ')}</p>}
           {s.installUrl && s.signedIn && device?.serverId !== s.id && <p class="d">Choose which private repositories the app can access. <a href={s.installUrl} target="_blank" rel="noopener noreferrer">Choose repos</a></p>}
           {device?.serverId === s.id && <div class="mcp-device" role="status">

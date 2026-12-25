@@ -4,8 +4,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/TKrisee/agent-chat/internal/githubpr"
-	"github.com/TKrisee/agent-chat/internal/workspace"
+	"github.com/TKrisee/slop-machine/internal/githubpr"
+	"github.com/TKrisee/slop-machine/internal/workspace"
 )
 
 // The Lead is offered the open pull requests that still are as the app left

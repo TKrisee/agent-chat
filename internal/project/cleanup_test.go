@@ -8,10 +8,10 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/TKrisee/agent-chat/internal/checks"
-	"github.com/TKrisee/agent-chat/internal/gittest"
-	"github.com/TKrisee/agent-chat/internal/runner"
-	"github.com/TKrisee/agent-chat/internal/workspace"
+	"github.com/TKrisee/slop-machine/internal/checks"
+	"github.com/TKrisee/slop-machine/internal/gittest"
+	"github.com/TKrisee/slop-machine/internal/runner"
+	"github.com/TKrisee/slop-machine/internal/workspace"
 )
 
 // A part's worker and its check share the project's package caches, which go

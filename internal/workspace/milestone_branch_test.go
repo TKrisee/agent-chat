@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/TKrisee/agent-chat/internal/gittest"
+	"github.com/TKrisee/slop-machine/internal/gittest"
 )
 
 // milestoneFixture attaches a folder whose main branch, and each child's, has

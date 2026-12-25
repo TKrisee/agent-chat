@@ -32,7 +32,7 @@ export interface Project {
   push: ProjectPush;
   /** Effective: whether this project's lead may push delivered milestones (read-only, from push and allowPush). */
   pushAllowed: boolean;
-  /** Agent Chat created the main folder, so Remove deletes it; otherwise Remove puts it back to how it was when added. */
+  /** Slop Machine created the main folder, so Remove deletes it; otherwise Remove puts it back to how it was when added. */
   createdFolder?: boolean;
   /** The local branch where Remove saves an added folder's state. */
   backupBranch: string;

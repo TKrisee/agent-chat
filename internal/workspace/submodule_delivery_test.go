@@ -8,7 +8,7 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/TKrisee/agent-chat/internal/gittest"
+	"github.com/TKrisee/slop-machine/internal/gittest"
 )
 
 func TestSubmoduleParallelProofAndPartialDelivery(t *testing.T) {

@@ -5,7 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/TKrisee/agent-chat/internal/update"
+	"github.com/TKrisee/slop-machine/internal/update"
 )
 
 type fakeUpdates struct{ checks int }
@@ -16,7 +16,7 @@ func (f *fakeUpdates) Status(context.Context) update.Status {
 
 func (f *fakeUpdates) Check(context.Context) update.Status {
 	f.checks++
-	return update.Status{State: "available", Current: "v1.1.0", Latest: "v1.2.0", URL: "https://github.com/TKrisee/agent-chat/releases/tag/v1.2.0"}
+	return update.Status{State: "available", Current: "v1.1.0", Latest: "v1.2.0", URL: "https://github.com/TKrisee/slop-machine/releases/tag/v1.2.0"}
 }
 
 func TestUpdateStatusAndCheck(t *testing.T) {

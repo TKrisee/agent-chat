@@ -7,8 +7,8 @@ import (
 	"path/filepath"
 	"slices"
 
-	"github.com/TKrisee/agent-chat/internal/store"
-	"github.com/TKrisee/agent-chat/internal/workspace"
+	"github.com/TKrisee/slop-machine/internal/store"
+	"github.com/TKrisee/slop-machine/internal/workspace"
 )
 
 // memberState is one of the project's folders; the project's own folder is

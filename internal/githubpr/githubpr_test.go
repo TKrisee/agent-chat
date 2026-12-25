@@ -20,7 +20,7 @@ func TestMain(m *testing.M) { os.Exit(run(m)) }
 
 func run(m *testing.M) int {
 	var err error
-	if ghFolder, err = os.MkdirTemp("", "agentchat-fake-gh-"); err != nil {
+	if ghFolder, err = os.MkdirTemp("", "slop-machine-fake-gh-"); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		return 1
 	}

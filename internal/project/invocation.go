@@ -6,8 +6,8 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/TKrisee/agent-chat/internal/skills"
-	"github.com/TKrisee/agent-chat/internal/store"
+	"github.com/TKrisee/slop-machine/internal/skills"
+	"github.com/TKrisee/slop-machine/internal/store"
 )
 
 func (e *Engine) invocation(ctx context.Context, message store.Message) ([]skills.Skill, string, error) {

@@ -5,7 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/TKrisee/agent-chat/internal/gittest"
+	"github.com/TKrisee/slop-machine/internal/gittest"
 )
 
 func TestHistoryShowsCommitsAndWhatDiffers(t *testing.T) {

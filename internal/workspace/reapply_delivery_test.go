@@ -6,7 +6,7 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/TKrisee/agent-chat/internal/gittest"
+	"github.com/TKrisee/slop-machine/internal/gittest"
 )
 
 // deliveredM1 delivers milestone.txt as M1 and integrates M2's second.txt

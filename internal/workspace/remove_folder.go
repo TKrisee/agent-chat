@@ -46,7 +46,7 @@ func (m *Manager) DeleteCreatedFolder(ctx context.Context, p Project) error {
 	return os.RemoveAll(p.Folder)
 }
 
-const savedReason = "Saved by Agent Chat before removing the project"
+const savedReason = "Saved by Slop Machine before removing the project"
 
 // RestoreImport saves the imported folder p and its submodules on the local
 // branch backup, puts each back on the branch and commit it had at import,

@@ -6,7 +6,7 @@ import (
 )
 
 func TestPreviewRuntimeDoesNotManageLoginOrStartSleepKeeperWhenDisabled(t *testing.T) {
-	runtime := New(Config{Executable: "/private/tmp/preview/agentchat", DataDirectory: "/private/tmp/preview/data"})
+	runtime := New(Config{Executable: "/private/tmp/preview/slop-machine", DataDirectory: "/private/tmp/preview/data"})
 	if err := runtime.SetLoginPreference(true); err != nil {
 		t.Fatal(err)
 	}

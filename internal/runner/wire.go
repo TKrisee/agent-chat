@@ -14,8 +14,8 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/TKrisee/agent-chat/internal/debug"
-	"github.com/TKrisee/agent-chat/internal/platform"
+	"github.com/TKrisee/slop-machine/internal/debug"
+	"github.com/TKrisee/slop-machine/internal/platform"
 )
 
 const maxFrame = 4 << 20

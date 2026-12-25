@@ -5,8 +5,8 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/TKrisee/agent-chat/internal/platform"
-	"github.com/TKrisee/agent-chat/internal/store"
+	"github.com/TKrisee/slop-machine/internal/platform"
+	"github.com/TKrisee/slop-machine/internal/store"
 )
 
 func (e *Engine) admitWork(path string) error {

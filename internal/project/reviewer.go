@@ -9,8 +9,8 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/TKrisee/agent-chat/internal/runner"
-	"github.com/TKrisee/agent-chat/internal/store"
+	"github.com/TKrisee/slop-machine/internal/runner"
+	"github.com/TKrisee/slop-machine/internal/store"
 )
 
 // The Reviewer tries a finished part out while its worker can still fix it.

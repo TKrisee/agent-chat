@@ -9,10 +9,10 @@ import (
 	"strings"
 	"time"
 
-	"github.com/TKrisee/agent-chat/internal/checks"
-	"github.com/TKrisee/agent-chat/internal/mcpproxy"
-	"github.com/TKrisee/agent-chat/internal/store"
-	"github.com/TKrisee/agent-chat/internal/workspace"
+	"github.com/TKrisee/slop-machine/internal/checks"
+	"github.com/TKrisee/slop-machine/internal/mcpproxy"
+	"github.com/TKrisee/slop-machine/internal/store"
+	"github.com/TKrisee/slop-machine/internal/workspace"
 )
 
 // letOutside gives the Tester or the Reviewer the command tool in a project

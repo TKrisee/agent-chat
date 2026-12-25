@@ -33,7 +33,7 @@ func writePrivateMCPConfig(proxy *MCPProxy, toolTimeout time.Duration) (*private
 	if proxy == nil {
 		return nil, nil
 	}
-	dir, err := os.MkdirTemp("", "agentchat-claude-mcp-")
+	dir, err := os.MkdirTemp("", "slop-machine-claude-mcp-")
 	if err != nil {
 		return nil, errors.New("cannot allocate private Claude MCP configuration")
 	}

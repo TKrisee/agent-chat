@@ -4,10 +4,10 @@ import (
 	"context"
 	"net/http"
 
-	"github.com/TKrisee/agent-chat/internal/store"
+	"github.com/TKrisee/slop-machine/internal/store"
 )
 
-const mcpCredentialsLocked = "MCP credentials are locked. Unlock your system credential store and reopen Agent Chat."
+const mcpCredentialsLocked = "MCP credentials are locked. Unlock your system credential store and reopen Slop Machine."
 
 // MCPProxyPath is where agent sessions reach the MCP proxy.
 const MCPProxyPath = "/api/mcp/proxy"

@@ -7,7 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/TKrisee/agent-chat/internal/store"
+	"github.com/TKrisee/slop-machine/internal/store"
 )
 
 func (s *Server) projectFolders(w http.ResponseWriter, r *http.Request) {

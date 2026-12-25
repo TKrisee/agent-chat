@@ -6,8 +6,8 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/TKrisee/agent-chat/internal/runner"
-	"github.com/TKrisee/agent-chat/internal/store"
+	"github.com/TKrisee/slop-machine/internal/runner"
+	"github.com/TKrisee/slop-machine/internal/store"
 )
 
 func signInState(signedIn bool) string {

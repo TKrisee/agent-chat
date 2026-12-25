@@ -9,7 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/TKrisee/agent-chat/internal/platform"
+	"github.com/TKrisee/slop-machine/internal/platform"
 )
 
 // MainFolderID names the project's original folder among its members.

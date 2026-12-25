@@ -14,13 +14,13 @@ import (
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
-	"github.com/TKrisee/agent-chat/internal/costprofile"
-	"github.com/TKrisee/agent-chat/internal/gittest"
-	"github.com/TKrisee/agent-chat/internal/mcpproxy"
-	"github.com/TKrisee/agent-chat/internal/runner"
-	"github.com/TKrisee/agent-chat/internal/store"
-	"github.com/TKrisee/agent-chat/internal/workspace"
-	"github.com/TKrisee/agent-chat/prompts"
+	"github.com/TKrisee/slop-machine/internal/costprofile"
+	"github.com/TKrisee/slop-machine/internal/gittest"
+	"github.com/TKrisee/slop-machine/internal/mcpproxy"
+	"github.com/TKrisee/slop-machine/internal/runner"
+	"github.com/TKrisee/slop-machine/internal/store"
+	"github.com/TKrisee/slop-machine/internal/workspace"
+	"github.com/TKrisee/slop-machine/prompts"
 )
 
 // importedProject is a project that was just imported and waits for its start

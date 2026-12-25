@@ -4,7 +4,7 @@ import (
 	"context"
 	"slices"
 
-	"github.com/TKrisee/agent-chat/internal/workspace"
+	"github.com/TKrisee/slop-machine/internal/workspace"
 )
 
 // preparePartAttempt gives a part its own folder and saves it.

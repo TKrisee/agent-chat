@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/TKrisee/agent-chat/internal/platform"
+	"github.com/TKrisee/slop-machine/internal/platform"
 )
 
 func TestWorkerWorkspaceHome(t *testing.T) {

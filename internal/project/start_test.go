@@ -8,8 +8,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/TKrisee/agent-chat/internal/gittest"
-	"github.com/TKrisee/agent-chat/internal/store"
+	"github.com/TKrisee/slop-machine/internal/gittest"
+	"github.com/TKrisee/slop-machine/internal/store"
 )
 
 // startTurn is a Lead's start card with a first plan the app can run.

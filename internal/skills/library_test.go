@@ -13,7 +13,7 @@ import (
 	"testing/fstest"
 	"time"
 
-	"github.com/TKrisee/agent-chat/seed"
+	"github.com/TKrisee/slop-machine/seed"
 )
 
 func skillFile(name, description, text string) []byte {

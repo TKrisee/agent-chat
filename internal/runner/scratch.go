@@ -10,7 +10,7 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/TKrisee/agent-chat/internal/checkscratch"
+	"github.com/TKrisee/slop-machine/internal/checkscratch"
 )
 
 // turnScratch is a run's own folder outside the project copy. It holds the

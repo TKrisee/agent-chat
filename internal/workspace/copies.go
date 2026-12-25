@@ -10,7 +10,7 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/TKrisee/agent-chat/internal/checkscratch"
+	"github.com/TKrisee/slop-machine/internal/checkscratch"
 )
 
 // CleanCopies removes the app's folders of the projects and their
@@ -200,7 +200,7 @@ func (m *Manager) commitUnsaved(ctx context.Context, tree Worktree, head string)
 	if err != nil {
 		return "", err
 	}
-	return m.commitTree(ctx, tree.Project.Folder, files, head, "Agent Chat saved this copy's unsaved work")
+	return m.commitTree(ctx, tree.Project.Folder, files, head, "Slop Machine saved this copy's unsaved work")
 }
 
 // CacheFolder is the project's folder of package caches, such as Go's

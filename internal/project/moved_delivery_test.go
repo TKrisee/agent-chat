@@ -8,10 +8,10 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/TKrisee/agent-chat/internal/checks"
-	"github.com/TKrisee/agent-chat/internal/gittest"
-	"github.com/TKrisee/agent-chat/internal/store"
-	"github.com/TKrisee/agent-chat/internal/workspace"
+	"github.com/TKrisee/slop-machine/internal/checks"
+	"github.com/TKrisee/slop-machine/internal/gittest"
+	"github.com/TKrisee/slop-machine/internal/store"
+	"github.com/TKrisee/slop-machine/internal/workspace"
 )
 
 func operatorCommit(t *testing.T, folder, file string) {

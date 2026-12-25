@@ -1,26 +1,28 @@
-# Agent Chat
+<img src="web/src/logo.svg" width="96" alt="">
 
-Agent Chat is a local app for macOS, Linux and Windows. You say in a chat what you want built. Codex and Claude agents plan the work, build it in your project folders, check it, and commit it to your local Git. One program serves the app in your browser. It listens only on your own computer.
+# Slop Machine
+
+Slop Machine is a local app for macOS, Linux and Windows. You say in a chat what you want built. Codex and Claude agents plan the work, build it in your project folders, check it, and commit it to your local Git. One program serves the app in your browser. It listens only on your own computer.
 
 ## Requirements
 
-- Git 2.40 or newer. Every project is a local Git repository. A remote is optional, and any host works: GitHub, GitLab, Bitbucket or another. Agent Chat runs Git with your own Git setup: your name and email, your hooks, your SSH agent and your credential helpers.
+- Git 2.40 or newer. Every project is a local Git repository. A remote is optional, and any host works: GitHub, GitLab, Bitbucket or another. Slop Machine runs Git with your own Git setup: your name and email, your hooks, your SSH agent and your credential helpers.
 - [Git LFS](https://git-lfs.com), if a repository keeps large files with it. Run `git lfs install` once, as you would to work by hand.
 - Codex CLI 0.177.1 or newer on the `PATH` the app starts with. The app also uses Codex's sandbox for checks.
 - Claude Code 2.1.353 or newer, if you want Claude agents. Its sandbox doesn't run on Windows, so Claude workers there need **Run outside the sandbox** (see [project settings](#access-cards-and-project-settings)).
-- The [GitHub CLI](https://cli.github.com) (`gh`), for GitHub pull requests. Agent Chat runs it with its own GitHub sign-in, not yours (see [Branches, pushing and pull requests](#branches-pushing-and-pull-requests)).
-- Programs your projects need, such as Node.js or Godot, can be missing: Agent Chat installs many of them itself, once you allow it (see [Missing programs](#missing-programs)). Others, such as Unity, you install yourself.
+- The [GitHub CLI](https://cli.github.com) (`gh`), for GitHub pull requests. Slop Machine runs it with its own GitHub sign-in, not yours (see [Branches, pushing and pull requests](#branches-pushing-and-pull-requests)).
+- Programs your projects need, such as Node.js or Godot, can be missing: Slop Machine installs many of them itself, once you allow it (see [Missing programs](#missing-programs)). Others, such as Unity, you install yourself.
 
-Sign in through each provider's own CLI. Agent Chat shows a missing or outdated CLI at startup and in **Settings** > **Providers & limits**. When agents can't start, the chat still works.
+Sign in through each provider's own CLI. Slop Machine shows a missing or outdated CLI at startup and in **Settings** > **Providers & limits**. When agents can't start, the chat still works.
 
 ## Build and start
 
-To build Agent Chat you also need Go 1.26 or newer with cgo, a C compiler (on macOS, the command-line build tools), Node.js and npm.
+To build Slop Machine you also need Go 1.26 or newer with cgo, a C compiler (on macOS, the command-line build tools), Node.js and npm.
 
 ```sh
 npm --prefix web ci
 make build
-./bin/agentchat
+./bin/slop-machine
 ```
 
 The app opens in your browser with a one-time sign-in link. Starting it a second time makes the copy that is already running open your browser with a new link.
@@ -29,7 +31,7 @@ The app opens in your browser with a one-time sign-in link. Starting it a second
 
 Options:
 
-- `--no-browser` prints the one-time link instead of opening a browser. If Agent Chat is already running, it only says so: for a new link, start it without `--no-browser`, or restart the running copy.
+- `--no-browser` prints the one-time link instead of opening a browser. If Slop Machine is already running, it only says so: for a new link, start it without `--no-browser`, or restart the running copy.
 - `--enable-agent-runs=false` opens the chat without starting agents.
 - `--data-dir /absolute/path` keeps a separate profile.
 
@@ -37,7 +39,7 @@ Options:
 
 `make build-service` builds a development binary without the browser app. Agents stay off in it unless you add `--enable-agent-runs`.
 
-Agent Chat keeps its data in an `AgentChat` folder in your user settings folder (on macOS, `~/Library/Application Support/AgentChat`), or in the `--data-dir` folder. Agent Chat reads only data this version wrote: it stops on a database from any other version and names the file, so move that folder aside and start again. While a part is being built, Claude Code also keeps its worker's session in its own folder (`~/.claude`), so that after you close and reopen the app the worker goes on where it was. The app deletes it with the worker's copy.
+Slop Machine keeps its data in a `SlopMachine` folder in your user settings folder (on macOS, `~/Library/Application Support/SlopMachine`), or in the `--data-dir` folder. Slop Machine reads only data this version wrote: it stops on a database from any other version and names the file, so move that folder aside and start again. While a part is being built, Claude Code also keeps its worker's session in its own folder (`~/.claude`), so that after you close and reopen the app the worker goes on where it was. The app deletes it with the worker's copy.
 
 ## The app at a glance
 
@@ -52,9 +54,9 @@ The sidebar has the **Shop**, the **Inbox**, your projects, and **Search everyth
 
 Tell the Shop what you want in your own words. You don't need paths or special phrases. The Shop finds out where your message goes:
 
-- **Something new.** It opens a project with its own chat, in a new folder in your projects folder. The default projects folder is `~/Agent Chat Projects`; change it in **Settings** > **General**.
+- **Something new.** It opens a project with its own chat, in a new folder in your projects folder. The default projects folder is `~/Slop Machine Projects`; change it in **Settings** > **General**.
 - **Work in a project you already have.** It passes your message to that project's lead.
-- **A folder Agent Chat doesn't know yet.** Write its path, and the Shop opens a project there. The folder can be anywhere in a Git repository; the project uses the repository's top folder.
+- **A folder Slop Machine doesn't know yet.** Write its path, and the Shop opens a project there. The folder can be anywhere in a Git repository; the project uses the repository's top folder.
 - **A change to something that exists, but it isn't clear which.** It asks which project or folder you mean. Pick a project, use **Choose folder**, or answer in your own words ("the game one").
 - **A picture only.** It makes the image and posts it (see [Images](#images)).
 - **A question.** It answers in the Shop, and no project is made.
@@ -147,7 +149,7 @@ You can attach up to 10 files of up to 50 MB each (paste them, use **+**, or dro
 
 Every part has one check command. The worker runs exactly that check after its last edit, and its passing run is the proof. Nothing runs it again unless your branch moved meanwhile. The lead then reviews the commits. Every milestone gets a lead review.
 
-A check runs in the worker's own copy on exactly what the worker submitted, which Agent Chat commits there first. Whatever the check changes is undone afterwards, except in folders Git ignores, so build caches carry over to the next run. For a milestone with several parts, the lead can add an integration part that depends on all the others. It starts once they are combined, so its check runs on the combined code, and it needn't change a file. Without such a part, the delivery says "merged check skipped". Check cards show the command, its exit code and the end of its output.
+A check runs in the worker's own copy on exactly what the worker submitted, which Slop Machine commits there first. Whatever the check changes is undone afterwards, except in folders Git ignores, so build caches carry over to the next run. For a milestone with several parts, the lead can add an integration part that depends on all the others. It starts once they are combined, so its check runs on the combined code, and it needn't change a file. Without such a part, the delivery says "merged check skipped". Check cards show the command, its exit code and the end of its output.
 
 Checks have network access. They run with a private home folder unless **Use my home folder** is on. Each run gets its own temporary folder, removed when it ends. Workers install the packages the project needs themselves, inside their copy. They and the checks share the project's package caches (Go, npm and pip), so nothing is downloaded twice. The project's caches go when its last copy does. In Codex's sandbox a check can read your computer except your home folder, apart from the toolchains your `PATH` runs from there, and writes only to its copy and its own folders. On Windows it runs within the limits of [commands outside the sandbox](#commands-outside-the-sandbox) instead, so there it can read your home folder.
 
@@ -164,12 +166,12 @@ Agents work from commits only. Before each milestone the lead looks at the files
 
 ## Delivery
 
-When a milestone passes its checks and the lead's review, Agent Chat brings it into the branch you have checked out with a plain Git fast-forward:
+When a milestone passes its checks and the lead's review, Slop Machine brings it into the branch you have checked out with a plain Git fast-forward:
 
 - Uncommitted files stay as long as Git doesn't have to overwrite them.
 - If Git refuses because of your uncommitted files, the lead judges exactly those files, as above. It commits real work and re-applies the milestone on top. It stashes leftovers and brings them back right after. When it isn't sure, it asks the same question. If your stashed files clash with the milestone, Git keeps them in its stash and the chat names the stash.
 - Any other refusal from Git goes to the lead as failed work, with Git's message. There is no "try again" card.
-- If your branch moved meanwhile, Agent Chat puts the milestone on its newest commit right before the delivery and runs the check once more. In a project with several folders, a folder the milestone didn't change is checked as you have it now. If the work no longer fits, it goes to the lead like any failed work, and the milestone starts over on your new branch.
+- If your branch moved meanwhile, Slop Machine puts the milestone on its newest commit right before the delivery and runs the check once more. In a project with several folders, a folder the milestone didn't change is checked as you have it now. If the work no longer fits, it goes to the lead like any failed work, and the milestone starts over on your new branch.
 - With several folders, each folder gets its own commit. Git first tries the delivery in every folder, and only then do the folders change. If one still can't take its commit after others have, the project pauses with Git's message and **Resume** finishes the rest.
 
 The delivery card shows the commit, how to run the result and what to try.
@@ -183,11 +185,11 @@ Submodules:
 
 Git LFS:
 
-- Before a delivery writes anything, Agent Chat runs `git lfs fsck` to check that every large file is on your computer. If one is missing, the lead gets Git LFS's message as failed work.
+- Before a delivery writes anything, Slop Machine runs `git lfs fsck` to check that every large file is on your computer. If one is missing, the lead gets Git LFS's message as failed work.
 - Git LFS's own pre-push hook uploads large files when a milestone is pushed.
 - Agents can't change `.lfsconfig`. A worker's change to it isn't committed.
 
-Disk space: each worker gets its own copy, a `git worktree` of your repository with no branch checked out, so you can switch to any of your branches meanwhile. `git worktree list` shows the copies while they are in use. Only Agent Chat runs Git: agents never run `git` or `gh`, and their commands can read your repository's Git data but not change it, so they can't move your branches, tags or stash. The folders of a project with several folders lie side by side in the copy, as on your disk, so relative paths between them work. A worker gets only the submodules its part needs. Git LFS files come from your repository's own large-file store, never downloaded again, and the checked-out ones are copy-on-write clones of it where the disk supports it (`git lfs dedup`), so a copy's large files take almost no extra space. Copied ignored folders use copy-on-write where the disk supports it, as APFS does. Otherwise the chat says once how much space each worker's copy of that folder uses.
+Disk space: each worker gets its own copy, a `git worktree` of your repository with no branch checked out, so you can switch to any of your branches meanwhile. `git worktree list` shows the copies while they are in use. Only Slop Machine runs Git: agents never run `git` or `gh`, and their commands can read your repository's Git data but not change it, so they can't move your branches, tags or stash. The folders of a project with several folders lie side by side in the copy, as on your disk, so relative paths between them work. A worker gets only the submodules its part needs. Git LFS files come from your repository's own large-file store, never downloaded again, and the checked-out ones are copy-on-write clones of it where the disk supports it (`git lfs dedup`), so a copy's large files take almost no extra space. Copied ignored folders use copy-on-write where the disk supports it, as APFS does. Otherwise the chat says once how much space each worker's copy of that folder uses.
 
 ## Branches, pushing and pull requests
 
@@ -196,18 +198,18 @@ Pushing is off by default. Turn on **Settings** > **General** > **Upload finishe
 When pushing is allowed and your checked-out branch follows a branch on a remote (its upstream):
 
 - Each milestone goes on its own branch, named by the lead, and your checked-out branch stays as it is. The branch starts from the remote version of your branch, so your unpushed local commits stay out unless you chose **Commit them**. A later milestone can build on an earlier unmerged one.
-- The lead decides whether to push. Agent Chat pushes with plain `git push` and your own Git setup. It pushes only branches it created, only forward, and a new one only if its name is free on the remote. It never overwrites a branch, never pushes your own branches and never deletes remote branches. A refused push is reported, and the local commit stays.
+- The lead decides whether to push. Slop Machine pushes with plain `git push` and your own Git setup. It pushes only branches it created, only forward, and a new one only if its name is free on the remote. It never overwrites a branch, never pushes your own branches and never deletes remote branches. A refused push is reported, and the local commit stays.
 - Changed submodules need a branch with an upstream, and are pushed before the main repository.
 
 With GitLab, Bitbucket or another host, milestones arrive as branches and you open merge requests there.
 
-On GitHub, Agent Chat also handles pull requests:
+On GitHub, Slop Machine also handles pull requests:
 
 - It opens a pull request with the milestone's title and description, written only then, so your edits on GitHub stay.
 - The lead reads the reviews, comments and check results and plans fixes like other work. Fixes go to the same branch. When your branch moves on, the lead merges it into the milestone branch, and the same for each submodule's pull request.
 - When the lead decides a milestone is ready, GitHub merges exactly the checked version. While required checks are still running, auto-merge is turned on: "GitHub will merge pull request #N when its required checks pass.". Failed checks block the merge. Each merge is reported in the chat.
 - A pull request built on an earlier one is moved to the right base once the earlier one merges.
-- This uses the [Agent Chat Orchestrator MCP GitHub App](https://github.com/apps/agent-chat-orchestrator-mcp). Install it for the repository with **Choose repos** and sign in under **Settings** > **MCP servers**. Give it read and write access to **Pull requests** and **Contents**, and read access to **Checks** and **Commit statuses** for check results. Agent Chat runs `gh` with that sign-in's token, so your own `gh` login isn't used or changed. Without the sign-in, or without `gh`, the chat says "The branch X was pushed. Open its pull request on GitHub."
+- This uses the [Slop Machine MCP GitHub App](https://github.com/apps/slop-machine-mcp). Install it for the repository with **Choose repos** and sign in under **Settings** > **MCP servers**. Give it read and write access to **Pull requests** and **Contents**, and read access to **Checks** and **Commit statuses** for check results. Slop Machine runs `gh` with that sign-in's token, so your own `gh` login isn't used or changed. Without the sign-in, or without `gh`, the chat says "The branch X was pushed. Open its pull request on GitHub."
 - Merged branches stay. To have GitHub delete them, turn on **Automatically delete head branches** in the repository's settings.
 
 With pushing off, or no upstream, every milestone is delivered locally.
@@ -220,14 +222,14 @@ When a milestone is delivered, the lead says how to open the result: a file to o
 
 **Remove project** is in the project settings. The confirm box and the chat say exactly what happens:
 
-- A project Agent Chat created: its folder is deleted.
-- A project you added: the folder's current state, including your later commits and unsaved edits, is saved on a local branch named `agent-chat/before-remove-…`. Then the folder goes back to the branch and commit it had when you added it, and Agent Chat's local branches are deleted. Files you hadn't committed stay in the folder as they are. Only where the project's commits changed the same lines a file goes back too, and the Shop names it: your version is on the saved branch. Submodules go back the same way, with only what they have locally; Remove never fetches or clones.
+- A project Slop Machine created: its folder is deleted.
+- A project you added: the folder's current state, including your later commits and unsaved edits, is saved on a local branch named `slop-machine/before-remove-…`. Then the folder goes back to the branch and commit it had when you added it, and Slop Machine's local branches are deleted. Files you hadn't committed stay in the folder as they are. Only where the project's commits changed the same lines a file goes back too, and the Shop names it: your version is on the saved branch. Submodules go back the same way, with only what they have locally; Remove never fetches or clones.
 - Ignored files, such as Unity's `Library` folder, and anything already pushed stay.
-- Agent Chat's own copies of the project are cleaned up. Unsaved work in them is saved on archive refs first.
+- Slop Machine's own copies of the project are cleaned up. Unsaved work in them is saved on archive refs first.
 
-The project disappears once its work has stopped and its folders are back. The Shop then says what was done. Remove changes nothing and says why in the project's chat when another project is inside the folder. Stop a running app first. Agent Chat deletes one of its branches only if it is still exactly where Agent Chat left it.
+The project disappears once its work has stopped and its folders are back. The Shop then says what was done. Remove changes nothing and says why in the project's chat when another project is inside the folder. Stop a running app first. Slop Machine deletes one of its branches only if it is still exactly where Slop Machine left it.
 
-When Git can't put a folder back, for example because a merge or rebase is in progress or an ignored file sits where a restored file must go, the project stays in Agent Chat and its chat gives Git's own message, naming what to move. Your work is already saved on the backup branch. Press Remove again once that is fixed: it picks up where it stopped, also after Agent Chat was stopped halfway, and reuses the backup branch.
+When Git can't put a folder back, for example because a merge or rebase is in progress or an ignored file sits where a restored file must go, the project stays in Slop Machine and its chat gives Git's own message, naming what to move. Your work is already saved on the backup branch. Press Remove again once that is fixed: it picks up where it stopped, also after Slop Machine was stopped halfway, and reuses the backup branch.
 
 ## Access cards and project settings
 
@@ -245,11 +247,11 @@ All switches are off by default and apply only to that project. A change applies
 
 When work needs a setting that is off, the chat shows one card, such as "This project needs Unity on your computer. Allow it?", with **Allow** and **Deny**. It says what allowing means for you. Only a button answers it. **Allow** turns the setting on at once, and the settings switch shows it too. Flipping the switch yourself also settles the card. Only the parts that need it wait; the rest keep running. With **Deny**, the lead plans without it. A **Deny** on uploading during a delivery delivers on your computer only.
 
-The same kind of card asks before an agent uses one of your own skills: "An agent wants to use your own skill X. Allow it?", with **Allow** and **Deny**. **Allow** copies the skill into Agent Chat. After **Deny**, the work goes on without it.
+The same kind of card asks before an agent uses one of your own skills: "An agent wants to use your own skill X. Allow it?", with **Allow** and **Deny**. **Allow** copies the skill into Slop Machine. After **Deny**, the work goes on without it.
 
 ## Missing programs
 
-When a project needs a program that isn't on your computer, or only an old one, Agent Chat installs it. The start card lists such programs, and **Start** allows them. When a later milestone needs another, a card asks with **Allow** and **Deny**. After **Deny** the work goes on without it, and the lead says what is missing.
+When a project needs a program that isn't on your computer, or only an old one, Slop Machine installs it. The start card lists such programs, and **Start** allows them. When a later milestone needs another, a card asks with **Allow** and **Deny**. After **Deny** the work goes on without it, and the lead says what is missing.
 
 The programs go in a folder of the app's own, without a password, and nothing else on your computer changes. Only agents and the app use them, and they come before a program of yours with the same name. The app uses [mise](https://mise.jdx.dev) for this, a free tool that knows about a thousand programs, and downloads it (about 80 MB) when a project first needs one. PHP comes without its MySQL and GD extensions.
 
@@ -274,7 +276,7 @@ This limits writing only:
 - Commands can read every file you can, and use the network.
 - Agents are told never to run Git. A command can't commit or change your repository, and its `git push` to a server fails.
 - A command can ask a program that is already running, such as Docker or systemd, to do something for it.
-- Agent Chat runs Git in a copy without this limit. Git settings a command left there don't count, but a Git filter of yours that runs a script from the project runs the copy's version of it.
+- Slop Machine runs Git in a copy without this limit. Git settings a command left there don't count, but a Git filter of yours that runs a script from the project runs the copy's version of it.
 - On Linux, a command can still change the permissions, owner and dates of your files.
 - On Linux and Windows, two Unity projects that compile at the same time share one compiler. While a worker runs Unity, another worker's Unity or your own can fail with "access denied". Run it again when the first has finished.
 - On Windows, the limits don't cover the commands Codex agents run in Codex's own sandbox. In our test that sandbox let a command delete a file outside the copy.
@@ -292,12 +294,12 @@ Paste a standard `mcpServers` JSON object in **Settings** > **MCP servers**. Eac
 - A web server has an `http` or `https` `url` and optional `headers`. Put its secrets in `headers`.
 - When you edit a server, a secret you leave out keeps its value. Changing its command, arguments or URL needs every secret again and switches the server off in every project.
 - For a web server without headers, **Check sign-in** finds out how it signs in. When it uses OAuth, **Sign in** appears. This needs a server that supports discovery and client registration.
-- GitHub's server (`https://api.githubcopilot.com/mcp/`) signs in through the Agent Chat Orchestrator MCP GitHub App: press **Sign in** and enter the code on GitHub. **Choose repos** installs the app on your account or organization. Agents' GitHub tools are read-only.
+- GitHub's server (`https://api.githubcopilot.com/mcp/`) signs in through the Slop Machine MCP GitHub App: press **Sign in** and enter the code on GitHub. **Choose repos** installs the app on your account or organization. Agents' GitHub tools are read-only.
 - When a sign-in runs out, the Shop shows "MCP sign-in required".
 
 A new server is off in every project. Switching it on for the lead or the workers approves all its tools for that role. A command-line server runs with your normal permissions and can write outside the project. A web server's tools can change data in that service. The project's chat then tells the lead, which gives you a new start card or changes the plan when the server matters for the work. When your request names a tool or service the lead can't use yet, the lead looks on the web for how agents can use it. A card in the chat then tells you step by step what to set up, or you go on without it. For an MCP server you don't have to report back: the card ticks its steps off when the server is switched on in the project, and the lead hears it. The lead also hears it when a server can't be used any more, because you switched it off or removed it, or its sign-in ran out, and asks again if the work needs it.
 
-Agent Chat is the only MCP server agents talk to. It calls your servers for them and keeps the secrets and sign-ins itself, in your system's credential store (the macOS Keychain, the Linux Secret Service or the Windows Credential Manager). A tool whose description or answer contains a stored secret is withheld. Where no credential store is available, the app refuses to save secrets. When it can't read the store, the servers show as locked. macOS may ask for Keychain access; choose **Always Allow**.
+Slop Machine is the only MCP server agents talk to. It calls your servers for them and keeps the secrets and sign-ins itself, in your system's credential store (the macOS Keychain, the Linux Secret Service or the Windows Credential Manager). A tool whose description or answer contains a stored secret is withheld. Where no credential store is available, the app refuses to save secrets. When it can't read the store, the servers show as locked. macOS may ask for Keychain access; choose **Always Allow**.
 
 ### A browser for the agents
 
@@ -362,7 +364,7 @@ The models and their efforts are the ones your CLIs offer. The lead model **Auto
 
 ## Credentials
 
-Agent Chat never handles your provider logins: Codex and Claude use their own CLI sign-ins. Git uses your own SSH agent and credential helpers. MCP secrets and sign-ins, including the GitHub sign-in, live in your system's credential store and are never given to agents.
+Slop Machine never handles your provider logins: Codex and Claude use their own CLI sign-ins. Git uses your own SSH agent and credential helpers. MCP secrets and sign-ins, including the GitHub sign-in, live in your system's credential store and are never given to agents.
 
 ## Safety
 

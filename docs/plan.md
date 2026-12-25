@@ -1,12 +1,12 @@
 # Plan
 
-What comes next for Agent Chat. The base plan is built: ARCHITECTURE.md describes how it works.
+What comes next for Slop Machine. The base plan is built: ARCHITECTURE.md describes how it works.
 
 This file is temporary. Each point leaves it in the commit that builds it, and the file goes when it is empty. The order is the order below. It starts after the product owner has tried the base plan.
 
 ## The idea
 
-Agent Chat works like a software agency. The customer sends a rough request. The agency works out what they mean, builds it, checks it and delivers it in milestones. The customer gets regular updates and can also read what the team says to each other.
+Slop Machine works like a software agency. The customer sends a rough request. The agency works out what they mean, builds it, checks it and delivers it in milestones. The customer gets regular updates and can also read what the team says to each other.
 
 - **For people who aren't developers.** They only type in a chat. They don't edit project files, use Git or answer technical questions.
 - **For any kind of project:** websites, apps, games, embedded, 3D modelling.

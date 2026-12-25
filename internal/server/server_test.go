@@ -18,11 +18,11 @@ import (
 	"testing/fstest"
 	"time"
 
-	"github.com/TKrisee/agent-chat/internal/credential"
-	"github.com/TKrisee/agent-chat/internal/launch"
-	"github.com/TKrisee/agent-chat/internal/skills"
-	"github.com/TKrisee/agent-chat/internal/store"
-	"github.com/TKrisee/agent-chat/internal/update"
+	"github.com/TKrisee/slop-machine/internal/credential"
+	"github.com/TKrisee/slop-machine/internal/launch"
+	"github.com/TKrisee/slop-machine/internal/skills"
+	"github.com/TKrisee/slop-machine/internal/store"
+	"github.com/TKrisee/slop-machine/internal/update"
 )
 
 func testServer(t *testing.T) (*Server, *httptest.Server) {
@@ -33,7 +33,7 @@ func testServer(t *testing.T) (*Server, *httptest.Server) {
 		t.Fatal(err)
 	}
 	config := testConfig(t, database, listener.Addr().String())
-	config.Assets = fstest.MapFS{"index.html": {Data: []byte("<h1>Agent Chat</h1>")}}
+	config.Assets = fstest.MapFS{"index.html": {Data: []byte("<h1>Slop Machine</h1>")}}
 	handler := New(config)
 	httpServer := &httptest.Server{Listener: listener, Config: &http.Server{Handler: handler}}
 	httpServer.Start()
@@ -100,7 +100,7 @@ func TestBootstrapIsSingleUseAndCookieOnly(t *testing.T) {
 	if len(token) != 64 || launch.RawQuery != "" {
 		t.Fatal("launch token must be in the fragment")
 	}
-	if page := readBody(t, request(t, client, "GET", host.URL+"/", "", "", "", nil), 200); !strings.Contains(page, "Agent Chat") {
+	if page := readBody(t, request(t, client, "GET", host.URL+"/", "", "", "", nil), 200); !strings.Contains(page, "Slop Machine") {
 		t.Fatalf("static UI missing: %s", page)
 	}
 	readBody(t, request(t, client, "GET", host.URL+"/api/snapshot", "", token, "", nil), 401)

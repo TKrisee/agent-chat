@@ -5,7 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/TKrisee/agent-chat/internal/store"
+	"github.com/TKrisee/slop-machine/internal/store"
 )
 
 func TestRemoveProjectQueuesOnlyAKnownProject(t *testing.T) {

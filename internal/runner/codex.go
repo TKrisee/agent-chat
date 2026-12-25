@@ -132,7 +132,7 @@ func NewCodex(ctx context.Context, config Config) (*Codex, error) {
 		clear(c.sessions)
 	})
 	if _, err := w.request(ctx, "initialize", map[string]any{
-		"clientInfo":   map[string]string{"name": "agent-chat", "version": "0.1.0"},
+		"clientInfo":   map[string]string{"name": "slop-machine", "version": "0.1.0"},
 		"capabilities": map[string]bool{"experimentalApi": true},
 	}); err != nil {
 		_ = c.Close()

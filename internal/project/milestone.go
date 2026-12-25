@@ -11,10 +11,10 @@ import (
 	"strings"
 	"time"
 
-	"github.com/TKrisee/agent-chat/internal/platform"
-	"github.com/TKrisee/agent-chat/internal/runner"
-	"github.com/TKrisee/agent-chat/internal/store"
-	"github.com/TKrisee/agent-chat/internal/workspace"
+	"github.com/TKrisee/slop-machine/internal/platform"
+	"github.com/TKrisee/slop-machine/internal/runner"
+	"github.com/TKrisee/slop-machine/internal/store"
+	"github.com/TKrisee/slop-machine/internal/workspace"
 )
 
 func (e *Engine) execute(ctx context.Context, s *projectState) error {

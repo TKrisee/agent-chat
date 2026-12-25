@@ -10,7 +10,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/TKrisee/agent-chat/internal/store"
+	"github.com/TKrisee/slop-machine/internal/store"
 )
 
 // One flow asks for access. Work needs a project setting that is off: a
@@ -117,7 +117,7 @@ func (e *Engine) accessWait(ctx context.Context, s *projectState, need *accessNe
 		grant.Kind, grant.SkillName = "skillImport", need.server
 		wait.Kind = waitPersonalSkill
 		card.Question = fmt.Sprintf("An agent wants to use your own skill %s. Allow it?", need.server)
-		card.Assumption = "Allow copies the skill into Agent Chat. Your own copy stays as it is."
+		card.Assumption = "Allow copies the skill into Slop Machine. Your own copy stays as it is."
 	case "mcp":
 		servers, err := e.cfg.Store.MCPPermissionServers(ctx, s.ProjectID)
 		if err != nil {

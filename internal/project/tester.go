@@ -9,11 +9,11 @@ import (
 	"strings"
 	"time"
 
-	"github.com/TKrisee/agent-chat/internal/costprofile"
-	"github.com/TKrisee/agent-chat/internal/mcpproxy"
-	"github.com/TKrisee/agent-chat/internal/runner"
-	"github.com/TKrisee/agent-chat/internal/store"
-	"github.com/TKrisee/agent-chat/internal/workspace"
+	"github.com/TKrisee/slop-machine/internal/costprofile"
+	"github.com/TKrisee/slop-machine/internal/mcpproxy"
+	"github.com/TKrisee/slop-machine/internal/runner"
+	"github.com/TKrisee/slop-machine/internal/store"
+	"github.com/TKrisee/slop-machine/internal/workspace"
 )
 
 // The Tester tries an imported project out the way a customer would, while
@@ -149,7 +149,7 @@ func (e *Engine) test(ctx context.Context, run *testRun) (string, error) {
 	}
 	defer func() {
 		if err := e.cfg.Workspaces.Drop(context.WithoutCancel(ctx), trees...); err != nil {
-			slog.Warn("Agent Chat kept the Tester's copy of a project", "project", run.projectID, "error", err)
+			slog.Warn("Slop Machine kept the Tester's copy of a project", "project", run.projectID, "error", err)
 		}
 	}()
 	tree := trees[0]

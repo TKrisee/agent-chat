@@ -19,10 +19,10 @@ import (
 	"sync"
 	"time"
 
-	"github.com/TKrisee/agent-chat/internal/costprofile"
-	"github.com/TKrisee/agent-chat/internal/debug"
-	"github.com/TKrisee/agent-chat/internal/skills"
-	"github.com/TKrisee/agent-chat/internal/store"
+	"github.com/TKrisee/slop-machine/internal/costprofile"
+	"github.com/TKrisee/slop-machine/internal/debug"
+	"github.com/TKrisee/slop-machine/internal/skills"
+	"github.com/TKrisee/slop-machine/internal/store"
 )
 
 const (
@@ -206,7 +206,7 @@ func (s *Server) routes() *http.ServeMux {
 	for pattern, handle := range handlers {
 		mux.HandleFunc(pattern, func(w http.ResponseWriter, r *http.Request) {
 			if !s.authenticated(r) {
-				writeError(w, http.StatusUnauthorized, "Open Agent Chat from its launch URL")
+				writeError(w, http.StatusUnauthorized, "Open Slop Machine from its launch URL")
 				return
 			}
 			handle(w, r)

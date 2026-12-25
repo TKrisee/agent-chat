@@ -9,4 +9,4 @@ import "time"
 // 10 minutes for its turn.
 const defaultStallTimeout = time.Hour + 15*time.Minute
 
-const stallDetail = "Agent Chat stopped the turn after the provider sent no output"
+const stallDetail = "Slop Machine stopped the turn after the provider sent no output"

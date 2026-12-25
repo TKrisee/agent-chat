@@ -11,10 +11,10 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/TKrisee/agent-chat/internal/gittest"
-	"github.com/TKrisee/agent-chat/internal/runner"
-	"github.com/TKrisee/agent-chat/internal/store"
-	"github.com/TKrisee/agent-chat/internal/workspace"
+	"github.com/TKrisee/slop-machine/internal/gittest"
+	"github.com/TKrisee/slop-machine/internal/runner"
+	"github.com/TKrisee/slop-machine/internal/store"
+	"github.com/TKrisee/slop-machine/internal/workspace"
 )
 
 func TestEngineRemovalStopsTheRunningWorkerAndDeletesItsCopy(t *testing.T) {
@@ -59,7 +59,7 @@ func TestEngineRemovalStopsTheRunningWorkerAndDeletesItsCopy(t *testing.T) {
 		t.Fatal("saved attempt remained after removal")
 	}
 	if _, err := os.Lstat(state.Repository.Folder); !errors.Is(err, os.ErrNotExist) {
-		t.Fatal("removal kept the folder Agent Chat created")
+		t.Fatal("removal kept the folder Slop Machine created")
 	}
 }
 
@@ -117,7 +117,7 @@ func importedRemoval(t *testing.T) (*Engine, *projectState, func(...string) stri
 		t.Fatal(err)
 	}
 	repo := attachRepo(t, ws, folder)
-	git("branch", "agent-chat/milestone-1")
+	git("branch", "slop-machine/milestone-1")
 	db, err := store.Open(filepath.Join(root, "state.sqlite3"), nil)
 	if err != nil {
 		t.Fatal(err)
@@ -135,7 +135,7 @@ func importedRemoval(t *testing.T) (*Engine, *projectState, func(...string) stri
 	state := &projectState{ProjectID: project.ID, ChannelID: channel.ID, Repository: repo,
 		Plan: plan, Roadmap: []milestone{goal}, Members: []memberState{mainMember(repo, repo.InitialTip)},
 		Completed: map[string]partReceipt{}, Attempts: map[string]workspace.Worktree{},
-		BranchHistory: map[string][]milestoneBranchRecord{repo.CommonDir: {{Branch: workspace.MilestoneBranch{Name: "agent-chat/milestone-1", Candidate: git("rev-parse", "agent-chat/milestone-1")}}}}}
+		BranchHistory: map[string][]milestoneBranchRecord{repo.CommonDir: {{Branch: workspace.MilestoneBranch{Name: "slop-machine/milestone-1", Candidate: git("rev-parse", "slop-machine/milestone-1")}}}}}
 	e := &Engine{cfg: Config{Store: db, Workspaces: ws, ContextDir: root}}
 	if err := e.save(ctx, state); err != nil {
 		t.Fatal(err)
@@ -165,7 +165,7 @@ func expectKept(t *testing.T, e *Engine, s *projectState, reason string) {
 	if err := removeNow(t, e, s); err != nil {
 		t.Fatal(err)
 	}
-	if !projectKept(t, e.cfg.Store, s.ProjectID) || !chatSays(t, e.cfg.Store, s, "Agent Chat did not remove the project") || !chatSays(t, e.cfg.Store, s, reason) {
+	if !projectKept(t, e.cfg.Store, s.ProjectID) || !chatSays(t, e.cfg.Store, s, "Slop Machine did not remove the project") || !chatSays(t, e.cfg.Store, s, reason) {
 		t.Fatalf("the project was removed, or its chat doesn't say %q", reason)
 	}
 	if pending, err := e.cfg.Store.ProjectRemovalPending(t.Context(), s.ProjectID); err != nil || pending {
@@ -176,7 +176,8 @@ func expectKept(t *testing.T, e *Engine, s *projectState, reason string) {
 func TestRemoveImportedProjectRestoresFolderAndSavesBackup(t *testing.T) {
 	t.Parallel()
 	e, s, git := importedRemoval(t)
-	if git("branch", "--list", "agentchat/*") == "" {
+	integration := strings.TrimPrefix(s.Repository.IntegrationRef, "refs/heads/")
+	if git("branch", "--list", integration) == "" {
 		t.Fatal("import did not create the app's integration branch")
 	}
 	copy, err := e.cfg.Workspaces.PrepareWork(t.Context(), []workspace.Checkout{{Project: s.Repository, Commit: s.Repository.InitialTip}})
@@ -188,7 +189,7 @@ func TestRemoveImportedProjectRestoresFolderAndSavesBackup(t *testing.T) {
 		t.Fatal(err)
 	}
 	if _, err := os.Stat(copy.Path); !os.IsNotExist(err) {
-		t.Fatalf("removal kept Agent Chat's copy: %v", err)
+		t.Fatalf("removal kept Slop Machine's copy: %v", err)
 	}
 	if got := git("show", "refs/agentchat/archives/"+s.ProjectID+"/"+filepath.Base(filepath.Dir(copy.Path))+":copy.txt"); got != "unsaved in a copy" {
 		t.Fatalf("the copy's unsaved work was not saved on an archive ref: %q", got)
@@ -208,14 +209,14 @@ func TestRemoveImportedProjectRestoresFolderAndSavesBackup(t *testing.T) {
 			t.Fatalf("backup %s = %q, want %q", path, got, want)
 		}
 	}
-	if git("branch", "--list", "agent-chat/milestone-1") != "" || git("branch", "--list", "operator-idea") == "" {
+	if git("branch", "--list", "slop-machine/milestone-1") != "" || git("branch", "--list", "operator-idea") == "" {
 		t.Fatal("removal must delete the app's branch and keep the operator's")
 	}
-	if git("branch", "--list", "agentchat/*") != "" {
+	if git("branch", "--list", integration) != "" {
 		t.Fatal("removal left the app's integration branch")
 	}
 	if list := git("worktree", "list", "--porcelain"); strings.Count(list, "worktree ") != 1 {
-		t.Fatalf("Git still lists Agent Chat's copies: %s", list)
+		t.Fatalf("Git still lists Slop Machine's copies: %s", list)
 	}
 	expectShopMessage(t, e.cfg.Store, "Put "+folder+" back to the version from when you added it. What you had there is saved on the branch "+backup)
 }
@@ -274,9 +275,9 @@ func TestRemoveKeepsAFolderThatIsNoLongerTheCreatedOne(t *testing.T) {
 		t.Fatal(err)
 	}
 	if _, err := os.Stat(folder); err != nil {
-		t.Fatal("removal deleted a folder that is no longer the one Agent Chat created")
+		t.Fatal("removal deleted a folder that is no longer the one Slop Machine created")
 	}
-	expectShopMessage(t, e.cfg.Store, "Kept the folder "+folder+" because it is no longer the folder Agent Chat created.")
+	expectShopMessage(t, e.cfg.Store, "Kept the folder "+folder+" because it is no longer the folder Slop Machine created.")
 }
 
 func TestRemoveRefusesFolderAnotherProjectUses(t *testing.T) {
@@ -302,15 +303,15 @@ func TestRemoveRefusesFolderAnotherProjectUses(t *testing.T) {
 func TestRemoveKeepsAnAppBranchThatMoved(t *testing.T) {
 	t.Parallel()
 	e, s, git := importedRemoval(t)
-	git("branch", "--force", "agent-chat/milestone-1", "main") // now holds the operator's level commit
+	git("branch", "--force", "slop-machine/milestone-1", "main") // now holds the operator's level commit
 	tip := git("rev-parse", "main")
 	if err := removeNow(t, e, s); err != nil {
 		t.Fatal(err)
 	}
-	if git("rev-parse", "agent-chat/milestone-1") != tip {
+	if git("rev-parse", "slop-machine/milestone-1") != tip {
 		t.Fatal("removal deleted a branch with the operator's commit")
 	}
-	expectShopMessage(t, e.cfg.Store, "Kept the branch agent-chat/milestone-1 because it has commits Agent Chat didn't make")
+	expectShopMessage(t, e.cfg.Store, "Kept the branch slop-machine/milestone-1 because it has commits Slop Machine didn't make")
 }
 
 // addProjectInside registers another active project in a folder inside folder.
@@ -395,7 +396,7 @@ func TestRemoveRunsAgainAfterStoppingHalfway(t *testing.T) {
 			for _, step := range stopped {
 				args := strings.Fields(strings.ReplaceAll(step, "BACKUP", backup))
 				if args[len(args)-1] == "SAVED" {
-					args[len(args)-1] = "Saved by Agent Chat before removing the project"
+					args[len(args)-1] = "Saved by Slop Machine before removing the project"
 				}
 				git(args...)
 			}

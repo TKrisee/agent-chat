@@ -13,8 +13,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/TKrisee/agent-chat/internal/mcpproxy"
-	"github.com/TKrisee/agent-chat/internal/runner"
+	"github.com/TKrisee/slop-machine/internal/mcpproxy"
+	"github.com/TKrisee/slop-machine/internal/runner"
 )
 
 var errInvalidResult = errors.New("invalid structured model result")

@@ -12,7 +12,7 @@ import (
 
 func TestLauncherUsesExistingLockedInstance(t *testing.T) {
 	// Darwin's Unix socket path limit is shorter than some test directory paths.
-	directory, err := os.MkdirTemp("/tmp", "agentchat-launcher.")
+	directory, err := os.MkdirTemp("/tmp", "slop-machine-launcher.")
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -1,6 +1,6 @@
 # Engine and UI contract
 
-Agent Chat serves the UI and this API on IPv4 loopback. The handlers are in `internal/server`. The TypeScript wire types and client calls are in `web/src/contract.ts` and `web/src/http-engine.ts`. IDs are opaque strings. The local operator ID is `operator`. The Shop channel ID is `shop`; a part's thread channel ID is `thread:<partId>`.
+Slop Machine serves the UI and this API on IPv4 loopback. The handlers are in `internal/server`. The TypeScript wire types and client calls are in `web/src/contract.ts` and `web/src/http-engine.ts`. IDs are opaque strings. The local operator ID is `operator`. The Shop channel ID is `shop`; a part's thread channel ID is `thread:<partId>`.
 
 ## Rules for every route
 
@@ -97,7 +97,7 @@ The launch link carries a one-time token in the `#t=` fragment. The app opens it
 | `startOnLogin`, `keepAwake`, `checkUpdates` | boolean (true) |
 | `allowPush` | boolean (false) |
 | `port` | 1024–65535 (47800), used from the next start |
-| `projectsDir` | folder (`~/Agent Chat Projects`) |
+| `projectsDir` | folder (`~/Slop Machine Projects`) |
 | `freeFloorGB` | `null` (automatic), 10, 20 or 50 |
 | `profile` | `budget`, `balanced`, `all_in` (`balanced`) |
 | `profiles` | per profile: `models`, `maxEffort`, `leadEffort`, `leadModel`, `cheapModel` |
@@ -145,7 +145,7 @@ A skill's name is its only identity: an upload or an import with an existing nam
 - A server entry is `command` with `args` and `env`, or `url` (`http` or `https`, no user info, query or fragment) with `headers`. Names are 1–64 of `A–Z a–z 0–9 _ -`, unique ignoring case. Up to 64 servers, arguments and secrets. `command` and `args` expand only `$HOME`, `$PATH`, `$TMPDIR`, `$LANG` and `$LC_ALL` (or `${NAME}`) from the app's environment when the server starts; any other or unset variable stops it from starting. `env` and `headers` values are never expanded.
 - On replace, an omitted secret keeps its value, a string replaces it, `null` removes it. Changing the command, arguments or URL needs every secret again and switches the server off in every project.
 - `McpServer` lists `envKeys` and `headerKeys`, never secret values, plus `transport` (`stdio`, `http`), `auth` (`none`, `static`, `oauth`), `signedIn`, `locked` and `installUrl`.
-- When the credential store can't be read, these routes return `503` "MCP credentials are locked. Unlock your system credential store and reopen Agent Chat.". Sign-in errors are `422`.
+- When the credential store can't be read, these routes return `503` "MCP credentials are locked. Unlock your system credential store and reopen Slop Machine.". Sign-in errors are `422`.
 - Sign-in `status` is `pending`, `signed_in`, `denied`, `expired`, `failed` or `canceled`. An unknown flow returns `404` "Sign-in request is no longer available.". `expiresAt` is UTC RFC 3339.
 
 ## Types
@@ -173,7 +173,7 @@ The full types are in `web/src/contract.ts`. The parts other code relies on:
 
 ## Turn schemas
 
-`contract/schemas` holds the JSON schemas Agent Chat sends to providers for structured replies. `embed.go` lists them. See `contract/schemas/README.md` for how to change one.
+`contract/schemas` holds the JSON schemas Slop Machine sends to providers for structured replies. `embed.go` lists them. See `contract/schemas/README.md` for how to change one.
 
 - **Intake**: `route` (`new`, `existing`, `ask`, `answer`, `image`), `project_id`, `forward_text`, `name`, `folders`, `question` (`text`, `options`), `reply_md`, `image`.
 - **LeadTurn**: `replies` (`text`, `to` with the names of the workers it is for or empty for the operator, `detail`, which the chat shows folded, and `on`, the number of the message it answers or puts an emoji on), `answered` (IDs of the open cards the chat answered), `questions`, `rules_added` (new rules for all work on the project), `assumptions_changed` (new notes of the Lead's), `assumptions_dropped` (IDs of rules and notes that no longer hold), `plan`, `roadmap` (`requirements`, `milestones`), `review` (`milestone`, `revision`, `verdict`, `summary_md`, `branch_name`, `push`, `launch`), `done`, `go_on` (stopped or paused work starts again), `start` (`understood_md`, `existing_md`, `adding_md`, `first_md`, `assuming_md`, `folder`, `brief_md`, `requirements`, `milestones`), `image`. A question has `text`, `steps` (what the operator does to set up what the Lead needs), `options` (`label`, `detail`), `assumption`, `blocking` and `parts`. A plan has `milestone`, `revision`, `based_on_revision`, `parts`, `changes` (`keep`, whose parts the app adds to `parts`, and `cancel`), `follow_up_pr` and `workspace` (warm folders). A part has `id`, `title`, `goal`, `requirements`, `depends_on`, `check`, `model`, `effort`, `narrow`, `image`, `skills`, `needs` (`server`, `role`), `access_needs` (`access`, `what`, and `program` for one the app installs), `folder`, `submodules`, `read_submodules`, `seed_folders`.

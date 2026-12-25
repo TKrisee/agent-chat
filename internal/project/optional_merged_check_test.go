@@ -4,8 +4,8 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/TKrisee/agent-chat/internal/checks"
-	"github.com/TKrisee/agent-chat/internal/store"
+	"github.com/TKrisee/slop-machine/internal/checks"
+	"github.com/TKrisee/slop-machine/internal/store"
 )
 
 // The one sink part's own run is the delivery's proof; several sinks leave

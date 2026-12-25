@@ -13,8 +13,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/TKrisee/agent-chat/internal/store"
-	"github.com/TKrisee/agent-chat/internal/workspace"
+	"github.com/TKrisee/slop-machine/internal/store"
+	"github.com/TKrisee/slop-machine/internal/workspace"
 )
 
 // The Shop only finds out where a message goes: to a project that exists, to

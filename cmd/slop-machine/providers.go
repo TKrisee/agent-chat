@@ -12,9 +12,9 @@ import (
 	"sync"
 	"time"
 
-	"github.com/TKrisee/agent-chat/internal/platform"
-	"github.com/TKrisee/agent-chat/internal/runner"
-	"github.com/TKrisee/agent-chat/internal/store"
+	"github.com/TKrisee/slop-machine/internal/platform"
+	"github.com/TKrisee/slop-machine/internal/runner"
+	"github.com/TKrisee/slop-machine/internal/store"
 )
 
 type providerRuntime struct {
@@ -89,11 +89,11 @@ func (p *providerRuntime) add(name, label, minimum string, cli providerCLI, err 
 	case err == nil:
 		status.Version = cli.Version()
 	case !status.Installed:
-		status.Note = fmt.Sprintf("%s is missing from PATH. Install %s %s or newer and restart Agent Chat.", label, name, minimum)
+		status.Note = fmt.Sprintf("%s is missing from PATH. Install %s %s or newer and restart Slop Machine.", label, name, minimum)
 	case errors.As(err, &version):
 		status.Version, status.Note = version.Version, version.Error()
 	default:
-		status.Note = label + " did not pass startup checks. Check the installed CLI and restart Agent Chat."
+		status.Note = label + " did not pass startup checks. Check the installed CLI and restart Slop Machine."
 	}
 	if err != nil {
 		cli = nil
@@ -119,7 +119,7 @@ func (p *providerRuntime) refresh(ctx context.Context) {
 			if provider.cli.Available() {
 				provider.read(ctx, &next)
 			} else {
-				next.status.Note = "The CLI stopped. Restart Agent Chat."
+				next.status.Note = "The CLI stopped. Restart Slop Machine."
 			}
 			p.mu.Lock()
 			defer p.mu.Unlock()

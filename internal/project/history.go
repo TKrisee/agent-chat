@@ -6,7 +6,7 @@ import (
 	"errors"
 	"strings"
 
-	"github.com/TKrisee/agent-chat/internal/mcpproxy"
+	"github.com/TKrisee/slop-machine/internal/mcpproxy"
 )
 
 // historyTool lets an agent look into the project's history. Only the app

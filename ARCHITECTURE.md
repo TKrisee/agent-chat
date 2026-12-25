@@ -1,10 +1,10 @@
-# Agent Chat architecture
+# Slop Machine architecture
 
-Read this before you change the code. It describes how Agent Chat works today and the rules every change follows. `README.md` lists every user-facing feature. `contract/api.md` is the HTTP and event API. Those two files and this one are the whole documentation.
+Read this before you change the code. It describes how Slop Machine works today and the rules every change follows. `README.md` lists every user-facing feature. `contract/api.md` is the HTTP and event API. Those two files and this one are the whole documentation.
 
 ## The big picture
 
-Agent Chat is one Go program, `cmd/agentchat`, that runs on the operator's computer on macOS, Linux and Windows.
+Slop Machine is one Go program, `cmd/slop-machine`, that runs on the operator's computer on macOS, Linux and Windows.
 
 - **The server** (`internal/server`) listens only on IPv4 loopback and serves the API and the web UI.
 - **The web UI** is Preact and TypeScript in `web/src`. Vite builds it into `web/dist`, which the binary embeds when it is built with the `frontend` tag.
@@ -15,7 +15,7 @@ Agent Chat is one Go program, `cmd/agentchat`, that runs on the operator's compu
 - **`gh`** opens and merges GitHub pull requests (`internal/githubpr`).
 - **mise** installs the programs a project needs and the computer doesn't have (`internal/tools`).
 
-`cmd/agentchat/main.go` wires everything together. In order, it:
+`cmd/slop-machine/main.go` wires everything together. In order, it:
 
 1. takes the data-folder lock (`.instance.lock`), so a second start only asks the copy already running to open the browser, through a local socket (`launcher.go`);
 2. opens the store;
@@ -44,9 +44,9 @@ What is older than three days goes when the app starts or an agent does. The fil
 
 ### The data folder
 
-The data folder is `<user config dir>/AgentChat`, or the folder `--data-dir` names. It holds:
+The data folder is `<user config dir>/SlopMachine`, or the folder `--data-dir` names. It holds:
 
-- `agentchat.sqlite3`: the store;
+- `agentchat.sqlite3`: the store. The app was called Agent Chat before, and names that existing data or running agents depend on stay: this file, `refs/agentchat/`, `.agentchat-work`, `.agentchat.json`, the `Agent-Chat-Change` trailer, the credential store's service, the login item, the session cookie and the name of the tool server;
 - `context/`: files the app writes for agent turns, such as each project's `context.json` packet and operator-changes inputs;
 - `worktrees/`: the worker copies, the copies for reviews and conflicts, and each project's package cache (`cache-<project>`);
 - `checks/`: the scratch folder of each check run;
@@ -112,7 +112,7 @@ One system carries every message (`chat.go`, `inbox.go` and `talk.go` in `intern
 `openProject` then sets the project up:
 
 - **A new folder:** `workspace.Create` runs `git init` and makes an empty first commit.
-- **An existing repository:** `Attach` creates the project's private integration branch `refs/heads/agentchat/<id>` at the checked-out tip. A project the app created uses `refs/heads/agentchat/work`.
+- **An existing repository:** `Attach` creates the project's private integration branch `refs/heads/slop-machine/<id>` at the checked-out tip. A project the app created uses `refs/heads/slop-machine/work`.
 - `store.CreateProject` saves the project, its channel and its first `projectState` in one write, which also marks the Shop message handled.
 
 ### The start card
@@ -377,7 +377,7 @@ The installed programs come first on the app's own `PATH`, and every session, co
 Every command outside the sandbox starts through `fence.Apply` (`internal/fence`), called in `checks.launch` for agents' commands and in `internal/tools` for mise and for asking a program its version. The operating system then refuses writes outside the folders the run was given, for the command and everything it starts:
 
 - **macOS**: Seatbelt, through `sandbox-exec` with a profile that allows everything but writing. It also refuses Apple events, opening apps, changing settings and signals to other programs, because each makes something outside the fence act.
-- **Linux**: Landlock. The app starts its own binary with `--agentchat-internal-fence`, which limits itself and then becomes the command. It needs ABI 3 (Linux 6.2).
+- **Linux**: Landlock. The app starts its own binary with `--slop-machine-internal-fence`, which limits itself and then becomes the command. It needs ABI 3 (Linux 6.2).
 - **Windows**: a token at low integrity, and a low label on the run's folders.
 
 Without a working fence the command doesn't start. There is no fallback and no list of forbidden commands: don't add one.
@@ -423,7 +423,7 @@ The folder is emptied after each turn and removed with the channel. What package
 
 ## Providers and the runner
 
-`runner.Router` (`runner/router.go`) is the one `Runner` the engine sees. On each `Open` it resolves the provider and model through `providerRuntime.resolve` (`cmd/agentchat/providers.go`, `provider_cost.go`). Then it opens:
+`runner.Router` (`runner/router.go`) is the one `Runner` the engine sees. On each `Open` it resolves the provider and model through `providerRuntime.resolve` (`cmd/slop-machine/providers.go`, `provider_cost.go`). Then it opens:
 
 - a **Codex** thread on one long-running `codex app-server --listen stdio://` process (JSON-RPC in `runner/wire.go`: `thread/start`, `turn/start`, steering and interrupts);
 - or a **Claude** `claude -p --input-format stream-json --output-format stream-json` process per channel (`runner/claude.go`, `claude_stream.go`).

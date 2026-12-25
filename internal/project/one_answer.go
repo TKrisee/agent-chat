@@ -11,8 +11,8 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/TKrisee/agent-chat/internal/mcpproxy"
-	"github.com/TKrisee/agent-chat/internal/store"
+	"github.com/TKrisee/slop-machine/internal/mcpproxy"
+	"github.com/TKrisee/slop-machine/internal/store"
 )
 
 // isNonWorkInput reports a command that changes nothing in the project.

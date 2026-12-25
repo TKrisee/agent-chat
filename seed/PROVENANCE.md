@@ -56,8 +56,8 @@ These 21 skills and one supporting file come from the same commit, byte for byte
 | principle-separate-before-serializing-shared-state | principle-separate-before-serializing-shared-state/SKILL.md | `2e5625d686b657e0b607c329fd8043bf50261b808239308fe4c6776e2817e95a` |
 | principle-encode-lessons-in-structure | principle-encode-lessons-in-structure/SKILL.md | `228963799189f481827d6f28065f278bc2008ffa37030b1234cbd5814d36b9e9` |
 
-## House skills (first-party, written for Agent Chat)
-`milestones`, `check-commands`, `review`, `report`, `merge-conflicts`, `skill-writing`, `learn`, `status`, `web-pictures`, and `inventory-first` were written for Agent Chat. They contain no third-party text.
+## House skills (first-party, written for Slop Machine)
+`milestones`, `check-commands`, `review`, `report`, `merge-conflicts`, `skill-writing`, `learn`, `status`, `web-pictures`, and `inventory-first` were written for Slop Machine. They contain no third-party text.
 
 ## Redistribution check
 - Everything here can be redistributed. Third-party skills are under MIT with the notice kept, and the rest is first-party.

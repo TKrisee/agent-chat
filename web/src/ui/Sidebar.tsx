@@ -1,4 +1,5 @@
 import type { Snapshot } from '../contract';
+import logo from '../logo.svg';
 import { Icon } from './icons';
 import { plain } from './Markdown';
 import { waitsForYou } from './cards';
@@ -16,7 +17,7 @@ export function Sidebar({ s, sel, go, onSearch, updateReady }: { s: Snapshot; se
   );
   return (
     <aside class="side">
-      <div class="brand"><div class="logo">A</div>Agent Chat</div>
+      <div class="brand"><img class="logo" src={logo} alt="" />Slop Machine</div>
       <button type="button" class="search" onClick={onSearch}><Icon name="search" /> Search everything <kbd>⌘K</kbd></button>
       <div class="nav">
         {item('shop', <Icon name="sparkle" size={17} />, 'sy', 'Shop', 'New requests and follow-ups', 0, 0)}

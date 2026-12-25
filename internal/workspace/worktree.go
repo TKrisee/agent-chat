@@ -10,8 +10,8 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/TKrisee/agent-chat/internal/checkscratch"
-	"github.com/TKrisee/agent-chat/internal/platform"
+	"github.com/TKrisee/slop-machine/internal/checkscratch"
+	"github.com/TKrisee/slop-machine/internal/platform"
 )
 
 // A worker's folder is a `git worktree` of the operator's repository, at a

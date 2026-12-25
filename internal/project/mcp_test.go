@@ -9,11 +9,11 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"github.com/TKrisee/agent-chat/internal/credential"
-	"github.com/TKrisee/agent-chat/internal/credential/credentialtest"
-	"github.com/TKrisee/agent-chat/internal/mcpproxy"
-	"github.com/TKrisee/agent-chat/internal/store"
-	"github.com/TKrisee/agent-chat/internal/workspace"
+	"github.com/TKrisee/slop-machine/internal/credential"
+	"github.com/TKrisee/slop-machine/internal/credential/credentialtest"
+	"github.com/TKrisee/slop-machine/internal/mcpproxy"
+	"github.com/TKrisee/slop-machine/internal/store"
+	"github.com/TKrisee/slop-machine/internal/workspace"
 )
 
 func TestMCPProjectSessionIsRoleScopedAndRevokedOnQuietRestart(t *testing.T) {

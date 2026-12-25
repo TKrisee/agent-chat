@@ -106,7 +106,7 @@ func TestCodexChannelLifecycle(t *testing.T) {
 // Stopping Codex also stops the processes its app server started.
 func TestCodexCloseStopsTheAppServersChildren(t *testing.T) {
 	record := filepath.Join(t.TempDir(), "child")
-	t.Setenv("AGENTCHAT_FIXTURE_CHILD", record)
+	t.Setenv("SLOP_MACHINE_FIXTURE_CHILD", record)
 	c := startCodex(t)
 	data, err := os.ReadFile(record)
 	if err != nil {

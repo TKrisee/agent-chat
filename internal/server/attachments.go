@@ -9,7 +9,7 @@ import (
 	"net/http"
 	"time"
 
-	"github.com/TKrisee/agent-chat/internal/store"
+	"github.com/TKrisee/slop-machine/internal/store"
 )
 
 func (s *Server) attachment(w http.ResponseWriter, r *http.Request) {

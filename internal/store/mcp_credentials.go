@@ -5,7 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 
-	"github.com/TKrisee/agent-chat/internal/credential"
+	"github.com/TKrisee/slop-machine/internal/credential"
 )
 
 var ErrMCPCredentialsLocked = fmt.Errorf("MCP credentials locked: %w", credential.ErrUnavailable)

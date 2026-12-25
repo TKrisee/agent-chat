@@ -15,7 +15,7 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/TKrisee/agent-chat/internal/debug"
+	"github.com/TKrisee/slop-machine/internal/debug"
 	"golang.org/x/mod/semver"
 )
 
@@ -25,7 +25,7 @@ var (
 	ErrPending  = errors.New("delivery is pending")
 	ErrStale    = errors.New("Git reference moved")
 	// ErrGit is a missing or old Git. merge-tree takes --merge-base since 2.40.
-	ErrGit   = errors.New("Agent Chat needs Git 2.40 or newer. Install or update Git, then restart Agent Chat.")
+	ErrGit   = errors.New("Slop Machine needs Git 2.40 or newer. Install or update Git, then restart Slop Machine.")
 	objectID = regexp.MustCompile(`^(?:[0-9a-f]{40}|[0-9a-f]{64})$`)
 )
 
@@ -43,7 +43,7 @@ type Project struct {
 	InitialTip     string
 	AppCreated     bool
 	AttachmentID   string
-	IntegrationRef string      // the project's own branch, agentchat/<AttachmentID>
+	IntegrationRef string      // the project's own branch, slop-machine/<AttachmentID>
 	Submodules     []Submodule `json:",omitempty"`
 }
 

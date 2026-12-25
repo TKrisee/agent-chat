@@ -53,7 +53,7 @@ func claudeProcess() {
 	}
 	session := fmt.Sprintf("fixture-%d", os.Getpid())
 	tools := []string{"Read", "Grep", "Glob", "StructuredOutput"}
-	if os.Getenv("AGENTCHAT_CLAUDE_FIXTURE_NO_TOOLS") == "1" {
+	if os.Getenv("SLOP_MACHINE_CLAUDE_FIXTURE_NO_TOOLS") == "1" {
 		tools = []string{"StructuredOutput"}
 	}
 	send(map[string]any{"type": "system", "subtype": "status", "event": "synthetic startup notification", "session_id": session})

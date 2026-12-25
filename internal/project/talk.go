@@ -12,7 +12,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/TKrisee/agent-chat/internal/store"
+	"github.com/TKrisee/slop-machine/internal/store"
 )
 
 // leadChange is what a talk decided that changes the project, and the plan

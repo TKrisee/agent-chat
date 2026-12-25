@@ -1,4 +1,4 @@
-// Package update tells the operator when a newer release of Agent Chat is
+// Package update tells the operator when a newer release of Slop Machine is
 // published. It only reads the public release list: it never downloads or
 // installs anything.
 package update
@@ -18,8 +18,8 @@ import (
 
 // LatestRelease is the GitHub endpoint for the newest published, non-draft,
 // non-prerelease release of this app.
-const LatestRelease = "https://api.github.com/repos/TKrisee/agent-chat/releases/latest"
-const releaseTagURL = "https://github.com/TKrisee/agent-chat/releases/tag/"
+const LatestRelease = "https://api.github.com/repos/TKrisee/slop-machine/releases/latest"
+const releaseTagURL = "https://github.com/TKrisee/slop-machine/releases/tag/"
 
 const (
 	firstDelay = time.Minute
@@ -150,7 +150,7 @@ func (c *Checker) fetch(ctx context.Context) Status {
 		return failed("Could not build the update request.")
 	}
 	request.Header.Set("Accept", "application/vnd.github+json")
-	request.Header.Set("User-Agent", "AgentChat-update-check")
+	request.Header.Set("User-Agent", "SlopMachine-update-check")
 	response, err := c.Client.Do(request)
 	if err != nil {
 		return failed("Could not reach GitHub. Check the network and try again.")

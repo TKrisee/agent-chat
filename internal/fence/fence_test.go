@@ -99,7 +99,7 @@ func TestAFencedCommandCanUseMktemp(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("Windows has no mktemp")
 	}
-	in := folder(t, "/tmp", "agentchat-fence-")
+	in := folder(t, "/tmp", "slop-machine-fence-")
 	cmd := exec.Command("/bin/sh", "-c", `for d in "$(mktemp -d)" "$(mktemp -d -t name.XXXXXXXXXX)"; do echo x > "$d/file" && rm -r "$d" || exit 1; done`)
 	cmd.Dir, cmd.Env = in, append(os.Environ(), "TMPDIR="+in)
 	if err := Apply(cmd, in); err != nil {
@@ -116,7 +116,7 @@ func TestOnlyAnAbandonedSocketMayBeRemovedFromTheSharedTemp(t *testing.T) {
 	if runtime.GOOS != "darwin" {
 		t.Skip("on Linux nothing in /tmp can be removed, and Windows has no shared /tmp")
 	}
-	name := folder(t, "/tmp", "agentchat-fence-")
+	name := folder(t, "/tmp", "slop-machine-fence-")
 	stream, err := net.Listen("unix", name+".stream")
 	if err != nil {
 		t.Fatal(err)
@@ -208,7 +208,7 @@ func TestAFencedCommandWritesOnlyInItsFolders(t *testing.T) {
 			if runtime.GOOS == "windows" {
 				name = "my (copy)'s x"
 			}
-			in, out, old := filepath.Join(folder(t, home, "agentchat-fence-"), name), folder(t, outside, "agentchat-fence-"), ""
+			in, out, old := filepath.Join(folder(t, home, "slop-machine-fence-"), name), folder(t, outside, "slop-machine-fence-"), ""
 			for _, dir := range []string{filepath.Join(in, "sub"), filepath.Join(out, "empty")} {
 				if err := os.MkdirAll(dir, 0o700); err != nil {
 					t.Fatal(err)
@@ -216,7 +216,7 @@ func TestAFencedCommandWritesOnlyInItsFolders(t *testing.T) {
 			}
 			before := []string{filepath.Join(in, "sub", "old"), filepath.Join(in, "stay"), filepath.Join(out, "keep")}
 			if shared != "" {
-				old = folder(t, shared, `agentchat-fence-") (allow file-write*) \`)
+				old = folder(t, shared, `slop-machine-fence-") (allow file-write*) \`)
 				before = append(before, filepath.Join(old, "old"))
 				t.Cleanup(func() { _ = os.Remove(old + ".new") })
 			}

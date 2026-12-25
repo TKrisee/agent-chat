@@ -3,11 +3,11 @@ package server
 import (
 	"runtime/debug"
 
-	"github.com/TKrisee/agent-chat/internal/update"
+	"github.com/TKrisee/slop-machine/internal/update"
 )
 
 // Version is the release tag, set at build time with
-// -ldflags "-X github.com/TKrisee/agent-chat/internal/server.Version=v1.2.0".
+// -ldflags "-X github.com/TKrisee/slop-machine/internal/server.Version=v1.2.0".
 var Version string
 
 // AppVersion reports the running build: its release tag, or "development build"

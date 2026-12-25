@@ -104,7 +104,7 @@ func (p *Proxy) Open(scope Scope) (*Session, error) {
 	for name, spec := range scope.Servers {
 		s.upstreams[name] = &upstream{spec: spec, readOnly: githubMCPHost(spec.URL)}
 	}
-	s.downstream = mcp.NewServer(&mcp.Implementation{Name: "agentchat", Version: "1"},
+	s.downstream = mcp.NewServer(&mcp.Implementation{Name: "slop-machine", Version: "1"},
 		&mcp.ServerOptions{Capabilities: &mcp.ServerCapabilities{}, HasTools: true})
 	for _, tool := range scope.Internal {
 		s.downstream.AddTool(&mcp.Tool{Name: tool.Name, Description: tool.Description, InputSchema: tool.InputSchema}, s.internalHandler(tool))
@@ -314,7 +314,7 @@ func (u *upstream) connect(ctx context.Context, s *Session) (*mcp.ClientSession,
 		}
 		transport = &mcp.CommandTransport{Command: cmd}
 	}
-	client := mcp.NewClient(&mcp.Implementation{Name: "agentchat", Version: "1"}, &mcp.ClientOptions{
+	client := mcp.NewClient(&mcp.Implementation{Name: "slop-machine", Version: "1"}, &mcp.ClientOptions{
 		ToolListChangedHandler: func(context.Context, *mcp.ToolListChangedRequest) { go s.refresh(s.ctx) },
 	})
 	connected, err := client.Connect(s.ctx, transport, nil)

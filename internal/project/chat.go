@@ -12,8 +12,8 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/TKrisee/agent-chat/internal/mcpproxy"
-	"github.com/TKrisee/agent-chat/internal/store"
+	"github.com/TKrisee/slop-machine/internal/mcpproxy"
+	"github.com/TKrisee/slop-machine/internal/store"
 )
 
 // The project chat carries every message. An agent writes with post_message

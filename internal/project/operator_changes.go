@@ -11,8 +11,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/TKrisee/agent-chat/internal/store"
-	"github.com/TKrisee/agent-chat/internal/workspace"
+	"github.com/TKrisee/slop-machine/internal/store"
+	"github.com/TKrisee/slop-machine/internal/workspace"
 )
 
 // Before a milestone starts, the Lead looks at the operator's uncommitted
@@ -300,7 +300,7 @@ func (e *Engine) acceptOperatorChangesAnswer(ctx context.Context, s *projectStat
 	default:
 		message := question.CommitMessage
 		if action == "stash" {
-			message = fmt.Sprintf("Agent Chat: before milestone %d", s.Plan.Milestone.Number)
+			message = fmt.Sprintf("Slop Machine: before milestone %d", s.Plan.Milestone.Number)
 		}
 		_, err = e.saveOperatorChanges(ctx, s, action, files, message)
 	}
@@ -429,7 +429,7 @@ func (e *Engine) deliverAround(ctx context.Context, s *projectState) error {
 }
 
 func putAsideName(s *projectState) string {
-	return fmt.Sprintf("Agent Chat: put aside for milestone %d", s.Plan.Milestone.Number)
+	return fmt.Sprintf("Slop Machine: put aside for milestone %d", s.Plan.Milestone.Number)
 }
 
 // bringBack pops the files put aside for the delivery, even after a Stop.

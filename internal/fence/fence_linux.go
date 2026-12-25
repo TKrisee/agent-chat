@@ -14,7 +14,7 @@ import (
 
 // helperArg makes the app's own binary limit itself and become the command,
 // because Landlock limits the process that asks for it.
-const helperArg = "--agentchat-internal-fence"
+const helperArg = "--slop-machine-internal-fence"
 
 // add is what a command may do in the shared /tmp. Landlock can't tell what
 // was there before, so nothing there can be removed or moved.
@@ -29,7 +29,7 @@ func init() {
 		return
 	}
 	err := become(os.Args[2:])
-	fmt.Fprintln(os.Stderr, "Agent Chat could not limit where the command writes:", err)
+	fmt.Fprintln(os.Stderr, "Slop Machine could not limit where the command writes:", err)
 	os.Exit(126)
 }
 

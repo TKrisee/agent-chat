@@ -9,7 +9,7 @@ import (
 	"runtime"
 )
 
-const internalArg = "--agentchat-internal-shell"
+const internalArg = "--slop-machine-internal-shell"
 
 // Argv is the command that runs line.
 func Argv(line string) ([]string, error) {

@@ -5,7 +5,7 @@ import (
 	"context"
 	"sync"
 
-	"github.com/TKrisee/agent-chat/internal/credential"
+	"github.com/TKrisee/slop-machine/internal/credential"
 )
 
 type Backend struct {

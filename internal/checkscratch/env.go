@@ -16,7 +16,7 @@ func Env(cache string) map[string]string {
 	servers := []string{"https://", "http://", "ssh://", "git@"}
 	env := map[string]string{"GIT_CONFIG_COUNT": strconv.Itoa(len(servers))}
 	for i, server := range servers {
-		env["GIT_CONFIG_KEY_"+strconv.Itoa(i)] = "url./only-agent-chat-pushes/.pushInsteadOf"
+		env["GIT_CONFIG_KEY_"+strconv.Itoa(i)] = "url./only-slop-machine-pushes/.pushInsteadOf"
 		env["GIT_CONFIG_VALUE_"+strconv.Itoa(i)] = server
 	}
 	if cache != "" {

@@ -6,7 +6,7 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/TKrisee/agent-chat/internal/gittest"
+	"github.com/TKrisee/slop-machine/internal/gittest"
 )
 
 func TestWarmInventoryListsIgnoredFolders(t *testing.T) {

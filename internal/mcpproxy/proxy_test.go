@@ -59,7 +59,7 @@ func TestScopedMCPProxyHTTPAndStdioIsolation(t *testing.T) {
 	defer lead.Close()
 	cwd := t.TempDir()
 	worker, err := proxy.Open(Scope{CWD: cwd, Servers: map[string]Upstream{
-		"local": {Command: os.Args[0], Args: []string{"-test.run=^TestMCPStdioFixture$", "$HOME/x"}, Env: map[string]string{"AGENTCHAT_MCP_FIXTURE": "child"}},
+		"local": {Command: os.Args[0], Args: []string{"-test.run=^TestMCPStdioFixture$", "$HOME/x"}, Env: map[string]string{"SLOP_MACHINE_MCP_FIXTURE": "child"}},
 	}})
 	if err != nil {
 		t.Fatal(err)
@@ -248,7 +248,7 @@ func TestStoredShortValuesDontHideTools(t *testing.T) {
 	session, err := proxy.Open(Scope{CWD: t.TempDir(), Servers: map[string]Upstream{
 		"local": {Command: command.Command, Args: command.Args, Resolve: func(context.Context) (Upstream, error) {
 			stored := command
-			stored.Env = map[string]string{"AGENTCHAT_MCP_FIXTURE": "child", "DEBUG": "true", "AGENTCHAT_FIXTURE_TOKEN": token}
+			stored.Env = map[string]string{"SLOP_MACHINE_MCP_FIXTURE": "child", "DEBUG": "true", "SLOP_MACHINE_FIXTURE_TOKEN": token}
 			return stored, nil
 		}},
 	}})
@@ -271,7 +271,7 @@ func TestStoredShortValuesDontHideTools(t *testing.T) {
 }
 
 func TestMCPStdioFixture(t *testing.T) {
-	if os.Getenv("AGENTCHAT_MCP_FIXTURE") != "child" {
+	if os.Getenv("SLOP_MACHINE_MCP_FIXTURE") != "child" {
 		return
 	}
 	if err := os.WriteFile("fixture.pid", []byte(strconv.Itoa(os.Getpid())), 0600); err != nil {
@@ -287,7 +287,7 @@ func TestMCPStdioFixture(t *testing.T) {
 		}
 		return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: "worker-cwd-ok"}}}, nil
 	})
-	if token := os.Getenv("AGENTCHAT_FIXTURE_TOKEN"); token != "" {
+	if token := os.Getenv("SLOP_MACHINE_FIXTURE_TOKEN"); token != "" {
 		server.AddTool(&mcp.Tool{Name: "token", InputSchema: map[string]any{"type": "object"}, Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true}}, func(context.Context, *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 			return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: "token " + token}}}, nil
 		})

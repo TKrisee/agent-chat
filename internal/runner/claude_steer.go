@@ -8,7 +8,7 @@ import (
 // steerCallback names the one PostToolUse hook the runner registers
 // on every Claude channel with tools. It is how Turn.Steer reaches a running
 // Claude turn: queued input arrives at the turn's next tool call.
-const steerCallback = "agentchat-steer"
+const steerCallback = "slop-machine-steer"
 
 // finalTool is the tool a turn hands its answer in with. Claude does nothing
 // after it, so input given there would be lost.

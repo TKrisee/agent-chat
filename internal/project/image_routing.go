@@ -3,7 +3,7 @@ package project
 import (
 	"errors"
 
-	"github.com/TKrisee/agent-chat/internal/store"
+	"github.com/TKrisee/slop-machine/internal/store"
 )
 
 func validateImageReply(output leadTurn, messages []store.Message) error {

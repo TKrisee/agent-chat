@@ -215,7 +215,7 @@ func defaultProjectsDirectory() string {
 	if err != nil || !filepath.IsAbs(home) {
 		return ""
 	}
-	return filepath.Join(home, "Agent Chat Projects")
+	return filepath.Join(home, "Slop Machine Projects")
 }
 
 func (s *Store) ProjectProfile(ctx context.Context, projectID string) (string, error) {

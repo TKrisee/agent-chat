@@ -23,12 +23,12 @@ import (
 
 	"go.yaml.in/yaml/v4"
 
-	"github.com/TKrisee/agent-chat/internal/store"
+	"github.com/TKrisee/slop-machine/internal/store"
 )
 
 // The source of a skill says who wrote its current files.
 const (
-	appSource  = "Agent Chat"
+	appSource  = "Slop Machine"
 	thirdParty = "pstack (MIT)"
 	upload     = "Upload"
 	// Learned is the source of a skill that agents wrote or improved.

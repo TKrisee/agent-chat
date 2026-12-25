@@ -1,5 +1,5 @@
 {
-  "name": "agent-chat-web",
+  "name": "slop-machine-web",
   "private": true,
   "type": "module",
   "scripts": {

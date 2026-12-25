@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/TKrisee/agent-chat/internal/gittest"
+	"github.com/TKrisee/slop-machine/internal/gittest"
 )
 
 // A file that only looks touched, as after Git LFS shares its storage, is

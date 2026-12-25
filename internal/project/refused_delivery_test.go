@@ -9,10 +9,10 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/TKrisee/agent-chat/internal/checks"
-	"github.com/TKrisee/agent-chat/internal/gittest"
-	"github.com/TKrisee/agent-chat/internal/store"
-	"github.com/TKrisee/agent-chat/internal/workspace"
+	"github.com/TKrisee/slop-machine/internal/checks"
+	"github.com/TKrisee/slop-machine/internal/gittest"
+	"github.com/TKrisee/slop-machine/internal/store"
+	"github.com/TKrisee/slop-machine/internal/workspace"
 )
 
 // refusedDelivery is a checked, reviewed milestone that edits the first line
@@ -102,7 +102,7 @@ func TestPutAsideFilesThatClashStayInTheStash(t *testing.T) {
 		t.Fatalf("not delivered: done=%v err=%v", s.Done, err)
 	}
 	stash := gittest.Git(t, folder, "stash", "list", "--format=%s")
-	if !strings.Contains(stash, "Agent Chat: put aside for milestone 1") {
+	if !strings.Contains(stash, "Slop Machine: put aside for milestone 1") {
 		t.Fatalf("stash: %q", stash)
 	}
 	if body, _ := os.ReadFile(filepath.Join(folder, "Settings.asset")); string(body) != "quality: 3\n" {
@@ -116,7 +116,7 @@ func TestPutAsideFilesThatClashStayInTheStash(t *testing.T) {
 		t.Fatal(err)
 	}
 	if !slices.ContainsFunc(messages, func(m store.Message) bool {
-		return strings.Contains(m.Text, "Git keeps them in its stash as “Agent Chat: put aside for milestone 1")
+		return strings.Contains(m.Text, "Git keeps them in its stash as “Slop Machine: put aside for milestone 1")
 	}) {
 		t.Fatal("no message names the stash")
 	}

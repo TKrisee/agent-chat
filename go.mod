@@ -1,4 +1,4 @@
-module github.com/TKrisee/agent-chat
+module github.com/TKrisee/slop-machine
 
 go 1.26.0
 

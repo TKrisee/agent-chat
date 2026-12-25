@@ -7,14 +7,14 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/TKrisee/agent-chat/internal/checkscratch"
+	"github.com/TKrisee/slop-machine/internal/checkscratch"
 )
 
 func TestWritableCodexWorkerLaunchPathKeepsAbsoluteEntries(t *testing.T) {
 	bin := t.TempDir()
 	t.Setenv("PATH", strings.Join([]string{"relative-bin", "", bin, "/usr/bin", bin}, string(os.PathListSeparator)))
-	t.Setenv("AGENTCHAT_FIXTURE_PRIVATE_ENV", "private")
-	t.Setenv("AGENTCHAT_FIXTURE_TOOL_DIR", bin)
+	t.Setenv("SLOP_MACHINE_FIXTURE_PRIVATE_ENV", "private")
+	t.Setenv("SLOP_MACHINE_FIXTURE_TOOL_DIR", bin)
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	t.Setenv("USERPROFILE", home)
@@ -43,7 +43,7 @@ func TestWritableCodexWorkerLaunchPathKeepsAbsoluteEntries(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = scratch.close() })
 	env := scratch.env()
-	if len(env) != 5+len(checkscratch.Env("")) || env["AGENTCHAT_FIXTURE_PRIVATE_ENV"] != "" ||
+	if len(env) != 5+len(checkscratch.Env("")) || env["SLOP_MACHINE_FIXTURE_PRIVATE_ENV"] != "" ||
 		!slices.Equal(filepath.SplitList(env["PATH"]), []string{bin, "/usr/bin", "/bin", "/usr/sbin", "/sbin"}) {
 		t.Fatal("worker PATH did not keep just absolute launch entries and system fallback")
 	}

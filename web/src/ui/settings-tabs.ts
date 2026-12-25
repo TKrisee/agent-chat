@@ -9,7 +9,7 @@ export const SETTINGS_TABS: { id: SettingsTab; label: string; hint?: string }[] 
   { id: 'app', label: 'App & storage', hint: 'How the app runs on this computer, and the disk it may use.' },
   { id: 'about', label: 'About', hint: 'Which build is running, and whether a newer release is out.' },
 ];
-export const TAB_KEY = 'agentchat.settingsTab';
+export const TAB_KEY = 'slop-machine.settingsTab';
 /** The tab to open: MCP after an MCP sign-in returns to /#settings, otherwise the last one used. */
 export function initialSettingsTab(hash: string, remembered: string | null): SettingsTab {
   if (hash === '#settings') return 'mcp';

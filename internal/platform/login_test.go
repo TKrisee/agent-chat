@@ -13,11 +13,11 @@ import (
 // The login entry goes under the home folder, which go-autostart reads when
 // the program starts, so the test runs itself again with a temporary home.
 func TestStartOnLoginAddsAndRemovesTheSystemsEntry(t *testing.T) {
-	home := os.Getenv("AGENTCHAT_LOGIN_HOME")
+	home := os.Getenv("SLOP_MACHINE_LOGIN_HOME")
 	if home == "" {
 		home = t.TempDir()
 		cmd := exec.Command(os.Args[0], "-test.run=^TestStartOnLoginAddsAndRemovesTheSystemsEntry$", "-test.v")
-		cmd.Env = append(os.Environ(), "AGENTCHAT_LOGIN_HOME="+home, "HOME="+home, "XDG_CONFIG_HOME="+filepath.Join(home, ".config"))
+		cmd.Env = append(os.Environ(), "SLOP_MACHINE_LOGIN_HOME="+home, "HOME="+home, "XDG_CONFIG_HOME="+filepath.Join(home, ".config"))
 		if out, err := cmd.CombinedOutput(); err != nil || !strings.Contains(string(out), "PASS") {
 			t.Fatalf("login fixture: %v\n%s", err, out)
 		}

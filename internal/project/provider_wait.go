@@ -6,7 +6,7 @@ import (
 	"slices"
 	"time"
 
-	"github.com/TKrisee/agent-chat/internal/runner"
+	"github.com/TKrisee/slop-machine/internal/runner"
 )
 
 // limitedProvider names the provider a failure says is out of allowance.

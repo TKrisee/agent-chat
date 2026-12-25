@@ -16,7 +16,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/TKrisee/agent-chat/internal/debug"
+	"github.com/TKrisee/slop-machine/internal/debug"
 )
 
 var (

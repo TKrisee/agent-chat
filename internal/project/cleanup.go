@@ -5,7 +5,7 @@ import (
 	"errors"
 	"log/slog"
 
-	"github.com/TKrisee/agent-chat/internal/workspace"
+	"github.com/TKrisee/slop-machine/internal/workspace"
 )
 
 // reconcileCleanup cleans every project's unused folders, at startup and
@@ -22,7 +22,7 @@ func (e *Engine) reconcileCleanup(ctx context.Context) error {
 			if ctx.Err() != nil {
 				return ctx.Err()
 			}
-			slog.Warn("Agent Chat kept some of its copies of a project", "project", s.ProjectID, "error", err)
+			slog.Warn("Slop Machine kept some of its copies of a project", "project", s.ProjectID, "error", err)
 		}
 		ids = append(ids, s.ProjectID)
 		live = append(live, s.liveCopies()...)
@@ -31,7 +31,7 @@ func (e *Engine) reconcileCleanup(ctx context.Context) error {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		slog.Warn("Agent Chat kept some leftovers in its copy folder", "error", err)
+		slog.Warn("Slop Machine kept some leftovers in its copy folder", "error", err)
 	}
 	return nil
 }

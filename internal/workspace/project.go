@@ -27,7 +27,7 @@ func (m *Manager) Create(ctx context.Context, folder string) (Project, error) {
 	if _, err := m.line(ctx, folder, "init", "--initial-branch=main", "--template="); err != nil {
 		return Project{}, err
 	}
-	if _, err := m.line(ctx, folder, "commit", "--no-verify", "--allow-empty", "-m", "Initialize Agent Chat project"); err != nil {
+	if _, err := m.line(ctx, folder, "commit", "--no-verify", "--allow-empty", "-m", "Initialize Slop Machine project"); err != nil {
 		return Project{}, err
 	}
 	project, err := m.Attach(ctx, folder, "work")
@@ -36,7 +36,7 @@ func (m *Manager) Create(ctx context.Context, folder string) (Project, error) {
 }
 
 // Attach takes a folder into the app: its checked-out branch, that branch's
-// tip, and the project's own integration branch there, agentchat/<id>, which
+// tip, and the project's own integration branch there, slop-machine/<id>, which
 // starts at the tip. id is one the app made for this project and folder, so
 // attaching again after a crash finds its own branch and never an earlier
 // project's.
@@ -46,7 +46,7 @@ func (m *Manager) Attach(ctx context.Context, folder, id string) (Project, error
 		return Project{}, err
 	}
 	project.AttachmentID = id
-	project.IntegrationRef = "refs/heads/agentchat/" + id[:min(len(id), 12)]
+	project.IntegrationRef = "refs/heads/slop-machine/" + id[:min(len(id), 12)]
 	_, err = m.line(ctx, project.Folder, "update-ref", "--no-deref", project.IntegrationRef, project.InitialTip)
 	return project, err
 }

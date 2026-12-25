@@ -10,8 +10,8 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/TKrisee/agent-chat/internal/mcpproxy"
-	"github.com/TKrisee/agent-chat/internal/runner"
+	"github.com/TKrisee/slop-machine/internal/mcpproxy"
+	"github.com/TKrisee/slop-machine/internal/runner"
 )
 
 type mcpChannel struct {
@@ -93,9 +93,9 @@ func (e *Engine) openMCP(ctx context.Context, opts runner.SessionOptions, role s
 	}
 	reopen := func(next context.Context) (runner.Channel, error) { return e.openMCP(next, opts, role, scope) }
 	openOpts := opts
-	openOpts.DeveloperInstructions += "\nUse only MCP tools made available through the Agent Chat project connection. Do not probe a separate native connector or guess a tool name. If a tool is absent, use available project evidence and state what you couldn't verify."
+	openOpts.DeveloperInstructions += "\nUse only MCP tools made available through the Slop Machine project connection. Do not probe a separate native connector or guess a tool name. If a tool is absent, use available project evidence and state what you couldn't verify."
 	if names := slices.Sorted(maps.Keys(records)); len(names) != 0 {
-		openOpts.DeveloperInstructions += "\nThe project connection has these configured servers for this role: " + strings.Join(names, ", ") + ". These are server labels. Use the actual tools listed in the Agent Chat connection."
+		openOpts.DeveloperInstructions += "\nThe project connection has these configured servers for this role: " + strings.Join(names, ", ") + ". These are server labels. Use the actual tools listed in the Slop Machine connection."
 	}
 	appTools := scope.appTools
 	if e.cfg.MCPProxy == nil || e.cfg.MCPProxyURL == "" {

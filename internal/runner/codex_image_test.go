@@ -135,7 +135,7 @@ func TestUnavailableImageStagingDoesNotBlockOrdinaryCodexWorkers(t *testing.T) {
 				cwd = home
 			}
 			t.Setenv("CODEX_HOME", home)
-			t.Setenv("AGENTCHAT_FIXTURE_VERSION", "0.177.1")
+			t.Setenv("SLOP_MACHINE_FIXTURE_VERSION", "0.177.1")
 			c := startCodex(t)
 			options := SessionOptions{CWD: cwd, WritableRoot: cwd, Role: "worker"}
 			ordinary := openChannel(t, c, options).(*session)

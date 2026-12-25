@@ -8,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/TKrisee/agent-chat/internal/gittest"
+	"github.com/TKrisee/slop-machine/internal/gittest"
 )
 
 // operatorRepo is an attached folder whose own identity is what the app's Git
@@ -116,10 +116,10 @@ func TestSaveOperatorChangesStashesAndResetsLiterally(t *testing.T) {
 	}
 	expectFile(t, p.Folder, "scene1.txt", "not chosen\n")
 	expectFile(t, p.Folder, "README.md", "game\n")
-	stashes := save(t, m, p, "stash", "Agent Chat: before milestone 2", "Settings.asset")
+	stashes := save(t, m, p, "stash", "Slop Machine: before milestone 2", "Settings.asset")
 	expectFile(t, p.Folder, "Settings.asset", "quality: 1\n")
 	expectFile(t, p.Folder, "scene1.txt", "not chosen\n")
-	if list := gittest.Git(t, p.Folder, "stash", "list", "--format=%s"); list != "On main: Agent Chat: before milestone 2\nOn main: The operator's own" {
+	if list := gittest.Git(t, p.Folder, "stash", "list", "--format=%s"); list != "On main: Slop Machine: before milestone 2\nOn main: The operator's own" {
 		t.Fatalf("stash: %q", list)
 	}
 	// It comes back from wherever it is in the list by then.

@@ -7,7 +7,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/TKrisee/agent-chat/internal/store"
+	"github.com/TKrisee/slop-machine/internal/store"
 )
 
 // silence is how long a project may be silent, and an agent not take a question.

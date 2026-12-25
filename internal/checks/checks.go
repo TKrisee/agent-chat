@@ -22,10 +22,10 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/TKrisee/agent-chat/internal/checkscratch"
-	"github.com/TKrisee/agent-chat/internal/fence"
-	"github.com/TKrisee/agent-chat/internal/platform"
-	"github.com/TKrisee/agent-chat/internal/shell"
+	"github.com/TKrisee/slop-machine/internal/checkscratch"
+	"github.com/TKrisee/slop-machine/internal/fence"
+	"github.com/TKrisee/slop-machine/internal/platform"
+	"github.com/TKrisee/slop-machine/internal/shell"
 )
 
 // MaxWorkerCommand is the longest a worker's command may run.
@@ -220,7 +220,7 @@ func (e *Executor) launch(ctx context.Context, timeout time.Duration, command, t
 		if err := os.WriteFile(filepath.Join(codexHome, "config.toml"), profile, 0o600); err != nil {
 			return result, err
 		}
-		argv = append([]string{e.codex, "sandbox", "-P", "agentchat", "-C", dir, "--"}, argv...)
+		argv = append([]string{e.codex, "sandbox", "-P", "slop-machine", "-C", dir, "--"}, argv...)
 		env = append(env, "CODEX_HOME="+codexHome)
 	}
 	cmd := exec.CommandContext(ctx, argv[0], argv[1:]...)
@@ -366,11 +366,11 @@ func (s *sandbox) profile(writes []string, codexHome string, useHome bool) ([]by
 		}
 	}
 	var p strings.Builder
-	p.WriteString("default_permissions = \"agentchat\"\n\n[permissions.agentchat.filesystem]\n\":root\" = \"read\"\n\":slash_tmp\" = \"read\"\n")
+	p.WriteString("default_permissions = \"slop-machine\"\n\n[permissions.slop-machine.filesystem]\n\":root\" = \"read\"\n\":slash_tmp\" = \"read\"\n")
 	for _, path := range slices.Sorted(maps.Keys(grants)) {
 		fmt.Fprintf(&p, "%s = %q\n", strconv.Quote(path), grants[path])
 	}
-	p.WriteString("\n[permissions.agentchat.network]\nenabled = true\n")
+	p.WriteString("\n[permissions.slop-machine.network]\nenabled = true\n")
 	return []byte(p.String()), nil
 }
 

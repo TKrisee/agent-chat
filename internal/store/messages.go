@@ -243,7 +243,7 @@ func (s *Store) SendAppMessage(ctx context.Context, input AppMessageInput) (Mess
 		if err != nil || !input.MentionOperator {
 			return message, err
 		}
-		return message, insertInbox(ctx, tx, message, "mention", cmp.Or(input.Title, "Agent Chat activity"))
+		return message, insertInbox(ctx, tx, message, "mention", cmp.Or(input.Title, "Slop Machine activity"))
 	})
 }
 

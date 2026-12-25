@@ -23,9 +23,9 @@ import (
 	"sync"
 	"time"
 
-	"github.com/TKrisee/agent-chat/internal/debug"
-	"github.com/TKrisee/agent-chat/internal/fence"
-	"github.com/TKrisee/agent-chat/internal/platform"
+	"github.com/TKrisee/slop-machine/internal/debug"
+	"github.com/TKrisee/slop-machine/internal/fence"
+	"github.com/TKrisee/slop-machine/internal/platform"
 )
 
 // The mise release the app downloads when the first program is asked for,

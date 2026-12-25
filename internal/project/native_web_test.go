@@ -3,7 +3,7 @@ package project
 import (
 	"testing"
 
-	"github.com/TKrisee/agent-chat/internal/skills"
+	"github.com/TKrisee/slop-machine/internal/skills"
 )
 
 // The web is for an ordinary Lead or worker turn, the shell's network only for

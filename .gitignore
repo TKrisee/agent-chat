@@ -5,5 +5,5 @@ chat-reply/
 node_modules/
 web/dist/
 /bin/
-/agentchat
+/slop-machine
 *.log

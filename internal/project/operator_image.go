@@ -8,8 +8,8 @@ import (
 	"path/filepath"
 	"slices"
 
-	"github.com/TKrisee/agent-chat/internal/runner"
-	"github.com/TKrisee/agent-chat/internal/store"
+	"github.com/TKrisee/slop-machine/internal/runner"
+	"github.com/TKrisee/slop-machine/internal/store"
 )
 
 const operatorImagePrompt = "Generate the requested image for this chat only with Codex image_generation. The app supplies an empty disposable workspace, with no project or check. Leave each generated PNG unchanged in generated_images/ under its original basename. Include its exact worktree-relative path and a short display name in WorkerReport.attachments. Do not edit any other files, install anything, run commands, or use Git. Return done only when the image exists. Otherwise return blocked.\n\nImage request:\n"

@@ -8,7 +8,7 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/TKrisee/agent-chat/internal/mcpproxy"
+	"github.com/TKrisee/slop-machine/internal/mcpproxy"
 )
 
 // Programs installs what a project needs and the computer doesn't have, such

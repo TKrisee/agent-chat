@@ -6,17 +6,17 @@ import (
 	"errors"
 	"net/http"
 
-	"github.com/TKrisee/agent-chat/internal/store"
+	"github.com/TKrisee/slop-machine/internal/store"
 	"golang.org/x/oauth2"
 )
 
-// GitHub's MCP server has no dynamic client registration, so Agent Chat signs
+// GitHub's MCP server has no dynamic client registration, so Slop Machine signs
 // in through its pre-registered GitHub App with the device flow.
 const (
 	githubMCPURL         = "https://api.githubcopilot.com/mcp/"
 	githubDeviceClientID = "Iv23liOfDDI9Lhfb9maF" // Public GitHub App client ID; no secret ships.
 	// Where the operator chooses which repos the GitHub App may reach.
-	githubMCPInstallURL = "https://github.com/apps/agent-chat-orchestrator-mcp/installations/new"
+	githubMCPInstallURL = "https://github.com/apps/slop-machine-mcp/installations/new"
 )
 
 func githubDeviceConfig() oauth2.Config {

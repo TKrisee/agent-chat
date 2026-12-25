@@ -31,9 +31,9 @@ type ProviderVersionError struct {
 
 func (e *ProviderVersionError) Error() string {
 	if e.Version == "" {
-		return fmt.Sprintf("%s version could not be verified. Install %s or newer and restart Agent Chat.", e.Provider, e.Minimum)
+		return fmt.Sprintf("%s version could not be verified. Install %s or newer and restart Slop Machine.", e.Provider, e.Minimum)
 	}
-	return fmt.Sprintf("%s %s is too old. Update to %s or newer and restart Agent Chat.", e.Provider, e.Version, e.Minimum)
+	return fmt.Sprintf("%s %s is too old. Update to %s or newer and restart Slop Machine.", e.Provider, e.Version, e.Minimum)
 }
 
 // probeCLI fills in config's defaults, finds the CLI and checks the version

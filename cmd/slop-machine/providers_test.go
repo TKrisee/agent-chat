@@ -9,8 +9,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/TKrisee/agent-chat/internal/runner"
-	"github.com/TKrisee/agent-chat/internal/store"
+	"github.com/TKrisee/slop-machine/internal/runner"
+	"github.com/TKrisee/slop-machine/internal/store"
 )
 
 // fakeCLI writes a shell script that stands in for a provider's CLI.

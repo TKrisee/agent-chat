@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/TKrisee/agent-chat/internal/gittest"
+	"github.com/TKrisee/slop-machine/internal/gittest"
 )
 
 func TestAWorkerGetsOnlyItsSelectedSubmodules(t *testing.T) {
@@ -104,7 +104,7 @@ func TestRestoreImportDeletesTheSubmodulePins(t *testing.T) {
 		t.Fatal(err)
 	}
 	clean(t, m, p)
-	if _, _, err := m.RestoreImport(ctx, p, "agent-chat-backup", nil); err != nil {
+	if _, _, err := m.RestoreImport(ctx, p, "slop-machine-backup", nil); err != nil {
 		t.Fatal(err)
 	}
 	if left := pins(); left != "" {
@@ -128,7 +128,7 @@ func TestRestoreImportPutsADetachedSubmoduleBackOffline(t *testing.T) {
 	gittest.Write(t, child, "asset.txt", "operator edit\n")
 	gittest.Git(t, child, "commit", "--quiet", "-am", "Operator art")
 	gittest.Write(t, child, "sketch.txt", "untracked\n")
-	if _, _, err := m.RestoreImport(ctx, p, "agent-chat-backup", nil); err != nil {
+	if _, _, err := m.RestoreImport(ctx, p, "slop-machine-backup", nil); err != nil {
 		t.Fatal(err)
 	}
 	if head := gittest.Git(t, child, "rev-parse", "HEAD"); head != pins["art"] {
@@ -137,14 +137,14 @@ func TestRestoreImportPutsADetachedSubmoduleBackOffline(t *testing.T) {
 	if status := gittest.Git(t, child, "status", "--porcelain"); status != "" {
 		t.Fatalf("the submodule isn't clean: %q", status)
 	}
-	if found, left, err := m.PutBackUncommitted(ctx, p, "agent-chat-backup"); err != nil || !found || len(left) != 0 {
+	if found, left, err := m.PutBackUncommitted(ctx, p, "slop-machine-backup"); err != nil || !found || len(left) != 0 {
 		t.Fatalf("PutBackUncommitted = %v, %q, %v", found, left, err)
 	}
 	if status := gittest.Git(t, child, "status", "--porcelain"); status != "?? sketch.txt" {
 		t.Fatalf("only the file that wasn't committed belongs in the submodule: %q", status)
 	}
 	for file, want := range map[string]string{"asset.txt": "operator edit", "sketch.txt": "untracked"} {
-		if got := gittest.Git(t, child, "show", "agent-chat-backup:"+file); got != want {
+		if got := gittest.Git(t, child, "show", "slop-machine-backup:"+file); got != want {
 			t.Fatalf("backup %s = %q, want %q", file, got, want)
 		}
 	}

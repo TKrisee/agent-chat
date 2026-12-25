@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/TKrisee/agent-chat/internal/gittest"
+	"github.com/TKrisee/slop-machine/internal/gittest"
 )
 
 // checkedMilestone attaches an operator folder with readme.txt and

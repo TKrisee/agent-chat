@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/TKrisee/agent-chat/internal/store"
+	"github.com/TKrisee/slop-machine/internal/store"
 )
 
 func TestBrowserSessionSurvivesRestartWithoutReusingBootstrap(t *testing.T) {

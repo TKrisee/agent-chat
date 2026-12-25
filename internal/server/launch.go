@@ -5,7 +5,7 @@ import (
 	"errors"
 	"net/http"
 
-	"github.com/TKrisee/agent-chat/internal/store"
+	"github.com/TKrisee/slop-machine/internal/store"
 )
 
 type LaunchController interface {

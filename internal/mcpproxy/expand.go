@@ -28,7 +28,7 @@ func expandCommand(command string, args []string, lookup func(string) (string, b
 			if !slices.Contains(expandable, name) {
 				problem = fmt.Errorf("MCP server uses $%s; a server's command and args can use only %s", name, strings.Join(expandable, ", "))
 			} else if !ok {
-				problem = fmt.Errorf("MCP server uses $%s, which is not set in Agent Chat's environment", name)
+				problem = fmt.Errorf("MCP server uses $%s, which is not set in Slop Machine's environment", name)
 			}
 			return value
 		})

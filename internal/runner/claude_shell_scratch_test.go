@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/TKrisee/agent-chat/internal/platform"
+	"github.com/TKrisee/slop-machine/internal/platform"
 )
 
 // What a command of Claude's leaves running ends with the command, which

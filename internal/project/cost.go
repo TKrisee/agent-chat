@@ -7,8 +7,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/TKrisee/agent-chat/internal/costprofile"
-	"github.com/TKrisee/agent-chat/internal/store"
+	"github.com/TKrisee/slop-machine/internal/costprofile"
+	"github.com/TKrisee/slop-machine/internal/store"
 )
 
 func (e *Engine) costFor(ctx context.Context, projectID string) (*costprofile.Policy, error) {

@@ -9,9 +9,9 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/TKrisee/agent-chat/internal/platform"
-	"github.com/TKrisee/agent-chat/internal/store"
-	"github.com/TKrisee/agent-chat/internal/workspace"
+	"github.com/TKrisee/slop-machine/internal/platform"
+	"github.com/TKrisee/slop-machine/internal/store"
+	"github.com/TKrisee/slop-machine/internal/workspace"
 )
 
 // RemoveProject queues Remove. The engine does it once the project's work
@@ -31,7 +31,7 @@ func (e *Engine) handleRemoval(ctx context.Context, s *projectState, message sto
 	}
 	stays, err := e.remove(ctx, s)
 	if err != nil && ctx.Err() == nil {
-		stays = "Agent Chat could not remove the project: " + err.Error()
+		stays = "Slop Machine could not remove the project: " + err.Error()
 	} else if stays == "" {
 		return err
 	}
@@ -48,7 +48,7 @@ func (e *Engine) remove(ctx context.Context, s *projectState) (stays string, err
 		return "", err
 	}
 	if inside != "" {
-		return "Agent Chat did not remove the project because the project " + names[inside] + " is in its folder too. Nothing was changed.", nil
+		return "Slop Machine did not remove the project because the project " + names[inside] + " is in its folder too. Nothing was changed.", nil
 	}
 	s.Control = "stop"
 	if err := e.save(ctx, s); err != nil {
@@ -61,10 +61,10 @@ func (e *Engine) remove(ctx context.Context, s *projectState) (stays string, err
 		}
 	}
 	text := "Removed " + names[s.ProjectID] + "."
-	// Agent Chat's own copies go first, their unsaved work saved on archive
+	// Slop Machine's own copies go first, their unsaved work saved on archive
 	// refs; then the folders go back.
 	if err := e.cleanCopies(ctx, s, nil); err != nil {
-		text += "\nKept some of Agent Chat's copies of the project because Git could not save or remove them: " + learningTail(err.Error())
+		text += "\nKept some of Slop Machine's copies of the project because Git could not save or remove them: " + learningTail(err.Error())
 	}
 	if ctx.Err() != nil {
 		return "", ctx.Err() // the next start goes on with it
@@ -72,13 +72,13 @@ func (e *Engine) remove(ctx context.Context, s *projectState) (stays string, err
 	ctx = context.WithoutCancel(ctx) // quitting the app doesn't leave this half done
 	undone, failed := e.undoProjectFolders(ctx, s)
 	if failed {
-		return "Agent Chat did not remove the project." + undone + "\nThe project stays in Agent Chat. Press Remove again once that is fixed.", nil
+		return "Slop Machine did not remove the project." + undone + "\nThe project stays in Slop Machine. Press Remove again once that is fixed.", nil
 	}
 	if err := e.cfg.Store.DeleteProject(ctx, s.ProjectID); err != nil {
 		return "", err
 	}
 	if dir, err := e.contextDir(s.ProjectID); err != nil || os.RemoveAll(dir) != nil {
-		slog.Warn("Agent Chat's notes for a removed project's agents stayed", "project", s.ProjectID)
+		slog.Warn("Slop Machine's notes for a removed project's agents stayed", "project", s.ProjectID)
 	}
 	_, err = e.cfg.Store.SendAppMessage(ctx, store.AppMessageInput{ChannelID: store.ShopID,
 		ClientID: "project-removed-" + s.ProjectID, Text: text + undone})
@@ -113,7 +113,7 @@ func (e *Engine) undoProjectFolders(ctx context.Context, s *projectState) (text 
 		if repo.AppCreated {
 			switch err := e.cfg.Workspaces.DeleteCreatedFolder(ctx, repo); {
 			case errors.Is(err, workspace.ErrStale) || errors.Is(err, workspace.ErrUnsafe):
-				lines = append(lines, "Kept the folder "+repo.Folder+" because it is no longer the folder Agent Chat created.")
+				lines = append(lines, "Kept the folder "+repo.Folder+" because it is no longer the folder Slop Machine created.")
 			case err != nil:
 				failed = true
 				lines = append(lines, "Could not delete all of the folder "+repo.Folder+": "+err.Error())
@@ -142,7 +142,7 @@ func (e *Engine) undoProjectFolders(ctx context.Context, s *projectState) (text 
 			lines = append(lines, "Put "+repo.Folder+" back to the version from when you added it. What you had there is saved on the branch "+backup+" in "+strings.Join(saved, ", ")+".")
 		}
 		for _, name := range kept {
-			lines = append(lines, "Kept the branch "+name+" because it has commits Agent Chat didn't make.")
+			lines = append(lines, "Kept the branch "+name+" because it has commits Slop Machine didn't make.")
 		}
 	}
 	if failed {

@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/TKrisee/agent-chat/internal/gittest"
+	"github.com/TKrisee/slop-machine/internal/gittest"
 )
 
 func advanceBareFixture(t *testing.T, bare, ref, file string) string {

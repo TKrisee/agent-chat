@@ -13,7 +13,7 @@ frontend:
 	npm --prefix web run build -- --mode $(or $(MODE),production)
 
 build debug build-service:
-	go build $(TAGS) -trimpath -ldflags "-s -w -X github.com/TKrisee/agent-chat/internal/server.Version=$$VERSION" -o bin/agentchat ./cmd/agentchat
+	go build $(TAGS) -trimpath -ldflags "-s -w -X github.com/TKrisee/slop-machine/internal/server.Version=$$VERSION" -o bin/slop-machine ./cmd/slop-machine
 
 test:
 	go test ./...

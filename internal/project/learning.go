@@ -10,8 +10,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/TKrisee/agent-chat/internal/mcpproxy"
-	"github.com/TKrisee/agent-chat/internal/store"
+	"github.com/TKrisee/slop-machine/internal/mcpproxy"
+	"github.com/TKrisee/slop-machine/internal/store"
 )
 
 // What the agents learn is kept in the skill library, for every project. The

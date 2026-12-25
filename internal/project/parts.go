@@ -10,10 +10,10 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/TKrisee/agent-chat/internal/checks"
-	"github.com/TKrisee/agent-chat/internal/runner"
-	"github.com/TKrisee/agent-chat/internal/store"
-	"github.com/TKrisee/agent-chat/internal/workspace"
+	"github.com/TKrisee/slop-machine/internal/checks"
+	"github.com/TKrisee/slop-machine/internal/runner"
+	"github.com/TKrisee/slop-machine/internal/store"
+	"github.com/TKrisee/slop-machine/internal/workspace"
 )
 
 type partResult struct {
@@ -387,7 +387,7 @@ func (e *Engine) finishPart(ctx context.Context, s *projectState, item partRecei
 	if !slices.ContainsFunc(s.Plan.sinks(), func(part partSpec) bool { return part.ID == item.ID }) {
 		// The others may still build for hours, and a copy can be large.
 		if err := e.cfg.Workspaces.Drop(ctx, append([]workspace.Worktree{item.Attempt}, item.Attempt.Siblings...)...); err != nil {
-			slog.Warn("Agent Chat kept a finished part's copy for now", "part", item.ID, "error", err)
+			slog.Warn("Slop Machine kept a finished part's copy for now", "part", item.ID, "error", err)
 		}
 	}
 	e.signal() // messages for the worker are the Lead's from now on

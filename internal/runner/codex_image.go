@@ -11,7 +11,7 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/TKrisee/agent-chat/internal/platform"
+	"github.com/TKrisee/slop-machine/internal/platform"
 )
 
 const maxGeneratedImage = 32 << 20
@@ -115,7 +115,7 @@ func (t *codexTurn) observeImage(f frame) {
 	t.generatedImages = append(t.generatedImages, path)
 }
 
-const imageWorkspaceInstructions = "For generated PNGs, Agent Chat moves the native output immediately into the worktree at generated_images/ with the same basename. Use the worktree-relative file, not the original path in the image tool response."
+const imageWorkspaceInstructions = "For generated PNGs, Slop Machine moves the native output immediately into the worktree at generated_images/ with the same basename. Use the worktree-relative file, not the original path in the image tool response."
 
 func withImageWorkspaceInstructions(text string) string {
 	return strings.TrimSpace(text + "\n\n" + imageWorkspaceInstructions)

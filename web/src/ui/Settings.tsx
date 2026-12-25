@@ -221,7 +221,7 @@ export function SettingsView({ s, engine, update }: { s: Snapshot; engine: Engin
             onChange={v => void save({ freeFloorGB: v ? Number(v) : null }, 'Free space floor')} /></div>
       </section>
     </>,
-    about: <><section class="sectionbox"><h2>Agent Chat</h2>
+    about: <><section class="sectionbox"><h2>Slop Machine</h2>
       <div class="setting"><div><h2>Version</h2><p>{st.appVersion?.startsWith('v') ? 'Release build' : 'Built from source'}</p></div>
         <span class="pill about-version">{st.appVersion ?? 'Unknown'}</span></div>
       {st.appCommit && <div class="setting"><div><h2>Commit</h2><p>The source this build came from.</p></div><code class="about-commit">{st.appCommit}</code></div>}

@@ -4,7 +4,7 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/TKrisee/agent-chat/internal/workspace"
+	"github.com/TKrisee/slop-machine/internal/workspace"
 )
 
 // workerSubmoduleContext names the project's submodules and what the part may

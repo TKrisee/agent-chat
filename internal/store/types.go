@@ -32,7 +32,7 @@ type Project struct {
 	ProjectWorkspace
 	Push        string `json:"push"`
 	PushAllowed bool   `json:"pushAllowed"`
-	// CreatedFolder is set when Agent Chat created the main folder, which
+	// CreatedFolder is set when Slop Machine created the main folder, which
 	// Remove then deletes; otherwise Remove restores it.
 	CreatedFolder bool `json:"createdFolder"`
 	// BackupBranch is where Remove saves an added folder's state.
@@ -60,7 +60,7 @@ type Project struct {
 // folder's state.
 func RemoveBackupBranch(projectID string) string {
 	short := strings.ToLower(strings.TrimPrefix(projectID, "project-"))
-	return "agent-chat/before-remove-" + short[:min(8, len(short))]
+	return "slop-machine/before-remove-" + short[:min(8, len(short))]
 }
 
 type Channel struct {

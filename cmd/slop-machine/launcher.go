@@ -68,7 +68,7 @@ func serveLauncher(listener *net.UnixListener, directory string, open func() err
 		}
 		reply := ""
 		if os.Remove(filepath.Join(directory, openRequestName)) != nil {
-			reply = "only a second start of Agent Chat can ask this"
+			reply = "only a second start of Slop Machine can ask this"
 		} else if err := open(); err != nil {
 			reply = err.Error()
 		}

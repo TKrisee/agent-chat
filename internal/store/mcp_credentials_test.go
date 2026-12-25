@@ -9,8 +9,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/TKrisee/agent-chat/internal/credential"
-	"github.com/TKrisee/agent-chat/internal/credential/credentialtest"
+	"github.com/TKrisee/slop-machine/internal/credential"
+	"github.com/TKrisee/slop-machine/internal/credential/credentialtest"
 	"golang.org/x/oauth2"
 )
 

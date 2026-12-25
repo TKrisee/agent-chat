@@ -2,7 +2,7 @@ import { useState } from 'preact/hooks';
 import type { Engine, Project } from '../contract';
 import { removeEffects } from './remove-effects';
 
-/** Project settings: remove the project from Agent Chat after one explicit confirmation. */
+/** Project settings: remove the project from Slop Machine after one explicit confirmation. */
 export function ProjectRemove({ engine, project, onRemoved }: { engine: Engine; project: Project; onRemoved: () => void }) {
   const [confirming, setConfirming] = useState(false);
   const [busy, setBusy] = useState(false);

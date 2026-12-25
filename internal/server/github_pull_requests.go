@@ -3,7 +3,7 @@ package server
 import (
 	"context"
 
-	"github.com/TKrisee/agent-chat/internal/githubpr"
+	"github.com/TKrisee/slop-machine/internal/githubpr"
 )
 
 // GitHubPullRequests reads and updates pull requests with the token from the

@@ -9,7 +9,7 @@ const eventTypes = [
 async function responseData<T>(response: Response): Promise<T> {
   if (!response.ok) {
     const body = await response.json().catch(() => null) as { error?: string } | null;
-    throw new Error(body?.error || `Agent Chat request failed (${response.status})`);
+    throw new Error(body?.error || `Slop Machine request failed (${response.status})`);
   }
   return await response.json() as T;
 }
@@ -199,8 +199,8 @@ export function httpEngine() {
     async updateProject(projectId: string, patch: ProjectPatch) {
       await post('/api/project', { projectId, ...patch });
     },
-    /** Stops the project and removes it from Agent Chat. An added folder's current state is kept on a local backup
-     * branch, then the folder is put back to how it was when added. A folder Agent Chat created is deleted. */
+    /** Stops the project and removes it from Slop Machine. An added folder's current state is kept on a local backup
+     * branch, then the folder is put back to how it was when added. A folder Slop Machine created is deleted. */
     async removeProject(projectId: string) {
       await post('/api/project/remove', { projectId });
     },

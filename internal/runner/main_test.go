@@ -14,7 +14,7 @@ import (
 // written once, because macOS checks every new program at its first start.
 var fakeCodex, fakeClaude string
 
-const fakeCLIEnv = "AGENTCHAT_FAKE_CLI"
+const fakeCLIEnv = "SLOP_MACHINE_FAKE_CLI"
 
 func TestMain(m *testing.M) {
 	switch os.Getenv(fakeCLIEnv) {
@@ -27,7 +27,7 @@ func TestMain(m *testing.M) {
 }
 
 func run(m *testing.M) int {
-	dir, err := os.MkdirTemp("", "agentchat-fake-cli-")
+	dir, err := os.MkdirTemp("", "slop-machine-fake-cli-")
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		return 1
@@ -45,16 +45,16 @@ func run(m *testing.M) int {
 
 const codexScript = `#!/bin/sh
 if [ "$1" = "--version" ]; then
- printf 'codex-cli %s\n' "${AGENTCHAT_FIXTURE_VERSION:-0.177.2}"
+ printf 'codex-cli %s\n' "${SLOP_MACHINE_FIXTURE_VERSION:-0.177.2}"
  exit 0
 fi
 case " $* " in
  *' --disable memories '*) ;;
  *) exit 83 ;;
 esac
-if [ -n "$AGENTCHAT_FIXTURE_CHILD" ]; then
+if [ -n "$SLOP_MACHINE_FIXTURE_CHILD" ]; then
  sleep 300 </dev/null >/dev/null 2>&1 &
- echo $! > "$AGENTCHAT_FIXTURE_CHILD"
+ echo $! > "$SLOP_MACHINE_FIXTURE_CHILD"
 fi
 export ` + fakeCLIEnv + `=codex
 `
@@ -70,7 +70,7 @@ case " $* " in
  *) exit 82 ;;
 esac
 case " $* " in
- *' --tools  --json-schema '* ) export AGENTCHAT_CLAUDE_FIXTURE_NO_TOOLS=1 ;;
+ *' --tools  --json-schema '* ) export SLOP_MACHINE_CLAUDE_FIXTURE_NO_TOOLS=1 ;;
 esac
 [ "$CLAUDE_CODE_DISABLE_AUTO_MEMORY" = 1 ] || exit 83
 export ` + fakeCLIEnv + `=claude

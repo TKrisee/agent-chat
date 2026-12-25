@@ -5,7 +5,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/TKrisee/agent-chat/internal/workspace"
+	"github.com/TKrisee/slop-machine/internal/workspace"
 )
 
 func TestWaveCancellationDrainsActivePreparation(t *testing.T) {

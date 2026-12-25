@@ -5,7 +5,7 @@ import (
 	"errors"
 	"slices"
 
-	"github.com/TKrisee/agent-chat/internal/store"
+	"github.com/TKrisee/slop-machine/internal/store"
 )
 
 // leadSource names what a Lead turn answered: the key its questions and

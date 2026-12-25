@@ -13,7 +13,7 @@ func checker(t *testing.T, current string, status int, body string) *Checker {
 	t.Helper()
 	c := New(current, func(context.Context) bool { return true })
 	c.Client.Transport = roundTripFunc(func(r *http.Request) (*http.Response, error) {
-		if r.Header.Get("User-Agent") != "AgentChat-update-check" || r.Header.Get("Authorization") != "" {
+		if r.Header.Get("User-Agent") != "SlopMachine-update-check" || r.Header.Get("Authorization") != "" {
 			t.Errorf("request headers = %v", r.Header)
 		}
 		return &http.Response{StatusCode: status, Body: io.NopCloser(strings.NewReader(body)), Header: make(http.Header)}, nil
@@ -26,7 +26,7 @@ type roundTripFunc func(*http.Request) (*http.Response, error)
 
 func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
 
-const releaseJSON = `{"tag_name":"v1.2.0","html_url":"https://github.com/TKrisee/agent-chat/releases/tag/v1.2.0","body":"### What's new\n- Settings sections","published_at":"2026-12-22T10:00:00Z"}`
+const releaseJSON = `{"tag_name":"v1.2.0","html_url":"https://github.com/TKrisee/slop-machine/releases/tag/v1.2.0","body":"### What's new\n- Settings sections","published_at":"2026-12-22T10:00:00Z"}`
 
 func TestNewerReleaseIsOffered(t *testing.T) {
 	got := checker(t, "v1.1.0", 200, releaseJSON).Check(context.Background())
@@ -60,7 +60,7 @@ func TestUnusableAnswersFail(t *testing.T) {
 		"limited":    {403, `{}`},
 		"broken":     {200, `{`},
 		"bad tag":    {200, `{"tag_name":"nightly","html_url":"https://github.com/x"}`},
-		"other repo": {200, strings.ReplaceAll(releaseJSON, "TKrisee/agent-chat", "different/project")},
+		"other repo": {200, strings.ReplaceAll(releaseJSON, "TKrisee/slop-machine", "different/project")},
 		"other tag":  {200, strings.ReplaceAll(releaseJSON, "/tag/v1.2.0", "/tag/v9.0.0")},
 		"beta tag":   {200, strings.ReplaceAll(releaseJSON, "v1.2.0", "v1.2.0-beta")},
 		"other url":  {200, `{"tag_name":"v9.0.0","html_url":"https://example.com/v9"}`},

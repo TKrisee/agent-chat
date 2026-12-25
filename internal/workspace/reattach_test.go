@@ -4,10 +4,10 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/TKrisee/agent-chat/internal/gittest"
+	"github.com/TKrisee/slop-machine/internal/gittest"
 )
 
-// Each attachment has its own integration branch, agentchat/<id>, so adding a
+// Each attachment has its own integration branch, slop-machine/<id>, so adding a
 // folder again starts from its current branch and leaves the earlier
 // project's branch and work alone.
 func TestAttachingAgainKeepsTheEarlierProjectsBranch(t *testing.T) {
@@ -28,7 +28,7 @@ func TestAttachingAgainKeepsTheEarlierProjectsBranch(t *testing.T) {
 	if again := attach(t, m, folder); !again.Equal(p) {
 		t.Fatalf("attaching again after a crash gives another project: %+v", again)
 	}
-	if p.InitialTip != target || p.IntegrationRef != "refs/heads/agentchat/aaaaaaaaaaaa" {
+	if p.InitialTip != target || p.IntegrationRef != "refs/heads/slop-machine/aaaaaaaaaaaa" {
 		t.Fatalf("the project has no branch of its own at the current target: %+v", p)
 	}
 	fresh := prepare(t, m, p, "")

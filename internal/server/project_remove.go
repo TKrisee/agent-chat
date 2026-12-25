@@ -3,7 +3,7 @@ package server
 import (
 	"net/http"
 
-	"github.com/TKrisee/agent-chat/internal/store"
+	"github.com/TKrisee/slop-machine/internal/store"
 )
 
 func (s *Server) projectRemove(w http.ResponseWriter, r *http.Request) {
@@ -18,7 +18,7 @@ func (s *Server) projectRemove(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if s.RemoveProject == nil {
-		writeError(w, http.StatusConflict, "Start Agent Chat with project actions enabled before removing a project.")
+		writeError(w, http.StatusConflict, "Start Slop Machine with project actions enabled before removing a project.")
 		return
 	}
 	s.projectLaunchMu.Lock()

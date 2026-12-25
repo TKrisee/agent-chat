@@ -10,8 +10,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/TKrisee/agent-chat/internal/mcpproxy"
-	"github.com/TKrisee/agent-chat/internal/store"
+	"github.com/TKrisee/slop-machine/internal/mcpproxy"
+	"github.com/TKrisee/slop-machine/internal/store"
 	"github.com/modelcontextprotocol/go-sdk/auth"
 	"github.com/modelcontextprotocol/go-sdk/oauthex"
 	"golang.org/x/oauth2"
@@ -73,7 +73,7 @@ func (s *Server) mcpOAuthSignIn(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) mcpOAuthCallback(w http.ResponseWriter, r *http.Request) {
 	if err := s.MCPOAuth.callback(r); err != nil {
-		http.Error(w, "Sign-in could not be completed. Return to Agent Chat Settings and try again.", http.StatusBadRequest)
+		http.Error(w, "Sign-in could not be completed. Return to Slop Machine Settings and try again.", http.StatusBadRequest)
 		return
 	}
 	http.Redirect(w, r, "/#settings", http.StatusSeeOther)
@@ -93,7 +93,7 @@ func (o *MCPOAuth) signIn(request context.Context, id string) (mcpSignInStart, e
 	if target == githubMCPURL {
 		return o.startDevice(request, id)
 	}
-	probe, err := http.NewRequestWithContext(request, http.MethodPost, target, strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"Agent Chat","version":"1"}}}`))
+	probe, err := http.NewRequestWithContext(request, http.MethodPost, target, strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"Slop Machine","version":"1"}}}`))
 	if err != nil {
 		return mcpSignInStart{}, err
 	}
@@ -114,7 +114,7 @@ func (o *MCPOAuth) signIn(request context.Context, id string) (mcpSignInStart, e
 	handler, err := auth.NewAuthorizationCodeHandler(&auth.AuthorizationCodeHandlerConfig{
 		RedirectURL: redirect, Client: o.client, RequestRefreshToken: true,
 		DynamicClientRegistrationConfig: &auth.DynamicClientRegistrationConfig{Metadata: &oauthex.ClientRegistrationMetadata{
-			ClientName: "Agent Chat", RedirectURIs: []string{redirect}, GrantTypes: []string{"authorization_code", "refresh_token"},
+			ClientName: "Slop Machine", RedirectURIs: []string{redirect}, GrantTypes: []string{"authorization_code", "refresh_token"},
 			ResponseTypes: []string{"code"}, TokenEndpointAuthMethod: "none",
 		}},
 		AuthorizationCodeFetcher: func(ctx context.Context, args *auth.AuthorizationArgs) (*auth.AuthorizationResult, error) {

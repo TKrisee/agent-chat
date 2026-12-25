@@ -3,7 +3,7 @@ package project
 import (
 	"testing"
 
-	"github.com/TKrisee/agent-chat/internal/gittest"
+	"github.com/TKrisee/slop-machine/internal/gittest"
 )
 
 func TestMain(m *testing.M) { gittest.Main(m) }

@@ -12,7 +12,7 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/TKrisee/agent-chat/internal/credential"
+	"github.com/TKrisee/slop-machine/internal/credential"
 	_ "github.com/mattn/go-sqlite3"
 )
 
@@ -262,7 +262,7 @@ func (s *Store) create(ctx context.Context, path string) error {
 			return err
 		})
 	}
-	return fmt.Errorf("%s is a version %d database; this Agent Chat opens only version %d: move the file away to start fresh", path, version, schemaVersion)
+	return fmt.Errorf("%s is a version %d database; this Slop Machine opens only version %d: move the file away to start fresh", path, version, schemaVersion)
 }
 
 type querier interface {

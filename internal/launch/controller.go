@@ -12,8 +12,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/TKrisee/agent-chat/internal/platform"
-	"github.com/TKrisee/agent-chat/internal/store"
+	"github.com/TKrisee/slop-machine/internal/platform"
+	"github.com/TKrisee/slop-machine/internal/store"
 )
 
 // Controller runs a delivered project the way the operator would by hand:

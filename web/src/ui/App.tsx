@@ -49,7 +49,7 @@ export function App({ engine }: { engine: Engine }) {
           else if (arrived.push([seq, event]) === 1) setTimeout(apply, 30); // not a frame: a hidden page gets none, but notifies
         });
       } catch (error) {
-        if (!disposed) setProblem(error instanceof Error ? error.message : 'Could not load Agent Chat');
+        if (!disposed) setProblem(error instanceof Error ? error.message : 'Could not load Slop Machine');
       }
     };
     void connect();
@@ -120,7 +120,7 @@ export function App({ engine }: { engine: Engine }) {
 
   if (problem || !s) {
     return <main class="boot-screen">
-      <h1>Agent Chat</h1>
+      <h1>Slop Machine</h1>
       <p role={problem ? 'alert' : 'status'}>{problem || 'Loading…'}</p>
       {problem && <button class="btn" type="button" onClick={() => { setProblem(''); setReload(v => v + 1); }}>Try again</button>}
     </main>;

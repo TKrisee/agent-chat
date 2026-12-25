@@ -12,7 +12,7 @@ import (
 // available every call fails, so the app refuses to save secrets.
 func NewSystem() Backend { return system{} }
 
-const service = "Agent Chat"
+const service = "Agent Chat" // the app's former name: saved secrets are found under it
 
 type system struct{}
 

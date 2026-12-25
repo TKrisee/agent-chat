@@ -115,12 +115,12 @@ func codexProcess() {
 			}
 			switch p.DeveloperInstructions {
 			case "worker launch path fixture":
-				if !strings.HasPrefix(p.Config.Shell.Set["PATH"], os.Getenv("AGENTCHAT_FIXTURE_TOOL_DIR")+string(os.PathListSeparator)) ||
-					p.Config.Shell.Set["AGENTCHAT_FIXTURE_PRIVATE_ENV"] != "" || p.Config.Shell.Inherit != "none" {
+				if !strings.HasPrefix(p.Config.Shell.Set["PATH"], os.Getenv("SLOP_MACHINE_FIXTURE_TOOL_DIR")+string(os.PathListSeparator)) ||
+					p.Config.Shell.Set["SLOP_MACHINE_FIXTURE_PRIVATE_ENV"] != "" || p.Config.Shell.Inherit != "none" {
 					os.Exit(92)
 				}
 			case "read-only shell path fixture":
-				if p.Config.Shell.Inherit != "" || len(p.Config.Shell.Set) != 1 || !strings.HasPrefix(p.Config.Shell.Set["PATH"], os.Getenv("AGENTCHAT_FIXTURE_TOOL_DIR")+string(os.PathListSeparator)) {
+				if p.Config.Shell.Inherit != "" || len(p.Config.Shell.Set) != 1 || !strings.HasPrefix(p.Config.Shell.Set["PATH"], os.Getenv("SLOP_MACHINE_FIXTURE_TOOL_DIR")+string(os.PathListSeparator)) {
 					os.Exit(92)
 				}
 			}

@@ -1,4 +1,4 @@
-/* Agent Chat — shared design system (Claude + Codex).
+/* Slop Machine — shared design system (Claude + Codex).
    Dark, clean, original. Layout: sidebar | chat | right panel. */
 :root{
   --bg0:#0d0f14; --bg1:#12151c; --bg2:#171b24; --bg3:#1e2330; --bg4:#262c3b;
@@ -22,7 +22,7 @@ html,body{width:100vw;height:100vh;overflow:hidden;background:var(--bg0);color:v
 /* ---------- sidebar ---------- */
 .side{background:var(--bg1);border-right:1px solid var(--line);display:flex;flex-direction:column;min-height:0}
 .side .brand{height:56px;display:flex;align-items:center;gap:10px;padding:0 16px;border-bottom:1px solid var(--line);font-weight:650;color:var(--tx0);letter-spacing:.2px}
-.logo{width:26px;height:26px;border-radius:8px;background:linear-gradient(135deg,var(--acc),#3a7bd5);display:grid;place-items:center;color:#06221c;font-weight:800;font-size:13px}
+.logo{width:28px;height:28px}
 .search{margin:12px 12px 6px;width:calc(100% - 24px);height:32px;border-radius:8px;background:var(--bg0);border:1px solid var(--line);display:flex;align-items:center;padding:0 10px;color:var(--tx3);font:inherit;font-size:13px;gap:8px;text-align:left;cursor:pointer}
 .search kbd{margin-left:auto;font:11px var(--mono);color:var(--tx3);border:1px solid var(--line2);border-radius:4px;padding:0 4px}
 .nav{padding:6px 8px;overflow:hidden;flex:1}

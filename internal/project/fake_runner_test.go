@@ -4,7 +4,7 @@ import (
 	"context"
 	"encoding/json"
 
-	"github.com/TKrisee/agent-chat/internal/runner"
+	"github.com/TKrisee/slop-machine/internal/runner"
 )
 
 // The engine tests' fake provider. A test scripts only what the provider

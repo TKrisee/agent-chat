@@ -4,7 +4,7 @@ import (
 	"context"
 	"net/http"
 
-	"github.com/TKrisee/agent-chat/internal/update"
+	"github.com/TKrisee/slop-machine/internal/update"
 )
 
 // UpdateChecker reports whether a newer release is published.
