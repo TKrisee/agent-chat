@@ -41,3 +41,7 @@ export function inOrder<T extends { id: string; seq?: number }>(older: T[], live
   const changed = new Map(live.filter(m => m.seq && m.seq < first).map(m => [m.id, m]));
   return [...older.map(m => changed.get(m.id) ?? m), ...live.filter(m => !changed.has(m.id))];
 }
+
+/** The number of the newest live message that fits, or 0. The live list also holds changed messages from before its start (`from`). */
+export const newestSeq = <T extends { seq?: number }>(live: T[], from: number | undefined, fits: (m: T) => boolean) =>
+  Math.max(0, ...live.filter(m => m.seq && m.seq >= (from ?? 0) && fits(m)).map(m => m.seq!));

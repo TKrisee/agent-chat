@@ -85,7 +85,7 @@ The dot beside a project is teal while it runs, green when it is done, amber whe
 
 The project header shows the current milestone, **Open project** or **Run project**, **Pause**, **Stop** or **Resume**, **Pins**, **Settings** and **Search**. From **Pause** on they are icons, with the label on hover. **Pins** lists the pinned messages whole, newest first, with their pictures, videos and cards. Point at one to jump to it in the chat, however far back it is, or to unpin it. The right panel has four tabs:
 
-- **Now**: the status, how far the current milestone is, the questions that wait for you, and everyone at work, with what they are doing, for how many minutes, and on which model. Click a question to go to it, or a part to open its thread.
+- **Now**: the status, how far the current milestone is, the questions that wait for you, and everyone at work, with what they are doing, for how many minutes, and on which model. Point at a row to read all of it. Click a question to go to it, or a part to open its thread.
 - **Plan**: the milestones, each with a short name. Open one to see what it delivers and its parts: stopped, in progress, up next, done and dropped, with the worker, the folder in a multi-folder project and, until the part is done, the latest note; its model shows on hover.
 - **Rules**: what you decided for all work on the project. The Lead writes down the rules you tell it in the chat, and you can add, change or remove one here. Every agent gets them with its work, and the ones at work hear of a change at once.
 - **Files**: every file attached in the project.

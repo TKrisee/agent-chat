@@ -18,6 +18,7 @@ export const pressed = (m?: M) => m?.author.kind === 'operator' && m.action ? pr
 
 /** Whether the chat shows the message. What the operator pressed or chose on a card shows on that card only; what they typed is a message. */
 export const hasRow = (m: M) => !pressed(m) && !m.action?.optionId;
+export const isWritten = (m: M) => m.author.kind === 'operator' && hasRow(m);
 
 function displayText(m: M) {
   // A question card's title already shows the question; don't repeat it above.

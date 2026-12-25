@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { it } from 'node:test';
-import { inOrder, olderPager, prependOlder } from '../ui/older.ts';
+import { inOrder, newestSeq, olderPager, prependOlder } from '../ui/older.ts';
 
 const page = (...seqs) => seqs.map(seq => ({ id: `m${seq}`, seq }));
 
@@ -45,4 +45,11 @@ it('keeps a changed old message in its place, and leaves it out while its page i
   const live = [...page(201, 202), { id: 'm5', seq: 5, pinned: false }];
   assert.deepEqual(inOrder([], live), page(201, 202));
   assert.deepEqual(inOrder(page(4, 5, 6), live), [...page(4), live[2], ...page(6, 201, 202)]);
+});
+
+it('finds the newest message that fits, not an old one that changed', () => {
+  const live = [...page(201, 202, 203), { id: 'm5', seq: 5 }];
+  assert.equal(newestSeq(live, 201, m => m.id !== 'm203'), 202);
+  assert.equal(newestSeq(live, 201, m => m.id === 'm5'), 0);
+  assert.equal(newestSeq([], undefined, () => true), 0);
 });

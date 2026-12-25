@@ -1,13 +1,15 @@
 import { Icon } from './icons';
-import { useEffect, useRef, useState } from 'preact/hooks';
+import { useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks';
 import type { Channel, Engine, Member, Message as M, Part, ProviderStatus, Snapshot } from '../contract';
 import { Composer } from './Composer';
 import { Doing } from './Doing';
-import { MessageView, hasRow, type MessageActions } from './Message';
+import { MessageView, hasRow, isWritten, type MessageActions } from './Message';
 import { unanswered } from './cards';
 import { modelLine } from './providers';
-import { jumpTo, type Focus } from './Chat';
+import type { Focus } from './Chat';
+import { newestSeq } from './older';
 import { useOlder } from './useOlder';
+import { usePlace } from './usePlace';
 
 /** A part's conversation, shown in the main chat area; its details sit in the side panel (PartInfo). */
 export function PartThread({ channel, part, s, engine, onClose, actions, focus }: {
@@ -27,19 +29,9 @@ export function PartThread({ channel, part, s, engine, onClose, actions, focus }
   const [replyTo, setReplyTo] = useState<M | null>(null);
   const [target, setTarget] = useState<Member | null>(worker);
   const content = useRef<HTMLDivElement>(null);
-  useEffect(() => {
-    if (!focus) return;
-    let open = true;
-    void (async () => {
-      if (!document.getElementById(`msg-${focus.id}`)) await loadOlder(focus.id);
-      requestAnimationFrame(() => { if (open) jumpTo(focus.id); });
-    })();
-    return () => { open = false; };
-  }, [focus]);
-  useEffect(() => {
-    const list = content.current;
-    if (list && !focus && older.length === 0) list.scrollTop = list.scrollHeight;
-  }, [part.id, messages.length]);
+  const { look, keep, jump } = usePlace(content, newestSeq(live, from, isWritten));
+  useLayoutEffect(keep, [messages.length]);
+  useEffect(() => { if (focus) void jump(focus.id, loadOlder); }, [focus]);
 
   return <main class="main part-thread" aria-label="Part thread">
     <div class="head">
@@ -47,17 +39,13 @@ export function PartThread({ channel, part, s, engine, onClose, actions, focus }
       <span class="t thread-title">{part.title}</span>
       <span class="pill">{part.status}</span>
     </div>
-    <div class="msgs" ref={content} onScroll={e => {
-      const list = e.currentTarget;
-      if (list.scrollTop > 24) return;
-      const previous = list.scrollHeight;
-      void loadOlder().then(added => {
-        if (added) requestAnimationFrame(() => { list.scrollTop += list.scrollHeight - previous; });
-      });
+    <div class="msgs" ref={content} onLoadCapture={keep} onLoadedMetadataCapture={keep} onScroll={e => {
+      look();
+      if (e.currentTarget.scrollTop < 40) void loadOlder();
     }}>
       {messages.length === 0 && <p class="thread-empty">Worker reports and checks appear here.</p>}
       {messages.filter(hasRow).map(message => <MessageView key={message.id} m={message} me={s.me.initials}
-        onChannel={() => undefined} onJump={id => document.getElementById(`msg-${id}`)?.scrollIntoView({ block: 'center' })}
+        onChannel={() => undefined} onJump={id => void jump(id, loadOlder)}
         actions={{ ...actions, onReply: setReplyTo }} replying={replyTo?.id === message.id}
         recipientName={members.find(m => m.id === message.targetMemberId)?.name} />)}
     </div>

@@ -7,7 +7,7 @@ import { RulesTab } from './Rules';
 import { fmt, projectDot } from './format';
 import { plain } from './Markdown';
 import { milestoneOf, partGroups, partsAtWork, partsDone } from './plan';
-import { byProviderName, modelLine, providerName } from './providers';
+import { byProviderName, modelLine, modelShort, providerName } from './providers';
 
 function Slots({ s }: { s: Snapshot }) {
   const used = partsAtWork(s).length;
@@ -126,7 +126,7 @@ function Now({ s, project: p, engine, go, onOpenPart, onPlan }: {
   const members = s.members.filter(m => m.projectId === p.id);
   const others = members.filter(m => (m.kind === 'lead' || m.kind === 'tester') && m.state === 'running');
   const reviewer = members.find(m => m.kind === 'reviewer');
-  const model = (on: Part | Member) => <small>{modelLine(on, s.settings.providers)}</small>;
+  const model = (on: Part | Member) => <small>{modelShort(on, s.settings.providers)}</small>;
   const activity = (partId?: string) => s.activity[s.channels.find(c => c.projectId === p.id && (partId ? c.partId === partId : c.kind === 'project'))?.id ?? ''];
   return <>
     <p class="pm"><span class={`dot ${projectDot(p.status)}`}></span> {p.statusText}</p>
@@ -143,15 +143,16 @@ function Now({ s, project: p, engine, go, onOpenPart, onPlan }: {
     {others.length + working.length === 0 && <p class="pm">Nobody is at work right now.</p>}
     {others.map(m => {
       const doing = activity();
-      return <div key={m.id} class="now-row"><div class={`av ${m.kind === 'lead' ? 'lead' : 'in'}`}>{m.name[0]}</div>
-        <div><b>{m.name}</b>{doing?.text.startsWith(m.name) ? <Doing activity={{ ...doing, others: undefined }} beside={m.name} /> : <span class="doing-now">Working</span>}{model(m)}</div></div>;
+      return <div key={m.id} class="now-row" title={modelLine(m, s.settings.providers)}><div class={`av ${m.kind === 'lead' ? 'lead' : 'in'}`}>{m.name[0]}</div>
+        <div><b>{m.name}</b><div class="now-doing">{doing?.text.startsWith(m.name) ? <Doing activity={{ ...doing, others: undefined }} beside={m.name} /> : <span class="doing-now">Working</span>}{model(m)}</div></div></div>;
     })}
     {working.map(x => {
       const doing = activity(x.id);
       const reviewed = reviewer && doing?.text.startsWith(reviewer.name);
-      return <button type="button" key={x.id} class="now-row" title="Open its thread" onClick={() => onOpenPart(x.id)}>
+      const on = reviewed ? reviewer : x;
+      return <button type="button" key={x.id} class="now-row" title={`${x.title}\n${modelLine(on, s.settings.providers)}\nClick to open its thread`} onClick={() => onOpenPart(x.id)}>
         <div class={`av ${reviewed ? 'in' : 'w'}`}>{reviewed ? 'R' : `W${x.worker?.replace(/\D/g, '') ?? ''}`}</div>
-        <div><b>{fmt(x.title)}</b>{doing && <Doing activity={doing} beside={x.worker} />}{model(reviewed ? reviewer : x)}</div></button>;
+        <div><b>{fmt(x.title)}</b><div class="now-doing">{doing ? <Doing activity={doing} beside={x.worker} /> : <span class="doing-now">Working</span>}{model(on)}</div></div></button>;
     })}
   </>;
 }

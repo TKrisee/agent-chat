@@ -3,7 +3,7 @@ import { useEffect, useRef, useState } from 'preact/hooks';
 import type { Channel, Engine, EngineEvent, Message as M, Snapshot } from '../contract';
 import { reduce } from '../store';
 import { Sidebar } from './Sidebar';
-import { Chat, InboxView, jumpTo, type Focus } from './Chat';
+import { Chat, InboxView, type Focus } from './Chat';
 import { ShopLive, ProjectPanel } from './Live';
 import { PartInfo, PartThread } from './Thread';
 import { SettingsView } from './Settings';
@@ -159,7 +159,7 @@ export function App({ engine }: { engine: Engine }) {
             onOpenFile={(items, index) => setViewer({ items, index })} />}
       {searching && <SearchOverlay s={s} engine={engine} projectId={channel?.projectId} onClose={() => setSearching(false)} go={go} />}
       {viewer && <Viewer items={viewer.items} index={viewer.index} onClose={() => setViewer(null)}
-        onJump={item => { go(item.channelId, item.messageId); requestAnimationFrame(() => jumpTo(item.messageId)); }} />}
+        onJump={item => go(item.channelId, item.messageId)} />}
     </div>
   );
 }

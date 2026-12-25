@@ -11,9 +11,15 @@ export const effortLabel = (e: Effort) => e === 'xhigh' ? 'Extra high' : e[0].to
 
 /** The model an agent works on and how hard it thinks: "Claude Sonnet 5.6, high effort". */
 export function modelLine(on: { provider?: Provider; model?: string; effort?: Effort }, providers: ProviderStatus[]) {
-  const model = providers.find(p => p.provider === on.provider)?.models?.find(m => m.id === on.model)?.label ?? on.model;
-  return [[providerName(on.provider), model].filter(Boolean).join(' '), on.effort && `${effortLabel(on.effort).toLowerCase()} effort`].filter(Boolean).join(', ');
+  return [[providerName(on.provider), modelName(on, providers)].filter(Boolean).join(' '), on.effort && `${effortLabel(on.effort).toLowerCase()} effort`].filter(Boolean).join(', ');
 }
+
+/** The same where there is little room: "Sonnet 5.6, high". */
+export const modelShort = (on: { provider?: Provider; model?: string; effort?: Effort }, providers: ProviderStatus[]) =>
+  [modelName(on, providers), on.effort && effortLabel(on.effort).toLowerCase()].filter(Boolean).join(', ');
+
+const modelName = (on: { provider?: Provider; model?: string }, providers: ProviderStatus[]) =>
+  providers.find(p => p.provider === on.provider)?.models?.find(m => m.id === on.model)?.label ?? on.model;
 
 /** Compare providers by display name. */
 export const byProviderName = (a?: string, b?: string) => providerName(a).localeCompare(providerName(b));
