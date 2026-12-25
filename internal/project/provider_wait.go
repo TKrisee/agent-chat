@@ -24,28 +24,53 @@ func limitedProvider(cause error) (string, bool) {
 
 // limitedProviders are all that could have taken the work. The first one that
 // is back ends the wait.
-func limitedProviders(cause error) []string {
-	provider, _ := limitedProvider(cause)
-	providers := []string{provider}
-	if limit := (*runner.LimitError)(nil); errors.As(cause, &limit) {
-		providers = append(append(providers, limit.Provider), limit.Also...)
+func limitedProviders(cause error) (providers []string) {
+	switch err := cause.(type) {
+	case *modelOutcomeError:
+		if err.Outcome != runner.OutcomeLimited {
+			return nil
+		}
+		providers = append(providers, err.Provider)
+	case *runner.LimitError:
+		return append([]string{err.Provider}, err.Also...)
+	}
+	switch err := cause.(type) {
+	case interface{ Unwrap() error }:
+		providers = append(providers, limitedProviders(err.Unwrap())...)
+	case interface{ Unwrap() []error }: // parts that ran out side by side
+		for _, one := range err.Unwrap() {
+			providers = append(providers, limitedProviders(one)...)
+		}
 	}
 	return providers
 }
 
 func (e *Engine) waitForProvider(ctx context.Context, s *projectState, cause error) (bool, error) {
-	provider, limited := limitedProvider(cause)
-	if !limited {
+	providers := limitedProviders(cause)
+	if len(providers) == 0 {
 		return false, nil
 	}
 	message := "The AI allowance is used up for now. Press Resume when you have more."
-	until := e.providerWakeAt(ctx, provider)
+	s.mu.Lock()
+	for _, before := range s.limited { // whose work another provider took over
+		providers = append(providers, before.Provider)
+	}
+	s.limited = nil // after the wait each part takes whoever is back
+	s.mu.Unlock()
+	slices.Sort(providers)
+	providers = slices.Compact(providers)
+	var until time.Time
+	for _, name := range providers {
+		if at := e.providerWakeAt(ctx, name); !at.IsZero() && (until.IsZero() || at.Before(until)) {
+			until = at
+		}
+	}
 	if !until.IsZero() {
 		message = "The AI allowance is used up for now. Work goes on by itself on " + localTime(until) + "."
 	}
 	s.pause(until, message)
 	s.mu.Lock()
-	s.Wait.Payload.Providers = limitedProviders(cause)
+	s.Wait.Payload.Providers = providers
 	s.mu.Unlock()
 	if err := e.save(ctx, s); err != nil {
 		return true, err

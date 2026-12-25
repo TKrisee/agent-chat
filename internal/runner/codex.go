@@ -111,7 +111,7 @@ func NewCodex(ctx context.Context, config Config) (*Codex, error) {
 		return nil, err
 	}
 	imageHome := effectiveCodexHome()
-	proc, err := startLineProcess("codex", map[string]string{"provider": "codex", "version": reportedVersion}, executable, []string{"--disable", "plugins", "--disable", "hooks", "--disable", "apps", "--disable", "memories", "app-server", "--listen", "stdio://"}, config.RequestTimeout, nil)
+	proc, err := startLineProcess("codex", map[string]string{"provider": "codex", "version": reportedVersion}, executable, []string{"--disable", "plugins", "--disable", "hooks", "--disable", "apps", "--disable", "memories", "-c", "notify=[]", "app-server", "--listen", "stdio://"}, config.RequestTimeout, nil)
 	if err != nil {
 		return nil, err
 	}

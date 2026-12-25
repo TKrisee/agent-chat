@@ -174,15 +174,15 @@ type ProjectProgress struct {
 }
 
 type DeliveryInput struct {
-	Folders                  []DeliveryFolder
-	Launch                   *LaunchSpec
-	ProjectID                string
-	Commit, Title, Text      string
-	Milestone, Total         int
-	TryIt                    []string
-	ChangedFiles             []string
-	Done, MergedCheckSkipped bool
-	Check                    *CheckSummary
+	Folders                   []DeliveryFolder
+	Launch                    *LaunchSpec
+	ProjectID                 string
+	Commit, Name, Title, Text string
+	Milestone, Total          int
+	TryIt                     []string
+	ChangedFiles              []string
+	Done, MergedCheckSkipped  bool
+	Check                     *CheckSummary
 }
 
 type MessageCard struct {
@@ -313,7 +313,8 @@ type Milestone struct {
 	ID        string `json:"id"`
 	ProjectID string `json:"projectId"`
 	Index     int    `json:"index"`
-	Title     string `json:"title"`
+	Name      string `json:"name,omitempty"` // a few words
+	Title     string `json:"title"`          // what it delivers
 	State     string `json:"state"`
 	Clock            // while any of its workers worked
 }

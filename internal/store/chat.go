@@ -169,7 +169,7 @@ func memberNames(members []Member) string {
 func (s *Store) ChatLog(ctx context.Context, projectID, member, find string, limit int) ([]Message, error) {
 	messages, err := queryMessages(ctx, s.db, `
 JOIN channels c ON c.id=m.channel_id
-WHERE c.project_id=? AND c.part_id IS NULL AND NOT m.deleted AND m.kind IN ('text','question','delivery') AND m.body<>''
+WHERE c.project_id=? AND c.part_id IS NULL AND NOT m.deleted AND m.kind IN ('text','question','delivery') AND (m.body<>'' OR EXISTS(SELECT 1 FROM attachments a WHERE a.message_id=m.id))
 AND coalesce(json_extract(CAST(m.interaction AS TEXT),'$.Action.kind'),'')<>'remove'
 AND (?='' OR m.author_id=? OR json_extract(CAST(m.interaction AS TEXT),'$.TargetMemberID')=?
  OR json_extract(CAST(m.interaction AS TEXT),'$.Action.kind') IN ('stop','pause','resume'))

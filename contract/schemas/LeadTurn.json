@@ -265,9 +265,10 @@
               "items": {
                 "type": "object",
                 "additionalProperties": false,
-                "required": ["n", "title", "goal", "requirements", "try_it"],
+                "required": ["n", "name", "title", "goal", "requirements", "try_it"],
                 "properties": {
                   "n": {"type": "integer"},
+                  "name": {"type": "string", "description": "Its name in lists: two to five words, such as Booking and payment"},
                   "title": {"type": "string"},
                   "goal": {"type": "string"},
                   "requirements": {"type": "array", "items": {"type": "string"}},
@@ -341,9 +342,10 @@
               "items": {
                 "type": "object",
                 "additionalProperties": false,
-                "required": ["n", "title", "goal", "requirements", "try_it"],
+                "required": ["n", "name", "title", "goal", "requirements", "try_it"],
                 "properties": {
                   "n": {"type": "integer"},
+                  "name": {"type": "string", "description": "Its name in lists: two to five words, such as Booking and payment"},
                   "title": {"type": "string"},
                   "goal": {"type": "string"},
                   "requirements": {"type": "array", "items": {"type": "string"}},
@@ -388,6 +390,7 @@
               "additionalProperties": false,
               "required": [
                 "n",
+                "name",
                 "title",
                 "requirements",
                 "try_it"
@@ -395,6 +398,10 @@
               "properties": {
                 "n": {
                   "type": "integer"
+                },
+                "name": {
+                  "type": "string",
+                  "description": "Its name in lists: two to five words, such as Booking and payment"
                 },
                 "title": {
                   "type": "string"

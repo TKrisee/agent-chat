@@ -83,15 +83,16 @@ For a project you had before, a **Tester** starts its local version in a copy of
 
 The dot beside a project is teal while it runs, green when it is done, amber when it is paused or waiting, and red when it is blocked.
 
-The project header shows the current milestone, **Open project** or **Run project**, **Pause**, **Stop** or **Resume**, **Pins**, **Settings** and **Search**. From **Pause** on they are icons, with the label on hover. The right panel has three tabs:
+The project header shows the current milestone, **Open project** or **Run project**, **Pause**, **Stop** or **Resume**, **Pins**, **Settings** and **Search**. From **Pause** on they are icons, with the label on hover. **Pins** lists the pinned messages whole, newest first, with their pictures, videos and cards. Point at one to jump to it in the chat, however far back it is, or to unpin it. The right panel has four tabs:
 
-- **Live**: the status, folders, milestones, parts, finished ones last (with the folder in a multi-folder project, the worker and provider, the model on hover, what its agent is doing right now and for how many minutes, and the latest note), worker slots and the project's agents.
+- **Now**: the status, how far the current milestone is, the questions that wait for you, and everyone at work, with what they are doing, for how many minutes, and on which model. Click a question to go to it, or a part to open its thread.
+- **Plan**: the milestones, each with a short name. Open one to see what it delivers and its parts: stopped, in progress, up next, done and dropped, with the worker, the folder in a multi-folder project and, until the part is done, the latest note; its model shows on hover.
 - **Rules**: what you decided for all work on the project. The Lead writes down the rules you tell it in the chat, and you can add, change or remove one here. Every agent gets them with its work, and the ones at work hear of a change at once.
 - **Files**: every file attached in the project.
 
 Each part has its own thread with its requirements, check, skills, agent and copy.
 
-A project can span several Git repositories. Add or remove folders in the project settings, while no milestone is running. One repository belongs to one project at a time. Each part of a plan says which folder it changes, and its line in the **Live** tab names that folder.
+A project can span several Git repositories. Add or remove folders in the project settings, while no milestone is running. One repository belongs to one project at a time. Each part of a plan says which folder it changes, and its line in the **Plan** tab names that folder.
 
 ## Milestones
 
@@ -113,7 +114,7 @@ Everyone writes in one chat, and you see all of it. "Worker 1 → Worker 2" show
 
 - Write without a tag and the lead answers right away, also while the workers build and, when it runs on Claude, while it works on a big plan. It changes the work only when your message calls for it. A small correction reaches the workers it concerns at once. When you change direction, only the work that no longer fits stops, and the new work starts beside the rest. Each message gets its own answer, and several about the same thing share one.
 - Type `@` and pick an agent to write to that agent alone. It gets your message in the middle of its work, usually within seconds, and answers in the chat. Its check, or a long command that it runs outside the sandbox, goes on meanwhile. An agent that hasn't started gets it when it starts, and one whose part the Reviewer is trying, once that is done. For one that has finished, or can't go on because the work is stopped or waits for you, the lead answers.
-- On the right you see how the project stands. Milestones, parts and members scroll on their own when they get long.
+- On the right you see who is doing what now, and in the **Plan** tab how the project stands.
 - An answer to one of your messages is highlighted and shows your message above it. Click that to go there.
 - While you are scrolled up, a button takes you back to the latest messages. It says how many have arrived since.
 - "Waiting for the Lead" under your message means that nobody has answered it yet. No message is lost when the app stops.

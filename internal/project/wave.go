@@ -24,6 +24,10 @@ func (e *Engine) runParts(ctx context.Context, s *projectState, packet string) e
 	if err := e.syncIntegration(ctx, s); err != nil {
 		return err
 	}
+	pause, ok := ctx.Value(pausingKey{}).(*pauseSwitch)
+	if !ok {
+		ctx, pause = withPause(ctx)
+	}
 	changed, closeBuild := e.openBuild(s.ChannelID)
 	defer closeBuild()
 	running := map[string]*runningPart{}
@@ -65,12 +69,19 @@ func (e *Engine) runParts(ctx context.Context, s *projectState, packet string) e
 		select {
 		case <-changed:
 			failures = errors.Join(failures, e.applyHanded(ctx, s))
+			pause.turn(s.onHold())
 		case item := <-finished:
 			part := running[item.result.part.ID]
 			part.stop()
 			delete(running, item.result.part.ID)
 			if ctx.Err() == nil && !part.dropped {
-				failures = errors.Join(failures, e.settlePart(ctx, s, item, packet))
+				// A part whose next turn a pause refused goes on after it.
+				if err := e.settlePart(ctx, s, item, packet); !errors.Is(err, errInputPending) {
+					failures = errors.Join(failures, err)
+				}
+			}
+			if s.onHold() { // by the third failure in a row
+				pause.turn(true)
 			}
 		}
 	}
@@ -81,6 +92,11 @@ func (e *Engine) runParts(ctx context.Context, s *projectState, packet string) e
 func (e *Engine) nextParts(ctx context.Context, s *projectState, running map[string]*runningPart) ([]partSpec, error) {
 	if err := e.offerPersonalSkills(ctx, s); err != nil || e.parked(ctx, s) {
 		return nil, err
+	}
+	select {
+	case <-pausing(ctx): // the press itself is applied next
+		return nil, nil
+	default:
 	}
 	pending, err := e.cfg.Store.PendingProjectInputs(ctx)
 	if err != nil {
@@ -155,7 +171,7 @@ func (e *Engine) settlePart(ctx context.Context, s *projectState, item startedPa
 		if err != nil {
 			return err
 		}
-		if asked && s.Wait != nil && slices.Contains(s.Wait.Payload.Parts, result.part.ID) {
+		if asked && s.Wait.asks() {
 			return e.partProgress(ctx, s, result.part, "queued", "Waits for your Allow or Deny", result.tree, result.provider, result.model)
 		}
 		if asked {

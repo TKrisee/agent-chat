@@ -153,19 +153,23 @@ func (e *Engine) pauseForPermission(ctx context.Context, s *projectState, cause 
 	if !errors.As(cause, &need) {
 		return false, nil
 	}
-	// One card at a time: it replaces a pause, and a part's need joins an
-	// open card.
-	if !s.Wait.asks() {
-		wait, err := e.accessWait(ctx, s, need)
-		if err != nil || wait == nil {
-			return false, err
-		}
-		s.mu.Lock()
-		s.Wait = wait
-		s.mu.Unlock()
+	wait, err := e.accessWait(ctx, s, need)
+	if err != nil || wait == nil && !s.Wait.asks() {
+		return false, err
 	}
+	// One card at a time: it replaces a pause, and a part with the same need
+	// joins an open card. One with another need asks once that is answered. A
+	// card without parts already holds them all.
 	s.mu.Lock()
-	if parts := &s.Wait.Payload.Parts; part != "" && !slices.Contains(*parts, part) {
+	all := s.Wait.asks() && len(s.Wait.Payload.Parts) == 0
+	if !s.Wait.asks() {
+		s.Wait = wait
+	}
+	parts := &s.Wait.Payload.Parts
+	if wait == nil || wait.Payload.Grant != s.Wait.Payload.Grant {
+		parts = &s.Wait.Payload.Later
+	}
+	if part != "" && !all && !slices.Contains(*parts, part) {
 		*parts = append(*parts, part)
 	}
 	s.mu.Unlock()

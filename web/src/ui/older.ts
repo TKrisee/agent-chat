@@ -33,3 +33,11 @@ export function prependOlder<T extends { id: string }>(page: T[], loaded: T[]): 
   const seen = new Set<string>();
   return [...page.filter(m => !have.has(m.id) && !seen.has(m.id) && seen.add(m.id)), ...loaded];
 }
+
+/** The loaded messages of a chat, in order. `live` starts with the oldest message the app sent; one from before
+ * that is in it because it changed, so it only replaces its copy on an older page. */
+export function inOrder<T extends { id: string; seq?: number }>(older: T[], live: T[]): T[] {
+  const first = live[0]?.seq ?? 0;
+  const changed = new Map(live.filter(m => m.seq && m.seq < first).map(m => [m.id, m]));
+  return [...older.map(m => changed.get(m.id) ?? m), ...live.filter(m => !changed.has(m.id))];
+}

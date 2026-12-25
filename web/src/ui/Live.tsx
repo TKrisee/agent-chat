@@ -1,17 +1,16 @@
-import { useEffect, useRef, useState } from 'preact/hooks';
+import { useEffect, useState } from 'preact/hooks';
 import { usageWindowNotes, windowName } from './when';
-import type { JSX } from 'preact';
-import type { Engine, Part, ProjectFile, Snapshot } from '../contract';
+import type { Engine, Member, Part, Project, ProjectFile, Snapshot } from '../contract';
 import { Doing } from './Doing';
 import type { ViewerItem } from './Overlays';
 import { RulesTab } from './Rules';
-import { fmt, partLabel, partPill, projectDot, tildeHome } from './format';
+import { fmt, projectDot } from './format';
+import { plain } from './Markdown';
+import { milestoneOf, partGroups, partsAtWork, partsDone } from './plan';
 import { byProviderName, modelLine, providerName } from './providers';
 
-const dotFor = (st: string) => st === 'merged' ? 'done' : st === 'queued' || st === 'cancelled' ? 'idle' : 'work';
-
 function Slots({ s }: { s: Snapshot }) {
-  const used = s.parts.filter(p => p.status === 'running').length;
+  const used = partsAtWork(s).length;
   const cap = s.settings.workerLimit;
   return <>
     <div class="lbl"><span>Worker slots (all projects)</span><span>{Math.min(used, cap)} / {cap}</span></div>
@@ -76,19 +75,27 @@ export function ShopLive({ s, go }: { s: Snapshot; go: (id: string) => void }) {
   );
 }
 
-export function ProjectPanel({ s, engine, projectId, onOpenPart, onOpenFile }: {
-  s: Snapshot; engine: Engine; projectId: string; onOpenPart: (id: string) => void; onOpenFile: (items: ViewerItem[], index: number) => void;
+const panelTabs = { now: 'Now', plan: 'Plan', rules: 'Rules', files: 'Files' };
+
+export function ProjectPanel({ s, engine, projectId, go, onOpenPart, onOpenFile }: {
+  s: Snapshot; engine: Engine; projectId: string; go: (channelId: string, messageId?: string) => void;
+  onOpenPart: (id: string) => void; onOpenFile: (items: ViewerItem[], index: number) => void;
 }) {
-  const [tab, setTab] = useState<'live' | 'rules' | 'files'>('live');
-  const tabs = <span class="right-tabs">{([['live', 'Live'], ['rules', 'Rules'], ['files', 'Files']] as const).map(([id, label]) =>
-    <button type="button" class={tab === id ? 'on' : ''} onClick={() => setTab(id)}>{label}</button>)}</span>;
-  if (tab === 'rules') return <RulesTab key={projectId} engine={engine} projectId={projectId} rules={s.projects.find(x => x.id === projectId)!.rules} tabs={tabs} />;
-  return tab === 'live' ? <ProjectLive s={s} projectId={projectId} onOpenPart={onOpenPart} tabs={tabs} />
-    : <FilesTab engine={engine} projectId={projectId} tabs={tabs} onOpenFile={onOpenFile} seq={s.seq} />;
+  const [tab, setTab] = useState<keyof typeof panelTabs>('now');
+  const project = s.projects.find(x => x.id === projectId)!;
+  return <aside class="right" aria-label="Project">
+    <div class="rh right-tabs">{(Object.keys(panelTabs) as (keyof typeof panelTabs)[]).map(id =>
+      <button type="button" class={tab === id ? 'on' : ''} aria-pressed={tab === id} onClick={() => setTab(id)}>{panelTabs[id]}</button>)}</div>
+    <div class="rb" key={`${projectId} ${tab}`}>
+      {tab === 'now' ? <Now s={s} project={project} engine={engine} go={go} onOpenPart={onOpenPart} onPlan={() => setTab('plan')} />
+        : tab === 'plan' ? <Plan s={s} project={project} onOpenPart={onOpenPart} />
+        : tab === 'rules' ? <RulesTab engine={engine} projectId={projectId} rules={project.rules} />
+        : <FilesTab engine={engine} projectId={projectId} onOpenFile={onOpenFile} seq={s.seq} />}
+    </div></aside>;
 }
 
-function FilesTab({ engine, projectId, tabs, onOpenFile, seq }: {
-  engine: Engine; projectId: string; tabs: JSX.Element; onOpenFile: (items: ViewerItem[], index: number) => void; seq: number;
+function FilesTab({ engine, projectId, onOpenFile, seq }: {
+  engine: Engine; projectId: string; onOpenFile: (items: ViewerItem[], index: number) => void; seq: number;
 }) {
   const [files, setFiles] = useState<ProjectFile[] | null>(null);
   const [problem, setProblem] = useState('');
@@ -96,7 +103,7 @@ function FilesTab({ engine, projectId, tabs, onOpenFile, seq }: {
   const items: ViewerItem[] = (files ?? []).map(f => ({ attachment: f, messageId: f.messageId, channelId: f.channelId, at: f.at, authorName: f.authorName }));
   const images = items.filter(x => x.attachment.kind === 'image');
   const others = items.filter(x => x.attachment.kind !== 'image');
-  return <aside class="right" aria-label="Project files"><div class="rh">Files {tabs}</div><div class="rb">
+  return <>
     {problem && <p class="send-error">{problem}</p>}
     {files === null && !problem && <p class="muted">Loading…</p>}
     {files?.length === 0 && <p class="muted">No files yet. Paste, drop or use + in the chat. Agents attach their outputs here too.</p>}
@@ -104,66 +111,72 @@ function FilesTab({ engine, projectId, tabs, onOpenFile, seq }: {
       <div class="files-grid">{images.map(x => <button type="button" title={x.attachment.name} onClick={() => onOpenFile(items, items.indexOf(x))}><img src={x.attachment.url} alt={x.attachment.name} /></button>)}</div></>}
     {others.length > 0 && <><div class="lbl"><span>Files</span><span>{others.length}</span></div>
       {others.map(x => <button type="button" class="file-row" onClick={() => onOpenFile(items, items.indexOf(x))}><b>{x.attachment.kind.toUpperCase()}</b> {x.attachment.name}<span class="muted" style="margin-left:auto">{x.authorName}</span></button>)}</>}
-  </div></aside>;
+  </>;
 }
 
-function FolderLine({ path, label }: { path: string; label: string }) {
-  const [copied, setCopied] = useState(false);
-  return <div class="folder-line">
-    <div class="lbl"><span>{label}</span></div>
-    <button type="button" class="folder-path" title={`${path}\nClick to copy`} onClick={() => {
-      void navigator.clipboard?.writeText(path).then(() => { setCopied(true); setTimeout(() => setCopied(false), 1200); });
-    }}><code>{tildeHome(path)}</code><span class="muted">{copied ? 'Copied' : 'Copy'}</span></button>
-  </div>;
+/** What happens in the project at this moment, and what waits for the operator. */
+function Now({ s, project: p, engine, go, onOpenPart, onPlan }: {
+  s: Snapshot; project: Project; engine: Engine; go: (channelId: string, messageId?: string) => void; onOpenPart: (id: string) => void; onPlan: () => void;
+}) {
+  const atWork = partsAtWork(s);
+  const working = atWork.filter(x => x.projectId === p.id);
+  const { done, all, percent } = partsDone(s.parts.filter(x => x.projectId === p.id && x.milestone === p.milestone?.index));
+  const milestone = milestoneOf(s, p);
+  const asks = s.inbox.filter(i => i.projectId === p.id && i.kind === 'question' && !i.resolved);
+  const members = s.members.filter(m => m.projectId === p.id);
+  const others = members.filter(m => (m.kind === 'lead' || m.kind === 'tester') && m.state === 'running');
+  const reviewer = members.find(m => m.kind === 'reviewer');
+  const model = (on: Part | Member) => <small>{modelLine(on, s.settings.providers)}</small>;
+  const activity = (partId?: string) => s.activity[s.channels.find(c => c.projectId === p.id && (partId ? c.partId === partId : c.kind === 'project'))?.id ?? ''];
+  return <>
+    <p class="pm"><span class={`dot ${projectDot(p.status)}`}></span> {p.statusText}</p>
+    {p.detail && <details class="sys-detail"><summary>Details</summary><pre>{p.detail}</pre></details>}
+    {milestone && <button type="button" class="now-plan" title={milestone.title} onClick={onPlan}>
+      <span class="muted">Milestone {milestone.index} of {milestone.total}</span>
+      <b>{milestone.name || milestone.title}</b>
+      {all > 0 && <><div class="bar"><i style={`width:${percent}%`}></i></div><span class="muted">{done} of {all} parts done</span></>}
+    </button>}
+    {asks.length > 0 && <div class="lbl"><span>Needs you</span><span>{asks.length}</span></div>}
+    {asks.map(i => <button type="button" key={i.id} class="card men now-ask" onClick={() => { void engine.openInbox(i.id).catch(() => undefined); go(i.channelId, i.messageId); }}>
+      <b>{i.title}</b><span>{plain(i.preview)}</span></button>)}
+    <div class="lbl"><span>At work</span><span title="In all projects">{Math.min(atWork.length, s.settings.workerLimit)} of {s.settings.workerLimit} workers</span></div>
+    {others.length + working.length === 0 && <p class="pm">Nobody is at work right now.</p>}
+    {others.map(m => {
+      const doing = activity();
+      return <div key={m.id} class="now-row"><div class={`av ${m.kind === 'lead' ? 'lead' : 'in'}`}>{m.name[0]}</div>
+        <div><b>{m.name}</b>{doing?.text.startsWith(m.name) ? <Doing activity={{ ...doing, others: undefined }} beside={m.name} /> : <span class="doing-now">Working</span>}{model(m)}</div></div>;
+    })}
+    {working.map(x => {
+      const doing = activity(x.id);
+      const reviewed = reviewer && doing?.text.startsWith(reviewer.name);
+      return <button type="button" key={x.id} class="now-row" title="Open its thread" onClick={() => onOpenPart(x.id)}>
+        <div class={`av ${reviewed ? 'in' : 'w'}`}>{reviewed ? 'R' : `W${x.worker?.replace(/\D/g, '') ?? ''}`}</div>
+        <div><b>{fmt(x.title)}</b>{doing && <Doing activity={doing} beside={x.worker} />}{model(reviewed ? reviewer : x)}</div></button>;
+    })}
+  </>;
 }
 
-/** What needs a look comes first, what is over last. */
-const partOrder: Part['status'][] = ['blocked', 'running', 'queued', 'merged', 'cancelled'];
-
-function ProjectLive({ s, projectId, onOpenPart, tabs }: { s: Snapshot; projectId: string; onOpenPart: (id: string) => void; tabs?: JSX.Element }) {
-  const p = s.projects.find(x => x.id === projectId)!;
-  const ms = s.milestones.filter(m => m.projectId === projectId && m.state !== 'dropped').sort((a, b) => a.index - b.index);
-  const active = ms.find(m => m.state === 'current')?.index ?? p.milestone?.index;
-  const parts = s.parts.filter(x => x.projectId === projectId && (!x.milestone || x.milestone === active))
-    .sort((a, b) => partOrder.indexOf(a.status) - partOrder.indexOf(b.status));
-  const members = s.members.filter(m => m.projectId === projectId && (m.kind === 'lead' || m.state !== 'offline'));
-  const done = ms.filter(m => m.state === 'done').length;
-  const count = (st: string) => parts.filter(x => x.status === st).length;
-  const current = useRef<HTMLDivElement>(null);
-  // The list of milestones opens at the current one, with the one before it.
-  useEffect(() => { const row = current.current, list = row?.parentElement; if (row && list) list.scrollTop = row.offsetTop - list.offsetTop - 30; }, [projectId, active]);
-  return (
-    <aside class="right" aria-label="Project live status"><div class="rh">Live {p.rev > 0 && <span class="pill acc">rev {p.rev}</span>}{tabs}</div><div class="rb">
-      <p class="pm"><span class={`dot ${projectDot(p.status)}`}></span> {p.statusText}</p>
-      {p.detail && <details class="sys-detail"><summary>Details</summary><pre>{p.detail}</pre></details>}
-      {p.folders.map((f, i) => <FolderLine key={f.id} path={f.path} label={p.folders.length === 1 ? 'Folder' : i === 0 ? `${f.name} (main folder)` : f.name} />)}
-      {ms.length > 0 && <>
-        <div class="lbl"><span>Milestones</span><span>{done} / {ms.length}</span></div>
-        <div class="ms long">{ms.map(m => <div class="r" ref={m.state === 'current' ? current : undefined} style={m.state === 'next' ? 'color:var(--tx3)' : ''}><span class={`ck ${m.state === 'done' ? 'y' : m.state === 'current' ? 'c' : 'n'}`}>{m.state === 'done' ? '✓' : ''}</span>{m.state === 'current' ? <b style="color:var(--tx0)">M{m.index} {m.title}</b> : `M${m.index} ${m.title}`}</div>)}</div>
-        <div class="bar"><i style={`width:${Math.min(100, Math.round((done + (active && done < ms.length && parts.length ? count('merged') / parts.length : 0)) / ms.length * 100))}%`}></i></div>
-      </>}
-      {parts.length > 0 && <>
-        <div class="lbl"><span>Parts</span><span>{count('merged')} of {parts.length} done</span></div>
-        <p class="pm">Finished parts are delivered together when the milestone is ready.</p>
-        <div class="long most">{parts.map(x => {
-          const thread = s.channels.find(channel => channel.kind === 'thread' && channel.partId === x.id);
-          const agent = [x.folder && `in ${x.folder}`, x.worker, modelLine(x, s.settings.providers)].filter(Boolean).join(', ');
-          return <div key={x.id} class="part" data-part-status={x.status}>
-            <div class="pt"><span class={`dot ${dotFor(x.status)}`}></span>
-              {thread ? <button class="part-link part-title" type="button" aria-label={`Open thread: ${x.title}`} onClick={() => onOpenPart(x.id)}>{x.title}</button> : <span class="part-title">{fmt(x.title)}</span>}
-              <span class={`pill ${partPill(x.status)}`}>{partLabel(x.status)}</span>
-            </div>
-            {agent && <div class="pm">{agent}</div>}
-            {thread && s.activity[thread.id] && <div class="pm part-now"><Doing activity={s.activity[thread.id]} beside={x.worker} /></div>}
-            {x.note && <div class="pm part-note" title={x.note}>{fmt(x.note)}</div>}
-          </div>;
-        })}</div>
-      </>}
-      <Slots s={s} />
-      <div class="lbl"><span>Members</span></div>
-      <div class="long">{members.map(m => <div key={m.id} class="member"><div class={`av ${m.kind === 'lead' ? 'lead' : 'w'}`}>{m.name[0] + m.name.replace(/\D/g, '')}<span class="pres" style={`background:${m.state === 'running' ? 'var(--acc)' : 'var(--tx3)'}`}></span></div>
-        <div><div class="nm2">{m.name}{m.kind === 'worker' && m.doing && <span class="doing">: {m.doing}</span>}</div>
-          <div class="ms2"><span>{modelLine(m, s.settings.providers)}</span> <span class={m.state}>{m.state}</span></div></div></div>)}</div>
-    </div></aside>
-  );
+/** The milestones, each with its parts. The current one is open. */
+function Plan({ s, project, onOpenPart }: { s: Snapshot; project: Project; onOpenPart: (id: string) => void }) {
+  const milestones = s.milestones.filter(m => m.projectId === project.id && m.state !== 'dropped').sort((a, b) => a.index - b.index);
+  if (!milestones.length) return <p class="pm">The milestones appear here once the project has started.</p>;
+  return <>{milestones.map(m => {
+    const parts = s.parts.filter(x => x.projectId === project.id && x.milestone === m.index);
+    const { done, all, percent } = partsDone(parts);
+    const groups = partGroups(parts);
+    return <details key={m.id} class={`mile ${m.state}`} open={m.state === 'current'}>
+      <summary><span class={`ck ${m.state === 'done' ? 'y' : m.state === 'current' ? 'c' : 'n'}`}>{m.state === 'done' ? '✓' : ''}</span>
+        <b title={m.title}>{m.name || m.title}</b>{all > 0 && <span class="muted">{m.state === 'done' ? `${all} ${all === 1 ? 'part' : 'parts'}` : `${done} of ${all}`}</span>}</summary>
+      {m.name && <p class="pm">{m.title}</p>}
+      {m.state === 'current' && all > 0 && <div class="bar"><i style={`width:${percent}%`}></i></div>}
+      {!parts.length && <p class="pm">The Lead plans its parts when it is about to start.</p>}
+      {groups.map(group => <details key={group.status} class="mile-parts" open={groups.length === 1 || group.status === 'running' || group.status === 'blocked'}>
+        <summary>{group.label} <span class="muted">{group.parts.length}</span></summary>
+        {group.parts.map(x => <button type="button" key={x.id} class="mile-part" title={modelLine(x, s.settings.providers) || undefined} disabled={!s.channels.some(c => c.partId === x.id)} onClick={() => onOpenPart(x.id)}>
+          <span>{fmt(x.title)}</span><span class="muted">{x.worker}</span>
+          {(x.folder || (x.note && x.status !== 'merged')) && <small>{[x.folder && `In ${x.folder}`, x.status !== 'merged' && x.note && plain(x.note)].filter(Boolean).join('. ')}</small>}
+        </button>)}
+      </details>)}
+    </details>;
+  })}</>;
 }

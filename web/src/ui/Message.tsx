@@ -1,10 +1,11 @@
-import { useEffect, useRef, useState } from 'preact/hooks';
+import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
 import { Icon } from './icons';
 import { EmojiPicker } from './EmojiPicker';
 import type { Message as M, Card, ChannelKind, Engine, Project } from '../contract';
 import { bytes, fmt, partLabel, partPill, time } from './format';
 import { Markdown, isBlock } from './Markdown';
 import { changedFiles, grantCard, startLines } from './cards';
+import { withDay } from './when';
 
 const avClass = (k: M['author']['kind']) => k === 'operator' ? 'op' : k === 'lead' ? 'lead' : k === 'intake' ? 'in' : k === 'worker' ? 'w' : 'sysav';
 const avText = (m: M, me: string) => m.author.kind === 'operator' ? me : m.author.kind === 'intake' ? 'IN' : m.author.kind === 'worker' ? 'W' + m.author.name.replace(/\D/g, '') : m.author.kind === 'app' ? 'A' : m.author.name[0];
@@ -87,7 +88,7 @@ function CardView({ c, onChannel, onAnswer, onChooseFolder, onOpenPart, onLaunch
       </div>);
     case 'replan': return (
       <div class="card"><div class="ct">The plan changed</div>
-        <div class="kv">{([['New or redone', c.added], ['Dropped', c.cancelled], ['Goes on', c.kept]] as const).map(([label, parts]) => parts.length > 0 && <><span class="k">{label}</span><span>{parts.join(', ')}</span></>)}</div>
+        <div class="kv">{([['New or redone', c.added], ['Dropped', c.cancelled], ['Goes on', c.kept.length > 3 ? [`${c.kept.length} other parts`] : c.kept]] as const).map(([label, parts]) => parts.length > 0 && <><span class="k">{label}</span><span>{parts.join(', ')}</span></>)}</div>
       </div>);
     case 'question': {
       if (c.start) return <StartCardView c={c} start={c.start} project={project} onChannel={onChannel} onAnswer={onAnswer} onChooseFolder={onChooseFolder} received={received} />;
@@ -258,6 +259,47 @@ function Menu({ m, mine, agentMemberId, actions, anchor, close, onOpenThread, on
   </div>;
 }
 
+/** The text is read as Markdown once and drawn again only when the message changes, which keeps a long chat quick. */
+function MessageText({ m, onChannel }: { m: M; onChannel: (s: string) => void }) {
+  const latest = useRef(onChannel);
+  latest.current = onChannel;
+  return useMemo(() => messageText(m, slug => latest.current(slug)), [m]);
+}
+
+function messageText(m: M, onChannel: (s: string) => void) {
+  const text = displayText(m);
+  if (!text && !m.skill) return null;
+  const block = isBlock(text);
+  return <div class="tx">{m.skill && <span class="skill-chip" title="Skill command">/{m.skill}</span>}{m.skill && text && !block ? ' ' : ''}
+    {block ? <Markdown text={text} chat onChannel={onChannel} /> : fmt(text, onChannel)}{m.edited && <span class="edited">(edited)</span>}</div>;
+}
+
+/** The files, the card and the details that come with a message. */
+function Enclosed({ m, actions, onChannel, onOpenPart }: { m: M; actions: MessageActions; onChannel: (s: string) => void; onOpenPart?: (partId: string) => (() => void) | undefined }) {
+  return <>
+    <AttachmentList m={m} onOpen={actions.onOpenAttachment && (i => actions.onOpenAttachment!(m, i))} />
+    {m.card && <CardView c={m.card} onChannel={onChannel} onAnswer={optionId => actions.onAnswer?.(m, optionId)} onChooseFolder={actions.onChooseFolder && (() => actions.onChooseFolder?.(m))} onOpenPart={onOpenPart} onLaunch={m.card.type === 'delivery' ? actions.onLaunch : undefined} launch={actions.launch} project={actions.project} received={actions.answerReceived?.(m)} />}
+    {m.detail && <details class="sys-detail"><summary>Details</summary><pre>{m.detail}</pre></details>}
+  </>;
+}
+
+/** A pinned message in the list of pins: the whole message, with its pictures, videos and card. */
+export function PinnedMessage({ m, me, actions, onChannel, onOpenPart, onJump }: {
+  m: M; me: string; actions: MessageActions; onChannel: (s: string) => void; onOpenPart: (partId: string) => (() => void) | undefined; onJump: () => Promise<void>;
+}) {
+  const [jumping, setJumping] = useState(false);
+  return <article class="pin">
+    <div class={`av ${avClass(m.author.kind)}`}>{avText(m, me)}</div>
+    <div class="mb">
+      <div class="mh"><span class="n">{m.author.name}</span><span class="tm">{withDay(m.at)}</span></div>
+      <MessageText m={m} onChannel={onChannel} />
+      <Enclosed m={m} actions={actions} onChannel={onChannel} onOpenPart={onOpenPart} />
+    </div>
+    <div class="pin-do"><button type="button" class="btn" aria-busy={jumping} disabled={jumping} onClick={() => { setJumping(true); void onJump(); }}>{jumping && <i class="spin"></i>} Jump</button>
+      <button type="button" class="x" title="Unpin" aria-label="Unpin" onClick={() => actions.onPin?.(m, false)}>✕</button></div>
+  </article>;
+}
+
 export function MessageView({ m, me, onChannel, onOpenChannel, linkedKind, onOpenPart, onJump, replying, actions = {}, agentMemberId, recipientName }: {
   m: M; me: string; onChannel: (s: string) => void; onOpenChannel?: (id: string) => void; linkedKind?: ChannelKind;
   onOpenPart?: (partId: string) => (() => void) | undefined; onJump: (id: string) => void;
@@ -285,7 +327,6 @@ export function MessageView({ m, me, onChannel, onOpenChannel, linkedKind, onOpe
   const mine = m.author.kind === 'operator';
   const answersMe = !mine && !m.targetMemberId && m.replyTo?.authorKind === 'operator';
   const cls = ['m', m.replyTo ? 'rep' : '', m.mentionsMe || answersMe ? 'hl' : '', replying ? 'replying' : '', m.pinned ? 'pinned' : ''].filter(Boolean).join(' ');
-  const text = displayText(m);
   const openThread = m.threadOf ? onOpenPart?.(m.threadOf) : undefined;
   const react = (emoji: string) => actions.onReact?.(m, emoji, !m.reactions.some(r => r.emoji === emoji && !r.by));
   const addReaction = {
@@ -320,13 +361,9 @@ export function MessageView({ m, me, onChannel, onOpenChannel, linkedKind, onOpe
               <div class="edit-hint">Esc to cancel, Enter to save.{m.waiting ? '' : ' An agent may already have acted on the original.'}</div>
               {editError && <div class="send-error" role="alert">{editError}</div>}
             </form>
-          : (text || m.skill) && (text && isBlock(text)
-            ? <div class="tx">{m.skill && <span class="skill-chip" title="Skill command">/{m.skill}</span>}<Markdown text={text} chat onChannel={onChannel} />{m.edited && <span class="edited">(edited)</span>}</div>
-            : <div class="tx">{m.skill && <span class="skill-chip" title="Skill command">/{m.skill}</span>}{m.skill && text ? ' ' : ''}{fmt(text, onChannel)}{m.edited && <span class="edited">(edited)</span>}</div>)}
+          : <MessageText m={m} onChannel={onChannel} />}
         {m.edited?.consumedBefore && editing === null && <div class="note">The agent had already read the original. Your edit goes to its next turn. Anything already done stays done.</div>}
-        <AttachmentList m={m} onOpen={actions.onOpenAttachment && (i => actions.onOpenAttachment!(m, i))} />
-        {m.card && <CardView c={m.card} onChannel={onChannel} onAnswer={optionId => actions.onAnswer?.(m, optionId)} onChooseFolder={actions.onChooseFolder && (() => actions.onChooseFolder?.(m))} onOpenPart={onOpenPart} onLaunch={m.card.type === 'delivery' ? actions.onLaunch : undefined} launch={actions.launch} project={actions.project} received={actions.answerReceived?.(m)} />}
-        {m.detail && <details class="sys-detail"><summary>Details</summary><pre>{m.detail}</pre></details>}
+        <Enclosed m={m} actions={actions} onChannel={onChannel} onOpenPart={onOpenPart} />
         {m.waiting && <div class="note waiting">Waiting for {recipientName ?? 'the Lead'}</div>}
         {m.reactions.length > 0 && <div class="reacts">{[...new Set(m.reactions.map(r => r.emoji))].map(emoji => {
           const by = new Set(m.reactions.filter(r => r.emoji === emoji).map(r => r.by ?? 'You'));

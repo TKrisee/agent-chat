@@ -1,11 +1,16 @@
 package project
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/TKrisee/slop-machine/internal/runner"
+	"github.com/TKrisee/slop-machine/internal/workspace"
 )
 
 func rulesOf(t *testing.T, f *chatFixture) []string {
@@ -153,5 +158,22 @@ func TestARuleChangedDuringAReviewHoldsForTheFix(t *testing.T) {
 	}
 	if len(m.turns) != 2 || strings.Contains(m.turns[0], rule) || !strings.Contains(m.turns[1], rule) {
 		t.Errorf("the worker reads: %q", m.turns)
+	}
+}
+
+// The project's rules hold for a merge conflict like for any other work.
+func TestWhoResolvesAConflictKnowsTheRules(t *testing.T) {
+	t.Parallel()
+	f := newChatFixture(t)
+	if _, err := f.cfg.Store.ChangeRules(t.Context(), f.state.ProjectID, nil, []string{"Prices are in euros."}); err != nil {
+		t.Fatal(err)
+	}
+	var asked string
+	_, _ = f.resolveConflicts(t.Context(), f.state, scriptedChannel(func(_ context.Context, turn runner.TurnOptions) (*runner.Turn, error) {
+		asked = turn.Input
+		return nil, errors.New("enough")
+	}), workspace.Integration{Conflicts: []string{"prices.txt"}}, "Preserve both parts.", "Prices")
+	if !strings.Contains(asked, "prices.txt") || !strings.Contains(asked, "Prices are in euros.") {
+		t.Fatalf("asked: %q", asked)
 	}
 }

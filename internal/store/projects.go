@@ -181,7 +181,7 @@ func (s *Store) SaveDelivery(ctx context.Context, input DeliveryInput) (Message,
 		}
 		if err := writeMilestone(ctx, tx, channel.ID, Milestone{
 			ID: milestoneID(project.ID, input.Milestone), ProjectID: project.ID, Index: input.Milestone,
-			Title: input.Title, State: "done",
+			Name: input.Name, Title: input.Title, State: "done",
 		}); err != nil {
 			return Message{}, err
 		}

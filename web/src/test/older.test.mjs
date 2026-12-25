@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { it } from 'node:test';
-import { olderPager, prependOlder } from '../ui/older.ts';
+import { inOrder, olderPager, prependOlder } from '../ui/older.ts';
 
 const page = (...seqs) => seqs.map(seq => ({ id: `m${seq}`, seq }));
 
@@ -39,4 +39,10 @@ it('never shows a message twice when the same page arrives again', () => {
   const loaded = prependOlder(page(1, 2), page(3));
   assert.deepEqual(prependOlder(page(1, 2), loaded).map(m => m.id), ['m1', 'm2', 'm3']);
   assert.deepEqual(prependOlder([...page(1), ...page(1)], []).map(m => m.id), ['m1']);
+});
+
+it('keeps a changed old message in its place, and leaves it out while its page is not loaded', () => {
+  const live = [...page(201, 202), { id: 'm5', seq: 5, pinned: false }];
+  assert.deepEqual(inOrder([], live), page(201, 202));
+  assert.deepEqual(inOrder(page(4, 5, 6), live), [...page(4), live[2], ...page(6, 201, 202)]);
 });

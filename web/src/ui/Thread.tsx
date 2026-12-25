@@ -6,50 +6,39 @@ import { Doing } from './Doing';
 import { MessageView, hasRow, type MessageActions } from './Message';
 import { unanswered } from './cards';
 import { modelLine } from './providers';
-import { olderPager, prependOlder } from './older';
+import { jumpTo, type Focus } from './Chat';
+import { useOlder } from './useOlder';
 
 /** A part's conversation, shown in the main chat area; its details sit in the side panel (PartInfo). */
-export function PartThread({ channel, part, s, engine, onClose, actions, focusMessage }: {
-  channel: Channel | undefined; part: Part; s: Snapshot; engine: Engine; onClose: () => void; actions: MessageActions; focusMessage?: string;
+export function PartThread({ channel, part, s, engine, onClose, actions, focus }: {
+  channel: Channel | undefined; part: Part; s: Snapshot; engine: Engine; onClose: () => void; actions: MessageActions; focus?: Focus;
 }) {
   const owner = s.channels.find(c => c.projectId === part.projectId && c.kind === 'project');
   // The part's own record, and what the project chat says to and from its worker.
   const workerId = `worker:${part.id}`;
-  const [older, setOlder] = useState<M[]>([]);
-  const [exhausted, setExhausted] = useState(false);
   const live = [...(channel ? s.messages[channel.id] ?? [] : []), ...(owner ? (s.messages[owner.id] ?? []).filter(m => m.author.id === workerId || m.targetMemberId === workerId) : [])];
+  // Both start with their oldest loaded message; from the later of the two on, nothing is missing.
+  const from = Math.max(...[channel, owner].map(c => c && s.messages[c.id]?.[0]?.seq || 0)) || undefined;
+  const { older, loadOlder } = useOlder(from, before => engine.history(owner!.id, { threadOf: part.id, before, limit: 100 }));
   const messages = unanswered([...new Map([...older, ...live].map(m => [m.id, m])).values()]
     .sort((a, b) => (a.seq ?? 0) - (b.seq ?? 0) || a.at.localeCompare(b.at)));
-  const [pager] = useState(() => olderPager(before => engine.history(owner!.id, { threadOf: part.id, before, limit: 100 })));
-  const loadOlder = async () => {
-    if (!owner || exhausted) return false;
-    const got = await pager(messages.find(m => m.seq)?.seq).catch(() => null);
-    if (!got || got.joined) return false;
-    if (got.page.length < 100) setExhausted(true);
-    setOlder(o => prependOlder(got.page, o));
-    return got.page.length > 0;
-  };
   const members = s.members.filter(m => m.projectId === part.projectId);
   const worker = members.find(m => m.id === workerId) ?? null;
   const [replyTo, setReplyTo] = useState<M | null>(null);
   const [target, setTarget] = useState<Member | null>(worker);
   const content = useRef<HTMLDivElement>(null);
   useEffect(() => {
-    if (!focusMessage) return;
-    let active = true;
+    if (!focus) return;
+    let open = true;
     void (async () => {
-      for (let i = 0; active && i < 10; i++) {
-        const target = document.getElementById(`msg-${focusMessage}`);
-        if (target) { target.scrollIntoView({ block: 'center' }); return; }
-        if (!(await loadOlder())) return;
-        await new Promise(resolve => requestAnimationFrame(resolve));
-      }
+      if (!document.getElementById(`msg-${focus.id}`)) await loadOlder(focus.id);
+      requestAnimationFrame(() => { if (open) jumpTo(focus.id); });
     })();
-    return () => { active = false; };
-  }, [focusMessage]);
+    return () => { open = false; };
+  }, [focus]);
   useEffect(() => {
     const list = content.current;
-    if (list && !focusMessage && older.length === 0) list.scrollTop = list.scrollHeight;
+    if (list && !focus && older.length === 0) list.scrollTop = list.scrollHeight;
   }, [part.id, messages.length]);
 
   return <main class="main part-thread" aria-label="Part thread">

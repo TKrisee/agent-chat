@@ -1,9 +1,8 @@
 import { useEffect, useRef, useState } from 'preact/hooks';
-import type { JSX } from 'preact';
 import type { Engine, Rule } from '../contract';
 
 /** The right panel's list of what holds for all work on the project. */
-export function RulesTab({ engine, projectId, rules, tabs }: { engine: Engine; projectId: string; rules: Rule[]; tabs: JSX.Element }) {
+export function RulesTab({ engine, projectId, rules }: { engine: Engine; projectId: string; rules: Rule[] }) {
   const [editing, setEditing] = useState('');
   const [problem, setProblem] = useState('');
   const change = async (id: string, text: string) => {
@@ -16,7 +15,7 @@ export function RulesTab({ engine, projectId, rules, tabs }: { engine: Engine; p
       throw e;
     }
   };
-  return <aside class="right" aria-label="Project rules"><div class="rh">Rules {tabs}</div><div class="rb">
+  return <>
     <p class="pm">What always holds in this project. Every agent gets these rules with its work. Tell the Lead a new one in the chat, or write it here.</p>
     {rules.map(rule => editing === rule.id
       ? <RuleField key={rule.id} label="Change the rule" text={rule.text} save={text => change(rule.id, text).then(() => setEditing(''))} close={() => setEditing('')} />
@@ -26,7 +25,7 @@ export function RulesTab({ engine, projectId, rules, tabs }: { engine: Engine; p
       </div>)}
     <RuleField label="Add a rule" text="" save={text => change('', text)} />
     {problem && <p class="send-error" role="alert">{problem}</p>}
-  </div></aside>;
+  </>;
 }
 
 function RuleField({ label, text, save, close }: { label: string; text: string; save: (text: string) => Promise<void>; close?: () => void }) {

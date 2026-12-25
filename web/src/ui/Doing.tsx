@@ -6,7 +6,7 @@ export function Doing({ activity: { text, since, others }, beside }: { activity:
   const [, tick] = useState(0);
   useEffect(() => { const timer = setInterval(() => tick(n => n + 1), 10_000); return () => clearInterval(timer); }, []);
   const minutes = since ? Math.floor((Date.now() - Date.parse(since)) / 60_000) : 0;
-  const own = beside && [': ', ' is '].map(joint => beside + joint).find(start => text.startsWith(start));
+  const own = beside && [': ', ' is ', ' '].map(joint => beside + joint).find(start => text.startsWith(start));
   const shown = own ? text[own.length].toUpperCase() + text.slice(own.length + 1) : text;
   return <span class="doing-now">{shown.replace(/`/g, '')}{minutes > 0 && <span class="muted"> ({minutes} min)</span>}{others && <span class="muted"> · {others} more at work</span>}</span>;
 }

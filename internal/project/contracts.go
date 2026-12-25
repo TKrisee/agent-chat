@@ -24,6 +24,7 @@ type requirement struct {
 
 type milestone struct {
 	Number       int      `json:"n"`
+	Name         string   `json:"name,omitempty"`
 	Title        string   `json:"title"`
 	Goal         string   `json:"goal,omitempty"`
 	Requirements []string `json:"requirements"`

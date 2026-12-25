@@ -117,7 +117,7 @@ export interface Part {
 }
 /** What is being done in a chat, since when, and how many others are at work there. */
 export interface Activity { text: string; since?: string; others?: number }
-export interface Milestone { id: string; projectId: string; index: number; title: string; state: 'done' | 'current' | 'next' | 'dropped'; worked?: number; since?: string }
+export interface Milestone { id: string; projectId: string; index: number; name?: string; title: string; state: 'done' | 'current' | 'next' | 'dropped'; worked?: number; since?: string }
 export interface Member { id: string; projectId: string; name: string; kind: 'lead' | 'worker' | 'tester' | 'reviewer'; provider: Provider; model: string; effort?: Effort; state: 'idle' | 'running' | 'waiting' | 'offline'; doing?: string;
   /** Seconds a worker took for its part in the runs that ended, and when the one that goes on began. */
   worked?: number; since?: string }

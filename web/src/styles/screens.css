@@ -12,7 +12,6 @@
 .part-link:hover{text-decoration:underline}
 .card .kv span{min-width:0;overflow-wrap:anywhere}
 .card .kv code{white-space:normal}
-.part-title{min-width:0;overflow-wrap:anywhere}
 .project-header .t,.project-header .pill{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .project-header .t{flex:0 1 auto;max-width:40%}
 .project-header .pill{display:block;flex:0 1 auto;max-width:40%;line-height:24px}
@@ -122,15 +121,69 @@ pre.check-output{max-height:220px;overflow:auto;white-space:pre-wrap;overflow-wr
 .action-error .x,.popover .x{background:transparent;border:0;color:var(--tx2);cursor:pointer}
 .popover{position:absolute;right:16px;top:60px;width:380px;max-height:80vh;overflow:auto;background:var(--bg1);border:1px solid var(--line2);border-radius:10px;box-shadow:0 14px 40px rgba(0,0,0,.5);padding:12px 14px;z-index:5;font-size:13px}
 .popover p{margin:6px 0}
-.pin-row{display:block;width:100%;text-align:left;background:transparent;border:0;border-top:1px solid var(--line);color:var(--tx1);font:inherit;font-size:13px;padding:8px 0;cursor:pointer}
-.pin-row .tm{margin-left:8px}
+/* Pins: each message whole, on a card of its own */
+.pins-pop{width:min(480px,calc(100% - 32px));padding:0;display:flex;flex-direction:column;overflow:hidden;background:var(--bg2)}
+.pins-pop .pop-head{align-items:center;margin:0;padding:12px 14px 12px 16px;border-bottom:1px solid var(--line2)}
+.pins-pop .pop-head b{font-size:16px}
+.pins{overflow:auto;padding:8px;display:flex;flex-direction:column;gap:8px}
+.pins>.muted{padding:4px 8px}
+.pin{position:relative;flex:none;display:flex;gap:14px;padding:14px 12px 16px;border:1px solid var(--line2);border-radius:8px;background:var(--bg1);font-size:14px;overflow-wrap:anywhere}
+.pin .att-btn,.pin .att-btn img,.pin .att-file{max-width:100%}
+.pin .att-played,.pin .att-played audio{width:100%}
+.pin .card{background:var(--bg2)}
+.pin-do{position:absolute;top:8px;right:8px;display:flex;align-items:center;gap:4px;opacity:0;background:var(--bg1);border-radius:6px}
+.pin:hover .pin-do,.pin-do:focus-within{opacity:1}
 .inbox-list{padding:16px 20px;gap:10px}
 .inbox-row{max-width:none;text-align:left;font:inherit;color:var(--tx1);cursor:pointer;width:100%}
 .inbox-row.unread{border-left-width:3px}
 .inbox-meta{font-size:12px;color:var(--tx3);margin:-2px 0 4px}
-.right-tabs{display:flex;gap:4px;margin-left:auto}
-.right-tabs button{background:transparent;border:0;color:var(--tx3);font:inherit;font-size:12px;cursor:pointer;padding:3px 6px;border-radius:6px}
-.right-tabs button.on{color:var(--acc);font-weight:700}
+.right .right-tabs{gap:0;padding:0 6px}
+.right-tabs button{flex:1;height:100%;background:transparent;border:0;border-bottom:2px solid transparent;color:var(--tx2);font:inherit;font-size:13px;font-weight:550;cursor:pointer}
+.right-tabs button:hover{color:var(--tx0)}
+.right-tabs button.on{color:var(--acc);border-color:var(--acc)}
+.right-tabs button:focus-visible,.now-plan:focus-visible,.now-ask:focus-visible,.now-row:focus-visible,.mile summary:focus-visible,.mile-part:focus-visible{outline:2px solid var(--acc);outline-offset:-2px;border-radius:6px}
+/* Now: the milestone in short, what waits for the operator, and one row for each agent at work */
+.now-plan b,.now-row b,.mile>summary b,.mile-part small{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden}
+.now-plan,.now-ask,.now-row,.mile-part{width:100%;background:transparent;border:0;padding:0;color:var(--tx1);font:inherit;text-align:left;cursor:pointer;overflow-wrap:anywhere}
+.now-plan{display:block;margin-top:12px;font-size:12.5px}
+.now-plan b{font-size:15px;font-weight:600;color:var(--tx0)}
+.now-plan .bar{margin:8px 0 6px}
+.now-ask{display:block;margin:0 0 8px;padding:9px 11px;border:1px solid var(--men);background:var(--men-bg);font-size:13px}
+.now-ask b{display:block;font-size:12.5px;font-weight:600;color:var(--men)}
+.now-ask span{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:4;overflow:hidden;color:var(--tx0)}
+.now-row{display:flex;gap:10px;width:calc(100% + 16px);margin:0 -8px;padding:7px 8px;border-radius:8px;font-size:12.5px;cursor:default}
+button.now-row{cursor:pointer}
+button.now-row:hover{background:var(--bg2)}
+.now-row .av{width:28px;height:28px;font-size:11px}
+.now-row div+div{min-width:0}
+.now-row b{font-size:13px;font-weight:600;color:var(--tx0)}
+.now-row .doing-now{color:var(--tx2)}
+.now-row small{display:block;font-size:12px;color:var(--tx3)}
+/* Plan: the milestones, and in each its parts by state */
+.mile{border-top:1px solid var(--line);font-size:13px}
+.mile:first-child{border-top:0}
+.mile summary{display:flex;align-items:center;gap:8px;list-style:none;cursor:pointer;color:var(--tx1)}
+.mile summary::-webkit-details-marker{display:none}
+.mile summary:hover{color:var(--tx0)}
+.mile>summary{min-height:44px;padding:6px 0}
+.mile>summary b{flex:1;min-width:0;font-size:14px;font-weight:600;overflow-wrap:anywhere}
+.mile.next>summary{color:var(--tx2)}
+.mile.current>summary{color:var(--tx0)}
+.mile summary .muted{flex:none;font-size:12.5px;font-weight:500}
+.mile .ck{width:17px;height:17px;border-radius:50%;display:grid;place-items:center;font-size:10px;font-weight:800;flex:none}
+.mile>:not(summary){margin-left:25px}
+.mile>.pm{color:var(--tx2);margin-bottom:8px}
+.mile>.bar{margin:0 0 6px 25px}
+.mile-parts summary{min-height:32px;gap:7px;font-weight:600}
+.mile-parts summary::before{content:"";width:6px;height:6px;border:solid var(--tx3);border-width:0 1.5px 1.5px 0;transform:rotate(-45deg);flex:none}
+.mile-parts[open]>summary::before{transform:rotate(45deg)}
+.mile-parts:last-child{margin-bottom:10px}
+.mile-part{display:flex;flex-wrap:wrap;justify-content:space-between;gap:0 10px;padding:5px 0 5px 13px}
+.mile-part span:first-child{flex:1;min-width:0}
+.mile-part .muted{flex:none;font-size:12px}
+.mile-part small{width:100%;font-size:12px;color:var(--tx3)}
+.mile-part:hover:not(:disabled){color:var(--acc)}
+.mile-part:disabled{cursor:default}
 .rule{display:flex;align-items:flex-start;gap:4px;border-top:1px solid var(--line)}
 .rule-text{flex:1;min-width:0;background:transparent;border:0;padding:8px 0;color:var(--tx1);font:inherit;font-size:13px;line-height:1.45;text-align:left;overflow-wrap:anywhere;white-space:pre-wrap;cursor:pointer}
 .rule-text:hover{color:var(--tx0)}
@@ -276,7 +329,6 @@ pre.check-output{max-height:220px;overflow:auto;white-space:pre-wrap;overflow-wr
 .dd.sel-scope{width:180px;flex:none}
 .role-pick .dd.sel-model{flex:1}
 .profile-table .dd{height:30px;font-size:12.5px;max-width:170px}
-.member .nm2 .doing{font-weight:400;color:var(--tx2)}
 /* Emoji picker (fixed; never clipped by the chat list) */
 .emoji-picker{position:fixed;z-index:60;width:300px;background:var(--bg1);border:1px solid var(--line2);border-radius:10px;box-shadow:0 14px 40px rgba(0,0,0,.5);padding:8px;display:flex;flex-direction:column;gap:6px}
 .emoji-picker .field{width:100%;min-width:0;padding:6px 9px;font-size:13px}
@@ -286,10 +338,6 @@ pre.check-output{max-height:220px;overflow:auto;white-space:pre-wrap;overflow-wr
 .ep-item{height:32px;border:0;border-radius:6px;background:transparent;font-size:19px;cursor:pointer;line-height:1}
 .ep-item:hover,.ep-item:focus-visible{background:var(--bg3);outline:none}
 .ep-none{padding:8px 4px;font-size:12.5px}
-.folder-path{display:flex;align-items:flex-start;gap:8px;width:100%;text-align:left;background:transparent;border:1px solid var(--line);border-radius:7px;padding:7px 9px;cursor:pointer;color:var(--tx1)}
-.folder-path:hover{background:var(--bg3)}
-.folder-path code{flex:1;min-width:0;font-size:12px;word-break:break-all;white-space:normal;background:none;border:0;padding:0}
-.folder-path .muted{flex:none;font-size:11.5px}
 /* Technical rows of one part fold into the latest */
 /* Markdown in chat: compact spacing, same look as the skill reader */
 .md em{font-style:italic} .md s{opacity:.7} .md a{color:var(--acc)} .md b{color:var(--tx0)}
@@ -372,9 +420,9 @@ pre.check-output{max-height:220px;overflow:auto;white-space:pre-wrap;overflow-wr
 .about-notes{margin:10px 0 12px;padding:10px 12px;border:1px solid var(--line);border-radius:8px;background:var(--bg0);max-height:320px;overflow:auto;font-size:13px}
 .head .shop-title{display:inline-flex;align-items:center;gap:7px}
 .item .ic.sy .icon{display:block}
-.pop-head .x,.popover .lbl .x,.folder-browser .x{width:30px;height:30px;display:grid;place-items:center;flex:none;border-radius:6px;font-size:16px;line-height:1;color:var(--tx1);transition:background-color .12s,color .12s}
-.pop-head .x:hover,.popover .lbl .x:hover,.folder-browser .x:hover{background:var(--bg4);color:var(--tx0)}
-.pop-head .x:focus-visible,.popover .lbl .x:focus-visible,.folder-browser .x:focus-visible{outline:2px solid var(--acc);outline-offset:1px}
+.pop-head .x,.pin-do .x{width:30px;height:30px;display:grid;place-items:center;flex:none;border-radius:6px;font-size:16px;line-height:1;color:var(--tx1);transition:background-color .12s,color .12s}
+.pop-head .x:hover,.pin-do .x:hover{background:var(--bg4);color:var(--tx0)}
+.pop-head .x:focus-visible,.pin-do .x:focus-visible{outline:2px solid var(--acc);outline-offset:1px}
 .answer-row.grant .grant-details{flex-basis:100%;margin:2px 0 0;padding:0;list-style:none;color:var(--tx2);font-size:12.5px;line-height:1.45}
 .answer-row.grant .grant-details b{color:var(--tx1);font-weight:600}
 .answer-row.grant .grant-hint{align-self:center;font-size:12.5px}

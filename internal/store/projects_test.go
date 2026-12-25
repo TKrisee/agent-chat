@@ -88,7 +88,7 @@ func TestProjectInputAndDeliverySurviveRestart(t *testing.T) {
 	}
 
 	delivery := DeliveryInput{
-		ProjectID: project.ID, Commit: "1a1b1c", Title: "Weekly grid", Text: "The week starts on Monday",
+		ProjectID: project.ID, Commit: "1a1b1c", Name: "Grid", Title: "Weekly grid", Text: "The week starts on Monday",
 		Milestone: 1, Total: 1, TryIt: []string{"go test ./..."}, Done: true,
 	}
 	wake := st.EventsChanged()
@@ -118,6 +118,9 @@ func TestProjectInputAndDeliverySurviveRestart(t *testing.T) {
 	if len(snapshot.Projects) != 1 || snapshot.Projects[0].Status != "done" || len(snapshot.Inbox) != 1 ||
 		snapshot.Inbox[0].MessageID != delivered.ID || !snapshot.Inbox[0].Unread {
 		t.Fatalf("mistaken delivery recovery: %+v", snapshot)
+	}
+	if len(snapshot.Milestones) != 1 || snapshot.Milestones[0].Name != "Grid" {
+		t.Fatalf("the delivery lost the milestone's name: %+v", snapshot.Milestones)
 	}
 	if messages := snapshot.Messages[ShopID]; len(messages) != 2 || messages[1].ProjectChannelID != channel.ID {
 		t.Fatalf("Shop did not keep its project link: %+v", messages)

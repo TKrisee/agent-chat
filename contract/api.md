@@ -163,6 +163,7 @@ The full types are in `web/src/contract.ts`. The parts other code relies on:
   - `delivery`: `milestone`, `title`, `commit`, `folder`, `folders` (`id`, `name`, `path`, `commit`), `tryIt`, `check`.
   - `check`: `part`, `cmd`, `exit`, `ok`, `outputTail`, `treeId`.
 - `Part.status`: `queued`, `running`, `merged`, `cancelled`, `blocked`. In a multi-folder project `Part.folder` names the folder the part changes. `Part.provider`, `model` and `effort` are the planned ones until its worker starts, then the ones it runs on.
+- `Milestone`: `name` is a few words for lists, `title` says what it delivers.
 - `Member`: `provider`, `model` and `effort` are those of its latest session. `Member.state`: `idle`, `running`, `waiting` (a worker between turns or not started), `offline` (finished). `worked` on a worker's `Member` and on a `Milestone` is how many seconds it took in the runs that ended, and `since` when the one that goes on began. `Milestone.state`: `done`, `current`, `next`.
 - `InboxItem.kind`: `question`, `delivery`, `mention`.
 - `ProviderUsage`: `windows` (`name`, `usedPct`, `resetsAt`), `reservePct`, `atReserve`, `fresh`, `observedAt`.

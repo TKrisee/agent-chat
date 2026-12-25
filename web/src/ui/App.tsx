@@ -3,7 +3,7 @@ import { useEffect, useRef, useState } from 'preact/hooks';
 import type { Channel, Engine, EngineEvent, Message as M, Snapshot } from '../contract';
 import { reduce } from '../store';
 import { Sidebar } from './Sidebar';
-import { Chat, InboxView, jumpTo } from './Chat';
+import { Chat, InboxView, jumpTo, type Focus } from './Chat';
 import { ShopLive, ProjectPanel } from './Live';
 import { PartInfo, PartThread } from './Thread';
 import { SettingsView } from './Settings';
@@ -22,7 +22,7 @@ export function App({ engine }: { engine: Engine }) {
   // The MCP sign-in callback returns to /#settings.
   const [sel, setSel] = useState(() => location.hash === '#settings' ? 'settings' : new URLSearchParams(location.search).get('c') ?? 'shop');
   const [partID, setPartID] = useState<string | null>(() => new URLSearchParams(location.search).get("part"));
-  const [focus, setFocus] = useState<{ id: string; n: number } | undefined>();
+  const [focus, setFocus] = useState<Focus | undefined>();
   const [searching, setSearching] = useState(false);
   const unreadHold = useRef<string>();
   const [viewer, setViewer] = useState<{ items: ViewerItem[]; index: number } | null>(null);
@@ -67,7 +67,7 @@ export function App({ engine }: { engine: Engine }) {
   // removed. Go back to the Shop and drop the stale address and thread.
   useEffect(() => {
     if (!s || selected || PAGES.includes(sel) || sel === 'shop') return;
-    setSel('shop'); setPartID(null);
+    setSel('shop'); setPartID(null); setFocus(undefined);
     history.replaceState(null, '', '?c=shop');
   }, [s, selected, sel]);
   const channelId = selected || PAGES.includes(sel) ? sel : 'shop';
@@ -111,11 +111,12 @@ export function App({ engine }: { engine: Engine }) {
       setSel(id); setPartID(threadOf ?? null);
     }
     history.replaceState(null, '', `?c=${encodeURIComponent(destination?.kind === 'thread' ? s!.channels.find(c => c.projectId === destination.projectId && c.kind === 'project')!.id : id)}`);
-    if (messageId) setFocus({ id: messageId, n: Date.now() });
+    setFocus(messageId ? { id: messageId } : undefined);
   };
+  const showPart = (id: string | null) => { setFocus(undefined); setPartID(id); };
   useEffect(() => { // message links: ?c=channel#m=<id>
     const m = /#m=([\w-]+)/.exec(location.hash);
-    if (s && m) { setFocus({ id: m[1], n: Date.now() }); history.replaceState(null, '', location.pathname + location.search); }
+    if (s && m) { setFocus({ id: m[1] }); history.replaceState(null, '', location.pathname + location.search); }
   }, [Boolean(s)]);
 
   if (problem || !s) {
@@ -147,14 +148,14 @@ export function App({ engine }: { engine: Engine }) {
       <Sidebar s={s} sel={channelId} go={go} onSearch={() => setSearching(true)} updateReady={update.status?.state === 'available'} />
       {channelId === 'inbox' ? <InboxView s={s} engine={engine} go={go} />
         : channelId === 'settings' ? <SettingsView s={s} engine={engine} update={update} />
-        : part ? <PartThread key={part.id} channel={threadChannel} part={part} s={s} engine={engine} focusMessage={focus?.id} onClose={() => setPartID(null)} actions={threadActions} />
+        : part ? <PartThread key={part.id} channel={threadChannel} part={part} s={s} engine={engine} focus={focus} onClose={() => showPart(null)} actions={threadActions} />
         : <Chat key={channelId} s={s} engine={engine} channelId={channelId} onChannel={goSlug} onOpenChannel={go}
-            onOpenPart={id => { setPartID(id); }} onOpenAttachment={openAttachment} onMarkUnread={markUnread} onSearch={() => setSearching(true)}
-            focusMessage={focus && !part ? focus.id : undefined} />}
+            onOpenPart={showPart} onOpenAttachment={openAttachment} onMarkUnread={markUnread} onSearch={() => setSearching(true)}
+            focus={focus} />}
       {channelId === 'shop' && <ShopLive s={s} go={go} />}
       {!page && part
         ? <PartInfo part={part} providers={s.settings.providers} />
-        : !page && channel?.projectId && <ProjectPanel s={s} engine={engine} projectId={channel.projectId} onOpenPart={id => setPartID(id)}
+        : !page && channel?.projectId && <ProjectPanel s={s} engine={engine} projectId={channel.projectId} go={go} onOpenPart={showPart}
             onOpenFile={(items, index) => setViewer({ items, index })} />}
       {searching && <SearchOverlay s={s} engine={engine} projectId={channel?.projectId} onClose={() => setSearching(false)} go={go} />}
       {viewer && <Viewer items={viewer.items} index={viewer.index} onClose={() => setViewer(null)}

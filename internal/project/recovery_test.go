@@ -142,12 +142,25 @@ func (c changedPlan) ProviderLimited(_ context.Context, provider string) bool {
 
 func TestWorkGoesOnOnceTheAllowanceIsBackEarly(t *testing.T) {
 	t.Parallel()
+	t.Run("both out at once", func(t *testing.T) {
+		workGoesOnOnceClaudeIsBack(t, nil, &runner.LimitError{Provider: "codex", Also: []string{"claude"}})
+	})
+	t.Run("side by side", func(t *testing.T) {
+		workGoesOnOnceClaudeIsBack(t, nil, errors.Join(partExecutionError("p-main", &runner.LimitError{Provider: "codex"}), partExecutionError("p-tests", &runner.LimitError{Provider: "claude"})))
+	})
+	t.Run("one took over from the other", func(t *testing.T) {
+		workGoesOnOnceClaudeIsBack(t, map[string]*modelOutcomeError{"p-main": {Outcome: runner.OutcomeLimited, Provider: "claude"}}, &runner.LimitError{Provider: "codex"})
+	})
+}
+
+func workGoesOnOnceClaudeIsBack(t *testing.T, limited map[string]*modelOutcomeError, cause error) {
 	ctx := t.Context()
 	engine, state, _ := checkedDelivery(t)
 	reset, back := time.Now().Add(48*time.Hour), false
 	engine.cfg.Runner = changedPlan{limitedLead{reset}, &back}
-	if waits, err := engine.waitForProvider(ctx, state, &runner.LimitError{Provider: "codex", Also: []string{"claude"}}); !waits || err != nil {
-		t.Fatal(waits, err)
+	state.limited = limited
+	if waits, err := engine.waitForProvider(ctx, state, cause); !waits || err != nil || state.limited != nil || !slices.Equal(state.Wait.Payload.Providers, []string{"claude", "codex"}) {
+		t.Fatal(waits, err, state.limited, state.Wait)
 	}
 	for _, back = range []bool{false, true} {
 		resting := map[string]*leadRests{state.ChannelID: {state.ChannelID, []string{"codex", "claude"}, reset}, "other": {"other", []string{"codex"}, reset}}

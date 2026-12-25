@@ -3,6 +3,7 @@ package project
 import (
 	"context"
 	"errors"
+	"sync"
 
 	"github.com/TKrisee/slop-machine/internal/store"
 )
@@ -21,13 +22,42 @@ func messageControl(message store.Message) string {
 	return ""
 }
 
-// pausingKey holds the channel that closes when a Pause waits for the job:
-// its running turns finish and no new one starts. Stop and Remove cancel.
+// pauseSwitch is on while a job is paused: its running turns finish and no
+// new one starts. Stop and Remove cancel.
+type pauseSwitch struct {
+	mu   sync.Mutex
+	isOn bool
+	on   chan struct{} // closed while it is on
+}
+
 type pausingKey struct{}
 
+func withPause(ctx context.Context) (context.Context, *pauseSwitch) {
+	pause := &pauseSwitch{on: make(chan struct{})}
+	return context.WithValue(ctx, pausingKey{}, pause), pause
+}
+
+func (p *pauseSwitch) turn(on bool) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if on != p.isOn {
+		if p.isOn = on; on {
+			close(p.on)
+		} else {
+			p.on = make(chan struct{})
+		}
+	}
+}
+
+// pausing is closed while the job is paused.
 func pausing(ctx context.Context) <-chan struct{} {
-	signal, _ := ctx.Value(pausingKey{}).(<-chan struct{})
-	return signal
+	p, _ := ctx.Value(pausingKey{}).(*pauseSwitch)
+	if p == nil {
+		return nil
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.on
 }
 
 func (e *Engine) preempt(channel, command string) {

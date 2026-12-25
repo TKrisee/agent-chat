@@ -57,6 +57,9 @@ func (e *Engine) heldParts(ctx context.Context, s *projectState) (held []string,
 	var waiting [][]string
 	if s.Wait.asks() {
 		waiting = append(waiting, s.Wait.Payload.Parts)
+		if later := s.Wait.Payload.Later; len(later) != 0 {
+			waiting = append(waiting, later)
+		}
 	}
 	for _, card := range cards {
 		if card.Card.Blocking && card.Card.Answered == "" && card.Card.Permission == nil {

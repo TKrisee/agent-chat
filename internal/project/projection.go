@@ -23,7 +23,7 @@ func (e *Engine) projectPlan(ctx context.Context, state *projectState) error {
 			status = "current"
 		}
 		projection.Milestones = append(projection.Milestones, store.Milestone{
-			Index: spec.Number, Title: spec.Title, State: status,
+			Index: spec.Number, Name: spec.Name, Title: spec.Title, State: status,
 		})
 	}
 	for _, part := range current.Parts {

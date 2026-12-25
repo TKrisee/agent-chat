@@ -121,19 +121,12 @@ pre{font:12.5px/1.5 var(--mono);background:var(--bg0);border:1px solid var(--lin
 .box{min-height:46px;border-radius:10px;background:var(--bg3);border:1px solid var(--line2);display:flex;align-items:center;padding:0 12px;gap:12px;color:var(--tx3)}
 .box .plus{width:24px;height:24px;border-radius:50%;background:var(--bg4);display:grid;place-items:center;color:var(--tx1);border:0;cursor:pointer;font:inherit;font-weight:700;flex:none}
 
-/* right panel: Live */
+/* right panel */
 .right{background:var(--bg1);border-left:1px solid var(--line);display:flex;flex-direction:column;min-height:0}
 .right .rh{height:56px;border-bottom:1px solid var(--line);display:flex;align-items:center;padding:0 16px;font-weight:650;color:var(--tx0);gap:8px}
 .right .rb{padding:14px 16px;overflow-x:hidden;overflow-y:auto;flex:1}
-/* A project's long lists scroll on their own, so the end of the panel is never far. */
-.long{max-height:57vh;overflow-y:auto}
-.ms.long{max-height:42vh}
-.long.most{max-height:90vh}
 .lbl{font-size:11px;font-weight:650;letter-spacing:.6px;text-transform:uppercase;color:var(--tx3);margin:16px 0 8px;display:flex;justify-content:space-between}
 .lbl:first-child{margin-top:0}
-.ms{display:flex;flex-direction:column;gap:6px}
-.ms .r{display:flex;align-items:center;gap:8px;font-size:13px}
-.ms .r .ck{width:16px;height:16px;border-radius:50%;display:grid;place-items:center;font-size:10px;font-weight:800;flex:none}
 .ck.y{background:var(--ok);color:#06210f} .ck.c{border:2px solid var(--acc)} .ck.n{border:2px solid var(--line2)}
 .bar{height:6px;border-radius:3px;background:var(--bg4);overflow:hidden;margin-top:6px}
 .bar i{display:block;height:100%;background:var(--acc);border-radius:3px}
@@ -153,20 +146,9 @@ pre{font:12.5px/1.5 var(--mono);background:var(--bg0);border:1px solid var(--lin
 .part .pt{display:flex;align-items:center;gap:7px;font-size:13px;color:var(--tx0);font-weight:600}
 .part .pt .pill{margin-left:auto;height:20px;font-size:11px}
 .part .pm{font-size:12px;color:var(--tx2);margin-top:3px;display:flex;gap:6px;align-items:center}
-/* A part's note is prose: it wraps as text (long paths included) and shows three lines; the thread has the rest. */
-.part .part-now{color:var(--tx1);display:block;overflow-wrap:anywhere}
-.part .part-note{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:3;overflow:hidden;overflow-wrap:anywhere}
-.part .part-note code{white-space:normal;overflow-wrap:anywhere}
 .slots{display:flex;gap:5px}
 .slots i{flex:1;height:8px;border-radius:3px;background:var(--bg4)}
 .slots i.on{background:var(--acc)}
-.member{display:flex;align-items:center;gap:9px;padding:5px 0;font-size:13px}
-.member .av{width:28px;height:28px;font-size:11px;position:relative}
-.member .pres{position:absolute;right:-2px;bottom:-2px;width:10px;height:10px;border-radius:50%;border:2px solid var(--bg1)}
-.member .ms2{display:flex;flex-wrap:wrap;column-gap:7px;font-size:12px;color:var(--tx1)}
-.member .ms2 span+span{color:var(--tx2)}
-.member .ms2 .running{color:var(--acc)}
-.member .nm2{color:var(--tx0);font-weight:550}
 
 /* ---------- message actions (Claude, screen 10) ---------- */
 /* Shown on hover, or while its menu or picker is open. */

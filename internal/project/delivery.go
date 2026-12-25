@@ -512,7 +512,7 @@ func (e *Engine) finishDelivery(ctx context.Context, s *projectState) error {
 	s.Requirements, s.Roadmap = s.changedRoadmap(intent.Review.Roadmap)
 	commit := intent.Members[0].Candidate.Candidate
 	if _, err := e.cfg.Store.SaveDelivery(ctx, store.DeliveryInput{
-		ProjectID: s.ProjectID, Commit: commit, Title: p.Milestone.Title, Text: summary, Folders: folders,
+		ProjectID: s.ProjectID, Commit: commit, Name: p.Milestone.Name, Title: p.Milestone.Title, Text: summary, Folders: folders,
 		Milestone: p.Milestone.Number, Total: len(s.Roadmap), TryIt: []string{p.Milestone.TryIt}, Done: done,
 		Check: check, ChangedFiles: files, Launch: review.Launch, MergedCheckSkipped: len(p.sinks()) > 1,
 	}); err != nil {

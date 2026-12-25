@@ -270,7 +270,8 @@ func TestTheCustomerChangesTheGoalDuringTheWork(t *testing.T) {
 	prior := next.Revision
 	next.Revision, next.BasedOn = prior+1, &prior
 	next.Parts, next.Changes = nil, planChanges{Keep: []string{"p-main", "p-tests"}}
-	reminders := milestone{Number: 2, Title: "Reminders", Requirements: []string{"r-reminders"}, TryIt: "Wait a day"}
+	next.Milestone.Name = "The command"
+	reminders := milestone{Number: 2, Name: "Mails", Title: "Reminders", Requirements: []string{"r-reminders"}, TryIt: "Wait a day"}
 	f.answer = func(string) leadTurn {
 		return leadTurn{Plan: &next, Roadmap: &roadmapChange{
 			Requirements: []requirement{{ID: "r-reminders", Text: "Customers get a reminder."}},
@@ -287,7 +288,7 @@ func TestTheCustomerChangesTheGoalDuringTheWork(t *testing.T) {
 	}
 	waitFor(t, "the roadmap on the screen", func() bool {
 		snapshot, err := f.cfg.Store.Snapshot(t.Context())
-		return err == nil && len(snapshot.Milestones) == 2 && snapshot.Milestones[1].Title == "Reminders"
+		return err == nil && len(snapshot.Milestones) == 2 && snapshot.Milestones[1].Title == "Reminders" && snapshot.Milestones[1].Name == "Mails" && snapshot.Milestones[0].Name == "The command"
 	})
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -606,6 +607,14 @@ func TestADenyHoldsOnlyThePartThatAsked(t *testing.T) {
 		}
 	}
 	ask()
+	// Another part that needs something else waits too, and asks for it afterwards.
+	other := f.state.Plan.Parts[1].ID
+	if asked, err := f.pauseForPermission(ctx, f.state, &accessNeed{access: "outside_sandbox", role: "worker"}, other); err != nil || !asked {
+		t.Fatalf("the other part doesn't wait: %v", err)
+	}
+	if held, _ := f.heldParts(ctx, f.state); !slices.Equal(held, []string{part, other}) {
+		t.Fatalf("held %v while the card is open", held)
+	}
 	answer, err := f.cfg.Store.QueueAnswer(ctx, f.state.Wait.CardID, "deny", "", "decline_permission")
 	if err != nil {
 		t.Fatal(err)

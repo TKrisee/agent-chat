@@ -340,3 +340,22 @@ func TestAPressOnAQuestionShowsOnItsCard(t *testing.T) {
 		t.Fatalf("the press can't say yes to another card, as a typed message can: %v", err)
 	}
 }
+
+// A file sent without a word is an answer like any other.
+func TestTheChatLogHasAMessageThatIsOnlyAFile(t *testing.T) {
+	ctx := t.Context()
+	s := newStore(t)
+	p, room, worker := chatRoomFixture(t, s)
+	upload, err := s.SaveAttachment(ctx, room.ID, "logo.png", "image/png", "image", []byte("logo"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	sent, err := s.Send(ctx, SendInput{ChannelID: room.ID, ClientID: "logo", TargetMemberID: worker, AttachmentIDs: []string{upload.ID}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	log, err := s.ChatLog(ctx, p.ID, worker, "", 10)
+	if err != nil || !slices.ContainsFunc(log, func(m Message) bool { return m.ID == sent.ID && len(m.Attachments) == 1 }) {
+		t.Fatalf("the log leaves the file out: %+v %v", log, err)
+	}
+}

@@ -1,15 +1,20 @@
 import { useEffect, useRef, useState } from 'preact/hooks';
 import type { ControlAction, Engine, Member, Message as M, Snapshot } from '../contract';
-import { olderPager, prependOlder } from './older';
-import { MessageView, type MessageActions, hasRow, isGrant, messageActions, pressed, presses } from './Message';
+import { inOrder } from './older';
+import { useOlder } from './useOlder';
+import { MessageView, PinnedMessage, type MessageActions, hasRow, isGrant, messageActions, pressed, presses } from './Message';
 import { receivedAnswers, together, unanswered } from './cards';
 import { Composer } from './Composer';
+import { milestoneOf } from './plan';
 import { Doing } from './Doing';
 import { FolderBrowser } from './FolderBrowser';
 import { ProjectSettings } from './Settings';
 import { time } from './format';
 import { plain } from './Markdown';
 import { Icon } from './icons';
+
+/** A message to show. Asking for the same one again is a new object. */
+export interface Focus { id: string }
 
 export function jumpTo(id: string) {
   const el = document.getElementById(`msg-${id}`);
@@ -22,17 +27,17 @@ export function jumpTo(id: string) {
   return true;
 }
 
-export function Chat({ s, engine, channelId, onChannel, onOpenChannel, onOpenPart, onOpenAttachment, onMarkUnread, onSearch, focusMessage }: {
+export function Chat({ s, engine, channelId, onChannel, onOpenChannel, onOpenPart, onOpenAttachment, onMarkUnread, onSearch, focus }: {
   s: Snapshot; engine: Engine; channelId: string;
   onChannel: (slug: string) => void; onOpenChannel: (id: string) => void; onOpenPart: (id: string) => void;
-  onOpenAttachment: (m: M, index: number) => void; onMarkUnread: (m: M) => Promise<void>; onSearch: () => void; focusMessage?: string;
+  onOpenAttachment: (m: M, index: number) => void; onMarkUnread: (m: M) => Promise<void>; onSearch: () => void; focus?: Focus;
 }) {
   const ch = s.channels.find(c => c.id === channelId);
   const project = ch?.projectId ? s.projects.find(p => p.id === ch.projectId) : undefined;
+  const milestone = milestoneOf(s, project);
   const members = project ? s.members.filter(m => m.projectId === project.id) : [];
   const live = s.messages[channelId] ?? [];
-  const [older, setOlder] = useState<M[]>([]);
-  const [noMore, setNoMore] = useState(false);
+  const { older, noMore, loadOlder } = useOlder(live[0]?.seq, before => engine.history(channelId, { before, limit: 200 }));
   // The in-app folder browser answers a card. A start card's puts the new project in another
   // new folder; the Shop's question about which folder to work in picks an existing one.
   const [folderQuestion, setFolderQuestion] = useState<M | null>(null);
@@ -42,20 +47,21 @@ export function Chat({ s, engine, channelId, onChannel, onOpenChannel, onOpenPar
   const [panel, setPanel] = useState<'' | 'pins' | 'model'>('');
   const panelRef = useRef<HTMLDivElement>(null);
   // An open panel closes on a press outside it, or on Escape. The toolbar
-  // button that opens a panel toggles it itself, so presses there are left alone.
+  // button that opens a panel toggles it itself, so presses there are left alone, and
+  // so are those in the viewer that a picture in the panel opened.
   useEffect(() => {
     if (!panel) return;
     const outside = (e: PointerEvent) => {
       const target = e.target as Element | null;
-      if (!target || panelRef.current?.contains(target) || target.closest('[data-panel-toggle]')) return;
+      if (!target || panelRef.current?.contains(target) || target.closest('[data-panel-toggle],.viewer')) return;
       setPanel('');
     };
-    const escape = (e: KeyboardEvent) => { if (e.key === 'Escape' && !e.defaultPrevented) setPanel(''); };
+    const escape = (e: KeyboardEvent) => { if (e.key === 'Escape' && !e.defaultPrevented && !document.querySelector('.viewer')) setPanel(''); };
     document.addEventListener('pointerdown', outside);
     document.addEventListener('keydown', escape);
     return () => { document.removeEventListener('pointerdown', outside); document.removeEventListener('keydown', escape); };
   }, [panel]);
-  const [pins, setPins] = useState<M[]>([]);
+  const [pins, setPins] = useState<M[]>();
   const [problem, setProblem] = useState('');
   const list = useRef<HTMLDivElement>(null);
   const stick = useRef(true);
@@ -63,7 +69,7 @@ export function Chat({ s, engine, channelId, onChannel, onOpenChannel, onOpenPar
   const [left, setLeft] = useState<number | null>(null);
   // The unread divider sits where the operator's read position was when the chat opened.
   const [divider] = useState(() => ch && ch.unread > 0 ? ch.lastReadSeq : null);
-  const msgs = unanswered([...older.filter(o => !live.some(l => l.id === o.id)), ...live]);
+  const msgs = unanswered(inOrder(older, live));
   // The press on Stop, Pause or Resume, or the slash command, that the app is still at.
   const press = msgs.filter(m => m.waiting && pressed(m)).pop();
   const said = pressed(press);
@@ -79,27 +85,17 @@ export function Chat({ s, engine, channelId, onChannel, onOpenChannel, onOpenPar
 
   useEffect(() => { const el = list.current; if (el && stick.current) el.scrollTop = el.scrollHeight; }, [msgs.length, activity?.text]);
   useEffect(() => {
-    if (!focusMessage) return;
-    void (async () => {
-      for (let i = 0; i < 5 && !document.getElementById(`msg-${focusMessage}`); i++) {
-        if (!(await loadOlder())) break;
-        await new Promise(resolve => requestAnimationFrame(resolve)); // let the added page render before looking again
-      }
-      stick.current = false;
-      requestAnimationFrame(() => jumpTo(focusMessage));
-    })();
-  }, [focusMessage]);
+    if (focus) void goTo(focus.id);
+  }, [focus]);
 
-  const [pager] = useState(() => olderPager(before => engine.history(channelId, { before, limit: 100 })));
-  const loadOlder = async () => {
-    if (noMore) return false;
-    // A call that joined a load already running (a scroll, then a jump) waits for that page and lets
-    // its owner add it, so the jump goes on from there instead of stopping.
-    const got = await pager(msgs.find(m => m.seq)?.seq).catch(() => null);
-    if (!got) return false;
-    if (got.page.length === 0) { if (!got.joined) setNoMore(true); return false; }
-    if (!got.joined) setOlder(o => prependOlder(got.page, o));
-    return true;
+  /** Shows a message, however far back it is. */
+  const goTo = async (id: string) => {
+    const following = stick.current;
+    if (!document.getElementById(`msg-${id}`)) {
+      stick.current = false;
+      await loadOlder(id);
+    }
+    requestAnimationFrame(() => { if (!jumpTo(id)) stick.current = following; });
   };
   const fail = (error: unknown) => setProblem(error instanceof Error ? error.message : 'That action failed');
   // After a Pause the workers finish what they are at. Until then Stop and Resume both make sense.
@@ -147,8 +143,10 @@ export function Chat({ s, engine, channelId, onChannel, onOpenChannel, onOpenPar
   const openPins = async () => {
     if (panel === 'pins') { setPanel(''); return; }
     setPanel('pins');
-    setPins(await engine.history(channelId, { pinned: true, limit: 50 }).catch(() => msgs.filter(m => m.pinned)));
+    setPins((await engine.history(channelId, { pinned: true, limit: 50 }).catch(() => msgs.filter(m => m.pinned))).reverse());
   };
+  const pinActions = (m: M): MessageActions => ({ ...(m.id === latestDelivery ? actions : olderActions),
+    onPin: () => void engine.pin(m.id, false).then(() => setPins(was => was?.filter(x => x.id !== m.id))).catch(fail) });
 
   // Rows as shown: a button answer its card already records is left out (the New divider counts these).
   const shown = together(msgs.filter(hasRow));
@@ -156,6 +154,7 @@ export function Chat({ s, engine, channelId, onChannel, onOpenChannel, onOpenPar
   const isShop = channelId === 'shop';
   const memberFor = (m: M) => members.find(x => x.name === m.author.name && (x.kind === m.author.kind))?.id;
   const parts = project ? s.parts.filter(p => p.projectId === project.id) : [];
+  const openPart = (id: string) => s.channels.some(item => item.kind === 'thread' && item.partId === id) || parts.some(p => p.id === id) ? () => onOpenPart(id) : undefined;
   // Who can be written to: the Lead and this milestone's workers, finished ones too.
   const current = members.filter(m => m.kind === 'lead' || m.kind === 'worker' && m.state !== 'offline'
     || parts.some(p => m.id === `worker:${p.id}` && p.milestone === project?.milestone?.index && p.status !== 'cancelled'));
@@ -164,7 +163,7 @@ export function Chat({ s, engine, channelId, onChannel, onOpenChannel, onOpenPar
       {isShop
         ? <div class="head"><span class="t shop-title"><Icon name="sparkle" size={15} /> Shop</span><span class="sub">{s.agentRuns ? 'Type what you want. The Shop sets it up and starts work.' : s.agentProblem ? `Agent work paused: ${s.agentProblem}` : 'Messages are saved locally. Agents aren’t connected.'}</span>
             <div class="tools"><button type="button" class="tb" aria-label="Pins" data-tip="Pins" aria-expanded={panel === 'pins'} data-panel-toggle onClick={openPins}><Icon name="pin" /></button><button type="button" class="tb" aria-label="Search" data-tip="Search (⌘K)" onClick={onSearch}><Icon name="search" /></button></div></div>
-        : <div class="head project-header"><span class="t" title={project?.name}>{project?.name}</span>{project?.milestone && <span class="pill acc" title={project.milestone.title}>M{project.milestone.index} {project.milestone.title}</span>}
+        : <div class="head project-header"><span class="t" title={project?.name}>{project?.name}</span>{milestone && <span class="pill acc" title={milestone.title}>M{milestone.index} {milestone.name || milestone.title}</span>}
             <div class="tools">
               {project?.launch && (project.launch.running
                 ? <><a class="tb" href={project.launch.url} target="_blank" rel="noopener"><Icon name="open" /> {project.launch.url?.replace(/^https?:\/\//, '')}</a>
@@ -178,9 +177,12 @@ export function Chat({ s, engine, channelId, onChannel, onOpenChannel, onOpenPar
               <button type="button" class="tb" aria-label="Search" data-tip="Search (⌘K)" onClick={onSearch}><Icon name="search" /></button>
             </div></div>}
       {panel === 'pins' && <div class="popover pins-pop" ref={panelRef}>
-        <div class="lbl"><span>Pinned</span><button type="button" class="x" onClick={() => setPanel('')}>✕</button></div>
-        {pins.length === 0 && <p class="muted">Nothing pinned yet. The app pins the card you started with and the plan. You can pin any message from its ⋯ menu.</p>}
-        {pins.map(p => <button type="button" class="pin-row" onClick={() => { setPanel(''); jumpTo(p.id); }}><b>{p.author.name}</b> {p.text.slice(0, 140) || p.card?.type}<span class="tm">{time(p.at)}</span></button>)}
+        <div class="pop-head"><Icon name="pin" size={18} /><b>Pinned messages</b><button type="button" class="x" aria-label="Close" onClick={() => setPanel('')}>✕</button></div>
+        <div class="pins">
+        {pins?.length === 0 && <p class="muted">Nothing pinned yet. The app pins the card you started with and the plan. You can pin any message from its ⋯ menu.</p>}
+        {pins?.map(p => <PinnedMessage key={p.id} m={live.find(m => m.id === p.id) ?? p} me={s.me.initials} actions={pinActions(p)} onChannel={onChannel} onOpenPart={openPart}
+          onJump={() => goTo(p.id).then(() => setPanel(''))} />)}
+        </div>
       </div>}
       {panel === 'model' && project && <div class="popover" ref={panelRef}><ProjectSettings s={s} engine={engine} project={project} onClose={() => setPanel('')} /></div>}
       <div class="msgs" ref={list} onScroll={e => {
@@ -197,8 +199,7 @@ export function Chat({ s, engine, channelId, onChannel, onOpenChannel, onOpenPar
             {copies.map(copy => <span id={`msg-${copy.id}`} />)}
             <MessageView key={m.id} m={m} me={s.me.initials} onChannel={onChannel} onOpenChannel={onOpenChannel}
               linkedKind={s.channels.find(item => item.id === m.projectChannelId)?.kind}
-            onOpenPart={id => s.channels.some(item => item.kind === 'thread' && item.partId === id) || parts.some(p => p.id === id) ? () => onOpenPart(id) : undefined}
-            onJump={id => { if (!jumpTo(id)) void loadOlder().then(() => jumpTo(id)); }}
+            onOpenPart={openPart} onJump={id => void goTo(id)}
             replying={replyTo?.id === m.id} actions={m.id === latestDelivery ? actions : olderActions}
             agentMemberId={m.author.kind === 'lead' || m.author.kind === 'worker' ? memberFor(m) : undefined}
             recipientName={[m, ...copies].map(x => members.find(member => member.id === x.targetMemberId)?.name).filter(Boolean).join(', ') || undefined} />

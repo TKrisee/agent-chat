@@ -249,20 +249,19 @@ func TestAddedWorkBringsItsTurns(t *testing.T) {
 // A Pause that arrives just before the Lead's repair turn refuses that turn.
 func TestPauseRefusesARepairTurn(t *testing.T) {
 	p := newAnyRemoteProject(t, false, func(string) string { return "" })
-	untilPause, pause := context.WithCancel(t.Context())
-	defer pause()
+	ctx, pause := withPause(t.Context())
 	var leadPrompts []string
 	fake := failingWorkerRunner(nil, runner.OutcomeStalled, &leadPrompts)
 	p.engine.cfg.Runner = &runner.Router{Providers: map[string]runner.Runner{"codex": scriptedRunner(func(ctx context.Context, opts runner.SessionOptions) (runner.Channel, error) {
 		if opts.Role == "lead" {
-			pause()
+			pause.turn(true)
 		}
 		return fake(ctx, opts)
 	})}}
-	if _, err := p.engine.repairWorkFailure(context.WithValue(t.Context(), pausingKey{}, untilPause.Done()), p.state, &workFailure{errors.New("the check failed")}); !errors.Is(err, errInputPending) {
+	if _, err := p.engine.repairWorkFailure(ctx, p.state, &workFailure{errors.New("the check failed")}); !errors.Is(err, errInputPending) {
 		t.Fatal(err)
 	}
-	if untilPause.Err() == nil || len(leadPrompts) != 0 || p.state.Wait != nil {
+	if len(leadPrompts) != 0 || p.state.Wait != nil {
 		t.Fatalf("the Lead was asked during a pause: leads=%d wait=%+v", len(leadPrompts), p.state.Wait)
 	}
 }

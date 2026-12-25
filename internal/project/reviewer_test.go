@@ -24,6 +24,8 @@ import (
 type reviewedMilestone struct {
 	anyRemoteProject
 	outside   []bool   // whether the Reviewer could leave the sandbox
+	home      []bool   // whether the Reviewer could use the home folder
+	atWork    func()   // runs when the worker is at it
 	reviewers []string // the models the Reviewer was opened on
 	looks     []string // what the Reviewer was asked
 	workers   int      // sessions of a worker
@@ -77,6 +79,7 @@ func newReviewedMilestone(t *testing.T, review func(look int, folder string) (fi
 			}), err
 		case strings.HasPrefix(opts.DeveloperInstructions, "# Reviewer turn"):
 			m.reviewers = append(m.reviewers, opts.Provider+":"+opts.Model)
+			m.home = append(m.home, opts.UseHomeFolder)
 			m.open = true
 			if opts.KeepSession {
 				t.Error("the Reviewer goes on with the worker's session")
@@ -97,6 +100,9 @@ func newReviewedMilestone(t *testing.T, review func(look int, folder string) (fi
 		m.workers++
 		return scriptedChannel(func(ctx context.Context, turn runner.TurnOptions) (*runner.Turn, error) {
 			m.turns = append(m.turns, turn.Input)
+			if m.atWork != nil {
+				m.atWork()
+			}
 			message, body := "People can book a day now.", "any day\n"
 			if len(m.turns) > 1 {
 				m.openDuringFix = m.open
@@ -196,10 +202,10 @@ func TestTheReviewerIsGoneBeforeTheWorkGoesOn(t *testing.T) {
 	if m.openDuringFix {
 		t.Fatal("the Reviewer's session was open while the worker fixed the part")
 	}
-	paused, pause := context.WithCancel(t.Context())
-	pause()
+	paused, pause := withPause(t.Context())
+	pause.turn(true)
 	r := &partReview{Engine: m.engine, state: m.state, result: &partResult{}}
-	if found, err := r.look(context.WithValue(t.Context(), pausingKey{}, paused.Done()), ""); found != nil || err != nil || len(m.looks) != 2 {
+	if found, err := r.look(paused, ""); found != nil || err != nil || len(m.looks) != 2 {
 		t.Fatalf("a look started during a Pause: %v %v", found, err)
 	}
 }
@@ -216,6 +222,25 @@ func TestTheReviewerLeavesTheSandboxOnlyWhereTheProjectAllowsIt(t *testing.T) {
 		m.run(t)
 		if !slices.Equal(m.outside, []bool{allowed}) {
 			t.Errorf("allowed=%v: the Reviewer's sessions could leave the sandbox: %v", allowed, m.outside)
+		}
+	}
+}
+
+// The Reviewer tries the work with the settings of now, not those the worker began with.
+func TestTheReviewerUsesTheHomeFolderTheProjectAllowsNow(t *testing.T) {
+	t.Parallel()
+	for _, allowed := range []bool{false, true} {
+		m := newReviewedMilestone(t, func(int, string) (finding, error) { return finding{}, nil })
+		set := func(home bool) {
+			if _, err := m.db.UpdateProjectSettings(t.Context(), m.state.ProjectID, nil, nil, &home, nil, nil); err != nil {
+				t.Error(err)
+			}
+		}
+		set(!allowed)
+		m.atWork = func() { set(allowed) }
+		m.run(t)
+		if !slices.Equal(m.home, []bool{allowed}) {
+			t.Errorf("allowed=%v: the Reviewer's sessions could use the home folder: %v", allowed, m.home)
 		}
 	}
 }

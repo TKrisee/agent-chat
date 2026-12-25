@@ -49,7 +49,7 @@ if [ "$1" = "--version" ]; then
  exit 0
 fi
 case " $* " in
- *' --disable memories '*) ;;
+ *' --disable memories -c notify=[] '*) ;;
  *) exit 83 ;;
 esac
 if [ -n "$SLOP_MACHINE_FIXTURE_CHILD" ]; then

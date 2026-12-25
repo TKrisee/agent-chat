@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"maps"
 	"os"
 	"runtime"
 	"slices"
@@ -127,11 +128,12 @@ const (
 )
 
 type waitPayload struct {
-	// access and personal-skill: the card's grant and words, and the parts
-	// that wait while the rest run on.
+	// access and personal-skill: the card's grant and words, the parts that
+	// need it, and those that need something else and ask once it is answered.
+	// The rest run on.
 	Grant                store.PermissionRequest `json:",omitzero"`
 	Question, Assumption string                  `json:",omitempty"`
-	Parts                []string                `json:",omitempty"`
+	Parts, Later         []string                `json:",omitempty"`
 	// When the wait ends by itself (paused, operator-changes), or for a card
 	// when the work it interrupted wakes again, such as at a provider reset.
 	Until time.Time `json:",omitzero"`
@@ -157,7 +159,13 @@ func (e *Engine) showWait(ctx context.Context, s *projectState) error {
 // parked is derived: Stop or Pause, a wait no card answers or with a known
 // end, or open cards that hold all the work that is left.
 func (e *Engine) parked(ctx context.Context, s *projectState) bool {
-	return s.Control != "" || s.Wait != nil && (!s.Wait.asks() || !s.until().IsZero()) || e.hasOpenQuestion(ctx, s)
+	return s.onHold() || e.hasOpenQuestion(ctx, s)
+}
+
+// onHold reports that nothing of the project goes on: a Stop, a pause, or an
+// access card the whole project waits for.
+func (s *projectState) onHold() bool {
+	return s.Control != "" || s.Wait != nil && (!s.Wait.asks() || !s.until().IsZero() || len(s.Wait.Payload.Parts) == 0)
 }
 
 // paused reports a failure, a provider limit or a full disk.
@@ -315,13 +323,13 @@ func (e *Engine) Run(stop context.Context) (runErr error) {
 				e.cfg.WorkActivity(true)
 			}
 		}
-		untilPause, pause := context.WithCancel(ctx)
-		jobCtx, jobCancel := context.WithCancel(context.WithValue(ctx, pausingKey{}, untilPause.Done()))
+		pausable, pause := withPause(ctx)
+		jobCtx, jobCancel := context.WithCancel(pausable)
 		e.activeMu.Lock()
 		if interruptible {
 			e.active[key] = func(command string) {
 				if command == "pause" {
-					pause()
+					pause.turn(true)
 				} else {
 					jobCancel()
 				}
@@ -333,7 +341,6 @@ func (e *Engine) Run(stop context.Context) (runErr error) {
 			defer workers.Done()
 			err := job(jobCtx)
 			jobCancel()
-			pause()
 			e.activeMu.Lock()
 			delete(e.active, key)
 			e.activeMu.Unlock()
@@ -361,6 +368,12 @@ func (e *Engine) Run(stop context.Context) (runErr error) {
 				return err
 			}
 		case <-e.cfg.Store.ProjectAccessChanges():
+			e.activeMu.Lock()
+			building := slices.Collect(maps.Keys(e.builds))
+			e.activeMu.Unlock()
+			for _, channel := range building { // the others look below
+				e.hand(channel, e.reconcileManualAccessQuestions)
+			}
 			e.signal()
 		case result := <-finished:
 			delete(busy, result.key)

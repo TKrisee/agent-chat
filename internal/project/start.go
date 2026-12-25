@@ -104,7 +104,8 @@ func (e *Engine) applyStart(ctx context.Context, s *projectState, out leadTurn, 
 	}
 	s.mu.Lock()
 	s.Brief = start.Brief + "\n\nThe start card said: " + start.Understood + "\nAssumed: " + start.Assuming
-	s.Requirements, s.Roadmap, s.Plan, s.Assumptions = start.Requirements, start.Milestones, *out.Plan, nil
+	s.Requirements, s.Roadmap, s.Assumptions = start.Requirements, start.Milestones, nil
+	s.setPlan(*out.Plan)
 	s.Turns, s.Allowance = 0, 3*len(s.Plan.Parts)+6
 	err := e.saveLocked(ctx, s, messageIDs(source.messages)...)
 	s.mu.Unlock()

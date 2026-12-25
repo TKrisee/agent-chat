@@ -341,8 +341,13 @@ func (e *Engine) combine(ctx context.Context, s *projectState, r partResult, pac
 // conflicts, closes the channel and commits the result.
 func (e *Engine) resolveConflicts(ctx context.Context, s *projectState, channel runner.Channel, integration workspace.Integration, prompt, subject string) (workspace.Integration, error) {
 	var report workerReport
-	prompt = "Resolve the merge conflicts in " + strings.Join(integration.Conflicts, ", ") + ". The app commits the resolution. " + prompt
-	err := e.askValid(ctx, channel, s, "WorkerReport", prompt, &report, func() error {
+	rules, err := e.rulesText(ctx, s.ProjectID, false)
+	if err != nil {
+		closeChannel(channel)
+		return integration, err
+	}
+	prompt = "Resolve the merge conflicts in " + strings.Join(integration.Conflicts, ", ") + ". The app commits the resolution. " + prompt + "\n" + rules
+	err = e.askValid(ctx, channel, s, "WorkerReport", prompt, &report, func() error {
 		if report.Status != "done" {
 			return errors.New("a successful conflict resolution is required")
 		}

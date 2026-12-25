@@ -211,9 +211,14 @@ func applyRevision(s *projectState, next plan) {
 	if next.Workspace == nil {
 		next.Workspace = s.Plan.Workspace
 	}
+	s.setPlan(next)
+}
+
+// setPlan also gives the milestone in the roadmap the plan's words.
+func (s *projectState) setPlan(next plan) {
 	s.Plan = next
 	target := &s.Roadmap[next.Milestone.Number-1]
-	target.Title, target.TryIt = next.Milestone.Title, next.Milestone.TryIt
+	target.Name, target.Title, target.TryIt = next.Milestone.Name, next.Milestone.Title, next.Milestone.TryIt
 }
 
 // sameGround reports whether a part listed again starts from the same files:

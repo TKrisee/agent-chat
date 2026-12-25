@@ -285,7 +285,7 @@ Apart from Stop and Pause (`projectState.Control`), a project waits on one thing
 - `operator-changes`: files the operator chose to leave where the delivery goes;
 - `paused`: a failure, a provider limit or a full disk. Resume retries.
 
-`parked()` is derived from Stop or Pause, the Wait, or an open card that holds all the work that is left. It is never stored. `Payload.Until` wakes a wait by itself, for example at a provider reset. The start card, Lead questions and the operator-changes question live in their store cards, which are their only record. A blocking question or access card that names parts holds only those (`heldParts` in `questions.go`). When a new plan has none of the parts an access card is for, the card closes (`dropCard`).
+`parked()` is derived from Stop or Pause, the Wait, or an open card that holds all the work that is left. It is never stored. A pause of a running build, by the operator or the third failure in a row, also turns on its `pauseSwitch` (`controls.go`): no part starts and no agent gets another turn until the build applies what ends the pause, so whoever is still at work then keeps nobody waiting. `Payload.Until` wakes a wait by itself, for example at a provider reset. The start card, Lead questions and the operator-changes question live in their store cards, which are their only record. A blocking question or access card that names parts holds only those (`heldParts` in `questions.go`). There is one access card at a time: a part with the same need joins it (`Payload.Parts`), and one with another need waits (`Payload.Later`) and asks once it is answered. A card without parts holds the whole project (`onHold`), also after the third failure in a row. A setting turned on in the project's settings settles the card, in a running build too. When a new plan has none of the parts an access card is for, the card closes (`dropCard`).
 
 ### Restart recovery
 
@@ -341,7 +341,7 @@ What a worker leaves running ends with its session at the latest. A command of C
 
 Both CLIs start without the operator's local settings:
 
-- Codex runs `app-server` with plugins, hooks, apps and memories off. Each thread's settings turn off its list of the skills on the computer and its bundled skills.
+- Codex runs `app-server` with plugins, hooks, apps and memories off, and without the user's own `notify` program, which would run after every agent's turn. Each thread's settings turn off its list of the skills on the computer and its bundled skills.
 - Claude runs with `--restricted --setting-sources "" --strict-mcp-config --disable-slash-commands --permission-mode dontAsk` and auto memory off.
 
 ### Checks
@@ -455,7 +455,7 @@ There are three profiles: Budget, Balanced and All-in. Each sets the allowed mod
 
 At or below a provider's reserve, `usable` refuses new worker turns on that provider. The reserve never stops the Lead. A used-up account gets no new turn at all.
 
-A worker that hits a limit runs again on the other provider when **Switch workers on limit** is on (`switchProvider`). Otherwise the project waits until the reported reset (`provider_wait.go`), or until the usage is back earlier, such as after a change of plan (`wakeEarly`, every minute).
+A worker that hits a limit runs again on the other provider when **Switch workers on limit** is on (`switchProvider`). Otherwise, or when both are out, the project waits until the first reported reset (`provider_wait.go`), or until the usage of one is back earlier, such as after a change of plan (`wakeEarly`, every minute).
 
 Image generation is a Codex-only capability (`runner/codex_image.go`).
 
@@ -516,7 +516,7 @@ Store writes append to the `events` table with a sequence number and wake the re
 - `GET /api/snapshot` returns everything at one sequence.
 - `GET /api/events` streams sequenced events from there over SSE, plus `activity` lines and `usage`, which aren't sequenced (`streamEvents`). The page (`App.tsx`) draws once for everything that arrives together, and marks an open chat as read once for each new message, not for each event: being read is an event too.
 - A cursor ahead of the log, or with a gap, gets `resync`.
-- The line under a chat (`store/activity.go`) is in memory only. Each agent at work has one `ActivityHandle` for the project chat and its part's thread. It shows the step that has run longest and since when: what the agent says a `run_host_command` does (`doing`), the check, a connected tool, or what the provider reports (`showStep`). Of several agents, the project chat shows the one that has been at the same step the longest, and how many more are at work; the **Live** tab shows each part's own.
+- The line under a chat (`store/activity.go`) is in memory only. Each agent at work has one `ActivityHandle` for the project chat and its part's thread. It shows the step that has run longest and since when: what the agent says a `run_host_command` does (`doing`), the check, a connected tool, or what the provider reports (`showStep`). Of several agents, the project chat shows the one that has been at the same step the longest, and how many more are at work; the **Now** tab shows each part's own.
 
 ### Where the UI code lives
 
