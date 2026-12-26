@@ -355,11 +355,13 @@ func TestWhoTriesSomethingIsAskedForTheAnswerBeforeTheTimeIsUp(t *testing.T) {
 		stop()
 		return int(turn.Load())
 	}
-	soon, cancel := context.WithTimeout(t.Context(), lastCall+20*time.Millisecond)
+	soon, cancel := tryFor(t.Context(), lastCall+20*time.Millisecond)
 	defer cancel()
-	early, cancel := context.WithTimeout(t.Context(), tryLimit)
+	early, cancel := tryFor(t.Context(), tryLimit)
 	defer cancel()
-	if soon, early, unlimited := asked(soon), asked(early), asked(t.Context()); soon != 1 || early != 0 || unlimited != 0 {
-		t.Fatalf("asked %d times when the time was up, %d times at the start, and %d times without a limit", soon, early, unlimited)
+	picture, cancel := context.WithTimeout(t.Context(), pictureLimit)
+	defer cancel()
+	if soon, early, picture := asked(soon), asked(early), asked(picture); soon != 1 || early != 0 || picture != 0 {
+		t.Fatalf("asked %d times when the time was up, %d times at the start, and %d times while a picture was made", soon, early, picture)
 	}
 }

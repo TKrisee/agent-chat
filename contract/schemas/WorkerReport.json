@@ -25,7 +25,7 @@
     },
     "attachments": {
       "type": "array",
-      "description": "Only for an attachment-only image task: the images to post. Otherwise empty; post_message attaches files to a message.",
+      "description": "Only when the app asks you for a picture: the finished ones, generated or drawn. Otherwise empty; post_message attaches files to a message.",
       "items": {
         "type": "object",
         "additionalProperties": false,

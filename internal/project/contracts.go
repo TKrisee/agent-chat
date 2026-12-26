@@ -157,7 +157,6 @@ type roadmapChange struct {
 }
 
 type leadTurn struct {
-	Image       *imageRequest  `json:"image,omitempty"`
 	Replies     []reply        `json:"replies"`
 	Questions   []question     `json:"questions"`
 	Answered    []string       `json:"answered"` // the open questions the chat answered, by ID
@@ -179,8 +178,8 @@ type blocker struct {
 }
 
 type workerReport struct {
+	Attachments []workerAttachment `json:"attachments"` // the pictures the app asked for
 	runID       string             // Assigned by the app to the turn that returned this report.
-	Attachments []workerAttachment `json:"attachments"`
 	Status      string             `json:"status"`
 	Summary     string             `json:"summary"`
 	Message     *string            `json:"message"` // posted in the project chat

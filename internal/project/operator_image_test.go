@@ -3,7 +3,6 @@ package project
 import (
 	"bytes"
 	"context"
-	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"image"
@@ -37,6 +36,11 @@ type imageTestRunner struct {
 	unavailable   bool
 	roles         []string
 	generatedRoot string
+	input         string            // of the image worker
+	references    map[string][]byte // the files in its folder when it starts
+	hold          chan struct{}     // a picture waits for it
+	unsure        bool              // reports that it has no picture
+	limited       bool              // reaches its limit before it reports
 }
 
 func (r *imageTestRunner) Open(_ context.Context, opts runner.SessionOptions) (runner.Channel, error) {
@@ -58,23 +62,33 @@ func (r *imageTestRunner) Open(_ context.Context, opts runner.SessionOptions) (r
 	} else if opts.WritableRoot != "" || opts.Image {
 		r.t.Fatalf("planner got image or write access: role %s", opts.Role)
 	}
-	return scriptedChannel(func(ctx context.Context, _ runner.TurnOptions) (*runner.Turn, error) {
-		return r.turn(ctx, opts)
+	return scriptedChannel(func(ctx context.Context, turn runner.TurnOptions) (*runner.Turn, error) {
+		return r.turn(ctx, opts, turn.Input)
 	}), nil
 }
 
 func (*imageTestRunner) Close() error { return nil }
 
-func (r *imageTestRunner) turn(ctx context.Context, opts runner.SessionOptions) (*runner.Turn, error) {
+func (r *imageTestRunner) turn(ctx context.Context, opts runner.SessionOptions, input string) (*runner.Turn, error) {
 	var response any
 	end := runner.Event{Kind: runner.EventEnd, Outcome: runner.OutcomeCompleted}
 	request := &imageRequest{Prompt: "Draw a red tile."}
 	switch opts.Role {
 	case "intake":
 		response = intake{Route: "image", Image: request}
-	case "lead":
-		response = leadTurn{Image: request}
 	case "worker":
+		r.input, r.references = input, map[string][]byte{}
+		files, _ := filepath.Glob(filepath.Join(opts.CWD, "reference-*"))
+		for _, file := range files {
+			r.references[filepath.Base(file)], _ = os.ReadFile(file)
+		}
+		if r.hold != nil {
+			select {
+			case <-r.hold:
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			}
+		}
 		source, target := "generated_images/tile.png", "generated_images/tile.png"
 		_, projectPart := ctx.Value(workerRunCheckKey{}).(*workerCheckTool)
 		if projectPart {
@@ -89,7 +103,6 @@ func (r *imageTestRunner) turn(ctx context.Context, opts runner.SessionOptions) 
 		}
 		if !r.omitEvidence {
 			end.GeneratedImages = []string{source}
-			end.GeneratedImageDigests = map[string][32]byte{source: sha256.Sum256(r.data)}
 		}
 		if projectPart {
 			if err := callRunCheck(ctx); err != nil {
@@ -97,6 +110,13 @@ func (r *imageTestRunner) turn(ctx context.Context, opts runner.SessionOptions) 
 			}
 		}
 		response = workerReport{Status: "done", Summary: "A red tile.", Attachments: []workerAttachment{{RelativePath: target}}}
+		if r.unsure {
+			response = workerReport{Status: "blocked", Summary: "Nothing.", Blocker: &blocker{Detail: "no tool for it"}}
+		}
+		if r.limited {
+			end.Outcome = runner.OutcomeLimited
+			return scriptedTurn(end), nil
+		}
 	default:
 		r.t.Fatalf("unexpected operator image role %s", opts.Role)
 	}
@@ -118,72 +138,43 @@ func setImageTestRunner(t *testing.T, e *Engine, omitEvidence, unavailable bool)
 	return r
 }
 
-func TestOperatorImageExistingTurnReturnsAttachmentWithoutChangingPlan(t *testing.T) {
+// A picture asked for in the Shop goes by the ones that came with the message.
+func TestShopPictureGoesByTheAttachedOnes(t *testing.T) {
 	t.Parallel()
-	for _, route := range []string{"shop", "project"} {
-		t.Run(route, func(t *testing.T) {
-			ctx := t.Context()
-			e, state, _ := checkedDelivery(t)
-			r := setImageTestRunner(t, e, false, false)
-			channel := store.ShopID
-			role := "intake"
-			if route != "shop" {
-				channel, role = state.ChannelID, "lead"
-				state.Delivery, state.Done, state.Allowance = nil, false, 10
-			}
-			msg, err := e.cfg.Store.Send(ctx, store.SendInput{ClientID: "draw", ChannelID: channel, Text: "Draw a red tile and show it here."})
-			if err != nil {
-				t.Fatal(err)
-			}
-			before, err := e.cfg.Store.Snapshot(ctx)
-			if err != nil {
-				t.Fatal(err)
-			}
-			oldHead, err := e.cfg.Workspaces.InternalTip(ctx, state.Repository)
-			if err != nil {
-				t.Fatal(err)
-			}
-			initialRevision := state.Plan.Revision
-			switch route {
-			case "shop":
-				err = e.intake(ctx, msg, nil)
-			case "project":
-				err = answerChat(t, e, state)
-			}
-			if err != nil {
-				t.Fatal(err)
-			}
-			if strings.Join(r.roles, ",") != role+",worker" {
-				t.Fatalf("used extra planning turns: %v", r.roles)
-			}
-			messages, err := e.cfg.Store.FilterMessages(ctx, channel, "", false, 0, 20)
-			if err != nil {
-				t.Fatal(err)
-			}
-			count := 0
-			for _, m := range messages {
-				if m.Author.Kind == "worker" && len(m.Attachments) == 1 {
-					count++
-				}
-			}
-			if count != 1 {
-				t.Fatal("expected one worker reply with the generated image")
-			}
-			if _, err := os.Stat(r.generatedRoot); !errors.Is(err, os.ErrNotExist) {
-				t.Fatal("operator-only worktree remained after a successful attachment")
-			}
-			after, err := e.cfg.Store.Snapshot(ctx)
-			if err != nil || len(after.Projects) != len(before.Projects) || state.Plan.Revision != initialRevision {
-				t.Fatalf("operator-only image changed project planning: %v", err)
-			}
-			if head, err := e.cfg.Workspaces.InternalTip(ctx, state.Repository); err != nil || head != oldHead {
-				t.Fatalf("operator-only image changed project Git state: %v", err)
-			}
-			pending, err := e.cfg.Store.PendingProjectInputs(ctx)
-			if err != nil || len(pending) != 0 {
-				t.Fatalf("operator-only input was not consumed: %v", err)
-			}
-		})
+	ctx := t.Context()
+	e, _, _ := checkedDelivery(t)
+	r := setImageTestRunner(t, e, false, false)
+	attached, err := e.cfg.Store.SaveAttachment(ctx, store.ShopID, "tile.png", "image/png", "image", r.data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	msg := say(t, e, store.ShopID, "Draw this in red and show it here.", attached.ID)
+	if err := e.intake(ctx, msg, nil); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Join(r.roles, ",") != "intake,worker" || len(r.references) != 1 || !bytes.Equal(r.references["reference-1.png"], r.data) {
+		t.Fatalf("roles %v, references %v", r.roles, len(r.references))
+	}
+	messages, err := e.cfg.Store.FilterMessages(ctx, store.ShopID, "", false, 0, 1)
+	if err != nil || len(messages) != 1 || messages[0].Author.Kind != "worker" || len(messages[0].Attachments) != 1 {
+		t.Fatalf("the picture isn't in the chat: %+v %v", messages, err)
+	}
+	if _, err := os.Stat(r.generatedRoot); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("the image worker's folder is still there")
+	}
+}
+
+// A picture that its worker reports as missing is posted without that report.
+func TestShopPictureComesWithoutAWrongReport(t *testing.T) {
+	t.Parallel()
+	e, _, _ := checkedDelivery(t)
+	setImageTestRunner(t, e, false, false).unsure = true
+	if err := e.intake(t.Context(), say(t, e, store.ShopID, "Draw this in red and show it here."), nil); err != nil {
+		t.Fatal(err)
+	}
+	messages, err := e.cfg.Store.FilterMessages(t.Context(), store.ShopID, "", false, 0, 1)
+	if err != nil || len(messages) != 1 || len(messages[0].Attachments) != 1 || messages[0].Text != "" {
+		t.Fatalf("the picture's message: %+v %v", messages, err)
 	}
 }
 

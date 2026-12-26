@@ -24,6 +24,9 @@ func (e *Engine) open(ctx context.Context, cwd, role, effort, model string, writ
 	if promptRole == "" {
 		promptRole = role
 	}
+	if len(scope) > 0 && scope[0].AttachmentOnly {
+		promptRole = "picture"
+	}
 	instructions := e.prompts[promptRole]
 	provider, model := modelChoice(model)
 	opts := runner.SessionOptions{
@@ -142,9 +145,16 @@ func (e *modelOutcomeError) Unwrap() error { return e.cause }
 // app asks for their answer lastCall earlier, so that what they found counts.
 const tryLimit, lastCall = 30 * time.Minute, 10 * time.Minute
 
-// callTime does so for a turn with a limit, until the returned function is called.
+type tryKey struct{}
+
+// tryFor limits the turns of someone who tries something out.
+func tryFor(ctx context.Context, limit time.Duration) (context.Context, context.CancelFunc) {
+	return context.WithTimeout(context.WithValue(ctx, tryKey{}, time.Now().Add(limit)), limit)
+}
+
+// callTime does so for such a turn, until the returned function is called.
 func callTime(ctx context.Context, turn steerer, commands *mcpproxy.Background) func() bool {
-	end, limited := ctx.Deadline()
+	end, limited := ctx.Value(tryKey{}).(time.Time)
 	return time.AfterFunc(time.Until(end)-lastCall, func() {
 		if limited {
 			_ = (&liveTurn{seat: &seat{commands: commands}, turn: turn}).steer(ctx, "Your time is up. Start nothing new and answer now, with what you have seen so far. Don't wait for a command that still runs: it ends when you answer. Say also what you didn't get to.")
@@ -183,12 +193,18 @@ func (e *Engine) ask(ctx context.Context, channel runner.Channel, state *project
 		}
 	}
 	options := runner.TurnOptions{Input: input, Schema: e.schemas[schema]}
+	at, seated := ctx.Value(seatKey{}).(*seat)
 	var commands *mcpproxy.Background
+	if seated {
+		commands = at.commands
+	}
 	if checkTool, _ := ctx.Value(workerRunCheckKey{}).(*workerCheckTool); checkTool != nil {
 		if err := e.cfg.Workspaces.PointGit(checkTool.tree); err != nil {
 			return err
 		}
 		commands = &checkTool.commands
+	}
+	if commands != nil {
 		defer commands.Open(ctx)()
 	}
 	turn, err := channel.Start(ctx, options)
@@ -196,7 +212,7 @@ func (e *Engine) ask(ctx context.Context, channel runner.Channel, state *project
 		return &modelOutcomeError{Outcome: runner.OutcomeFailed, Detail: err.Error(), cause: err}
 	}
 	defer callTime(ctx, turn, commands)()
-	if at, ok := ctx.Value(seatKey{}).(*seat); ok {
+	if seated {
 		defer e.listen(at, turn)()
 	}
 	steps := map[string]func(){}
@@ -230,7 +246,7 @@ func (e *Engine) ask(ctx context.Context, channel runner.Channel, state *project
 			case runner.EventFinal:
 				final = event.Data
 			case runner.EventEnd:
-				recordGeneratedImages(ctx, event.GeneratedImages, event.GeneratedImageDigests)
+				recordGeneratedImages(ctx, event.GeneratedImages)
 				provider, _, _ := actualChoice(channel, "")
 				outcome := &modelOutcomeError{Outcome: event.Outcome, Detail: event.Text, Provider: provider}
 				if ctx.Err() != nil {

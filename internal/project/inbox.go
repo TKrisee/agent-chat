@@ -30,7 +30,7 @@ type steerer interface {
 // what came of them is saved.
 type seat struct {
 	member, name, channelID string
-	commands                *mcpproxy.Background // which a message sets aside; nil for the Lead
+	commands                *mcpproxy.Background // which a message sets aside
 	heard                   []store.Message      // guarded by activeMu while a turn runs
 	giving                  sync.WaitGroup
 }
@@ -81,7 +81,7 @@ func (e *Engine) takeLead(s *projectState) *seat {
 		return nil
 	}
 	e.seats[s.ChannelID] = true
-	return &seat{member: leadID(s.ProjectID), name: "Lead", channelID: s.ChannelID}
+	return &seat{member: leadID(s.ProjectID), name: "Lead", channelID: s.ChannelID, commands: new(mcpproxy.Background)}
 }
 
 // leave frees the Lead's seat. Messages it heard that aren't handled by now

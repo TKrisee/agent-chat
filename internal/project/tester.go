@@ -96,7 +96,7 @@ func (e *Engine) tryOut(ctx context.Context, run *testRun) error {
 		return err
 	}
 	activity, clear := e.activity(ctx, "Tester", "Tester is trying out the project", run.channelID)
-	limited, cancel := context.WithTimeout(activity, tryLimit)
+	limited, cancel := tryFor(activity, tryLimit)
 	text, err := e.test(limited, run)
 	cancel()
 	clear()

@@ -34,8 +34,12 @@ func tail(text string, limit int) string {
 }
 
 // leadTools are the app's tools of a Lead session.
-func (e *Engine) leadTools(s *projectState) []mcpproxy.Internal {
-	return append(e.chatTools(s.ProjectID, leadID(s.ProjectID)), e.collectionTool(s.ProjectID), e.historyTool(s), e.skillTool(s.ProjectID), e.programTool())
+func (e *Engine) leadTools(ctx context.Context, s *projectState) []mcpproxy.Internal {
+	tools := append(e.chatTools(s.ProjectID, leadID(s.ProjectID)), e.collectionTool(s.ProjectID), e.historyTool(s), e.skillTool(s.ProjectID), e.programTool())
+	if e.canDraw(ctx, s.ProjectID) {
+		tools = append(tools, e.pictureTool(s.ProjectID))
+	}
+	return tools
 }
 
 // skillWrites keeps two of a project's Lead turns, or two projects, from

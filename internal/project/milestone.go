@@ -144,9 +144,6 @@ func (e *Engine) executeMilestone(ctx context.Context, s *projectState) error {
 }
 
 func validateReview(state *projectState, output leadTurn) error {
-	if output.Image != nil {
-		return errors.New("review cannot request an operator-only image")
-	}
 	current := state.Plan
 	review := output.Review
 	if review == nil || review.Milestone != current.Milestone.Number || review.Revision != current.Revision ||
@@ -362,7 +359,7 @@ func (e *Engine) leadSession(ctx context.Context, s *projectState, path string, 
 	if err != nil {
 		return nil, err
 	}
-	generation += ":" + e.chatter(ctx)
+	generation += fmt.Sprint(":", e.chatter(ctx), ":", e.canDraw(ctx, s.ProjectID))
 	e.leadMu.Lock()
 	channel := e.leads[s.ProjectID]
 	previousGeneration := e.leadMCP[s.ProjectID]
@@ -386,7 +383,7 @@ func (e *Engine) leadSession(ctx context.Context, s *projectState, path string, 
 }
 
 func (e *Engine) openLead(ctx context.Context, s *projectState, path string, readRoots []string) (runner.Channel, error) {
-	return e.open(ctx, path, "lead", "high", "", false, turnScope{ProjectID: s.ProjectID, ReadRoots: readRoots, mcpDirectory: s.Repository.Folder, appTools: e.leadTools(s)})
+	return e.open(ctx, path, "lead", "high", "", false, turnScope{ProjectID: s.ProjectID, ReadRoots: readRoots, mcpDirectory: s.Repository.Folder, appTools: e.leadTools(ctx, s)})
 }
 
 func (e *Engine) releaseLead(id string) {

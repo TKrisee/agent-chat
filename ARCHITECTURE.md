@@ -83,7 +83,7 @@ One system carries every message (`chat.go`, `inbox.go` and `talk.go` in `intern
 
 | The member | How it gets the message |
 | --- | --- |
-| is in a running turn | `handOver` steers it into the turn (`runner.Turn.Steer`): Codex takes it at once, Claude at its next tool call, except the one that hands in its answer. A worker's `run_host_command` or `run_check` that runs then returns early, so it answers at once, and the command goes on: a later call gets its result (`mcpproxy.Background`). A turn that ends first leaves it pending. News of a connection waits for the Lead's next turn, whose session has it. |
+| is in a running turn | `handOver` steers it into the turn (`runner.Turn.Steer`): Codex takes it at once, Claude at its next tool call, except the one that hands in its answer. A `run_host_command`, `run_check` or `make_picture` that runs then returns early, so it answers at once, and the command goes on: a later call gets its result (`mcpproxy.Background`). A turn that ends first leaves it pending. News of a connection waits for the Lead's next turn, whose session has it. |
 | is a worker without a turn | It starts its turn with it (`workerChat`). |
 | is the Lead without a turn | `talk` runs a Lead turn beside the work. Messages that came until its session is open are read together. |
 
@@ -102,7 +102,7 @@ One system carries every message (`chat.go`, `inbox.go` and `talk.go` in `intern
 `Engine.intake` (`intake.go`) opens one Codex or Claude turn with the `Intake` schema (`contract/schemas/Intake.json`, prompt `prompts/intake.md`). It only finds out where the message goes:
 
 - `answer`: reply in the Shop;
-- `image`: make a picture (`operatorImage`);
+- `image`: make a picture, with the pictures attached to the message as references (`operatorImage`);
 - `existing`: forward the message to that project's Lead (`forwardIntake`);
 - `new`: open a project (`openProject`);
 - `ask`: ask which project or folder is meant. The question's card is its only record: an answer runs `intake` again with the request, the question and the answer (`shopRequest`).
@@ -464,7 +464,7 @@ At or below a provider's reserve, `usable` refuses new worker turns on that prov
 
 A worker that hits a limit runs again on the other provider when **Switch workers on limit** is on (`switchProvider`). Otherwise, or when both are out, the project waits until the first reported reset (`provider_wait.go`), or until the usage of one is back earlier, such as after a change of plan (`wakeEarly`, every minute).
 
-Image generation is a Codex-only capability (`runner/codex_image.go`).
+Image generation is a Codex-only capability (`runner/codex_image.go`), and only one of the ways to a picture: how it is made is the agent's choice, also in a part with `image: true`, and the house skill `make-pictures` says what each way is good for. A Codex worker can generate in its own session. When the project may use a Codex model (`canDraw`), the Lead and the other workers get the app's `make_picture` (`picture.go`). `draw` opens an image worker, with instructions of its own (`prompts/picture.md`), in a temporary folder with copies of the reference pictures. That one generates or draws with code, and the tool saves the result in the folder of the agent that asked. What the runner saw being generated counts also when the report doesn't list it. The image worker takes no worker place, because the agent that waits for it holds one.
 
 ## Skills
 
@@ -480,7 +480,7 @@ Neither CLI loads skills by itself: Claude Code starts with `--restricted` and `
 
 - The Lead chooses skills for others, so it gets the name and description of every active skill.
 - A worker gets the paths of the skills picked for its part, with the instruction to read and follow them.
-- Each role has skills it opens when they apply (`roleSkills`). `web-pictures` tells workers, the Reviewer and the Tester which browser starts inside the sandbox. `web-videos` tells workers how to download a linked video and look through its pictures.
+- Each role has skills it opens when they apply (`roleSkills`). `web-pictures` tells workers, the Reviewer and the Tester which browser starts inside the sandbox. `web-videos` tells workers how to download a linked video and look through its pictures. `make-pictures` tells workers and the Lead the ways to make a picture, what each is good for, and how to describe one that is generated.
 
 The library folder is a read root, and the agent opens the files with its own read tools.
 
@@ -492,7 +492,7 @@ The library folder is a read root, and the agent opens the files with its own re
 
 - `Proxy.Open` makes one session per channel with a random bearer token.
 - The runner gives that token to Claude in a private file (`privateConfig` in `runner/mcp_proxy.go`), and to Codex as its one `mcp_servers` entry. The private files are in the data folder's `private`, which Claude's own tools and sandboxed commands and checks can't read. Each start removes the ones a crash left. All of the operator's own Codex servers are disabled for the thread (`codex_mcp.go`).
-- The session serves the app's internal tools (`mcpproxy.Internal`: `run_check`, `get_finished_work`, `run_host_command`, `post_message`, `read_chat`, `read_history`, `send_collection`, `save_skill`, `find_programs`, `note_finding`). `openMCP` tells each of them where the calling agent works (`workplace`).
+- The session serves the app's internal tools (`mcpproxy.Internal`: `run_check`, `get_finished_work`, `run_host_command`, `post_message`, `read_chat`, `read_history`, `send_collection`, `save_skill`, `find_programs`, `note_finding`, `make_picture`). `openMCP` tells each of them where the calling agent works (`workplace`).
 - It forwards `tools/list` and `tools/call` to the operator's servers that are switched on for that role in that project (`project/mcp.go`).
 - All servers start side by side and get 15 seconds to list their tools. One that doesn't answer in time is left out, and the agent has the app's tools and the other servers' (`Session.refresh`).
 - A session that closes ends its open calls first, because a server may never answer one.

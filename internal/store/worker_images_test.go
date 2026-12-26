@@ -29,8 +29,14 @@ func TestWorkerImageValidation(t *testing.T) {
 		t.Fatal(err)
 	}
 	for name, data := range map[string][]byte{"ok.png": testWorkerPNG(t), "ok.jpg": jpg.Bytes(), "ok.webp": webp} {
-		if _, err := NewWorkerImage(name, data); err != nil {
+		picture, err := NewWorkerImage(name, data)
+		if err != nil {
 			t.Errorf("%s: %v", name, err)
+			continue
+		}
+		data, err := picture.PNG()
+		if _, format, decodeErr := image.DecodeConfig(bytes.NewReader(data)); err != nil || decodeErr != nil || format != "png" {
+			t.Errorf("%s as a PNG: %s %v %v", name, format, err, decodeErr)
 		}
 	}
 	pngData := testWorkerPNG(t)

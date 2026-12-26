@@ -71,7 +71,7 @@ func (s *projectState) startPrompt() string {
 // validateStartTurn checks a Lead's turn before the start.
 func (e *Engine) validateStartTurn(ctx context.Context, s *projectState, out leadTurn) error {
 	switch {
-	case out.Review != nil || out.Done || out.Image != nil:
+	case out.Review != nil || out.Done:
 		return errors.New("before the start, return only a start card, a question or replies")
 	case out.Start == nil && out.Plan != nil:
 		return errors.New("before the start, a plan needs its start card: return both")

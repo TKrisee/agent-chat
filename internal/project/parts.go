@@ -140,6 +140,9 @@ func (e *Engine) runPart(ctx context.Context, s *projectState, part partSpec, tr
 	if scope.AllowOutsideWorkerCommands {
 		scope.appTools = append(scope.appTools, checkTool.hostCommandTool())
 	}
+	if !part.Image && e.canDraw(ctx, s.ProjectID) {
+		scope.appTools = append(scope.appTools, e.pictureTool(s.ProjectID))
+	}
 	if limited != nil {
 		scope.AvoidProvider = limited.Provider
 	}
@@ -544,7 +547,7 @@ func workerPartInput(packet, worktree, needs string, part partSpec) string {
 		input += fmt.Sprintf("\nWritable submodules: %v. Read-only submodules: %v. These are local paths under your checkout; the app commits child changes and records the pointers.", part.Submodules, part.ReadSubmodules)
 	}
 	if part.Image {
-		input += "\nUse the native image generation tool for this part. Move the app-imported image to the project's requested path without changing its bytes, then run the check. Show it in the chat."
+		input += "\nYou have this part because you can generate pictures yourself, with image_gen. Use it where it gives the best result, and draw with code where that does. First open each reference picture the goal names with your tool for viewing images, view_image: image_gen goes by what you have looked at. The app puts what it makes into generated_images/ of your worktree: move it to the project's requested path. Then run the check. Show it in the chat."
 	}
 	return input
 }

@@ -16,7 +16,6 @@ type codexTurn struct {
 	activities          map[string]Activity
 	imageTransferFailed bool
 	generatedImages     []string
-	imageDigests        map[string][32]byte
 }
 
 func (t *codexTurn) awaitStarted(ctx context.Context) error {
@@ -120,7 +119,7 @@ func (t *codexTurn) finishLocked(outcome, detail string) {
 		close(t.started)
 	}
 	t.session.active = nil
-	t.end(Event{Outcome: outcome, Text: detail, GeneratedImages: t.generatedImages, GeneratedImageDigests: t.imageDigests})
+	t.end(Event{Outcome: outcome, Text: detail, GeneratedImages: t.generatedImages})
 }
 
 func (t *codexTurn) handleLocked(f frame) {

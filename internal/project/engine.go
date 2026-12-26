@@ -244,7 +244,7 @@ func New(cfg Config) (*Engine, error) {
 		engine.schemas[file] = schema
 	}
 	if cfg.Prompts != nil {
-		for _, role := range []string{"intake", "lead", "worker", "chat", "tester", "reviewer"} {
+		for _, role := range []string{"intake", "lead", "worker", "chat", "tester", "reviewer", "picture"} {
 			raw, err := fs.ReadFile(cfg.Prompts, role+".md")
 			if err != nil && !errors.Is(err, fs.ErrNotExist) {
 				return nil, err

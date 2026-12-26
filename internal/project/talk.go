@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"log/slog"
 	"path/filepath"
-	"slices"
 	"strings"
 	"time"
 
@@ -67,18 +66,6 @@ func (e *Engine) talk(ctx context.Context, at *seat) error {
 	key, answered := "talk:"+rand.Text(), len(out.Answered) != 0
 	if err := e.speak(ctx, s, out, key, at.heard); err != nil {
 		return err
-	}
-	if out.Image != nil {
-		asked := operatorMessage(at.heard)
-		others := slices.DeleteFunc(slices.Clone(at.heard), func(message store.Message) bool { return message.ID == asked.ID })
-		if err := e.cfg.Store.MarkProjectInput(ctx, messageIDs(others)...); err != nil {
-			return err
-		}
-		// The picture takes a while, and the Lead is free meanwhile.
-		at.heard, leave = others, false
-		e.leave(at)
-		defer e.letGo(asked)
-		return e.operatorImage(ctx, s, asked, *out.Image)
 	}
 	if out.Plan == nil && !out.GoOn && change.begin == "" && len(out.Questions)+len(out.Assumptions)+len(out.Dropped) == 0 {
 		if answered {
@@ -182,7 +169,7 @@ func (e *Engine) readChat(ctx context.Context, s *projectState, at *seat) (chang
 		return change, e.rejectSkillCommand(ctx, skill, err)
 	}
 	scope := turnScope{ProjectID: s.ProjectID, Picks: picks, ReplyOnly: true, ReadRoots: s.folders(),
-		mcpDirectory: s.Repository.Folder, appTools: e.leadTools(s)}
+		mcpDirectory: s.Repository.Folder, appTools: e.leadTools(ctx, s)}
 	effort := ""
 	if s.Starting {
 		effort = "high"
@@ -253,8 +240,6 @@ func (e *Engine) readChat(ctx context.Context, s *projectState, at *seat) (chang
 				return errors.New("a contextual skill request needs a reply without a new plan")
 			}
 			return e.validateStartTurn(ctx, s, *out)
-		case out.Image != nil:
-			return validateImageReply(*out, at.heard)
 		case out.GoOn && !change.held:
 			return errors.New("go_on is only for work that the customer wants to go on after it was stopped or paused")
 		case out.Review != nil || out.Done:

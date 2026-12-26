@@ -31,12 +31,12 @@ type turnScope struct {
 	appTools []mcpproxy.Internal
 }
 
-var workerSkills = []string{"principle-prove-it-works", "principle-fix-root-causes", "principle-subtract-before-you-add", "report", "principle-test-behavior-not-implementation", "principle-attack-the-premise", "tdd", "web-pictures", "web-videos"}
+var workerSkills = []string{"principle-prove-it-works", "principle-fix-root-causes", "principle-subtract-before-you-add", "report", "principle-test-behavior-not-implementation", "principle-attack-the-premise", "tdd", "web-pictures", "web-videos", "make-pictures"}
 
 // roleSkills are the skills every turn of a role may need.
 var roleSkills = map[string][]string{
 	"intake":   {"in-your-own-words", "unslop"},
-	"lead":     {"skill-writing", "principle-never-block-on-the-human", "principle-subtract-before-you-add", "principle-sequence-verifiable-units", "principle-prove-it-works", "milestones", "check-commands", "review", "milestone-messages", "eta", "approved", "in-your-own-words", "sharpen", "reframe", "unslop", "principle-experience-first", "principle-test-behavior-not-implementation", "principle-attack-the-premise", "bro", "ketchup", "principle-separate-before-serializing-shared-state"},
+	"lead":     {"skill-writing", "principle-never-block-on-the-human", "principle-subtract-before-you-add", "principle-sequence-verifiable-units", "principle-prove-it-works", "milestones", "check-commands", "review", "milestone-messages", "eta", "approved", "make-pictures", "in-your-own-words", "sharpen", "reframe", "unslop", "principle-experience-first", "principle-test-behavior-not-implementation", "principle-attack-the-premise", "bro", "ketchup", "principle-separate-before-serializing-shared-state"},
 	"worker":   workerSkills,
 	"narrow":   workerSkills,
 	"tester":   {"web-pictures"},

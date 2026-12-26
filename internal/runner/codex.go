@@ -69,12 +69,11 @@ type TurnOptions struct {
 }
 
 type Event struct {
-	Kind, Text, ItemID    string
-	Data                  []byte
-	Outcome               string
-	GeneratedImages       []string
-	GeneratedImageDigests map[string][32]byte
-	Activity              *Activity
+	Kind, Text, ItemID string
+	Data               []byte
+	Outcome            string
+	GeneratedImages    []string
+	Activity           *Activity
 }
 
 const (

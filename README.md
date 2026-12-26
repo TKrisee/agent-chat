@@ -370,7 +370,9 @@ An agent that names an unknown skill goes on without it, and the chat notes it.
 
 ## Images
 
-Ask for a picture in the Shop or a project chat, and an image worker makes it with Codex's image generation and posts it in the chat. For art the project itself needs, the lead plans an image part, and the result is delivered like other work. Image generation is a Codex capability, so image parts don't switch provider.
+Ask for a picture in the Shop or a project chat, and it is made and posted in the chat. Pictures you attach serve as references. The agents choose how: a diagram, a chart or an icon is often best drawn with code, and a scene, a texture or a changed photo best generated. You can also say which you want.
+
+Only Codex generates images. The lead and workers that run on Claude can ask it for one: they describe the picture, add references such as a design you approved, and look at the result before you see it. Without Codex signed in and allowed by the cost profile, agents draw with code, and image parts don't switch provider.
 
 ## Usage and provider switching
 

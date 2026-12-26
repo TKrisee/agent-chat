@@ -1,7 +1,6 @@
 package project
 
 import (
-	"crypto/sha256"
 	"database/sql"
 	"errors"
 	"fmt"
@@ -31,23 +30,23 @@ func TestOperatorImageBlockerUsesSafeGuidance(t *testing.T) {
 	}
 }
 
-// Only the exact files the runner confirmed attach, and only valid images.
-func TestGeneratedImagesAreTheConfirmedFiles(t *testing.T) {
+// Every picture in the worker's own folder counts, generated or drawn, and
+// nothing else does.
+func TestPicturesComeFromTheWorkersFolder(t *testing.T) {
 	t.Parallel()
-	dir, path, pngData := t.TempDir(), "art/one.png", imageFixturePNG(t)
-	if err := errors.Join(os.Mkdir(filepath.Join(dir, "art"), 0o700), os.WriteFile(filepath.Join(dir, path), pngData, 0o600)); err != nil {
+	dir, outside := t.TempDir(), filepath.Join(t.TempDir(), "other.png")
+	if err := errors.Join(os.Mkdir(filepath.Join(dir, "art"), 0o700), os.WriteFile(filepath.Join(dir, "art/one.png"), imageFixturePNG(t), 0o600),
+		os.WriteFile(outside, imageFixturePNG(t), 0o600), os.WriteFile(filepath.Join(dir, "text.png"), []byte("no picture"), 0o600)); err != nil {
 		t.Fatal(err)
 	}
-	confirmed := map[string][32]byte{path: sha256.Sum256(pngData)}
 	for _, title := range []string{"Preview", "Lantern v1.2", "../unsafe.png"} {
-		if got, err := loadGeneratedImages(dir, []workerAttachment{{RelativePath: path, DisplayName: title}}, confirmed); err != nil || len(got) != 1 {
-			t.Errorf("confirmed image with display name %q: %v", title, err)
+		if got, err := loadPictures(dir, []workerAttachment{{"art/one.png", title}}); err != nil || len(got) != 1 {
+			t.Errorf("picture with display name %q: %v", title, err)
 		}
 	}
-	moved := map[string][32]byte{"generated_images/source.png": sha256.Sum256(pngData)}
-	for _, unconfirmed := range []map[string][32]byte{{}, moved, {path: sha256.Sum256([]byte("other"))}} {
-		if _, err := loadGeneratedImages(dir, []workerAttachment{{RelativePath: path}}, unconfirmed); err == nil {
-			t.Errorf("allowed an image the runner did not confirm: %v", unconfirmed)
+	for _, path := range []string{outside, "../" + filepath.Base(filepath.Dir(outside)) + "/other.png", "text.png", "missing.png"} {
+		if _, err := loadPictures(dir, []workerAttachment{{RelativePath: path}}); err == nil {
+			t.Errorf("took %s", path)
 		}
 	}
 }
@@ -76,7 +75,7 @@ func TestOperatorImageStorageFailureKeepsRequestAndCleansWorkspace(t *testing.T)
 BEGIN SELECT RAISE(ABORT,'synthetic storage failure'); END`); err != nil {
 		t.Fatal(err)
 	}
-	if err := e.operatorImage(ctx, nil, msg, imageRequest{Prompt: msg.Text}); err == nil {
+	if err := e.operatorImage(ctx, msg, imageRequest{Prompt: msg.Text}); err == nil {
 		t.Fatal("storage failure was silently treated as success")
 	}
 	if _, err := os.Stat(r.generatedRoot); !os.IsNotExist(err) {

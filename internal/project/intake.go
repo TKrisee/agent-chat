@@ -78,7 +78,7 @@ func (e *Engine) intake(ctx context.Context, message store.Message, states map[s
 	}
 	switch out.Route {
 	case "image":
-		return e.operatorImage(ctx, nil, message, *out.Image)
+		return e.operatorImage(ctx, message, *out.Image)
 	case "answer":
 		return e.shopReply(ctx, message, *out.Reply)
 	case "existing":

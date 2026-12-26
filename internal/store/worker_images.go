@@ -8,7 +8,7 @@ import (
 	"errors"
 	"image"
 	_ "image/jpeg"
-	_ "image/png"
+	"image/png"
 	"path/filepath"
 	"strings"
 	"unicode"
@@ -43,6 +43,20 @@ func (a WorkerAttachment) File() (string, []byte) { return a.name, a.data }
 
 // WorkerImage is a fully decoded, bounds-checked native image attachment.
 type WorkerImage struct{ attachment WorkerAttachment }
+
+// File is the image's name and content.
+func (i WorkerImage) File() (string, []byte) { return i.attachment.File() }
+
+// PNG is the image's content as a PNG.
+func (i WorkerImage) PNG() ([]byte, error) {
+	picture, format, err := image.Decode(bytes.NewReader(i.attachment.data))
+	if err != nil || format == "png" {
+		return i.attachment.data, err
+	}
+	var data bytes.Buffer
+	err = png.Encode(&data, picture)
+	return data.Bytes(), err
+}
 
 func imageAttachments(images []WorkerImage) []WorkerAttachment {
 	var list []WorkerAttachment

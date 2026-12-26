@@ -2,7 +2,6 @@ package runner
 
 import (
 	"bytes"
-	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
 	"image"
@@ -73,7 +72,7 @@ func TestCodexImageTransferStaysInItsFolders(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			rel, sum, err := scope.transfer(cwd, thread, "call-1", item)
+			rel, err := scope.transfer(cwd, thread, "call-1", item)
 			wantSuccess := test == "good"
 			if wantSuccess != (err == nil) {
 				t.Fatalf("unexpected transfer status: %v", err)
@@ -83,8 +82,8 @@ func TestCodexImageTransferStaysInItsFolders(t *testing.T) {
 			}
 			if wantSuccess {
 				destination, err := os.ReadFile(filepath.Join(cwd, rel))
-				if err != nil || !bytes.Equal(destination, pixels) || sum != sha256.Sum256(pixels) {
-					t.Fatal("destination bytes or hash differ")
+				if err != nil || !bytes.Equal(destination, pixels) {
+					t.Fatal("destination bytes differ")
 				}
 			}
 			if test == "no_overwrite" {
@@ -182,8 +181,8 @@ func TestCodexImageWorkerAttachesTheGeneratedImage(t *testing.T) {
 	events := collect(t, startTurn(t, channel, "generate-image"), OutcomeCompleted)
 	end := events[len(events)-1]
 	const want = "generated_images/call-1.png"
-	data, err := os.ReadFile(filepath.Join(cwd, filepath.FromSlash(want)))
-	if err != nil || len(end.GeneratedImages) != 1 || end.GeneratedImages[0] != want || end.GeneratedImageDigests[want] != sha256.Sum256(data) {
+	_, err := os.Stat(filepath.Join(cwd, filepath.FromSlash(want)))
+	if err != nil || len(end.GeneratedImages) != 1 || end.GeneratedImages[0] != want {
 		t.Fatalf("generated image not attached: %+v, %v", end, err)
 	}
 }

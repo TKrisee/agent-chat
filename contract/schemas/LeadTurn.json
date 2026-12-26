@@ -13,7 +13,6 @@
     "roadmap",
     "done",
     "go_on",
-    "image",
     "answered"
   ],
   "properties": {
@@ -21,18 +20,6 @@
       "type": "array",
       "description": "IDs of open questions to the customer that the chat messages answered. Empty otherwise.",
       "items": {"type": "string"}
-    },
-    "image": {
-      "anyOf": [
-        {"type": "null"},
-        {
-          "type": "object",
-          "additionalProperties": false,
-          "required": ["prompt"],
-          "properties": {"prompt": {"type": "string"}}
-        }
-      ],
-      "description": "A standalone request for a generated image to attach to chat. Null for project art, code-drawn assets, and ordinary work."
     },
     "replies": {
       "type": "array",
@@ -543,7 +530,7 @@
                   },
                   "image": {
                     "type": "boolean",
-                    "description": "True only if the part requires native image synthesis for a project file. Leave model and effort null for automatic selection within the profile."
+                    "description": "True gives the part to Codex, because most of it is art that is best generated. Other workers can draw with code or use make_picture. Leave model and effort null then."
                   },
                   "narrow": {
                     "type": "boolean",

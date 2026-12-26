@@ -56,11 +56,12 @@ func (p *providerRuntime) resolve(ctx context.Context, opts runner.SessionOption
 	kind := ""
 	switch {
 	case opts.Image:
-		// Only Codex makes images. The work is the tool's, so the lowest effort will do.
+		// Only Codex makes images. A small model at the lowest effort often reports
+		// that it can't before it has tried.
 		kind, opts = "Codex", on(opts, "", "")
 		for _, model := range append([]string{policy.CheapModel}, policy.Models...) {
 			if efforts := policy.Supported(model); opts.Model == "" && strings.HasPrefix(model, "codex:") && len(efforts) != 0 {
-				opts = on(opts, model, efforts[0])
+				opts = on(opts, model, efforts[min(1, len(efforts)-1)])
 			}
 		}
 	case opts.Narrow && opts.Model == "":

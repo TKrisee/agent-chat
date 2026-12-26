@@ -210,7 +210,7 @@ func TestWorkGetsOnlyAllowedModels(t *testing.T) {
 			t.Errorf("%+v ran on %s", opts, choice(got))
 		}
 	}
-	if got, err := p.resolve(t.Context(), runner.SessionOptions{Role: "worker", Image: true}); err != nil || choice(got) != "codex:astra low" {
+	if got, err := p.resolve(t.Context(), runner.SessionOptions{Role: "worker", Image: true}); err != nil || choice(got) != "codex:astra medium" {
 		t.Errorf("image: %s %v", choice(got), err)
 	}
 	p.setBalanced(t, `{"models":["claude:sonnet"]}`)

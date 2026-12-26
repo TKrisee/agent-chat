@@ -3,16 +3,14 @@ package project
 import (
 	"context"
 	"errors"
-	"maps"
+	"fmt"
 	"os"
 	"path/filepath"
-	"slices"
+	"strings"
 
 	"github.com/TKrisee/slop-machine/internal/runner"
 	"github.com/TKrisee/slop-machine/internal/store"
 )
-
-const operatorImagePrompt = "Generate the requested image for this chat only with Codex image_generation. The app supplies an empty disposable workspace, with no project or check. Leave each generated PNG unchanged in generated_images/ under its original basename. Include its exact worktree-relative path and a short display name in WorkerReport.attachments. Do not edit any other files, install anything, run commands, or use Git. Return done only when the image exists. Otherwise return blocked.\n\nImage request:\n"
 
 // Use only fixed messages. Provider errors can contain private filesystem paths.
 func operatorImageBlocker(err error) string {
@@ -27,9 +25,82 @@ func operatorImageBlocker(err error) string {
 	}
 }
 
-// An attachment-only job neither creates a project nor enters the delivery
-// pipeline. The selected worker owns a fresh directory, even in a project chat.
-func (e *Engine) operatorImage(ctx context.Context, s *projectState, message store.Message, request imageRequest) error {
+// pictureReference is a picture for the image worker to go by.
+type pictureReference struct {
+	name, use string
+	data      []byte
+}
+
+type drawing struct {
+	images []store.WorkerImage
+	report workerReport
+	author store.Author
+}
+
+// draw has a Codex worker make pictures, generated or drawn with code, in a
+// folder of its own, which goes afterwards. An error's text is for the customer or the agent that asked.
+func (e *Engine) draw(ctx context.Context, projectID, prompt string, references []pictureReference) (drawing, error) {
+	var made drawing
+	dir, err := os.MkdirTemp(e.cfg.ContextDir, "image-worker-")
+	if err != nil {
+		return made, errors.New("Could not create an image workspace. Check available disk space and try again.")
+	}
+	defer os.RemoveAll(dir)
+	ask := "Make this picture:\n" + prompt
+	if len(references) != 0 {
+		ask += "\n\nReference pictures in your folder, and what each is for:"
+	}
+	for i, reference := range references {
+		name := fmt.Sprintf("reference-%d%s", i+1, strings.ToLower(filepath.Ext(reference.name)))
+		if err := os.WriteFile(filepath.Join(dir, name), reference.data, 0o600); err != nil {
+			return made, errors.New("Could not save the reference pictures. Check available disk space and try again.")
+		}
+		ask += "\n- " + name + ": " + reference.use
+	}
+	channel, err := e.open(ctx, dir, "narrow", "low", "codex:", true, turnScope{ProjectID: projectID, Image: true, AttachmentOnly: true})
+	if err != nil {
+		return made, errors.New(operatorImageBlocker(err))
+	}
+	defer closeChannel(channel)
+	provider, model, _ := actualChoice(channel, "codex:")
+	made.author = store.Author{Kind: "worker", ID: "worker:image", Name: "Image worker", Provider: provider, Model: model}
+	var generated []string
+	err = e.askValid(context.WithValue(ctx, generatedImageKey{}, &generated), channel, nil, "WorkerReport", ask, &made.report, func() error {
+		if made.images, _ = loadPictures(dir, made.report.Attachments); made.images != nil || len(generated) != 0 {
+			return nil
+		}
+		if made.report.Status == "done" {
+			return fmt.Errorf("%w: attachments must list the finished pictures, PNG, JPEG or WebP files in this folder", errInvalidResult)
+		}
+		return validateReport(made.report)
+	})
+	if made.images == nil {
+		// What was generated is there, also when the report doesn't list it or never came.
+		var items []workerAttachment
+		for _, path := range generated {
+			items = append(items, workerAttachment{RelativePath: path})
+		}
+		if made.images, _ = loadPictures(dir, items); made.images != nil {
+			made.report.Summary = "" // it speaks of no picture
+		}
+	}
+	switch {
+	case ctx.Err() != nil:
+		return made, ctx.Err()
+	case made.images != nil:
+	case made.report.Blocker != nil:
+		return made, errors.New("There is no picture: " + made.report.Blocker.Detail)
+	case errors.Is(err, errInvalidResult):
+		return made, errors.New("The image worker handed in no usable picture. Try asking for fewer or smaller ones.")
+	default:
+		return made, errors.New(operatorImageBlocker(err))
+	}
+	return made, nil
+}
+
+// operatorImage makes the picture a customer asks for in the Shop. It neither
+// creates a project nor enters the delivery pipeline.
+func (e *Engine) operatorImage(ctx context.Context, message store.Message, request imageRequest) error {
 	select {
 	case e.slots <- struct{}{}:
 		defer func() { <-e.slots }()
@@ -41,60 +112,31 @@ func (e *Engine) operatorImage(ctx context.Context, s *projectState, message sto
 	ctx, clear := e.activity(ctx, "Image worker", "Generating your image", message.ChannelID)
 	defer clear()
 	clientID := "image:" + message.ID
-	fail := func(text string) error {
-		if ctx.Err() != nil {
-			return ctx.Err()
+	var references []pictureReference
+	for _, file := range message.Attachments {
+		if file.Kind != "image" {
+			continue
 		}
+		_, data, err := e.cfg.Store.AttachmentContent(ctx, file.ID)
+		if err != nil {
+			return err
+		}
+		references = append(references, pictureReference{file.Name, "the customer sent it with the request", data})
+	}
+	made, err := e.draw(ctx, "", request.Prompt, references)
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	if err != nil {
 		if _, err := e.cfg.Store.SendAppMessage(ctx, store.AppMessageInput{
-			ChannelID: message.ChannelID, ClientID: clientID, Text: text,
+			ChannelID: message.ChannelID, ClientID: clientID, Text: err.Error(),
 		}); err != nil {
 			return err
 		}
 		return e.cfg.Store.MarkProjectInput(ctx, message.ID)
 	}
-	dir, err := os.MkdirTemp(e.cfg.ContextDir, "image-worker-")
-	if err != nil {
-		return fail("Could not create an image workspace. Check available disk space and try again.")
-	}
-	defer os.RemoveAll(dir)
-	scope := turnScope{Image: true, AttachmentOnly: true}
-	if s != nil {
-		scope.ProjectID = s.ProjectID
-	}
-	channel, err := e.open(ctx, dir, "narrow", "low", "codex:", true, scope)
-	if err != nil {
-		return fail(operatorImageBlocker(err))
-	}
-	defer closeChannel(channel)
-	provider, model, _ := actualChoice(channel, "codex:")
-	actor := store.Author{Kind: "worker", ID: "worker:image", Name: "Image worker", Provider: provider, Model: model}
-	generated := make(map[string][32]byte)
-	ctx = context.WithValue(ctx, generatedImageKey{}, generated)
-	var report workerReport
-	err = e.askValid(ctx, channel, s, "WorkerReport", operatorImagePrompt+request.Prompt, &report, func() error {
-		return validateReport(report)
-	})
-	switch {
-	case errors.Is(err, errInputPending):
-		return err
-	case err != nil:
-		return fail(operatorImageBlocker(err))
-	case report.Status != "done" || len(generated) == 0:
-		return fail("Codex returned no verified image. Check that image generation is available and ask again.")
-	}
-	// Only the images the runner confirmed are attached. A report that lists
-	// none presents them all; the workspace is never scanned for others.
-	if len(report.Attachments) == 0 {
-		for _, path := range slices.Sorted(maps.Keys(generated)) {
-			report.Attachments = append(report.Attachments, workerAttachment{RelativePath: path, DisplayName: filepath.Base(path)})
-		}
-	}
-	images, err := loadGeneratedImages(dir, report.Attachments, generated)
-	if err != nil {
-		return fail("The generated files could not be verified as safe image attachments. Try asking for fewer or smaller images.")
-	}
 	_, err = e.cfg.Store.SendWorkerImages(ctx, store.WorkerImageInput{
-		ChannelID: message.ChannelID, SourceID: message.ID, ClientID: clientID, Author: actor, Text: report.Summary, Images: images,
+		ChannelID: message.ChannelID, SourceID: message.ID, ClientID: clientID, Author: made.author, Text: made.report.Summary, Images: made.images,
 	})
 	return err
 }

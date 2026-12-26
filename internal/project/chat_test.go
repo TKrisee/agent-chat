@@ -1428,7 +1428,7 @@ func TestTheLeadCollectsWhatTheCustomerApproved(t *testing.T) {
 		t.Fatal(err)
 	}
 	call := func(name string, args map[string]any) (string, error) {
-		tools := f.leadTools(f.state)
+		tools := f.leadTools(ctx, f.state)
 		data, err := json.Marshal(args)
 		if err != nil {
 			t.Fatal(err)

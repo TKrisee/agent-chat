@@ -108,7 +108,9 @@ func (e *Engine) openMCP(ctx context.Context, opts runner.SessionOptions, role s
 			place := workplace{folders: slices.Concat([]string{opts.CWD}, opts.ReadRoots, opts.CompositeReadRoots)}
 			if turn := running.Load(); turn != nil {
 				place.home, place.temp = turn.Folders()
-				ctx = context.WithValue(ctx, activityKey{}, turn.ctx.Value(activityKey{}))
+				for _, key := range []any{activityKey{}, seatKey{}} {
+					ctx = context.WithValue(ctx, key, turn.ctx.Value(key))
+				}
 			}
 			return tool.Handle(context.WithValue(ctx, workplaceKey{}, place), args)
 		}

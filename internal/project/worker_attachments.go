@@ -2,7 +2,6 @@ package project
 
 import (
 	"context"
-	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -21,19 +20,13 @@ type workerAttachment struct {
 	DisplayName  string `json:"display_name"`
 }
 
+// generatedImageKey carries a *[]string for the paths of the images that the
+// runner says a turn generated.
 type generatedImageKey struct{}
 
-// recordGeneratedImages collects the images the runner confirms a turn
-// generated, by worktree-relative path and content digest.
-func recordGeneratedImages(ctx context.Context, paths []string, digests map[string][32]byte) {
-	capture, ok := ctx.Value(generatedImageKey{}).(map[string][32]byte)
-	if !ok {
-		return
-	}
-	for _, path := range paths {
-		if digest, exists := digests[path]; exists {
-			capture[path] = digest
-		}
+func recordGeneratedImages(ctx context.Context, paths []string) {
+	if capture, ok := ctx.Value(generatedImageKey{}).(*[]string); ok {
+		*capture = append(*capture, paths...)
 	}
 }
 
@@ -79,7 +72,7 @@ func (w workplace) readFile(path string, limit int) ([]byte, error) {
 		if filepath.IsAbs(path) {
 			inside, _ = filepath.Rel(folder, path)
 		}
-		if folder == "" || !filepath.IsLocal(inside) || strings.HasPrefix(inside, ".") || strings.Contains(filepath.ToSlash(inside), "/.") {
+		if folder == "" || !filepath.IsLocal(inside) || hidden(inside) {
 			continue
 		}
 		root, err := os.OpenRoot(folder)
@@ -164,7 +157,7 @@ func (e *Engine) collectionTool(projectID string) mcpproxy.Internal {
 			post := store.ChatPost{ProjectID: projectID, From: leadID(projectID), Text: in.Text}
 			for _, file := range in.Files {
 				post.Collection = append(post.Collection, store.Attachment{ID: filepath.Base(filepath.Dir(file.Path)),
-					Name: attachmentName(workerAttachment{RelativePath: file.Path, DisplayName: file.Name})})
+					Name: attachmentName(file.Path, file.Name)})
 			}
 			_, _, err := e.say(ctx, post)
 			if errors.Is(err, store.ErrNotFound) {
@@ -175,33 +168,32 @@ func (e *Engine) collectionTool(projectID string) mcpproxy.Internal {
 	}
 }
 
-// attachmentName uses the worker's display name when it keeps the file's
-// extension, and the file's own name otherwise.
-func attachmentName(item workerAttachment) string {
-	name, ext := strings.TrimSpace(item.DisplayName), filepath.Ext(item.RelativePath)
+// attachmentName uses the title when it keeps the file's extension, and the
+// file's own name otherwise.
+func attachmentName(path, title string) string {
+	name, ext := strings.TrimSpace(title), filepath.Ext(path)
 	if name != "" && filepath.Ext(name) == "" {
 		name += ext
 	}
 	if name == "" || !strings.EqualFold(filepath.Ext(name), ext) || strings.ContainsAny(name, "/\\") {
-		return filepath.Base(item.RelativePath)
+		return filepath.Base(path)
 	}
 	return name
 }
 
-// loadGeneratedImages reads the images a report lists, all or none. Each must
-// be a file the runner confirmed, with the same content.
-func loadGeneratedImages(dir string, items []workerAttachment, generated map[string][32]byte) ([]store.WorkerImage, error) {
-	if len(items) > store.MaxAttachments {
+// loadPictures reads the pictures a worker made in its folder, all or none.
+func loadPictures(dir string, items []workerAttachment) ([]store.WorkerImage, error) {
+	if len(items) == 0 || len(items) > store.MaxAttachments {
 		return nil, errWorkerImage
 	}
 	var images []store.WorkerImage
 	remaining := store.MaxAttachmentBytes
 	for _, item := range items {
 		data, err := workplace{folders: []string{dir}}.readFile(item.RelativePath, remaining)
-		if digest, confirmed := generated[item.RelativePath]; err != nil || !confirmed || digest != sha256.Sum256(data) {
+		if err != nil {
 			return nil, errWorkerImage
 		}
-		image, err := store.NewWorkerImage(attachmentName(item), data)
+		image, err := store.NewWorkerImage(attachmentName(item.RelativePath, item.DisplayName), data)
 		if err != nil {
 			return nil, errWorkerImage
 		}
