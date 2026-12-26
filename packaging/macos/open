@@ -1,0 +1,7 @@
+#!/bin/sh
+# Opens Slop Machine from the Finder. The program runs on its own, so opening
+# the app once more starts it a second time, which brings up the browser.
+here=$(cd "$(dirname "$0")" && pwd)
+# The Finder's PATH lacks the operator's programs, such as codex and claude.
+path=$("${SHELL:-/bin/zsh}" -lic env 2>/dev/null </dev/null | sed -n 's/^PATH=//p' | tail -n 1)
+PATH=${path:-$PATH} /usr/bin/nohup "$here/slop-machine" "$@" >>"$HOME/Library/Logs/Slop Machine.log" 2>&1 </dev/null &

@@ -96,6 +96,7 @@ export function SettingsView({ s, engine, update }: { s: Snapshot; engine: Engin
   const [saved, setSaved] = useState('');
   const [problem, setProblem] = useState('');
   const [browsing, setBrowsing] = useState(false);
+  const [quit, setQuit] = useState(false);
   const [tab, setTab] = useState<SettingsTab>(() => initialSettingsTab(location.hash, safeStorage()?.getItem(TAB_KEY) ?? null));
   const choose = (next: SettingsTab) => { setTab(next); safeStorage()?.setItem(TAB_KEY, next); };
   useEffect(() => { if (location.hash === '#settings') history.replaceState(null, '', '?c=settings'); }, []);
@@ -211,6 +212,8 @@ export function SettingsView({ s, engine, update }: { s: Snapshot; engine: Engin
           <Switch on={st.startOnLogin} label="Start on login" set={v => void save({ startOnLogin: v }, 'Start on login')} /></div>
         <div class="setting"><div><h2>Keep the computer awake while working</h2><p>Only while agents work. Closing the lid still puts it to sleep.</p></div>
           <Switch on={st.keepAwake} label="Keep the computer awake" set={v => void save({ keepAwake: v }, 'Keep awake')} /></div>
+        <div class="setting"><div><h2>Quit Slop Machine</h2><p>{quit ? 'Slop Machine has quit. You can close this page.' : 'Agents stop too. Their work goes on when you open the app again.'}</p></div>
+          <button type="button" class="bt" disabled={quit} onClick={() => void engine.quit().then(() => setQuit(true), () => setProblem('Could not quit'))}>Quit</button></div>
       </section>
       <section class="sectionbox"><h2>Storage</h2>
         <div class="setting"><div><h2>App data</h2><p>Project context, uploads, skills, database</p></div><span class="pill">{st.storage.appDataGB.toFixed(1)} GB</span></div>

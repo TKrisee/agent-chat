@@ -105,6 +105,7 @@ The launch link carries a one-time token in the `#t=` fragment. The app opens it
 
 - Model IDs are `provider:model`. In `profiles`, an empty `leadModel` or `cheapModel` is automatic. A patch that removes the selected lead model from `models` returns `400` "Switch the Lead model before removing it from the profile.".
 - If `startOnLogin` is saved but the system refuses the login entry, the response is `503` "Preference saved. The system change could not be applied.".
+- `POST /api/quit` answers `{ok}` and ends the app. The agents' work goes on at the next start.
 - Read-only fields: `providers` (CLI, version, sign-in state, models), `storage` (`appDataGB`, `freeGB`, `freeFloorGB`, `atFreeFloor`), `startPort`, `activePort`, `appVersion`, `appCommit`.
 
 ## Updates

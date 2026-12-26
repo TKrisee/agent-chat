@@ -63,17 +63,20 @@ func listenLauncher(directory string) (*net.UnixListener, error) {
 // handingOver is the running app's reply to another build.
 const handingOver = "handing over"
 
-// build tells two versions of the app apart.
+// build tells two versions of the app apart, and two places of one: the login
+// entry must name the place the operator opens it from.
 func build() string {
 	version, commit := server.AppVersion()
-	return version + " " + commit
+	place, _ := os.Executable()
+	return version + " " + commit + " " + place
 }
 
 // serveLauncher opens the app for each second start that asks. The version
 // the operator opens is the one that runs, so for another build this one
-// quits. The reply is an empty line, handingOver or the error. It never holds
-// the sign-in link: any program of the operator can connect.
-func serveLauncher(listener *net.UnixListener, directory, own string, open func() error, quit func()) {
+// quits. A start while this one is quitting, when ctx has ended, waits the
+// same way. The reply is an empty line, handingOver or the error. It never
+// holds the sign-in link: any program of the operator can connect.
+func serveLauncher(ctx context.Context, listener *net.UnixListener, directory, own string, open func() error, quit func()) {
 	for {
 		connection, err := listener.AcceptUnix()
 		if err != nil {
@@ -83,7 +86,7 @@ func serveLauncher(listener *net.UnixListener, directory, own string, open func(
 		other, err := os.ReadFile(request)
 		if err = errors.Join(err, os.Remove(request)); err != nil {
 			reply = "only a second start of Slop Machine can ask this"
-		} else if string(other) != own {
+		} else if string(other) != own || ctx.Err() != nil {
 			reply = handingOver
 			quit()
 		} else if err := open(); err != nil {
@@ -95,9 +98,12 @@ func serveLauncher(listener *net.UnixListener, directory, own string, open func(
 	}
 }
 
+// errNoAnswer says the running app is still starting, or already quitting.
+var errNoAnswer = errors.New("the running app doesn't answer")
+
 // requestOpen asks the running app to open itself in the browser. It waits
-// for an app that is still starting, and longer than openOnScreen may take.
-// It reports whether that app is another build, which then quits.
+// longer than openOnScreen may take. It reports whether that app is another
+// build, which then quits.
 func requestOpen(ctx context.Context, directory, own string) (quits bool, err error) {
 	ctx, cancel := context.WithTimeout(ctx, 2*openTimeout)
 	defer cancel()
@@ -106,30 +112,52 @@ func requestOpen(ctx context.Context, directory, own string) (quits bool, err er
 		return false, err
 	}
 	defer os.Remove(request)
-	path := filepath.Join(directory, launcherName)
-	dialer := net.Dialer{}
-	for {
-		connection, err := dialer.DialContext(ctx, "unix", path)
-		if err == nil {
-			defer connection.Close()
-			deadline, _ := ctx.Deadline()
-			_ = connection.SetReadDeadline(deadline)
-			reply, err := bufio.NewReader(io.LimitReader(connection, 1024)).ReadString('\n')
-			if err != nil {
-				return false, fmt.Errorf("read the running app's reply: %w", err)
+	connection, err := new(net.Dialer).DialContext(ctx, "unix", filepath.Join(directory, launcherName))
+	if err != nil {
+		return false, errNoAnswer
+	}
+	defer connection.Close()
+	deadline, _ := ctx.Deadline()
+	_ = connection.SetReadDeadline(deadline)
+	reply, err := bufio.NewReader(io.LimitReader(connection, 1024)).ReadString('\n')
+	if err != nil {
+		return false, fmt.Errorf("read the running app's reply: %w", err)
+	}
+	switch reply = strings.TrimSuffix(reply, "\n"); reply {
+	case "":
+		return false, nil
+	case handingOver:
+		return true, nil
+	}
+	return false, errors.New(reply)
+}
+
+// takeOver has the running app open itself, or waits for the lock while that
+// app quits: for this build, or because the operator pressed Quit. Its
+// agents' programs end first. No lock and no error means the running app has
+// opened.
+func takeOver(ctx context.Context, directory, own string) (*os.File, error) {
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
+	defer cancel()
+	for asked := false; ; {
+		if !asked {
+			quits, err := requestOpen(ctx, directory, own)
+			if err == nil && !quits {
+				return nil, nil
 			}
-			switch reply = strings.TrimSuffix(reply, "\n"); reply {
-			case "":
-				return false, nil
-			case handingOver:
-				return true, nil
+			if err != nil && !errors.Is(err, errNoAnswer) {
+				return nil, fmt.Errorf("Slop Machine is already running but could not open your browser: %w", err)
 			}
-			return false, errors.New(reply)
+			asked = quits
+		}
+		lock, err := lockDirectory(directory)
+		if !errors.Is(err, errInstanceRunning) {
+			return lock, err
 		}
 		select {
 		case <-ctx.Done():
-			return false, ctx.Err()
-		case <-time.After(50 * time.Millisecond):
+			return nil, fmt.Errorf("%w and did not quit", err)
+		case <-time.After(200 * time.Millisecond):
 		}
 	}
 }

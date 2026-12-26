@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	goruntime "runtime"
 	"strings"
 	"testing"
 )
@@ -56,7 +57,16 @@ func TestStartOnLoginAddsAndRemovesTheSystemsEntry(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{"--login-launch", "--data-dir", "--enable-agent-runs=false"} {
+	wants := []string{"--login-launch", "--data-dir", "--enable-agent-runs=false"}
+	if goruntime.GOOS == "darwin" {
+		info, err := os.ReadFile("../../packaging/macos/Info.plist")
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, id, _ := strings.Cut(string(info), "<key>CFBundleIdentifier</key>")
+		wants = append(wants, "<key>AssociatedBundleIdentifiers</key>", strings.TrimSpace(strings.Split(id, "\n")[1])) // the app's name and icon
+	}
+	for _, want := range wants {
 		if !strings.Contains(string(written), want) {
 			t.Fatalf("login entry lacks %q:\n%s", want, written)
 		}

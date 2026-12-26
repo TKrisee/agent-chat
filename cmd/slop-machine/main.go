@@ -76,15 +76,7 @@ func runWithOptions(ctx context.Context, dataDirectory string, noBrowser, enable
 			fmt.Println("Slop Machine is already running. Start it without --no-browser to open it in your browser.")
 			return nil
 		}
-		quits, err := requestOpen(ctx, dataDirectory, build())
-		if err != nil {
-			return fmt.Errorf("Slop Machine is already running but could not open your browser: %w", err)
-		}
-		if !quits {
-			return nil
-		}
-		fmt.Println("Another version of Slop Machine is running. This one starts when that one has quit.")
-		if lock, err = waitForLock(ctx, dataDirectory); err != nil {
+		if lock, err = takeOver(ctx, dataDirectory, build()); err != nil || lock == nil {
 			return err
 		}
 	} else if err != nil {
@@ -146,7 +138,7 @@ func runWithOptions(ctx context.Context, dataDirectory string, noBrowser, enable
 	providers.measureStorage(serviceContext)
 	config := server.Config{
 		Store: database, Host: address, Assets: web.Assets(), Logger: slog.Default(), StartPort: prefs.Port,
-		Updates: updates, Launches: projectLauncher, MCPOAuth: oauth, MCPProxy: proxy, Skills: library, OpenFolder: openOnScreen,
+		Updates: updates, Launches: projectLauncher, MCPOAuth: oauth, MCPProxy: proxy, Skills: library, OpenFolder: openOnScreen, Quit: quit,
 		UsageView:   providers.usageView,
 		RuntimeView: providers.view,
 		SettingsChanged: func(_ context.Context, patch store.SettingsPatch, settings store.Settings) error {
@@ -201,7 +193,7 @@ func runWithOptions(ctx context.Context, dataDirectory string, noBrowser, enable
 	launcherDone := make(chan struct{})
 	go func() {
 		defer close(launcherDone)
-		serveLauncher(localLauncher, dataDirectory, build(), func() error {
+		serveLauncher(serviceContext, localLauncher, dataDirectory, build(), func() error {
 			url, err := handler.LaunchURL()
 			if err != nil {
 				return err
@@ -295,23 +287,6 @@ func openOnScreen(ctx context.Context, target string) error {
 }
 
 var errInstanceRunning = errors.New("Slop Machine is already running for this data directory")
-
-// waitForLock waits for the running app to quit: its agents' programs end first.
-func waitForLock(ctx context.Context, directory string) (*os.File, error) {
-	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
-	defer cancel()
-	for {
-		lock, err := lockDirectory(directory)
-		if !errors.Is(err, errInstanceRunning) {
-			return lock, err
-		}
-		select {
-		case <-ctx.Done():
-			return nil, fmt.Errorf("%w and did not quit", err)
-		case <-time.After(200 * time.Millisecond):
-		}
-	}
-}
 
 func lockDirectory(directory string) (*os.File, error) {
 	file, err := os.OpenFile(filepath.Join(directory, ".instance.lock"), os.O_CREATE|os.O_RDWR, 0600)

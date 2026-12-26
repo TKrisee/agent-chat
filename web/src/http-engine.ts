@@ -232,6 +232,9 @@ export function httpEngine() {
     async removeProjectFolder(projectId: string, folderId: string) {
       await post('/api/project/folders/remove', { projectId, folderId });
     },
+    async quit() {
+      await post('/api/quit', {});
+    },
     /** Explicit operator action: the engine scans this computer's skill folders only when asked. */
     async scanLocalSkills() {
       return (await get<{ localImports: LocalSkill[] }>('/api/skills/local-imports')).localImports;

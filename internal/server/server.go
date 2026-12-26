@@ -63,6 +63,8 @@ type Config struct {
 	FolderBehind func(projectID string) int
 	// OpenFolder shows a folder on the operator's screen.
 	OpenFolder func(context.Context, string) error
+	// Quit ends the app.
+	Quit func()
 	// InspectFolder returns a project member's canonical repository root
 	// and its Git common directory.
 	InspectFolder func(context.Context, string) (string, string, error)
@@ -170,6 +172,7 @@ func (s *Server) routes() *http.ServeMux {
 		"GET /api/search":                     s.search,
 		"GET /api/folders":                    s.folders,
 		"GET /api/update":                     func(w http.ResponseWriter, r *http.Request) { s.updateStatus(w, r, false) },
+		"POST /api/quit":                      s.quit,
 		"POST /api/update/check":              func(w http.ResponseWriter, r *http.Request) { s.updateStatus(w, r, true) },
 		"POST /api/send":                      jsonRoute(s, s.send),
 		"POST /api/answer":                    jsonRoute(s, s.answer),
@@ -222,6 +225,11 @@ func (s *Server) routes() *http.ServeMux {
 		})
 	}
 	return mux
+}
+
+func (s *Server) quit(w http.ResponseWriter, _ *http.Request) {
+	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+	s.Quit()
 }
 
 // jsonErrors turns the mux's plain-text 404 and 405 into API errors.

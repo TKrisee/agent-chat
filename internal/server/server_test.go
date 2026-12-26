@@ -324,3 +324,14 @@ func TestChatSendReplayAndLiveEvents(t *testing.T) {
 		t.Fatalf("unexpected resync frame %q", resync)
 	}
 }
+
+func TestQuitEndsTheAppOnlyForItsOwnPage(t *testing.T) {
+	s := newHandler(t, openStore(t, nil), "127.0.0.1:8412")
+	quits := 0
+	s.Quit = func() { quits++ }
+	apiCall(t, s, nil, "POST", "/api/quit", "{}", 401)
+	apiCall(t, s, signIn(t, s), "POST", "/api/quit", "{}", 200)
+	if quits != 1 {
+		t.Fatalf("quit %d times", quits)
+	}
+}
