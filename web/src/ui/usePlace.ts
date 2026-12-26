@@ -14,8 +14,8 @@ export function jumpTo(id: string) {
 /** Keeps what the operator looks at where it is: the end of the list, the message they are being taken to, or the
  * first one that starts in view. Pictures get their height only once they are loaded, and older messages come in above. Safari
  * doesn't make up for that by itself, so the style of the list turns it off in the others (`overflow-anchor`).
- * What the operator writes (`sent` is its number) takes them to the end. */
-export function usePlace(sent: number) {
+ * What the operator writes (`sent` is its number) takes them to the end. `follows` hears whether the list is there. */
+export function usePlace(sent: number, follows?: (end: boolean) => void) {
   const list = useRef<HTMLDivElement>(null), rows = useRef<HTMLDivElement>(null);
   const place = useRef<{ at: 'end' | 'jump' | 'message'; held?: string; y?: number }>({ at: 'end' });
   const top = useRef(0);
@@ -38,22 +38,22 @@ export function usePlace(sent: number) {
     el.scrollTop += at - now.y;
     top.current = el.scrollTop;
   };
-  /** Notes the place after a scroll, and says whether it is the end. */
+  /** Notes the place after a scroll. */
   const look = () => {
     const el = list.current, now = place.current, to = aim();
-    if (!el) return true; // closed
+    if (!el) return; // closed
     const moved = el.scrollTop !== top.current;
     if (!to) hold(); // what grew above since the list was last looked at isn't a scroll
     const end = el.scrollHeight - el.scrollTop - el.clientHeight < 80;
     const there = to && seen(to) ? to : undefined;
-    if (now.at === 'jump' && target.current && !there) return end; // still on the way
+    if (now.at === 'jump' && target.current && !there) return follows?.(end); // still on the way
     if (end && !there) place.current = { at: 'end' };
     else if (now.at !== 'end' || moved) { // a list that only grew is still at its end
       const inView = [...rows.current!.children].filter(x => x.id && seen(x)), edge = el.getBoundingClientRect().top;
       place.current = { at: 'message', held: (there ?? inView.find(x => x.getBoundingClientRect().top >= edge) ?? inView[0])?.id };
     }
     note();
-    return end || place.current.at === 'end';
+    follows?.(end || place.current.at === 'end');
   };
   /** Goes back to the place after the rows or the list changed their height. */
   const keep = () => {
@@ -69,7 +69,8 @@ export function usePlace(sent: number) {
   /** What the operator opens, such as Details, stays where they clicked, also at the end of the list. */
   const press = (e: Event) => {
     const row = (e.target as Element).closest('.rows > [id]');
-    if (!row || target.current) return;
+    if (!row || target.current && !target.current.loaded) return;
+    target.current = undefined;
     place.current = { at: 'message', held: row.id }; note();
     requestAnimationFrame(look);
   };
