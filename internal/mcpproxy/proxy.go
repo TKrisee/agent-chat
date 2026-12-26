@@ -109,16 +109,18 @@ func (p *Proxy) Open(scope Scope) (*Session, error) {
 	for _, tool := range scope.Internal {
 		s.downstream.AddTool(&mcp.Tool{Name: tool.Name, Description: tool.Description, InputSchema: tool.InputSchema}, s.internalHandler(tool))
 	}
-	if len(s.upstreams) != 0 {
-		s.downstream.AddReceivingMiddleware(func(next mcp.MethodHandler) mcp.MethodHandler {
-			return func(ctx context.Context, method string, req mcp.Request) (mcp.Result, error) {
-				if method == "tools/list" {
-					s.refresh(ctx)
-				}
-				return next(ctx, method, req)
+	s.downstream.AddReceivingMiddleware(func(next mcp.MethodHandler) mcp.MethodHandler {
+		return func(ctx context.Context, method string, req mcp.Request) (mcp.Result, error) {
+			// Close waits for the open calls, and a server may never answer one.
+			ctx, end := context.WithCancel(ctx)
+			defer end()
+			defer context.AfterFunc(s.ctx, end)()
+			if method == "tools/list" && len(s.upstreams) != 0 {
+				s.refresh(ctx)
 			}
-		})
-	}
+			return next(ctx, method, req)
+		}
+	})
 	s.handler = mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return s.downstream },
 		&mcp.StreamableHTTPOptions{JSONResponse: true}) // Close ends its connections; an agent may think for long between two calls
 	p.mu.Lock()

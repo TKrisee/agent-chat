@@ -4,8 +4,10 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"net/http"
 	"net/http/httptest"
 	"testing"
+	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
@@ -41,5 +43,47 @@ func TestAppToolsAreServedWithoutUpstreams(t *testing.T) {
 	result, err = ch.CallTool(t.Context(), &mcp.CallToolParams{Name: "ask", Arguments: map[string]any{}})
 	if err != nil || !result.IsError || result.Content[0].(*mcp.TextContent).Text != "question is required" {
 		t.Fatalf("handler error was not returned as a tool error: %+v %v", result, err)
+	}
+}
+
+// An agent can end in the middle of a call that nobody answers any more.
+func TestClosingASessionEndsItsOpenCall(t *testing.T) {
+	t.Parallel()
+	silent := func(ctx context.Context) error { <-ctx.Done(); return ctx.Err() }
+	server := mcp.NewServer(&mcp.Implementation{Name: "fixture", Version: "1"}, nil)
+	called := make(chan struct{}, 2)
+	server.AddTool(&mcp.Tool{Name: "wait", InputSchema: map[string]any{"type": "object"}}, func(context.Context, *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		called <- struct{}{}
+		return nil, silent(t.Context()) // it doesn't hear that nobody waits any more
+	})
+	remote := httptest.NewServer(mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return server }, nil))
+	t.Cleanup(remote.CloseClientConnections)
+	proxy := New(Config{})
+	downstream := httptest.NewServer(proxy)
+	t.Cleanup(downstream.CloseClientConnections)
+	for _, tool := range []string{"remote__wait", "own"} {
+		session, err := proxy.Open(Scope{CWD: t.TempDir(), Servers: map[string]Upstream{"remote": {URL: remote.URL}}, Internal: []Internal{{
+			Name: "own", InputSchema: map[string]any{"type": "object"},
+			Handle: func(ctx context.Context, _ json.RawMessage) (string, error) {
+				called <- struct{}{}
+				return "", silent(ctx)
+			},
+		}}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		agent := agentClient(t, downstream.URL, session)
+		if _, err := agent.ListTools(t.Context(), nil); err != nil {
+			t.Fatal(err)
+		}
+		go func() { _, _ = agent.CallTool(t.Context(), &mcp.CallToolParams{Name: tool}) }()
+		<-called
+		closed := make(chan struct{})
+		go func() { _ = session.Close(); close(closed) }()
+		select {
+		case <-closed:
+		case <-time.After(8 * time.Second):
+			t.Fatalf("closing waits for the call of %s", tool)
+		}
 	}
 }
