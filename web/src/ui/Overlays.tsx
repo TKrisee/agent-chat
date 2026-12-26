@@ -79,7 +79,7 @@ export function Viewer({ items, index, onClose, onJump }: {
     <div class="vt"><div><div class="fn">{a.name}</div><div class="meta">{item.authorName}, {time(item.at)}, {bytes(a.size)}</div></div>
       <div class="acts">
         {a.kind === 'image' && <button type="button" onClick={() => setZoom(!zoom)}>{zoom ? 'Fit' : '100 %'}</button>}
-        <a href={`${a.url}?download=1`}>Download</a>
+        <a download={a.name} href={`${a.url}?download=1`}>Download</a>
         <button type="button" aria-label="Close" onClick={onClose}>✕</button></div></div>
     <div class="stage">
       {i > 0 && <button type="button" class="nav" style="left:20px" aria-label="Previous" onClick={() => setI(i - 1)}>‹</button>}

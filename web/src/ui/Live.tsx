@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'preact/hooks';
+import { useEffect, useRef, useState } from 'preact/hooks';
 import { usageWindowNotes, windowName } from './when';
 import type { Engine, Member, Part, Project, ProjectFile, Snapshot } from '../contract';
 import { Doing } from './Doing';
@@ -94,6 +94,18 @@ export function ProjectPanel({ s, engine, projectId, go, onOpenPart, onOpenFile 
     </div></aside>;
 }
 
+/** A video's first picture. A project can have hundreds of videos, so it loads once it comes into view. */
+function VideoThumb({ url }: { url: string }) {
+  const at = useRef<HTMLSpanElement>(null);
+  const [seen, setSeen] = useState(false);
+  useEffect(() => {
+    const look = new IntersectionObserver(entries => { if (entries.some(e => e.isIntersecting)) { setSeen(true); look.disconnect(); } }, { rootMargin: '200px' });
+    look.observe(at.current!);
+    return () => look.disconnect();
+  }, []);
+  return <span ref={at} class="file-thumb att-video">{seen && <video src={`${url}#t=0.001`} preload="metadata" muted playsInline aria-hidden="true" />}</span>;
+}
+
 function FilesTab({ engine, projectId, onOpenFile, seq }: {
   engine: Engine; projectId: string; onOpenFile: (items: ViewerItem[], index: number) => void; seq: number;
 }) {
@@ -110,7 +122,7 @@ function FilesTab({ engine, projectId, onOpenFile, seq }: {
     {images.length > 0 && <><div class="lbl"><span>Images</span><span>{images.length}</span></div>
       <div class="files-grid">{images.map(x => <button type="button" title={x.attachment.name} onClick={() => onOpenFile(items, items.indexOf(x))}><img src={x.attachment.url} alt={x.attachment.name} /></button>)}</div></>}
     {others.length > 0 && <><div class="lbl"><span>Files</span><span>{others.length}</span></div>
-      {others.map(x => <button type="button" class="file-row" onClick={() => onOpenFile(items, items.indexOf(x))}><b>{x.attachment.kind.toUpperCase()}</b> {x.attachment.name}<span class="muted" style="margin-left:auto">{x.authorName}</span></button>)}</>}
+      {others.map(x => <button type="button" class="file-row" onClick={() => onOpenFile(items, items.indexOf(x))}>{x.attachment.kind === 'video' ? <VideoThumb url={x.attachment.url} /> : <b>{x.attachment.kind.toUpperCase()}</b>} <span class="file-name">{x.attachment.name}</span><span class="muted">{x.authorName}</span></button>)}</>}
   </>;
 }
 

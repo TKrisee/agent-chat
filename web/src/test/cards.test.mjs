@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { it } from 'node:test';
-import { changedFiles, grantCard, receivedAnswers, startLines, together, unanswered, waitsForYou } from '../ui/cards.ts';
+import { answeredSince, changedFiles, grantCard, receivedAnswers, startLines, together, unanswered, waitsForYou } from '../ui/cards.ts';
 
 it('shows only what a start card says, and takes no typed text as its Start', () => {
   const start = { adding: 'A reminder the day before.', first: 'A booking page.', assuming: 'One barber.' };
@@ -49,4 +49,12 @@ it('counts a question in the Inbox until it is answered, not until it is read', 
   const item = (kind, unread, resolved = false) => ({ kind, unread, resolved });
   assert.equal(waitsForYou([item('question', false), item('question', true), item('delivery', true)]), 3);
   assert.equal(waitsForYou([item('question', false, true), item('delivery', false), item('mention', false)]), 0);
+});
+
+it('lets go of a reply once its question is answered, but not of one to an answered question', () => {
+  const asked = { id: 'q', card: { type: 'question', question: 'Which colour?' } };
+  const done = { id: 'q', card: { ...asked.card, answered: 'Blue' } };
+  assert.equal(answeredSince(asked, [asked]), false);
+  assert.equal(answeredSince(asked, [done]), true);
+  assert.equal(answeredSince(done, [done]), false);
 });

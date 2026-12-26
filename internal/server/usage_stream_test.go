@@ -90,11 +90,11 @@ func TestUsageStreamPublishesChangedFullViewWithoutAdvancingCursor(t *testing.T)
 	if frame := next(); frame != "event: usage\ndata: {\"usage\":"+string(expected)+"}\n\n" {
 		t.Fatalf("changed usage was not sent in full, without an ID: %q", frame)
 	}
-	if frame := next(); frame != ": keepalive\n\n" {
+	if frame := next(); frame != "event: keepalive\ndata: {}\n\n" {
 		t.Fatalf("missing heartbeat: %q", frame)
 	}
 	heartbeat <- time.Now()
-	if frame := next(); frame != ": keepalive\n\n" {
+	if frame := next(); frame != "event: keepalive\ndata: {}\n\n" {
 		t.Fatalf("unchanged usage was sent again: %q", frame)
 	}
 	if seq, err := db.Sequence(ctx); err != nil || seq != since {

@@ -4,8 +4,8 @@ import type { ControlAction, Engine, Member, Message as M, Snapshot } from '../c
 import { inOrder, newestSeq } from './older';
 import { useOlder } from './useOlder';
 import { usePlace } from './usePlace';
-import { MessageView, PinnedMessage, type MessageActions, hasRow, isGrant, isWritten, messageActions, pressed, presses } from './Message';
-import { receivedAnswers, together, unanswered } from './cards';
+import { MessageView, PinnedMessage, type MessageActions, hasRow, isWritten, messageActions, pressed, presses } from './Message';
+import { answeredSince, receivedAnswers, together, unanswered } from './cards';
 import { Composer } from './Composer';
 import { milestoneOf } from './plan';
 import { Doing } from './Doing';
@@ -69,10 +69,10 @@ export function Chat({ s, engine, channelId, onChannel, onOpenChannel, onOpenPar
   // the composer offers it as the reply target, so a typed path answers it (see Composer).
   const folderAsk = channelId === 'shop' ? [...live].reverse().find(m => m.card?.type === 'question' && m.card.folderPicker) : undefined;
   const currentFolderQuestion = folderAsk?.card?.type === 'question' && !folderAsk.card.answered ? folderAsk : undefined;
-  // Once the question it points at is answered, here or elsewhere, the reply
-  // bar lets go so the next message is a normal one.
-  const replyCard = replyTo && live.find(m => m.id === replyTo.id)?.card;
-  useEffect(() => { if (replyCard?.type === 'question' && replyCard.answered) setReplyTo(null); }, [replyCard]);
+  // Once the open question it points at is answered, here or elsewhere, the
+  // reply bar lets go so the next message is a normal one.
+  const answered = replyTo && answeredSince(replyTo, live);
+  useEffect(() => { if (answered) setReplyTo(null); }, [answered]);
 
   useEffect(() => {
     if (focus) void goTo(focus.id);
@@ -106,13 +106,6 @@ export function Chat({ s, engine, channelId, onChannel, onOpenChannel, onOpenPar
     favorites: s.reactions,
     answerReceived: m => received.get(m.id),
     onReply: setReplyTo,
-    onAnswer: (m, optionId) => {
-      if (!optionId) { setReplyTo(m); return; }
-      const sent = engine.answer(m.id, undefined, optionId).catch(error => { fail(error); throw error; });
-      // Only grant cards wait on the result, to restore their buttons; other questions ignore it.
-      if (isGrant(m)) return sent;
-      sent.catch(() => {});
-    },
     onChooseFolder: m => setFolderQuestion(m),
     onDirect: id => setTarget(members.find(x => x.id === id) ?? null),
     onLaunch: project?.launch ? launch : undefined,

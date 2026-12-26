@@ -545,7 +545,7 @@ func (s *Server) streamEvents(w http.ResponseWriter, r *http.Request, heartbeat 
 		case <-changed:
 		case <-activityChanged:
 		case <-heartbeat:
-			if !writeUsage() || !writeFrame(": keepalive\n\n") {
+			if !writeUsage() || !writeFrame("event: keepalive\ndata: {}\n\n") {
 				return
 			}
 		}

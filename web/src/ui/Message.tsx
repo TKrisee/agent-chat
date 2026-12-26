@@ -38,22 +38,22 @@ function SysText({ text, onChannel }: { text: string; onChannel: (s: string) => 
 const Received = ({ c, text }: { c: Extract<Card, { type: 'question' }>; text: string }) =>
   <div class="note grant-sent" role="status" style="margin-top:8px">{c.start ? 'Starting…' : `Saving: ${text}…`}</div>;
 
-/** The buttons of a grant card. A press counts at once: while it is being
- * saved the buttons are disabled, and the updated card then shows the answer.
- * A failed save restores the buttons. */
-function GrantRow({ c, onAnswer }: { c: Extract<Card, { type: 'question' }>; onAnswer: (optionId?: string) => void | Promise<unknown> }) {
-  const [sending, setSending] = useState(false);
-  const [sent, setSent] = useState<string | undefined>();
-  const press = (id: string) => {
-    setSending(true);
-    Promise.resolve(onAnswer(id)).then(() => setSent(id), () => {}).finally(() => setSending(false));
-  };
-  const chosen = c.options?.find(o => o.id === sent);
-  if (chosen) return <Received c={c} text={chosen.label} />;
-  return <div class="answer-row grant">
-    {c.options?.map(o => <button key={o.id} type="button" class={`btn${c.start ? ' pri' : ''}`} disabled={sending} onClick={() => press(o.id)}>{o.label}</button>)}
+/** The buttons of a question. A press counts at once: the pressed one shows
+ * that it is being saved and none takes another press, until the updated card
+ * shows the answer. A failed save restores them.
+ * A grant needs the operator's own press, so no button is preselected and
+ * typed replies aren't offered. Each button's consequence stays visible
+ * rather than in a hover title. */
+function AnswerRow({ c, onAnswer, onChooseFolder, typed }: { c: Extract<Card, { type: 'question' }>; onAnswer: (optionId?: string) => void | Promise<unknown>; onChooseFolder?: () => void; typed?: boolean }) {
+  const [sent, setSent] = useState<string>();
+  const press = (id: string) => { setSent(id); Promise.resolve(onAnswer(id)).catch(() => setSent(undefined)); };
+  const grant = grantCard(c);
+  return <div class={`answer-row${grant ? ' grant' : ''}`}>
+    {onChooseFolder && <button type="button" class="btn pri" disabled={Boolean(sent)} onClick={onChooseFolder}>Choose folder</button>}
+    {c.options?.map(o => <button key={o.id} type="button" class={`btn${c.start ? ' pri' : ''}`} aria-busy={sent === o.id} disabled={Boolean(sent)} onClick={() => press(o.id)}>{sent === o.id && <i class="spin"></i>}{o.label}</button>)}
+    {typed && <button type="button" class="btn" disabled={Boolean(sent)} onClick={() => onAnswer()}>{c.options?.length ? 'Tell me in your own words' : 'Answer'}</button>}
     {c.start && <span class="muted grant-hint">or just write what I got wrong</span>}
-    {c.options?.some(o => o.detail) && <ul class="grant-details">{c.options.filter(o => o.detail).map(o => <li key={o.id}><b>{o.label}:</b> {o.detail}</li>)}</ul>}
+    {grant && c.options?.some(o => o.detail) && <ul class="grant-details">{c.options.filter(o => o.detail).map(o => <li key={o.id}><b>{o.label}:</b> {o.detail}</li>)}</ul>}
   </div>;
 }
 
@@ -68,7 +68,7 @@ function StartCardView({ c, start, project, onChannel, onAnswer, onChooseFolder,
     {startLines(start).map(line => <p key={line.label}><b>{line.label}:</b> {fmt(line.text, onChannel)}</p>)}
     {open && project && <p><b>{project.createdFolder ? 'Where it goes' : 'Where it is'}:</b> <code>{project.folders.map(f => f.path).join(', ')}</code>
       {project.createdFolder && !received && onChooseFolder && <> <button type="button" class="btn" onClick={onChooseFolder}>Change</button></>}</p>}
-    {open ? received ? <Received c={c} text={received} /> : <GrantRow c={c} onAnswer={onAnswer} /> : <div class="note">{c.answerMessageId ? '✓ Started' : c.answered}</div>}
+    {open ? received ? <Received c={c} text={received} /> : <AnswerRow c={c} onAnswer={onAnswer} /> : <div class="note">{c.answerMessageId ? '✓ Started' : c.answered}</div>}
   </div>;
 }
 
@@ -104,16 +104,7 @@ function CardView({ c, onChannel, onAnswer, onChooseFolder, onOpenPart, onLaunch
         {c.answered
           ? <div class="note" style="margin-top:8px">{c.answerMessageId && '✓ '}{fmt(c.answered, onChannel)}</div>
           : received ? <Received c={c} text={received} />
-          : grantCard(c)
-          // A grant needs the operator's own press, so neither button is
-          // preselected and typed replies aren't offered. Each button's
-          // consequence stays visible rather than in a hover title.
-          ? <GrantRow c={c} onAnswer={onAnswer} />
-          : <div class="answer-row">
-              {c.folderPicker && onChooseFolder && <button type="button" class="btn pri" onClick={onChooseFolder}>Choose folder</button>}
-              {c.options?.map(o => <button key={o.id} type="button" class="btn" onClick={() => onAnswer(o.id)}>{o.label}</button>)}
-              {files.length === 0 && <button type="button" class="btn" onClick={() => onAnswer()}>{c.options?.length ? 'Tell me in your own words' : 'Answer'}</button>}
-            </div>}
+          : <AnswerRow c={c} onAnswer={onAnswer} onChooseFolder={c.folderPicker ? onChooseFolder : undefined} typed={!grantCard(c) && files.length === 0} />}
         {!c.answered && c.continuing && <p class="muted">{fmt(c.continuing, onChannel)}</p>}
       </div>);
     }
@@ -152,7 +143,7 @@ export interface MessageActions {
   favorites?: string[];
   onReply?: (m: M) => void;
   onReact?: (m: M, emoji: string, on: boolean) => void;
-  onAnswer?: (m: M, optionId?: string) => void | Promise<unknown>;
+  onAnswer?: (m: M, optionId: string) => Promise<unknown>;
   /** What the operator already pressed or chose on a card, from their saved answer. */
   answerReceived?: (m: M) => string | undefined;
   onChooseFolder?: (m: M) => void;
@@ -170,9 +161,10 @@ export interface MessageActions {
   project?: Project;
 }
 
-/** The actions every message list offers: react, edit, delete, pin, mark unread and open attachments. Failures go to onError. */
+/** The actions every message list offers: answer, react, edit, delete, pin, mark unread and open attachments. Failures go to onError. */
 export function messageActions(engine: Engine, markUnread: (m: M) => Promise<void>, openAttachment: (m: M, index: number) => void, onError: (error: unknown) => void): MessageActions {
   return {
+    onAnswer: (m, optionId) => engine.answer(m.id, undefined, optionId).catch(error => { onError(error); throw error; }), // the card restores its buttons
     onReact: (m, emoji, on) => void engine.react(m.id, emoji, on).catch(onError),
     onEdit: (m, text) => engine.edit(m.id, text),
     onDelete: m => { if (confirm('Delete this message? Anything an agent already did with it stays done.')) void engine.remove(m.id).catch(onError); },
@@ -204,12 +196,12 @@ function AttachmentList({ m, onOpen }: { m: M; onOpen?: (index: number) => void 
     </div>}
     {played.map(({ a }) => <figure key={a.id} class="att-played">
       {a.kind === 'video' ? <video src={`${a.url}#t=0.001`} controls playsInline preload="metadata" aria-label={a.name} /> : <audio src={a.url} controls preload="metadata" aria-label={a.name} />}
-      <figcaption>{a.name}, {bytes(a.size)} <a href={`${a.url}?download=1`}>Download</a></figcaption></figure>)}
+      <figcaption>{a.name}, {bytes(a.size)} <a download={a.name} href={`${a.url}?download=1`}>Download</a></figcaption></figure>)}
     {others.map(({ a, i }) => <div key={a.id} class="att-file">
       <span class={`fi ${cls(a.kind)}`}>{label(a.kind)}</span>
       <div class="att-meta"><button type="button" class="fn link-btn" onClick={() => onOpen?.(i)}>{a.name}</button>
         <div class="fs">{bytes(a.size)}</div></div>
-      <span class="fa"><a href={`${a.url}?download=1`} title="Download" aria-label={`Download ${a.name}`}>⤓</a></span>
+      <span class="fa"><a download={a.name} href={`${a.url}?download=1`} title="Download" aria-label={`Download ${a.name}`}>⤓</a></span>
     </div>)}
   </>;
 }
@@ -279,7 +271,7 @@ function messageText(m: M, onChannel: (s: string) => void) {
 function Enclosed({ m, actions, onChannel, onOpenPart }: { m: M; actions: MessageActions; onChannel: (s: string) => void; onOpenPart?: (partId: string) => (() => void) | undefined }) {
   return <>
     <AttachmentList m={m} onOpen={actions.onOpenAttachment && (i => actions.onOpenAttachment!(m, i))} />
-    {m.card && <CardView c={m.card} onChannel={onChannel} onAnswer={optionId => actions.onAnswer?.(m, optionId)} onChooseFolder={actions.onChooseFolder && (() => actions.onChooseFolder?.(m))} onOpenPart={onOpenPart} onLaunch={m.card.type === 'delivery' ? actions.onLaunch : undefined} launch={actions.launch} project={actions.project} received={actions.answerReceived?.(m)} />}
+    {m.card && <CardView c={m.card} onChannel={onChannel} onAnswer={optionId => optionId ? actions.onAnswer?.(m, optionId) : actions.onReply?.(m)} onChooseFolder={actions.onChooseFolder && (() => actions.onChooseFolder?.(m))} onOpenPart={onOpenPart} onLaunch={m.card.type === 'delivery' ? actions.onLaunch : undefined} launch={actions.launch} project={actions.project} received={actions.answerReceived?.(m)} />}
     {m.detail && <details class="sys-detail"><summary>Details</summary><pre>{m.detail}</pre></details>}
   </>;
 }

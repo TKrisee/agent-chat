@@ -72,8 +72,9 @@ export function httpEngine() {
       return get<Snapshot>('/api/snapshot');
     },
     subscribe(since: number, on: (seq: number, ev: EngineEvent) => void) {
-      const connection = new EventSource(`/api/events?since=${since}`);
+      let connection: EventSource;
       let latest = since;
+      let heard = 0;
       let resyncing = false;
       const resync = () => {
         if (resyncing) return;
@@ -81,29 +82,41 @@ export function httpEngine() {
         connection.close();
         on(latest, { type: 'resync', data: {} });
       };
-      connection.addEventListener('resync', resync);
-      for (const type of eventTypes) {
-        connection.addEventListener(type, raw => {
-          const event = raw as MessageEvent<string>;
-          if (type === 'activity' || type === 'usage') { // unsequenced: never moves the cursor
-            try { on(latest, { type, data: JSON.parse(event.data) } as EngineEvent); } catch { /* the next reading replaces it */ }
-            return;
-          }
-          const sequence = Number(event.lastEventId);
-          if (!Number.isSafeInteger(sequence) || sequence < 1) return resync();
-          if (sequence <= latest) return;
-          if (sequence !== latest + 1) return resync();
-          let data: EngineEvent['data'];
-          try {
-            data = JSON.parse(event.data) as EngineEvent['data'];
-          } catch {
-            return resync();
-          }
-          latest = sequence;
-          on(sequence, { type, data } as EngineEvent);
-        });
-      }
-      return () => connection.close();
+      const open = () => {
+        heard = Date.now();
+        connection = new EventSource(`/api/events?since=${latest}`);
+        connection.addEventListener('keepalive', () => { heard = Date.now(); });
+        connection.addEventListener('resync', resync);
+        for (const type of eventTypes) connection.addEventListener(type, raw => take(type, raw as MessageEvent<string>));
+      };
+      const take = (type: typeof eventTypes[number], event: MessageEvent<string>) => {
+        heard = Date.now();
+        if (type === 'activity' || type === 'usage') { // unsequenced: never moves the cursor
+          try { on(latest, { type, data: JSON.parse(event.data) } as EngineEvent); } catch { /* the next reading replaces it */ }
+          return;
+        }
+        const sequence = Number(event.lastEventId);
+        if (!Number.isSafeInteger(sequence) || sequence < 1) return resync();
+        if (sequence <= latest) return;
+        if (sequence !== latest + 1) return resync();
+        let data: EngineEvent['data'];
+        try {
+          data = JSON.parse(event.data) as EngineEvent['data'];
+        } catch {
+          return resync();
+        }
+        latest = sequence;
+        on(sequence, { type, data } as EngineEvent);
+      };
+      open();
+      // A browser can lose the connection without saying so, and then the page stands still. The app sends
+      // something every 15 seconds, so after a longer silence the page connects again.
+      const watch = setInterval(() => {
+        if (Date.now() - heard < 40_000) return;
+        connection.close();
+        open();
+      }, 5000);
+      return () => { clearInterval(watch); connection.close(); };
     },
     async send(command: SendCommand) {
       return (await post<{ message: Message }>('/api/send', command)).message;

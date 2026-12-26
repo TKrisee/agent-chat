@@ -18,7 +18,7 @@ The launch link carries a one-time token in the `#t=` fragment. The app opens it
 
 `GET /api/snapshot` returns a `Snapshot`: `seq`, `me`, `projects`, `channels`, `messages` (by channel), `parts`, `milestones`, `members`, `inbox`, `usage`, `settings`, `activity` (per channel, what is being done there: `{text, since?, others?}`), `reactions` (up to six of the operator's own emojis, most used first), `agentRuns` and `agentProblem`.
 
-`GET /api/events?since=<seq>` streams server-sent events. A reconnect uses `Last-Event-ID` when present. The stream starts with `: connected`, an activity reset and one `usage` event. Sequenced events carry `id: <seq>`; apply them in order and ignore duplicates. A keepalive comes every 15 seconds with the current usage. `resync` means the cursor is ahead or has a gap: load a new snapshot.
+`GET /api/events?since=<seq>` streams server-sent events. A reconnect uses `Last-Event-ID` when present. The stream starts with `: connected`, an activity reset and one `usage` event. Sequenced events carry `id: <seq>`; apply them in order and ignore duplicates. A `keepalive` event comes every 15 seconds with the current usage: a client that hears nothing for longer has lost the connection, also when its browser doesn't say so, and connects again. `resync` means the cursor is ahead or has a gap: load a new snapshot.
 
 | Event | Data | Sequenced |
 | --- | --- | --- |

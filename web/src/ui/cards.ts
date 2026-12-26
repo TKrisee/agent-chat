@@ -62,3 +62,9 @@ export function unanswered(messages: Message[]): Message[] {
   const answered = new Set(messages.filter(m => !m.targetMemberId && (m.author.kind === 'lead' || m.author.kind === 'worker')).map(m => m.replyTo?.messageId));
   return messages.map(m => m.waiting && (answered.has(m.id) || m.reactions.some(r => r.by)) ? { ...m, waiting: false } : m);
 }
+
+/** Whether a question was answered since the operator began a reply to it. One to a question that was answered already stays. */
+export const answeredSince = (reply: Message, live: Message[]) => {
+  const now = live.find(m => m.id === reply.id)?.card;
+  return reply.card?.type === 'question' && !reply.card.answered && now?.type === 'question' && Boolean(now.answered);
+};

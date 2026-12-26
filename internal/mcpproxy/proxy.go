@@ -120,7 +120,7 @@ func (p *Proxy) Open(scope Scope) (*Session, error) {
 		})
 	}
 	s.handler = mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return s.downstream },
-		&mcp.StreamableHTTPOptions{JSONResponse: true, SessionTimeout: 10 * time.Minute})
+		&mcp.StreamableHTTPOptions{JSONResponse: true}) // Close ends its connections; an agent may think for long between two calls
 	p.mu.Lock()
 	p.sessions[s.token] = s
 	p.mu.Unlock()

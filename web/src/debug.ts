@@ -13,6 +13,7 @@ export function reportPage() {
   for (const type of ['blur', 'focus']) addEventListener(type, () => say(`window ${type}`, { focus: focus() }));
   for (const type of ['beforeinput', 'input', 'paste', 'compositionstart', 'compositionend']) addEventListener(type, event => {
     const e = event as InputEvent;
+    if (e.target instanceof HTMLMediaElement) return; // the slider of a video
     if (/^delete|^insertLineBreak/.test(e.inputType ?? '') || (e.inputType === 'insertText' && /^[\x20-\u024f]$/.test(e.data ?? ''))) return;
     // A longer text can be a secret, so only its length.
     const data = e.data && e.data.length > 8 ? `${e.data.length} characters` : e.data;
