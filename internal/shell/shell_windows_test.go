@@ -14,6 +14,7 @@ func TestShOptions(t *testing.T) {
 		`bash -euo pipefail -c 'false | true; echo on'; :`:         "",
 		`sh -c 'echo "$0 $1"' name first`:                          "sh first",
 		`echo 'echo piped' | sh`:                                   "piped",
+		`echo found; ! cat missing`:                                "found",
 		`printf 'echo "$1"\n' > "$TMP/s.sh"; sh "$TMP/s.sh" given`: "given",
 	} {
 		argv, err := Argv(line)

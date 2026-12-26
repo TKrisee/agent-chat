@@ -1,9 +1,12 @@
 package runner
 
 import (
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
+	"slices"
 	"strings"
 	"testing"
 
@@ -17,6 +20,7 @@ func TestWorkerWorkspaceHome(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
 	opts := SessionOptions{CWD: work, WritableRoot: work, Role: "worker", AllowWorkerNetwork: true, UseHomeFolder: true}
 	actual, err := validateWorkerWorkspace(&opts)
 	if err != nil || actual != home {
@@ -29,7 +33,7 @@ func TestWorkerWorkspaceHome(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = scratch.close() })
 	codex := scratch.env()
-	if codex["HOME"] != home || len(codex["TMPDIR"]) >= 40 || platform.Inside(home, codex["TMPDIR"]) || codex["TMPDIR"] != codex["TEMP"] || filepath.Dir(codex["TMPPREFIX"]) != codex["TMPDIR"] || codex["TMPDIR"] != codex["TMP"] {
+	if codex["HOME"] != home || runtime.GOOS != "windows" && len(codex["TMPDIR"]) >= 40 || platform.Inside(home, codex["TMPDIR"]) || codex["TMPDIR"] != codex["TEMP"] || filepath.Dir(codex["TMPPREFIX"]) != codex["TMPDIR"] || codex["TMPDIR"] != codex["TMP"] {
 		t.Fatal("Codex did not keep its private temp with opt-in HOME")
 	}
 	if err := errors.Join(scratch.prepare(), writeClaudeShellEnv(scratch)); err != nil {
@@ -46,8 +50,13 @@ func TestWorkerWorkspaceHome(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	settings := strings.Join(args, "\n")
-	if len(scratch.tmp()) >= 40 || !strings.Contains(settings, scratch.tmp()) || !strings.Contains(settings, cache) {
+	var settings struct {
+		Sandbox struct{ Filesystem struct{ AllowWrite []string } }
+	}
+	if err := json.Unmarshal([]byte(args[slices.Index(args, "--settings")+1]), &settings); err != nil {
+		t.Fatal(err)
+	}
+	if writes := settings.Sandbox.Filesystem.AllowWrite; !slices.Contains(writes, scratch.tmp()) || !slices.Contains(writes, cache) {
 		t.Fatal("Claude Bash did not grant its exact short temp root and the project's cache")
 	}
 	for _, unsafe := range []SessionOptions{

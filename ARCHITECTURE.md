@@ -491,7 +491,7 @@ The library folder is a read root, and the agent opens the files with its own re
 `internal/mcpproxy` is the only MCP server agents talk to. It is served at `/api/mcp/proxy`.
 
 - `Proxy.Open` makes one session per channel with a random bearer token.
-- The runner gives that token to Claude in a private config file it can't read (`runner/mcp_proxy.go`), and to Codex as its one `mcp_servers` entry. All of the operator's own Codex servers are disabled for the thread (`codex_mcp.go`).
+- The runner gives that token to Claude in a private file it can't read (`privateConfig` in `runner/mcp_proxy.go`), and to Codex as its one `mcp_servers` entry. All of the operator's own Codex servers are disabled for the thread (`codex_mcp.go`).
 - The session serves the app's internal tools (`mcpproxy.Internal`: `run_check`, `get_finished_work`, `run_host_command`, `post_message`, `read_chat`, `read_history`, `send_collection`, `save_skill`, `find_programs`, `note_finding`). `openMCP` tells each of them where the calling agent works (`workplace`).
 - It forwards `tools/list` and `tools/call` to the operator's servers that are switched on for that role in that project (`project/mcp.go`).
 - All servers start side by side and get 15 seconds to list their tools. One that doesn't answer in time is left out, and the agent has the app's tools and the other servers' (`Session.refresh`).
@@ -544,7 +544,8 @@ Store writes append to the `events` table with a sequence number and wake the re
 - `internal/platform` covers start on login, keep awake, free disk space (`AdmitWork`), file locks and process groups, for each OS.
 - `packaging/macos` is the Mac app around the program (`make app`). The Finder starts its script `open`, which gives the program the `PATH` of the operator's shell and ends. The program runs on its own then, so opening the app again is a second start. The login entry starts the program itself and names the app's bundle ID, which `Info.plist` and `login_darwin.go` share, so macOS can show the app's name and icon.
 - `packaging/linux` is the download for Linux (`make tarball`): a plain folder, because an AppImage runs from another temporary folder each time, and the login entry and the second start need one place. Its script `open` does what the one on macOS does, and writes the applications menu's entry with the folder it is in. `.github/workflows/linux.yml` tests, builds and packs it for amd64 and arm64 on the oldest Ubuntu GitHub has, and `smoke-test` there opens the packed one from its folder, the menu and the login entry.
-- `internal/gittest` makes real repositories for tests.
+- `packaging/windows` is the logo and the smoke test of the Windows download (`make app` there). The program is linked without a console, or a window would open with it. So it joins a hidden one, and what it starts opens no windows either (`platform.HiddenConsole`). `.github/workflows/windows.yml` runs all tests on Windows, builds the download and tries it.
+- `internal/gittest` makes real repositories for tests, and `internal/shell/shelltest` makes programs out of shell scripts.
 
 ## Rules for changes
 

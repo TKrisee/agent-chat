@@ -163,7 +163,8 @@ func Open(path string, vault *credential.Vault) (*Store, error) {
 	if err := file.Close(); err != nil {
 		return nil, err
 	}
-	dsn := url.URL{Scheme: "file", Path: absolute, RawQuery: "_journal_mode=WAL&_foreign_keys=on&_busy_timeout=5000&_secure_delete=on"}
+	// The address of a file starts with a slash, also before a drive's letter.
+	dsn := url.URL{Scheme: "file", Path: "/" + strings.TrimPrefix(filepath.ToSlash(absolute), "/"), RawQuery: "_journal_mode=WAL&_foreign_keys=on&_busy_timeout=5000&_secure_delete=on"}
 	db, err := sql.Open("sqlite3", dsn.String())
 	if err != nil {
 		return nil, err

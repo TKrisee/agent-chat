@@ -1,5 +1,3 @@
-//go:build unix
-
 package githubpr
 
 import (
@@ -10,6 +8,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/TKrisee/slop-machine/internal/shell/shelltest"
 )
 
 // ghFolder holds the stand-in gh. It is written once, because macOS checks
@@ -25,7 +25,7 @@ func run(m *testing.M) int {
 		return 1
 	}
 	defer os.RemoveAll(ghFolder)
-	if err := os.WriteFile(filepath.Join(ghFolder, "gh"), []byte(ghScript), 0o700); err != nil {
+	if _, err := shelltest.Program(filepath.Join(ghFolder, "gh"), ghScript); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		return 1
 	}
@@ -35,8 +35,7 @@ func run(m *testing.M) int {
 // ghScript records its calls and answers from files in $FAKE_GH: view,
 // feedback, checks and comments. Like gh, it refuses a second pull request
 // for a branch, and a merge while there is a file called refuse, with what that says.
-const ghScript = `#!/bin/sh
-cd "$FAKE_GH" || exit 1
+const ghScript = `cd "$FAKE_GH" || exit 1
 printf '%s\n' "$*" >> calls
 printf '%s' "$GH_TOKEN $GH_HOST" > env
 case "$*" in

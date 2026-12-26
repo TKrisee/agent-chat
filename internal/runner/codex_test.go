@@ -4,11 +4,13 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
-	"syscall"
 	"testing"
 	"time"
+
+	"github.com/TKrisee/slop-machine/internal/shell/shelltest"
 )
 
 const echoSchema = `{"type":"object","properties":{"echo":{"type":"string"}},"required":["echo"],"additionalProperties":false}`
@@ -55,7 +57,7 @@ func TestCodexChannelLifecycle(t *testing.T) {
 	}
 	running := startTurn(t, channel, "pending")
 	scratch := channel.(*session).scratch
-	if info, err := os.Stat(scratch.tmp()); err != nil || info.Mode().Perm() != 0700 {
+	if info, err := os.Stat(scratch.tmp()); err != nil || runtime.GOOS != "windows" && info.Mode().Perm() != 0700 {
 		t.Fatalf("worker scratch should be private while running: %v", err)
 	}
 
@@ -116,15 +118,13 @@ func TestCodexCloseStopsTheAppServersChildren(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	child, err := os.FindProcess(pid)
-	if err != nil {
-		t.Fatal(err)
+	if !shelltest.Running(pid) {
+		t.Fatal("the app server has no child to stop")
 	}
-	t.Cleanup(func() { _ = child.Kill() })
 	if err := c.Close(); err != nil {
 		t.Fatal(err)
 	}
-	for deadline := time.Now().Add(patience); child.Signal(syscall.Signal(0)) == nil; time.Sleep(20 * time.Millisecond) {
+	for deadline := time.Now().Add(patience); shelltest.Running(pid); time.Sleep(20 * time.Millisecond) {
 		if time.Now().After(deadline) {
 			t.Fatal("the app server's child outlived Close")
 		}

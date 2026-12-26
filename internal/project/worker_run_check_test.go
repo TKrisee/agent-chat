@@ -18,6 +18,7 @@ import (
 	"github.com/TKrisee/slop-machine/internal/gittest"
 	"github.com/TKrisee/slop-machine/internal/mcpproxy"
 	"github.com/TKrisee/slop-machine/internal/runner"
+	"github.com/TKrisee/slop-machine/internal/shell"
 	"github.com/TKrisee/slop-machine/internal/workspace"
 )
 
@@ -303,7 +304,7 @@ func (noWorkerCommands) RunWorkerCommand(context.Context, checks.Request) (check
 }
 
 // shellChecks stands in for the installed check executor: it runs each check
-// with /bin/sh in the worker's folder. merged, when set, records and passes
+// with the app's shell in the worker's folder. merged, when set, records and passes
 // the app's merged checks instead.
 type shellChecks struct {
 	noWorkerCommands
@@ -318,7 +319,11 @@ func (f shellChecks) Run(ctx context.Context, req checks.Request) (checks.Result
 		result.Passed = true
 		return result, nil
 	}
-	cmd := exec.CommandContext(ctx, "/bin/sh", "-c", req.Command)
+	argv, err := shell.Argv(req.Command)
+	if err != nil {
+		return checks.Result{}, err
+	}
+	cmd := exec.CommandContext(ctx, argv[0], argv[1:]...)
 	cmd.Dir = req.Worktree
 	out, err := cmd.CombinedOutput()
 	var exit *exec.ExitError

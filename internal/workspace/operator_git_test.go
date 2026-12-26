@@ -225,7 +225,7 @@ func TestOperatorChangesShowALinkNotItsTarget(t *testing.T) {
 		t.Fatal(err)
 	}
 	link := changeByPath(t, listOperatorChanges(t, m, p), "link.txt")
-	if link.State != "untracked" || !strings.Contains(link.Diff, "+"+target) || strings.Contains(link.Diff, "outside secret") {
+	if link.State != "untracked" || !strings.Contains(link.Diff, "+"+filepath.ToSlash(target)) || strings.Contains(link.Diff, "outside secret") {
 		t.Fatalf("want only the link text, got %+v", link)
 	}
 }

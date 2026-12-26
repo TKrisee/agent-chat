@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/TKrisee/slop-machine/internal/platform"
 	"mvdan.cc/sh/moreinterp/coreutils"
 	"mvdan.cc/sh/v3/interp"
 	"mvdan.cc/sh/v3/syntax"
@@ -18,6 +19,8 @@ func init() {
 	if len(os.Args) < 2 || os.Args[1] != internalArg {
 		return
 	}
+	// Without a console its commands would open windows, but they would run.
+	_ = platform.HiddenConsole()
 	err := run(os.Args[2:])
 	if status, ok := interp.IsExitStatus(err); ok {
 		os.Exit(int(status))

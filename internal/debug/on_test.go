@@ -15,7 +15,11 @@ import (
 )
 
 func TestATranscriptHasBothSidesLineByLine(t *testing.T) {
-	data := t.TempDir()
+	data, err := os.MkdirTemp("", "slop-machine-debug-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(data) }) // on Windows app.log stays: it is open until the program ends
 	if err := os.MkdirAll(filepath.Join(data, "debug"), 0o700); err != nil {
 		t.Fatal(err)
 	}

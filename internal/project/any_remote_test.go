@@ -189,7 +189,7 @@ func sshRemote(t *testing.T, root, folder, path string) {
 		t.Fatal(err)
 	}
 	gittest.Git(t, root, "clone", "--quiet", "--bare", "--template=", folder, bare)
-	gittest.Git(t, folder, "config", "core.sshCommand", script)
+	gittest.Git(t, folder, "config", "core.sshCommand", filepath.ToSlash(script))
 	gittest.Git(t, folder, "config", "ssh.variant", "simple")
 }
 

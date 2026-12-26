@@ -11,6 +11,7 @@ import (
 	"io/fs"
 	"maps"
 	"os"
+	"path/filepath"
 	"runtime"
 	"slices"
 	"strings"
@@ -652,13 +653,20 @@ func safeID(id string) string {
 }
 
 // writeStateFile replaces a file in one step, so an agent never reads half.
-// The Lead's talk and the work may write the same one at once.
+// The Lead's talk and the work may write the same one at once, and an agent
+// may be reading it: on Windows only a rename through os.Root allows that.
 func writeStateFile(path string, data []byte) error {
-	temp := path + "." + rand.Text()
-	if err := os.WriteFile(temp, data, 0600); err != nil {
+	dir, err := os.OpenRoot(filepath.Dir(path))
+	if err != nil {
 		return err
 	}
-	return os.Rename(temp, path)
+	defer dir.Close()
+	name := filepath.Base(path)
+	temp := name + "." + rand.Text()
+	if err := dir.WriteFile(temp, data, 0600); err != nil {
+		return err
+	}
+	return dir.Rename(temp, name)
 }
 
 // inputError says in the Shop that a request couldn't be read, and why.

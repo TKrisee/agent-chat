@@ -7,18 +7,21 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 	"time"
+
+	"github.com/TKrisee/slop-machine/internal/checkscratch"
 )
 
 func TestLauncherUsesExistingLockedInstance(t *testing.T) {
 	// Darwin's Unix socket path limit is shorter than some test directory paths.
-	directory, err := os.MkdirTemp("/tmp", "slop-machine-launcher.")
+	temp, err := checkscratch.NewTemp("launcher-")
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = os.RemoveAll(directory) })
-	directory, err = privateDataDirectory(directory)
+	t.Cleanup(func() { _ = temp.Close() })
+	directory, err := privateDataDirectory(temp.Path)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -50,7 +53,7 @@ func TestLauncherUsesExistingLockedInstance(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if info.Mode()&os.ModeSocket == 0 || info.Mode().Perm() != 0600 {
+	if info.Mode()&os.ModeSocket == 0 || runtime.GOOS != "windows" && info.Mode().Perm() != 0600 {
 		t.Fatalf("unexpected launcher socket mode: %v", info.Mode())
 	}
 	opens <- nil

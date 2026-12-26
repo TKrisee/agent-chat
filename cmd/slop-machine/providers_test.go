@@ -3,24 +3,21 @@ package main
 import (
 	"os"
 	"path/filepath"
-	"runtime"
 	"strconv"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/TKrisee/slop-machine/internal/runner"
+	"github.com/TKrisee/slop-machine/internal/shell/shelltest"
 	"github.com/TKrisee/slop-machine/internal/store"
 )
 
 // fakeCLI writes a shell script that stands in for a provider's CLI.
-func fakeCLI(t *testing.T, script string) string {
+func fakeCLI(t *testing.T, path, script string) string {
 	t.Helper()
-	if runtime.GOOS == "windows" {
-		t.Skip("the fake CLI is a shell script")
-	}
-	path := filepath.Join(t.TempDir(), "cli")
-	if err := os.WriteFile(path, []byte("#!/bin/sh\n"+script), 0o700); err != nil {
+	path, err := shelltest.Program(path, script)
+	if err != nil {
 		t.Fatal(err)
 	}
 	return path
@@ -33,7 +30,7 @@ func readFakeClaude(t *testing.T, about, usage string) account {
 	answer := func(id, response string) string {
 		return `{"type":"control_response","response":{"subtype":"success","request_id":"` + id + `","response":` + strings.ReplaceAll(response, "\n", "") + `}}` + "\n"
 	}
-	path := fakeCLI(t, "[ \"$1\" = --version ] && echo '2.1.353 (Claude Code)' && exit\ncat >/dev/null\ncat <<'EOF'\n"+
+	path := fakeCLI(t, filepath.Join(t.TempDir(), "claude"), "[ \"$1\" = --version ] && echo '2.1.353 (Claude Code)' && exit\ncat >/dev/null\ncat <<'EOF'\n"+
 		answer("account", about)+answer("usage", usage)+"EOF\n")
 	claude, err := runner.NewClaude(t.Context(), runner.Config{Executable: path})
 	if err != nil {
@@ -88,7 +85,7 @@ func TestClaudeWithoutASubscription(t *testing.T) {
 
 func TestCodexReportsItsModelsAndUsage(t *testing.T) {
 	reset := time.Now().Add(time.Hour).Unix()
-	path := fakeCLI(t, `[ "$1" = --version ] && echo 'codex-cli 0.177.1' && exit
+	path := fakeCLI(t, filepath.Join(t.TempDir(), "codex"), `[ "$1" = --version ] && echo 'codex-cli 0.177.1' && exit
 while read -r line; do
  id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9]*\).*/\1/p')
  case "$line" in

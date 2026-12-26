@@ -26,7 +26,7 @@ func (opts *SessionOptions) normalize() (string, error) {
 		}
 		// A CLI that may write can always write its cwd. Requiring equality
 		// keeps the whole command scope inside the one granted root.
-		if root != cwd || root == string(filepath.Separator) {
+		if root != cwd || root == filepath.Dir(root) {
 			return "", errors.New("writable root must be the owned working directory")
 		}
 		opts.WritableRoot = root
@@ -52,7 +52,7 @@ func validateWorkerWorkspace(opts *SessionOptions) (string, error) {
 		return "", errors.New("operator home is unavailable")
 	}
 	home, err = ownedDirectory(home)
-	if err != nil || home == string(filepath.Separator) || platform.Inside(opts.WritableRoot, home) {
+	if err != nil || home == filepath.Dir(home) || platform.Inside(opts.WritableRoot, home) {
 		return "", errors.New("operator home overlaps the writable checkout")
 	}
 	return filepath.Clean(home), nil

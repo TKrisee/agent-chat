@@ -13,15 +13,17 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/TKrisee/slop-machine/contract/schemas"
 )
 
 // Claude Code updates itself by pointing its command at the new version and
 // removing the old one. The app's next channel runs the new version.
 func TestClaudeRunsTheUpdatedVersionAfterAnAutoUpdate(t *testing.T) {
 	dir := t.TempDir()
-	command := filepath.Join(dir, "claude")
+	command := filepath.Join(dir, "claude"+exe)
 	versions := filepath.Join(dir, "versions")
-	old, updated := filepath.Join(versions, "old", "claude"), filepath.Join(versions, "new", "claude")
+	old, updated := filepath.Join(versions, "old", "claude"+exe), filepath.Join(versions, "new", "claude"+exe)
 	for _, path := range []string{old, updated} {
 		if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
 			t.Fatal(err)
@@ -43,7 +45,7 @@ func TestClaudeRunsTheUpdatedVersionAfterAnAutoUpdate(t *testing.T) {
 }
 
 // claudeProcess is the stand-in Claude Code's process.
-func claudeProcess() {
+func claudeProcess(noTools bool) {
 	input := bufio.NewScanner(os.Stdin)
 	writer := json.NewEncoder(os.Stdout)
 	send := func(fields map[string]any) {
@@ -53,12 +55,18 @@ func claudeProcess() {
 	}
 	session := fmt.Sprintf("fixture-%d", os.Getpid())
 	tools := []string{"Read", "Grep", "Glob", "StructuredOutput"}
-	if os.Getenv("SLOP_MACHINE_CLAUDE_FIXTURE_NO_TOOLS") == "1" {
+	if noTools {
 		tools = []string{"StructuredOutput"}
 	}
 	send(map[string]any{"type": "system", "subtype": "status", "event": "synthetic startup notification", "session_id": session})
 	send(map[string]any{"type": "system", "subtype": "init", "session_id": session, "tools": tools})
 	held, hooked := false, false
+	tidyUp := func() {
+		time.Sleep(50 * time.Millisecond)
+		_ = os.WriteFile("tidied", nil, 0o600)
+		os.Exit(0)
+	}
+	atEnd := func() {}
 	for input.Scan() {
 		var msg struct {
 			Type, UUID string
@@ -104,12 +112,8 @@ func claudeProcess() {
 			case input == "tidy up":
 				quit := make(chan os.Signal, 1)
 				signal.Notify(quit, syscall.SIGTERM)
-				go func() {
-					<-quit
-					time.Sleep(50 * time.Millisecond)
-					_ = os.WriteFile("tidied", nil, 0o600)
-					os.Exit(0)
-				}()
+				go func() { <-quit; tidyUp() }()
+				atEnd = tidyUp
 				result("success", false, map[string]any{"structured_output": map[string]string{"echo": input}})
 			case strings.HasPrefix(input, "steer-"):
 				// The test steers the turn, then marks it with a file in the
@@ -175,6 +179,7 @@ func claudeProcess() {
 			os.Exit(93)
 		}
 	}
+	atEnd() // Windows has no signal, so there the input ends
 	os.Exit(0)
 }
 
@@ -202,6 +207,26 @@ func TestClaudeChannelLifecycle(t *testing.T) {
 	if err := channel.Close(t.Context()); err != nil {
 		t.Fatal(err)
 	}
+}
+
+// The Lead's instructions and the form of its answer are longer than a command
+// line may be on Windows.
+func TestClaudeStartsWithTheLeadsLongInstructions(t *testing.T) {
+	form, err := schemas.Files.ReadFile("LeadTurn.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	opts := SessionOptions{CWD: t.TempDir(), Role: "lead", DeveloperInstructions: strings.Repeat("Say \"yes\" first. ", 2000)}
+	for range 10 {
+		opts.ReadRoots = append(opts.ReadRoots, t.TempDir())
+	}
+	channel := openChannel(t, startClaude(t, fakeClaude), opts)
+	defer channel.Close(t.Context())
+	turn, err := channel.Start(t.Context(), TurnOptions{Input: "plan", Schema: form})
+	if err != nil {
+		t.Fatal(err)
+	}
+	collect(t, turn, OutcomeCompleted)
 }
 
 func TestClaudeFailuresAndStall(t *testing.T) {
@@ -232,6 +257,7 @@ func TestClaudeFailuresAndStall(t *testing.T) {
 func TestClaudeActivityUsesBoundToolResults(t *testing.T) {
 	c := startClaude(t, fakeClaude)
 	channel := openChannel(t, c, SessionOptions{CWD: t.TempDir()})
+	defer channel.Close(t.Context())
 	events := collect(t, startTurn(t, channel, "activity"), OutcomeCompleted)
 	var got []Activity
 	for _, event := range events {

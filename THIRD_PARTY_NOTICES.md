@@ -1,6 +1,6 @@
 # Third-party notices
 
-## mvdan.cc/sh/v3 v3.12.0
+## mvdan.cc/sh/v3 v3.13.0
 
 ```text
 Copyright (c) 2016, Daniel Martí. All rights reserved.

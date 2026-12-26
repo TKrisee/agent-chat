@@ -6,4 +6,5 @@ node_modules/
 web/dist/
 /bin/
 /slop-machine
+*.syso
 *.log

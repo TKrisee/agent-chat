@@ -134,7 +134,7 @@ func TestStartupCleansLeftoversOfAnEarlierRun(t *testing.T) {
 			t.Fatalf("startup removed %s: %v", kept, err)
 		}
 	}
-	if list := gittest.Git(t, repo, "worktree", "list", "--porcelain"); !strings.Contains(list, operator) {
+	if list := gittest.Git(t, repo, "worktree", "list", "--porcelain"); !strings.Contains(list, "/"+filepath.Base(operator)) {
 		t.Fatalf("Git's worktree list is wrong after the cleanup:\n%s", list)
 	}
 	gittest.Git(t, repo, "rev-parse", "--verify", "refs/heads/operator-topic")

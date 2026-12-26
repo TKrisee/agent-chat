@@ -3,15 +3,15 @@ package tools
 import (
 	"os"
 	"path/filepath"
-	"runtime"
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/TKrisee/slop-machine/internal/shell/shelltest"
 )
 
 // fakeInstaller is a stand-in for mise that knows only godot.
-const fakeInstaller = `#!/bin/sh
-echo "$*" >> calls
+const fakeInstaller = `echo "$*" >> calls
 case "$1" in
 where) cd "installs/$2" && pwd ;;
 install) test "${3%@*}" = godot || { echo "$3 not found" >&2; exit 1; } ;;
@@ -21,9 +21,6 @@ esac
 `
 
 func TestInstalledProgramsComeFirstOnThePath(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("the stand-in is a shell script")
-	}
 	dir := filepath.Join(t.TempDir(), "with space")
 	tools, err := Open(t.Context(), dir)
 	if err != nil {
@@ -32,10 +29,10 @@ func TestInstalledProgramsComeFirstOnThePath(t *testing.T) {
 	if err := os.MkdirAll(filepath.Dir(tools.mise()), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(tools.mise(), []byte(fakeInstaller), 0o700); err != nil {
+	if _, err := shelltest.Program(strings.TrimSuffix(tools.mise(), ".exe"), fakeInstaller); err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("PATH", filepath.Join(tools.dir, "installs", "older")+string(os.PathListSeparator)+"/usr/bin:/bin")
+	t.Setenv("PATH", strings.Join([]string{filepath.Join(tools.dir, "installs", "older"), "/usr/bin", "/bin"}, string(os.PathListSeparator)))
 
 	if found, err := tools.Find(t.Context(), "nosuch"); err == nil || !strings.Contains(found, "isn't on this computer") || !strings.Contains(err.Error(), "nosuch not found") {
 		t.Fatalf("an unknown name: %q %v", found, err)
@@ -65,8 +62,8 @@ func TestInstalledProgramsComeFirstOnThePath(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	want := []string{filepath.Join(tools.dir, "installs", "godot"), "/usr/bin", "/bin"}
-	if got := filepath.SplitList(os.Getenv("PATH")); !slices.Equal(got, want) {
+	want := []string{filepath.ToSlash(filepath.Join(tools.dir, "installs", "godot")), "/usr/bin", "/bin"}
+	if got := filepath.SplitList(filepath.ToSlash(os.Getenv("PATH"))); !slices.Equal(got, want) {
 		t.Fatalf("PATH is %q, want %q", got, want)
 	}
 	calls, err := os.ReadFile(filepath.Join(tools.dir, "calls"))

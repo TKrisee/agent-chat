@@ -1,0 +1,81 @@
+name: Windows
+
+on:
+  push:
+    branches: [main, ci] # ci is for trying something before it is on main
+    tags: ['v*'] # the packed files of this run are the release's
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: test ${{ matrix.name }}
+    runs-on: windows-latest
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: project
+            packages: ./internal/project
+          - name: workspace
+            packages: ./internal/workspace
+          - name: the rest
+            packages: (go list ./... | Where-Object { $_ -notmatch '/internal/(project|workspace)$' })
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version: '1.27'
+      # Without -count, Go takes minutes to remember the results of the slow ones.
+      - run: go test -count=1 -timeout 30m ${{ matrix.packages }}
+
+  check:
+    runs-on: windows-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version: '1.27'
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - run: go vet ./...
+      - run: go test -count=1 -tags debug ./internal/debug ./internal/runner
+      - run: npm --prefix web ci
+      - run: npm --prefix web test
+
+  download:
+    runs-on: windows-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0 # the version is the commit's tag
+      - uses: actions/setup-go@v7
+        with:
+          go-version: '1.27'
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - run: npm --prefix web ci
+      - run: make app
+        shell: bash
+      - name: Use the download as a person does
+        run: packaging/windows/smoke.ps1 (Get-Item bin/*.zip)
+      - uses: actions/upload-artifact@v7
+        with:
+          path: bin/*.zip
+          archive: false
+          if-no-files-found: error

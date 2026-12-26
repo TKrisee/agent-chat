@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -47,7 +48,9 @@ func TestProjectFoldersAddAndRemoveMembers(t *testing.T) {
 		}
 		return out
 	}
-	add := func(path string) string { return `{"projectId":"` + project.ID + `","path":"` + path + `"}` }
+	add := func(path string) string {
+		return `{"projectId":"` + project.ID + `","path":` + strconv.Quote(path) + `}`
+	}
 	call("/api/project/folders", add(billing), 503, "agent runs")
 
 	commons := map[string]string{shop: "/git/shop", billing: "/git/billing", other: "/git/other"}
@@ -118,7 +121,7 @@ func TestProjectFoldersAddAndRemoveMembers(t *testing.T) {
 		t.Fatal(err)
 	}
 	removed := call("/api/project/folders/remove", remove(folders[1].ID), 200, "")
-	if body := removed.Body.String(); !strings.Contains(body, folders[0].Path) || strings.Contains(body, folders[1].Path) {
+	if body := removed.Body.String(); !strings.Contains(body, strconv.Quote(folders[0].Path)) || strings.Contains(body, strconv.Quote(folders[1].Path)) {
 		t.Fatalf("the removed folder is still listed, or the main folder is not: %s", body)
 	}
 	call("/api/project/folders/remove", remove(folders[1].ID), 404, "")

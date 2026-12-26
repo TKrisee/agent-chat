@@ -185,7 +185,7 @@ func (e *Executor) launch(ctx context.Context, timeout time.Duration, command, t
 		if home, err = operatorHome(); err != nil {
 			return result, err
 		}
-	} else if err := os.MkdirAll(home, 0o700); err != nil {
+	} else if err := checkscratch.MakeHome(home); err != nil {
 		return result, err
 	}
 	cache := cmp.Or(run.cache, filepath.Join(scratch, "cache"))
@@ -195,10 +195,7 @@ func (e *Executor) launch(ctx context.Context, timeout time.Duration, command, t
 	if cache, err = fence.Folder(cache); err != nil {
 		return result, err
 	}
-	env, err := environment(home, cache, temp)
-	if err != nil {
-		return result, err
-	}
+	env := environment(home, cache, temp)
 	// Of the operator's home folder a run can write only the caches.
 	writes := []string{dir, scratch, temp, cache}
 	if !run.useHome {
@@ -284,7 +281,7 @@ func (e *Executor) launch(ctx context.Context, timeout time.Duration, command, t
 // environment is what a run sees: its own home (unless the project uses the
 // operator's), its own TMPDIR, and the operator's PATH and locale. Nothing
 // else from the app's environment is passed on.
-func environment(home, cache, temp string) ([]string, error) {
+func environment(home, cache, temp string) []string {
 	var path []string
 	for _, dir := range filepath.SplitList(os.Getenv("PATH")) {
 		// A relative entry would resolve inside the project's copy.
@@ -293,7 +290,7 @@ func environment(home, cache, temp string) ([]string, error) {
 		}
 	}
 	env := []string{
-		"HOME=" + home, "USERPROFILE=" + home, "TMPDIR=" + temp, "TMP=" + temp, "TEMP=" + temp,
+		"TMPDIR=" + temp, "TMP=" + temp, "TEMP=" + temp,
 		"TMPPREFIX=" + filepath.Join(temp, "zsh"), // zsh keeps the text of a << there, and otherwise in /tmp
 		"PATH=" + strings.Join(path, string(os.PathListSeparator)),
 		// A Git prompt would hang an unattended run, so Git fails instead.
@@ -301,26 +298,15 @@ func environment(home, cache, temp string) ([]string, error) {
 		// .NET would build in servers it shares with builds outside this run.
 		"UseSharedCompilation=false", "MSBUILDDISABLENODEREUSE=1",
 	}
-	for name, value := range checkscratch.Env(cache) {
+	for name, value := range checkscratch.Env(home, cache) {
 		env = append(env, name+"="+value)
 	}
-	for _, name := range []string{"LANG", "LC_ALL", "LC_CTYPE", "TZ", "TERM",
-		"SystemRoot", "ComSpec", "PATHEXT", "OS", "SystemDrive", "ProgramData", "ProgramFiles", "ProgramFiles(x86)"} {
+	for _, name := range []string{"LANG", "LC_ALL", "LC_CTYPE", "TZ", "TERM"} {
 		if value, ok := os.LookupEnv(name); ok {
 			env = append(env, name+"="+value)
 		}
 	}
-	if runtime.GOOS == "windows" {
-		// Programs there look up these folders of the home by name.
-		for name, folder := range map[string]string{"APPDATA": "Roaming", "LOCALAPPDATA": "Local"} {
-			folder = filepath.Join(home, "AppData", folder)
-			if err := os.MkdirAll(folder, 0o700); err != nil {
-				return nil, err
-			}
-			env = append(env, name+"="+folder)
-		}
-	}
-	return env, nil
+	return env
 }
 
 func operatorHome() (string, error) {

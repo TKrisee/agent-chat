@@ -9,7 +9,7 @@ Slop Machine is a local app for macOS, Linux and Windows. You say in a chat what
 - Git 2.40 or newer. Every project is a local Git repository. A remote is optional, and any host works: GitHub, GitLab, Bitbucket or another. Slop Machine runs Git with your own Git setup: your name and email, your hooks, your SSH agent and your credential helpers.
 - [Git LFS](https://git-lfs.com), if a repository keeps large files with it. Run `git lfs install` once, as you would to work by hand.
 - Codex CLI 0.177.1 or newer on the `PATH` the app starts with. The app also uses Codex's sandbox for checks.
-- Claude Code 2.1.353 or newer, if you want Claude agents. Its sandbox doesn't run on Windows, so Claude workers there need **Run outside the sandbox** (see [project settings](#access-cards-and-project-settings)).
+- Claude Code 2.1.353 or newer, if you want Claude agents. Its sandbox doesn't run on Windows, so Claude workers there need **Run outside the sandbox** (see [project settings](#access-cards-and-project-settings)). Install it there with `irm https://claude.ai/install.ps1 | iex` in PowerShell: the one from npm can't take an agent's long instructions on Windows.
 - On Linux, `bubblewrap` and `socat` from your package manager, which the CLIs' sandboxes use. Ubuntu 24.04 also needs a [permission for them](#on-linux).
 - The [GitHub CLI](https://cli.github.com) (`gh`), for GitHub pull requests. Slop Machine runs it with its own GitHub sign-in, not yours (see [Branches, pushing and pull requests](#branches-pushing-and-pull-requests)).
 - Programs your projects need, such as Node.js or Godot, can be missing: Slop Machine installs many of them itself, once you allow it (see [Missing programs](#missing-programs)). Others, such as Unity, you install yourself.
@@ -32,6 +32,8 @@ On a Mac, `make app` then packs that build as `bin/Slop Machine.app`. Move it to
 
 On Linux, `make tarball` packs that build as `bin/slop-machine-<version>-linux-<amd64 or arm64>.tar.gz` (see [On Linux](#on-linux)).
 
+On Windows, `make app` builds `bin/Slop Machine.exe`, one file that you can put anywhere and open with a double-click, and packs it as `bin/slop-machine-<version>-windows-amd64.zip`. Run it in Git Bash, with `gcc` and `make` from MinGW-w64 on the `PATH`. The app runs in the background, without a window, and writes what it has to say to `%LOCALAPPDATA%\Slop Machine.log`, unless you send its output somewhere else. The program isn't signed, so Windows warns when you first open one you downloaded: choose **More info**, then **Run anyway**. Quit the app before you put a new version in its place.
+
 `make build` takes its version from the exact Git tag when it matches `vMAJOR.MINOR.PATCH`. To set one, run `make build VERSION=v1.0.0`. Other builds show "development build" under **Settings** > **About**. `make test` runs all tests.
 
 Options:
@@ -44,7 +46,7 @@ Options:
 
 `make build-service` builds a development binary without the browser app. Agents stay off in it unless you add `--enable-agent-runs`.
 
-Slop Machine keeps its data in a `SlopMachine` folder in your user settings folder (`~/Library/Application Support/SlopMachine` on macOS, `~/.config/SlopMachine` on Linux), or in the `--data-dir` folder. Slop Machine reads only data this version wrote: it stops on a database from any other version and names the file, so move that folder aside and start again. While a part is being built, Claude Code also keeps its worker's session in its own folder (`~/.claude`), so that after you close and reopen the app the worker goes on where it was. The app deletes it with the worker's copy.
+Slop Machine keeps its data in a `SlopMachine` folder in your user settings folder (`~/Library/Application Support/SlopMachine` on macOS, `~/.config/SlopMachine` on Linux, `%APPDATA%\SlopMachine` on Windows), or in the `--data-dir` folder. Slop Machine reads only data this version wrote: it stops on a database from any other version and names the file, so move that folder aside and start again. While a part is being built, Claude Code also keeps its worker's session in its own folder (`~/.claude`), so that after you close and reopen the app the worker goes on where it was. The app deletes it with the worker's copy.
 
 ### On Linux
 

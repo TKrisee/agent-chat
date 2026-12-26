@@ -356,11 +356,8 @@ func CompositeLayout(folders []string) ([]string, error) {
 	layout := make([]string, len(folders))
 	for i, folder := range folders {
 		rel, err := filepath.Rel(parent, folder)
-		if err != nil || !within(folder, parent) {
-			return nil, ErrUnsafe
-		}
-		if parent == filepath.Dir(parent) {
-			rel = strings.TrimPrefix(folder, string(filepath.Separator))
+		if err != nil { // it is on another drive
+			rel = strings.Replace(folder, ":", "", 1)
 		}
 		layout[i] = rel
 	}

@@ -1,6 +1,7 @@
 package runner
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 )
@@ -12,7 +13,10 @@ func outputSchema(data []byte) ([]byte, error) {
 	if len(data) == 0 || len(data) >= maxFrame || json.Unmarshal(data, &schema) != nil {
 		return nil, errors.New("turn requires a bounded output schema")
 	}
-	return data, nil
+	// Claude gets it on its command line, which can't be long on Windows.
+	var compact bytes.Buffer
+	err := json.Compact(&compact, data)
+	return compact.Bytes(), err
 }
 
 // ErrFinalSchema is the failed turn's detail when its final answer misses the schema.

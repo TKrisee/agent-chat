@@ -9,6 +9,7 @@ import (
 	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -128,10 +129,11 @@ func TestProjectInteractionHTTP(t *testing.T) {
 	post("/api/delete", map[string]any{"messageId": message.ID}, 200)
 	get(attachment.URL, 404)
 	post("/api/settings", map[string]any{"storage": map[string]any{"freeGB": 100}}, 400)
-	post("/api/settings", map[string]any{"workerLimit": 2, "projectsDir": "/private/tmp/synthetic-projects-choice"}, 200)
+	projects := filepath.Join(t.TempDir(), "synthetic-projects-choice")
+	post("/api/settings", map[string]any{"workerLimit": 2, "projectsDir": projects}, 200)
 	post("/api/project", map[string]any{"projectId": project.ID, "modelOverrides": map[string]any{"worker": map[string]any{"provider": "claude", "model": "", "effort": "medium"}}}, 400)
 	persisted, err := database.Snapshot(t.Context())
-	if err != nil || persisted.Settings.WorkerLimit != 2 || persisted.Settings.ProjectsDir != "/private/tmp/synthetic-projects-choice" {
+	if err != nil || persisted.Settings.WorkerLimit != 2 || persisted.Settings.ProjectsDir != projects {
 		t.Fatalf("settings were not persisted: %+v %v", persisted.Settings, err)
 	}
 	// A login entry the system refuses is saved but reported.

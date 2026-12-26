@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -274,7 +275,7 @@ func (m *Manager) ChangedFiles(ctx context.Context, p Project, from, to string) 
 			return nil, err
 		}
 		for _, file := range files {
-			paths = append(paths, filepath.Join(sub.Path, file))
+			paths = append(paths, path.Join(sub.Path, file))
 		}
 	}
 	return paths, nil

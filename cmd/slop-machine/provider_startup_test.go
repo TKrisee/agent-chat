@@ -32,10 +32,7 @@ func TestStartupReportsMissingAndOldProviderVersions(t *testing.T) {
 				if version == "" {
 					continue
 				}
-				script := "#!/bin/sh\n[ \"$#\" = 1 ] && [ \"$1\" = --version ] || exit 99\nprintf '%s\\n' '" + version + "'\n"
-				if err := os.WriteFile(filepath.Join(bin, name), []byte(script), 0700); err != nil {
-					t.Fatal(err)
-				}
+				fakeCLI(t, filepath.Join(bin, name), "[ \"$#\" = 1 ] && [ \"$1\" = --version ] || exit 99\nprintf '%s\\n' '"+version+"'\n")
 			}
 			db, err := store.Open(filepath.Join(root, "state.sqlite3"), nil)
 			if err != nil {

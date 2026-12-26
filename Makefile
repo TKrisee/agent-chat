@@ -19,20 +19,30 @@ build debug: frontend
 frontend:
 	npm --prefix web run build -- --mode $(or $(MODE),production)
 
+LDFLAGS := -s -w -X github.com/TKrisee/slop-machine/internal/server.Version=$$VERSION
 build debug build-service:
-	go build $(TAGS) -trimpath -ldflags "-s -w -X github.com/TKrisee/slop-machine/internal/server.Version=$$VERSION" -o bin/slop-machine ./cmd/slop-machine
+	go build $(TAGS) -trimpath -ldflags "$(LDFLAGS)" -o bin/slop-machine$(shell go env GOEXE) ./cmd/slop-machine
 
+ifeq ($(OS),Windows_NT)
+# app builds the download for Windows: with its logo and without a console window.
+app: frontend
+	windres -I packaging/windows packaging/windows/app.rc cmd/slop-machine/app_windows.syso
+	go build -tags frontend -trimpath -ldflags "$(LDFLAGS) -H windowsgui" -o "bin/Slop Machine.exe" ./cmd/slop-machine
+	rm cmd/slop-machine/app_windows.syso
+	powershell -NoProfile -Command "Compress-Archive -Force 'bin/Slop Machine.exe', THIRD_PARTY_NOTICES.md 'bin/slop-machine-$(or $(VERSION),development)-windows-$(shell go env GOARCH).zip'"
+else
 # app packs the last build as a Mac app. SIGN names a signing identity.
 APP := bin/Slop Machine.app
 app:
 	rm -rf "$(APP)"
 	mkdir -p "$(APP)/Contents/MacOS" "$(APP)/Contents/Resources"
 	cp bin/slop-machine packaging/macos/open "$(APP)/Contents/MacOS/"
-	cp packaging/macos/icon.icns "$(APP)/Contents/Resources/"
+	cp packaging/macos/icon.icns THIRD_PARTY_NOTICES.md "$(APP)/Contents/Resources/"
 	cp packaging/macos/Info.plist "$(APP)/Contents/"
 	plutil -replace CFBundleShortVersionString -string "$(or $(VERSION:v%=%),0)" "$(APP)/Contents/Info.plist"
 	codesign --force --options runtime --sign "$(or $(SIGN),-)" "$(APP)/Contents/MacOS/slop-machine"
 	codesign --force --options runtime --sign "$(or $(SIGN),-)" "$(APP)"
+endif
 
 # tarball packs the last build as the download for Linux.
 tarball:

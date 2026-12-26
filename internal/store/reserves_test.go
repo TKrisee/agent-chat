@@ -48,7 +48,7 @@ func TestProjectFolderPreferenceAndVerifiedLaunch(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for typed, want := range map[string]string{" ~/Agent Projects ": filepath.Join(home, "Agent Projects"), "relative": "", "/": ""} {
+	for typed, want := range map[string]string{" ~/Agent Projects ": filepath.Join(home, "Agent Projects"), "relative": "", filepath.VolumeName(home) + string(filepath.Separator): ""} {
 		settings, err := st.UpdateSettingsWithCatalog(ctx, SettingsPatch{ProjectsDir: &typed}, nil)
 		if (want == "") != errors.Is(err, ErrInvalid) || (want != "" && settings.ProjectsDir != want) {
 			t.Fatalf("project folder %q: %+v %v", typed, settings.ProjectsDir, err)

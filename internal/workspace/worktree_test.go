@@ -4,12 +4,33 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
 
 	"github.com/TKrisee/slop-machine/internal/gittest"
 )
+
+// native writes paths the way this system does, and onDrive also puts the
+// absolute ones on a drive where there are drives.
+func native(paths []string) []string {
+	var out []string
+	for _, path := range paths {
+		out = append(out, filepath.FromSlash(path))
+	}
+	return out
+}
+
+func onDrive(paths []string) []string {
+	out := native(paths)
+	for i, path := range paths {
+		if path[0] == '/' {
+			out[i] = filepath.VolumeName(os.TempDir()) + out[i]
+		}
+	}
+	return out
+}
 
 func TestCompositeLayoutMirrorsMembers(t *testing.T) {
 	t.Parallel()
@@ -23,13 +44,18 @@ func TestCompositeLayoutMirrorsMembers(t *testing.T) {
 		{[]string{"/Users/k/Herd/shop"}, []string{"shop"}},
 		{[]string{"/Users/k/Herd/..shop", "/Users/k/Herd/billing"}, []string{"..shop", "billing"}},
 	} {
-		got, err := CompositeLayout(tc.folders)
-		if err != nil || !slices.Equal(got, tc.want) {
+		got, err := CompositeLayout(onDrive(tc.folders))
+		if err != nil || !slices.Equal(got, native(tc.want)) {
 			t.Errorf("CompositeLayout(%v) = %v, %v; want %v", tc.folders, got, err, tc.want)
 		}
 	}
+	if runtime.GOOS == "windows" {
+		if got, err := CompositeLayout([]string{`C:\a\x`, `D:\b\y`}); err != nil || !slices.Equal(got, []string{`a\x`, `D\b\y`}) {
+			t.Errorf("folders on two drives: %v, %v", got, err)
+		}
+	}
 	for _, bad := range [][]string{{"/a/x", "/a/x/y"}, {"/a/x", "/a/x"}, {"relative", "/a"}, {}} {
-		if _, err := CompositeLayout(bad); err == nil {
+		if _, err := CompositeLayout(onDrive(bad)); err == nil {
 			t.Errorf("CompositeLayout(%v) accepted overlapping or invalid folders", bad)
 		}
 	}
@@ -60,6 +86,20 @@ func TestAWorkersFoldersKeepRelativePaths(t *testing.T) {
 		clean(t, m, checkout.Project) // the first takes the whole set
 		expectNoCopies(t, m, checkout.Project)
 	}
+}
+
+// A copy's path is longer than the operator's own folder. Windows ends a path at
+// 260 characters for programs that don't ask for more, as Git does by default.
+func TestACopyHoldsFilesWithLongPaths(t *testing.T) {
+	t.Parallel()
+	m, root := testManager(t)
+	folder := filepath.Join(root, "project")
+	name := strings.Repeat("long/", (240-len(folder))/5) + "file.txt"
+	gittest.Repo(t, folder, gittest.Files{name: "here\n"})
+	tree := prepare(t, m, attach(t, m, folder), "")
+	expectFile(t, tree.Path, name, "here\n")
+	gittest.Write(t, tree.Path, name, "changed\n")
+	capture(t, m, tree, name)
 }
 
 // operatorFixture is a folder the way an operator has it: on feature, with

@@ -42,9 +42,10 @@ func TestWritableCodexWorkerLaunchPathKeepsAbsoluteEntries(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = scratch.close() })
+	want := slices.DeleteFunc([]string{bin, "/usr/bin", "/bin", "/usr/sbin", "/sbin"}, func(dir string) bool { return !filepath.IsAbs(dir) }) // on Windows just bin
 	env := scratch.env()
-	if len(env) != 6+len(checkscratch.Env("")) || env["SLOP_MACHINE_FIXTURE_PRIVATE_ENV"] != "" ||
-		!slices.Equal(filepath.SplitList(env["PATH"]), []string{bin, "/usr/bin", "/bin", "/usr/sbin", "/sbin"}) {
+	if len(env) != 5+len(checkscratch.Env("", "")) || env["SLOP_MACHINE_FIXTURE_PRIVATE_ENV"] != "" || env["SystemRoot"] != os.Getenv("SystemRoot") ||
+		!slices.Equal(filepath.SplitList(env["PATH"]), want) {
 		t.Fatal("worker PATH did not keep just absolute launch entries and system fallback")
 	}
 }

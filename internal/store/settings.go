@@ -22,7 +22,7 @@ func AbsoluteFolder(path string) (string, error) {
 		}
 		path = filepath.Join(home, rest)
 	}
-	if !filepath.IsAbs(path) || strings.ContainsAny(path, "\x00\r\n") || filepath.Clean(path) == string(filepath.Separator) {
+	if !filepath.IsAbs(path) || strings.ContainsAny(path, "\x00\r\n") || filepath.Dir(path) == filepath.Clean(path) {
 		return "", ErrInvalid
 	}
 	return filepath.Clean(path), nil

@@ -1,18 +1,50 @@
-//go:build unix
-
 package checks
 
 import (
 	"context"
 	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
-	"syscall"
 	"testing"
 	"time"
+
+	"github.com/TKrisee/slop-machine/internal/shell/shelltest"
 )
+
+// The test binary is also a program that stays until it is ended: it writes
+// its process ID in the file it is given.
+func TestMain(m *testing.M) {
+	if len(os.Args) == 3 && os.Args[1] == "stay" {
+		_ = os.WriteFile(os.Args[2], []byte(strconv.Itoa(os.Getpid())), 0o600)
+		time.Sleep(time.Minute)
+		os.Exit(0)
+	}
+	os.Exit(m.Run())
+}
+
+func stay(marker string) string {
+	return strconv.Quote(os.Args[0]) + " stay " + strconv.Quote(marker)
+}
+
+func setHome(t *testing.T, dir string) {
+	t.Helper()
+	t.Setenv("HOME", dir)
+	t.Setenv("USERPROFILE", dir)
+}
+
+// standInCodex makes sure there is a Codex to find. These tests don't run it.
+func standInCodex(t *testing.T) {
+	t.Helper()
+	bin := t.TempDir()
+	if _, err := shelltest.Program(filepath.Join(bin, "codex"), "exit 1\n"); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", os.Getenv("PATH")+string(os.PathListSeparator)+bin)
+}
 
 // fixture is an executor and a check request in a worker folder, run
 // outside the sandbox with the project's approval.
@@ -38,9 +70,10 @@ func fixture(t *testing.T) (*Executor, Request, string) {
 	if err := os.MkdirAll(work, 0o700); err != nil {
 		t.Fatal(err)
 	}
+	standInCodex(t)
 	executor, err := New(Config{DataDir: filepath.Join(root, "data"), Programs: filepath.Dir(work)})
 	if err != nil {
-		t.Skip(err)
+		t.Fatal(err)
 	}
 	return executor, Request{Worktree: work, TreeID: "tree", Timeout: time.Minute, ChecksOutsideSandbox: true}, root
 }
@@ -52,8 +85,9 @@ func TestNewRemovesTheScratchACrashLeft(t *testing.T) {
 	if err := os.MkdirAll(leftover, 0o700); err != nil {
 		t.Fatal(err)
 	}
+	standInCodex(t)
 	if _, err := New(Config{DataDir: data}); err != nil {
-		t.Skip(err)
+		t.Fatal(err)
 	}
 	if _, err := os.Stat(filepath.Dir(leftover)); !os.IsNotExist(err) {
 		t.Fatalf("a crashed run's scratch outlived the start: %v", err)
@@ -70,20 +104,20 @@ func TestCheckRunsOnlyOnASubmittedTree(t *testing.T) {
 
 func TestOutsideCheckGetsOnlyItsOwnFolders(t *testing.T) {
 	executor, req, root := fixture(t)
-	t.Setenv("HOME", filepath.Join(root, "operator-home"))
+	setHome(t, filepath.Join(root, "operator-home"))
 	t.Setenv("TMPDIR", root)
 	t.Setenv("SLOP_MACHINE_PRIVATE_TEST_SECRET", "synthetic-secret")
 	req.Cache = filepath.Join(root, "cache")
 	marker, outside := filepath.Join(req.Cache, "temp-path"), filepath.Join(root, "outside")
 	req.Command = `test -z "${SLOP_MACHINE_PRIVATE_TEST_SECRET-}" && test -d "$HOME" && test "$HOME" != ` + strconv.Quote(os.Getenv("HOME")) +
-		` && test "$TMPDIR" = "$TMP" && test "$TMPDIR" = "$TEMP" && test "${#TMPDIR}" -lt 32` +
+		` && test "$TMPDIR" = "$TMP" && test "$TMPDIR" = "$TEMP"` +
 		` && ! echo x > ` + strconv.Quote(outside) + ` && echo x > "$HOME/x" && echo x > "$TMPDIR/x" && printf %s "$TMPDIR" > ` + strconv.Quote(marker)
 	result, err := executor.Run(t.Context(), req)
 	if err != nil || !result.Passed || !result.OutsideSandbox || result.TreeID != req.TreeID || result.Command != req.Command {
 		t.Fatalf("approved check failed: %+v %v", result, err)
 	}
 	temp, err := os.ReadFile(marker)
-	if err != nil || strings.HasPrefix(string(temp), root) {
+	if err != nil || strings.HasPrefix(string(temp), root) || runtime.GOOS != "windows" && len(temp) >= 32 {
 		t.Fatalf("the check did not get its own TMPDIR: %q %v", temp, err)
 	}
 	if _, err := os.Lstat(outside); !os.IsNotExist(err) {
@@ -103,7 +137,7 @@ func TestOutsideCheckUsesTheHomeFolderOnlyWhenSwitchedOn(t *testing.T) {
 	if err := os.Mkdir(home, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("HOME", home)
+	setHome(t, home)
 	req.Command = `test "$HOME" = ` + strconv.Quote(home) + ` && ! touch "$HOME/x"`
 	if result, err := executor.Run(t.Context(), req); err != nil || result.Passed {
 		t.Fatalf("a check got the home folder while it was off: %+v %v", result, err)
@@ -117,6 +151,12 @@ func TestOutsideCheckUsesTheHomeFolderOnlyWhenSwitchedOn(t *testing.T) {
 // The home folder has ordinary content, such as links to settings kept
 // elsewhere, some of them to nothing.
 func TestSandboxedCheckReadsNothingOfTheHomeFolder(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("these runs get the write fence there, which lets them read the home folder")
+	}
+	if _, err := exec.LookPath("codex"); err != nil {
+		t.Skip("it needs Codex's own sandbox")
+	}
 	executor, req, root := fixture(t)
 	home, outside := filepath.Join(root, "operator-home"), filepath.Join(root, "outside")
 	secret := filepath.Join(home, "secret")
@@ -124,7 +164,7 @@ func TestSandboxedCheckReadsNothingOfTheHomeFolder(t *testing.T) {
 		os.Symlink(secret, filepath.Join(home, "link")), os.Symlink("nowhere", filepath.Join(home, "gone"))); err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("HOME", home)
+	setHome(t, home)
 	req.ChecksOutsideSandbox = false
 	req.Command = `echo x > here && echo x > "$HOME/x" && echo x > "$TMPDIR/x" && ! echo x > ` + strconv.Quote(outside) +
 		` && ! cat ` + strconv.Quote(secret) + ` && ! cat ` + strconv.Quote(filepath.Join(home, "link")) + ` && ! ls ` + strconv.Quote(filepath.Join(home, ".ssh"))
@@ -136,7 +176,7 @@ func TestSandboxedCheckReadsNothingOfTheHomeFolder(t *testing.T) {
 func TestOutsideCheckCancelsItsProcessGroup(t *testing.T) {
 	executor, req, _ := fixture(t)
 	marker := filepath.Join(req.Worktree, "started")
-	req.Command = "sleep 60 & printf ready > " + strconv.Quote(marker) + "; wait"
+	req.Command = stay(marker) + " & wait"
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	go func() {
@@ -157,16 +197,18 @@ func TestOutsideCheckCancelsItsProcessGroup(t *testing.T) {
 
 func TestWhatACommandLeavesRunningEndsWithIt(t *testing.T) {
 	executor, req, _ := fixture(t)
-	req.Command = "sleep 60 >/dev/null 2>&1 & echo $!"
+	marker := filepath.Join(req.Worktree, "started")
+	req.Command = stay(marker) + " >/dev/null 2>&1 & until test -s " + strconv.Quote(marker) + "; do :; done"
 	result, err := executor.Run(t.Context(), req)
 	if err != nil || !result.Passed {
 		t.Fatalf("check: %+v %v", result, err)
 	}
-	pid, err := strconv.Atoi(strings.TrimSpace(result.Stdout))
+	record, _ := os.ReadFile(marker)
+	pid, err := strconv.Atoi(string(record))
 	if err != nil {
 		t.Fatal(err)
 	}
-	for start := time.Now(); syscall.Kill(pid, 0) == nil; time.Sleep(10 * time.Millisecond) {
+	for start := time.Now(); shelltest.Running(pid); time.Sleep(10 * time.Millisecond) {
 		if time.Since(start) > 30*time.Second {
 			t.Fatal("a process outlived its command")
 		}
@@ -175,7 +217,7 @@ func TestWhatACommandLeavesRunningEndsWithIt(t *testing.T) {
 
 func TestCheckTimesOut(t *testing.T) {
 	executor, req, _ := fixture(t)
-	req.Timeout, req.Command = 200*time.Millisecond, "sleep 10"
+	req.Timeout, req.Command = 200*time.Millisecond, stay(filepath.Join(req.Worktree, "started"))
 	if result, err := executor.Run(t.Context(), req); err != nil || !result.TimedOut || result.Passed {
 		t.Fatalf("check outlived its timeout: %+v %v", result, err)
 	}
@@ -204,10 +246,13 @@ func TestWorkerCommandOutsideTheSandbox(t *testing.T) {
 			t.Fatalf("the turn's next command would not see this one's files: %v", err)
 		}
 	}
-	t.Setenv("HOME", root)
+	setHome(t, root)
 	req.UseHomeFolder = true
 	if result, err := executor.RunWorkerCommand(t.Context(), req); err != nil || !strings.HasPrefix(result.Stdout, root+"\n"+req.TurnTemp+"\n") {
 		t.Fatalf("the approved home folder was not used: %+v %v", result, err)
+	}
+	if runtime.GOOS == "windows" {
+		return // it has no folder that is for caches alone
 	}
 	// Of the operator's own files it can write only the caches.
 	t.Setenv("HOME", filepath.Join(root, "operator"))
@@ -226,7 +271,7 @@ func TestWorkerCommandOutsideTheSandbox(t *testing.T) {
 
 func TestNoisyCommandKeepsTheEndOfItsOutput(t *testing.T) {
 	executor, req, _ := fixture(t)
-	req.Command = "printf discard-this; dd if=/dev/zero bs=1024 count=300 2>/dev/null; printf retained-tail"
+	req.Command = "printf discard-this; printf %0307200d 0; printf retained-tail"
 	result, err := executor.Run(t.Context(), req)
 	if err != nil || !result.Passed || !result.OutputLimited || !strings.HasSuffix(result.Stdout, "retained-tail") ||
 		strings.Contains(result.Stdout, "discard-this") {
@@ -256,7 +301,7 @@ func TestProfileClosesTheHomeFolderUnlessItIsUsed(t *testing.T) {
 	if err := os.Symlink(filepath.Join(home, ".gitconfig"), link); err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("HOME", home)
+	setHome(t, home)
 	t.Setenv("PATH", strings.Join([]string{node, own, "/usr/bin"}, string(os.PathListSeparator)))
 	box := sandbox{reads: []string{filepath.Join(root, "sibling")}}
 	if err := os.Mkdir(box.reads[0], 0o700); err != nil {

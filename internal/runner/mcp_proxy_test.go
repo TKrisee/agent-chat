@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -40,7 +41,7 @@ func TestClaudeProxyUsesPrivateConfigAndScopedTools(t *testing.T) {
 		t.Fatal(err)
 	}
 	info, err := os.Stat(config)
-	if err != nil || !filepath.IsAbs(config) || info.Mode().Perm() != 0600 || !strings.Contains(string(data), proxy.Token) {
+	if err != nil || !filepath.IsAbs(config) || runtime.GOOS != "windows" && info.Mode().Perm() != 0600 || !strings.Contains(string(data), proxy.Token) {
 		t.Fatal("missing private proxy config")
 	}
 	var settings struct {
@@ -79,12 +80,12 @@ func TestTheCLIWaitsForTheLongestAppTool(t *testing.T) {
 	c := startCodex(t)
 	ch := openChannel(t, c, opts)
 	defer ch.Close(t.Context())
-	config, err := writePrivateMCPConfig(proxy, opts.ToolTimeout)
+	config, err := writePrivateConfig(opts)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer config.remove()
-	data, err := os.ReadFile(config.path)
+	data, err := os.ReadFile(config.mcp())
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -424,7 +424,7 @@ func TestRemoveKeepsTheProjectWhenGitCannotPutTheFolderBack(t *testing.T) {
 				other := filepath.Join(filepath.Dir(folder), "other")
 				git("switch", "--quiet", "-c", "dev")
 				git("worktree", "add", "--quiet", other, "main")
-				return other, func() { git("worktree", "remove", other) }
+				return filepath.ToSlash(other), func() { git("worktree", "remove", other) }
 			}},
 		{name: "a file the import tracks is ignored now", file: "scene.txt", body: "edited\n",
 			block: func(t *testing.T, folder string, git func(...string) string) (string, func()) {

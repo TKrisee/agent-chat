@@ -9,7 +9,7 @@ import (
 )
 
 func TestClaudeWorkerNetworkRequiresFailClosedSandbox(t *testing.T) {
-	work, reference, gitData := t.TempDir(), t.TempDir(), t.TempDir()
+	work, reference, gitData, private := t.TempDir(), t.TempDir(), t.TempDir(), t.TempDir()
 	for _, test := range []struct {
 		name     string
 		options  SessionOptions
@@ -21,7 +21,7 @@ func TestClaudeWorkerNetworkRequiresFailClosedSandbox(t *testing.T) {
 		{"nonworker", SessionOptions{Role: "lead", WritableRoot: work, AllowWorkerNetwork: true}, false},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			channel := claudeChannel{parent: &Claude{}, opts: test.options}
+			channel := claudeChannel{parent: &Claude{}, private: privateConfig{private}, opts: test.options}
 			args, err := channel.args([]byte(echoSchema))
 			if err != nil {
 				t.Fatal(err)
@@ -54,7 +54,7 @@ func TestClaudeWorkerNetworkRequiresFailClosedSandbox(t *testing.T) {
 				if tools != "Read,Glob,Grep,Edit,Write,Bash,TaskStop" || !sandbox.Enabled || !sandbox.FailIfUnavailable ||
 					!sandbox.AutoAllowBashIfSandboxed || sandbox.AllowUnsandboxedCommands == nil || *sandbox.AllowUnsandboxedCommands ||
 					!slices.Equal(sandbox.Network.AllowedDomains, []string{"*"}) || !sandbox.Network.AllowLocalBinding ||
-					!slices.Equal(sandbox.Filesystem.DenyWrite, []string{filepath.Join(work, ".git"), filepath.Join(work, ".claude"), gitData, reference}) {
+					!slices.Equal(sandbox.Filesystem.DenyWrite, []string{filepath.Join(work, ".git"), filepath.Join(work, ".claude"), gitData, reference, private}) {
 					t.Fatal("Bash requires the verified fail-closed profile with protected writes")
 				}
 				if !slices.Contains(settings.Permissions.Allow, "Bash") || !slices.Contains(settings.Permissions.Deny, "Bash(git:*)") || !slices.Contains(settings.Permissions.Deny, "Bash(gh:*)") {

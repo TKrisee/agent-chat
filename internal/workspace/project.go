@@ -9,7 +9,7 @@ import (
 )
 
 func (m *Manager) Create(ctx context.Context, folder string) (Project, error) {
-	if !filepath.IsAbs(folder) || filepath.Clean(folder) == string(filepath.Separator) {
+	if !filepath.IsAbs(folder) || filepath.Dir(folder) == filepath.Clean(folder) {
 		return Project{}, ErrUnsafe
 	}
 	folder = filepath.Clean(folder)

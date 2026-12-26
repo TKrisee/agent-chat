@@ -46,9 +46,9 @@ func (s *turnScratch) writable() []string {
 
 // env is the one environment the app gives a run's commands.
 func (s *turnScratch) env() map[string]string {
-	tmp, env := s.tmp(), checkscratch.Env(s.cache)
+	tmp, env := s.tmp(), checkscratch.Env(cmp.Or(s.operatorHome, s.privateHome()), s.cache)
 	maps.Copy(env, map[string]string{
-		"PATH": launchExecutablePath(), "HOME": cmp.Or(s.operatorHome, s.privateHome()),
+		"PATH":   launchExecutablePath(),
 		"TMPDIR": tmp, "TMP": tmp, "TEMP": tmp,
 		"TMPPREFIX": filepath.Join(tmp, "zsh"), // zsh keeps the text of a << there, and otherwise in /tmp
 	})
@@ -65,7 +65,7 @@ func (s *turnScratch) prepare() error {
 			return err
 		}
 	}
-	return nil
+	return checkscratch.MakeHome(s.privateHome())
 }
 
 // clear empties the scratch after a turn.
@@ -97,7 +97,7 @@ func launchExecutablePath() string {
 		}
 	}
 	for _, path := range []string{"/usr/bin", "/bin", "/usr/sbin", "/sbin"} {
-		if !slices.Contains(dirs, path) {
+		if filepath.IsAbs(path) && !slices.Contains(dirs, path) {
 			dirs = append(dirs, path)
 		}
 	}

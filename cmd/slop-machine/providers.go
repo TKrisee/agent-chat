@@ -92,6 +92,8 @@ func (p *providerRuntime) add(name, label, minimum string, cli providerCLI, err 
 		status.Note = fmt.Sprintf("%s is missing from PATH. Install %s %s or newer and restart Slop Machine.", label, name, minimum)
 	case errors.As(err, &version):
 		status.Version, status.Note = version.Version, version.Error()
+	case errors.Is(err, runner.ErrClaudeFromNPM):
+		status.Note = err.Error()
 	default:
 		status.Note = label + " did not pass startup checks. Check the installed CLI and restart Slop Machine."
 	}

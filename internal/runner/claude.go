@@ -32,10 +32,17 @@ type Claude struct {
 
 var _ Runner = (*Claude)(nil)
 
+// ErrClaudeFromNPM is Claude Code as npm installs it on Windows: a command
+// file, and one takes no more than 8,191 characters. A Lead's turn has more.
+var ErrClaudeFromNPM = errors.New("Claude Code from npm can't take an agent's instructions on Windows. Install it with `irm https://claude.ai/install.ps1 | iex` in PowerShell and restart Slop Machine.")
+
 // NewClaude probes local capabilities without opening a session or making a
 // model request.
 func NewClaude(ctx context.Context, config Config) (*Claude, error) {
 	path, version, err := probeCLI(ctx, &config, "Claude Code", "claude", claudeVersion, MinimumClaudeVersion)
+	if err == nil && strings.EqualFold(filepath.Ext(path), ".cmd") {
+		err = ErrClaudeFromNPM
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -113,7 +120,7 @@ func (c *Claude) Open(ctx context.Context, opts SessionOptions) (Channel, error)
 		if real == cwd {
 			continue
 		}
-		if real == string(filepath.Separator) || strings.ContainsAny(claudeRulePath(real), "*?[]()\\\n\r") {
+		if real == filepath.Dir(real) || strings.ContainsAny(claudeRulePath(real), "*?[]()\\\n\r") {
 			return nil, errors.New("invalid Claude read grant")
 		}
 		if opts.WritableRoot != "" && (platform.Inside(real, cwd) || platform.Inside(cwd, real)) {
@@ -122,16 +129,16 @@ func (c *Claude) Open(ctx context.Context, opts SessionOptions) (Channel, error)
 		roots = append(roots, real)
 	}
 	opts.ReadRoots = roots
-	privateMCP, err := writePrivateMCPConfig(opts.MCPProxy, opts.ToolTimeout)
+	private, err := writePrivateConfig(opts)
 	if err != nil {
 		return nil, err
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.closed {
-		return nil, errors.Join(ErrDisconnected, privateMCP.remove())
+		return nil, errors.Join(ErrDisconnected, private.remove())
 	}
-	s := &claudeChannel{parent: c, opts: opts, home: home, privateMCP: privateMCP}
+	s := &claudeChannel{parent: c, opts: opts, home: home, private: private}
 	c.channels[s] = true
 	return s, nil
 }
@@ -154,7 +161,7 @@ func (c *Claude) Close() error {
 }
 
 type claudeChannel struct {
-	privateMCP   *privateMCPConfig
+	private      privateConfig
 	parent       *Claude
 	opts         SessionOptions
 	mu           sync.Mutex
@@ -218,13 +225,11 @@ func (s *claudeChannel) args(schema []byte) ([]string, error) {
 		tools += ",WebSearch,WebFetch"
 		allow = append(allow, "WebSearch", "WebFetch")
 	}
-	mcpConfig := `{"mcpServers":{}}`
-	if s.privateMCP != nil {
-		mcpConfig = s.privateMCP.path
+	if s.opts.MCPProxy != nil {
 		allow = append(allow, "mcp__"+mcpProxyName+"__*")
-		dir := "/" + claudeRulePath(s.privateMCP.dir)
-		deny = append(deny, "Read("+dir+"/**)", "Read("+dir+")", "Edit("+dir+"/**)", "Edit("+dir+")")
 	}
+	private := "/" + claudeRulePath(s.private.dir)
+	deny = append(deny, "Read("+private+"/**)", "Read("+private+")", "Edit("+private+"/**)", "Edit("+private+")")
 	settingsObject := map[string]any{"disableAllHooks": true}
 	// Commands outside the sandbox go through the app's own tool, on every
 	// OS, so such a worker gets no Bash of Claude's.
@@ -237,15 +242,10 @@ func (s *claudeChannel) args(schema []byte) ([]string, error) {
 		deny = append(deny, "Bash(git:*)", "Bash(gh:*)")
 		protectedWrites := []string{filepath.Join(s.opts.WritableRoot, ".git"), filepath.Join(s.opts.WritableRoot, ".claude")}
 		protectedWrites = append(append(protectedWrites, s.opts.GitData...), s.opts.ReadRoots...)
-		filesystem := map[string]any{}
+		filesystem := map[string]any{"denyRead": []string{s.private.dir}, "denyWrite": append(protectedWrites, s.private.dir)}
 		if s.shellScratch != nil {
 			filesystem["allowWrite"] = s.shellScratch.writable()
 		}
-		if s.privateMCP != nil {
-			protectedWrites = append(protectedWrites, s.privateMCP.dir)
-			filesystem["denyRead"] = []string{s.privateMCP.dir}
-		}
-		filesystem["denyWrite"] = protectedWrites
 		settingsObject["sandbox"] = map[string]any{
 			"enabled": true, "failIfUnavailable": true, "allowUnsandboxedCommands": false,
 			"autoAllowBashIfSandboxed": true,
@@ -269,11 +269,11 @@ func (s *claudeChannel) args(schema []byte) ([]string, error) {
 	default:
 		args = append(args, "--no-session-persistence")
 	}
-	args = append(args, "--restricted", "--strict-mcp-config", "--mcp-config", mcpConfig,
+	args = append(args, "--restricted", "--strict-mcp-config", "--mcp-config", s.private.mcp(),
 		"--setting-sources", "", "--settings", string(settings), "--disable-slash-commands", "--no-chrome",
 		"--permission-mode", "dontAsk", "--permission-prompts", "none", "--tools", tools, "--json-schema", string(schema))
 	if s.opts.DeveloperInstructions != "" {
-		args = append(args, "--append-system-prompt", s.opts.DeveloperInstructions)
+		args = append(args, "--append-system-prompt-file", s.private.instructions())
 	}
 	if s.opts.Model != "" {
 		args = append(args, "--model", s.opts.Model)
@@ -439,7 +439,7 @@ func (s *claudeChannel) Close(ctx context.Context) error {
 	s.parent.mu.Lock()
 	delete(s.parent.channels, s)
 	s.parent.mu.Unlock()
-	return errors.Join(s.privateMCP.remove(), s.shellScratch.close())
+	return errors.Join(s.private.remove(), s.shellScratch.close())
 }
 
 // read consumes the CLI's stream and says why it ended.
@@ -461,7 +461,7 @@ func (s *claudeChannel) read(stdout io.Reader) string {
 
 // ended runs once the CLI process is gone.
 func (s *claudeChannel) ended(class string) {
-	_ = s.privateMCP.remove()
+	_ = s.private.remove()
 	_ = s.shellScratch.close()
 	if last := s.stderr.LastLine(); last != "" {
 		class += ": " + last

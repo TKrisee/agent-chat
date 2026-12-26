@@ -112,7 +112,7 @@ func TestRunLaunchStartsTheLeadsCommandAndStopsIt(t *testing.T) {
 
 func TestRunLaunchReportsACommandThatExits(t *testing.T) {
 	target := launchFolder(t, nil)
-	target.Spec = &store.LaunchSpec{Kind: "run", Command: []string{"/bin/sh", "-c", "echo port already in use >&2; exit 3"},
+	target.Spec = &store.LaunchSpec{Kind: "run", Command: []string{"sh", "-c", "echo port already in use >&2; exit 3"},
 		URL: fmt.Sprintf("http://127.0.0.1:%d/", freePort(t))}
 	c := New()
 	defer c.Close()

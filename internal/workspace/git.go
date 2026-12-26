@@ -133,6 +133,9 @@ func execGit(ctx context.Context, dir string, run gitRun, args ...string) (out [
 		"--literal-pathspecs",
 		// The app walks submodules itself, one repository at a time.
 		"-c", "submodule.recurse=false",
+		// Git on Windows ends a path at 260 characters unless told otherwise,
+		// and a copy's paths are longer than the operator's own.
+		"-c", "core.longpaths=true",
 		// A connection that has gone dead ends in an error, not never.
 		"-c", "http.lowSpeedLimit=1", "-c", "http.lowSpeedTime=120",
 	}
