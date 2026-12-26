@@ -68,6 +68,10 @@ func (e *Engine) settled(ctx context.Context, s *projectState, out leadTurn, hea
 	if out.Plan != nil || all || len(stopped) == 0 {
 		return nil
 	}
+	if slices.ContainsFunc(heard, func(m store.Message) bool { return strings.HasPrefix(m.ClientID, stoppedNote+":") }) &&
+		!slices.ContainsFunc(out.Questions, func(q question) bool { return q.Blocking && len(q.Parts) == 0 }) {
+		return errors.New("nothing goes on as planned: return a revised plan, or a blocking question without parts")
+	}
 	pending, err := e.cfg.Store.PendingProjectInputs(ctx)
 	for _, id := range stopped {
 		worker, memberErr := e.cfg.Store.Member(ctx, s.ProjectID, workerID(s.partID(id)))

@@ -54,7 +54,7 @@ export function Chat({ s, engine, channelId, onChannel, onOpenChannel, onOpenPar
   }, [panel]);
   const [pins, setPins] = useState<M[]>();
   const [problem, setProblem] = useState('');
-  const { list, rows, look, leave, toEnd, jump } = usePlace(newestSeq(live, live[0]?.seq, isWritten));
+  const { list, rows, look, on, toEnd, jump } = usePlace(newestSeq(live, live[0]?.seq, isWritten));
   // The newest message when the operator scrolled up: a button leads back from there.
   const [left, setLeft] = useState<number | null>(null);
   // The unread divider sits where the operator's read position was when the chat opened.
@@ -166,7 +166,7 @@ export function Chat({ s, engine, channelId, onChannel, onOpenChannel, onOpenPar
         </div>
       </div>}
       {panel === 'model' && project && <div class="popover" ref={panelRef}><ProjectSettings s={s} engine={engine} project={project} onClose={() => setPanel('')} /></div>}
-      <div class="msgs" ref={list} onWheel={leave} onTouchMove={leave} onScroll={e => {
+      <div class="msgs" ref={list} {...on} onScroll={e => {
         const end = look();
         setLeft(was => end ? null : was ?? [...msgs].reverse().find(m => m.seq)?.seq ?? 0);
         if (e.currentTarget.scrollTop < 40) void loadOlder();

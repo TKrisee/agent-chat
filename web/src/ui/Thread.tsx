@@ -28,7 +28,7 @@ export function PartThread({ channel, part, s, engine, onClose, actions, focus }
   const worker = members.find(m => m.id === workerId) ?? null;
   const [replyTo, setReplyTo] = useState<M | null>(null);
   const [target, setTarget] = useState<Member | null>(worker);
-  const { list, rows, look, leave, jump } = usePlace(newestSeq(live, from, isWritten));
+  const { list, rows, look, on, jump } = usePlace(newestSeq(live, from, isWritten));
   useEffect(() => { if (focus) void jump(focus.id, loadOlder); }, [focus]);
 
   return <main class="main part-thread" aria-label="Part thread">
@@ -37,7 +37,7 @@ export function PartThread({ channel, part, s, engine, onClose, actions, focus }
       <span class="t thread-title">{part.title}</span>
       <span class="pill">{part.status}</span>
     </div>
-    <div class="msgs" ref={list} onWheel={leave} onTouchMove={leave} onScroll={e => {
+    <div class="msgs" ref={list} {...on} onScroll={e => {
       look();
       if (e.currentTarget.scrollTop < 40) void loadOlder();
     }}>

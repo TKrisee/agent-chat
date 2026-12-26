@@ -19,8 +19,8 @@ export function usePlace(sent: number) {
   const list = useRef<HTMLDivElement>(null), rows = useRef<HTMLDivElement>(null);
   const place = useRef<{ at: 'end' | 'jump' | 'message'; held?: string; y?: number }>({ at: 'end' });
   const top = useRef(0);
-  /** What a jump goes to, until it is there and the pictures around it had time to load. */
-  const target = useRef<{ id: string }>();
+  /** What a jump goes to, until it is there and the pictures around it had time to load. `loaded` once it can start. */
+  const target = useRef<{ id: string; loaded?: boolean }>();
   const aim = () => target.current ? document.getElementById(`msg-${target.current.id}`) : null;
   const seen = (x: Element) => {
     const view = list.current!.getBoundingClientRect(), box = x.getBoundingClientRect();
@@ -64,8 +64,15 @@ export function usePlace(sent: number) {
     else return hold();
     note();
   };
-  /** The operator scrolls away from what a jump took them to. */
-  const leave = () => { if (place.current.at !== 'jump') target.current = undefined; };
+  /** The operator scrolls away from where a jump takes them. */
+  const leave = () => { if (target.current?.loaded) { target.current = undefined; look(); } };
+  /** What the operator opens, such as Details, stays where they clicked, also at the end of the list. */
+  const press = (e: Event) => {
+    const row = (e.target as Element).closest('.rows > [id]');
+    if (!row || target.current) return;
+    place.current = { at: 'message', held: row.id }; note();
+    requestAnimationFrame(look);
+  };
   useLayoutEffect(() => {
     const sizes = new ResizeObserver(keep);
     sizes.observe(rows.current!); sizes.observe(list.current!);
@@ -79,15 +86,16 @@ export function usePlace(sent: number) {
   }, [sent]);
   /** Shows a message, however far back it is. */
   const jump = async (id: string, load: (until: string) => Promise<unknown>) => {
-    const before = place.current, now = target.current = { id };
+    const before = place.current, now: { id: string; loaded?: boolean } = target.current = { id };
     place.current = { at: 'jump' };
     if (!document.getElementById(`msg-${id}`)) await load(id);
     requestAnimationFrame(() => {
       if (!list.current || target.current !== now) return; // closed, or on the way to another one
+      now.loaded = true;
       const over = () => { if (target.current === now) target.current = undefined; };
       if (jumpTo(id)) { look(); setTimeout(() => { over(); look(); }, 2000); }
       else { over(); place.current = before; keep(); } // not in this list
     });
   };
-  return { list, rows, look, leave, toEnd, jump };
+  return { list, rows, look, on: { onWheel: leave, onTouchMove: leave, onClickCapture: press }, toEnd, jump };
 }

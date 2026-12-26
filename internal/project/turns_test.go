@@ -320,6 +320,9 @@ func TestADenyWhileTheLeadIsBusyWaitsForIt(t *testing.T) {
 	if len(waiting) != 1 || p.state.addressee(waiting[0]) != leadID(p.state.ProjectID) || !strings.Contains(waiting[0].Detail, "Deny") {
 		t.Fatalf("the Lead doesn't hear of it: %+v", waiting)
 	}
+	if err := p.engine.settled(ctx, p.state, leadTurn{Replies: []reply{{To: []string{"Worker 1"}, Text: "Go on without it."}}}, waiting); err == nil {
+		t.Fatal("a reply settles it, although the plan still needs what was denied")
+	}
 	if ready, err := p.engine.nextParts(ctx, p.state, nil); err != nil || len(ready) != 0 || p.engine.parked(ctx, p.state) {
 		t.Fatalf("starts %v, parked %v: %v", ready, p.engine.parked(ctx, p.state), err)
 	}
