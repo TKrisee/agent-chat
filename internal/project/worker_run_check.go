@@ -24,6 +24,8 @@ type workerCheckTool struct {
 	commands mcpproxy.Background
 	last     checks.Result // of a command; its TreeID is the commit it ran on
 	packed   bool          // whether there were packed files after it, which Git doesn't see
+	took     string        // how long it took
+	untold   bool          // it ended after its call had returned early, so the worker hasn't read it yet
 }
 
 func (e *Engine) workerCheckTool(s *projectState, part partSpec, tree workspace.Worktree) (*workerCheckTool, error) {
@@ -43,7 +45,12 @@ func (c *workerCheckTool) tool() mcpproxy.Internal {
 		Description: "Run the exact planned check once on your files as they are now, in your folder. What the check changes there is undone afterwards, except in folders Git ignores, so edit nothing until you have its result. Takes no arguments. Call after your last edit. Do not run that check separately in a shell.",
 		InputSchema: map[string]any{"type": "object", "properties": map[string]any{}, "additionalProperties": false},
 		Handle: func(ctx context.Context, _ json.RawMessage) (string, error) {
-			return c.commands.Run(ctx, "run_check", true, messageCame+"Then call run_check again for the result. Change no file before that: the folder is put back to how it was when the check began, so your change would be lost.", c.run)
+			const early = messageCame + "Then call run_check again for the result. Change no file before that: the folder is put back to how it was when the check began, so your change would be lost."
+			said, err := c.commands.Run(ctx, "run_check", true, early, c.run)
+			if err == nil && said != early {
+				c.untold = false
+			}
+			return said, err
 		},
 	}
 }
@@ -52,21 +59,20 @@ func (c *workerCheckTool) tool() mcpproxy.Internal {
 const messageCame = "It still runs and goes on by itself. A message came for you: read it, and answer it now if it needs an answer you haven't given. "
 
 func (c *workerCheckTool) run(ctx context.Context) (string, error) {
-	began := time.Now()
 	err := c.engine.cfg.Workspaces.Check(ctx, c.tree, c.part.subject(), func(commit string) error {
 		packed, err := c.engine.cfg.Workspaces.Finished(c.tree)
 		if err != nil {
 			return err
 		}
-		if c.last.Passed && c.last.TreeID == commit && len(packed) == 0 && !c.packed {
-			return nil // nothing changed since it passed
+		if c.last.TreeID == commit && (!c.last.Passed && c.untold || c.last.Passed && len(packed) == 0 && !c.packed) {
+			return nil // the worker hasn't read that it failed, or nothing changed since it passed
 		}
 		defer c.engine.room(ctx, c.request.Timeout)()
 		defer step(ctx, " is trying out the finished work")()
-		began = time.Now()
+		began := time.Now()
 		result, err := c.engine.runCheck(ctx, c.project, commit, c.request)
 		if err == nil {
-			c.last = result
+			c.last, c.took, c.untold = result, took(began), true
 			packed, err = c.engine.cfg.Workspaces.Finished(c.tree)
 			c.packed = len(packed) != 0
 		}
@@ -75,7 +81,7 @@ func (c *workerCheckTool) run(ctx context.Context) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	return workerCheckOutput(c.last, c.request.Timeout, took(began)), nil
+	return workerCheckOutput(c.last, c.request.Timeout, c.took), nil
 }
 
 // updateTool lets a worker build on what the others finished since it began.

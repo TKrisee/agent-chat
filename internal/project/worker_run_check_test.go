@@ -95,6 +95,38 @@ func TestRunCheckRunsInTheWorkersFolderAndLeavesItAsItWas(t *testing.T) {
 	}
 }
 
+// A check that fails while its worker reads a message is not run once more to
+// tell the worker so. The call after that runs it again.
+func TestACheckThatEndedDuringAMessageIsToldNotRepeated(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	e, state, _ := checkedDelivery(t)
+	part := state.Plan.Parts[0]
+	part.Check = checkSpec{Command: "test -s candidate.txt", Timeout: 30}
+	tree, err := e.cfg.Workspaces.Prepare(ctx, state.Repository, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	c, err := e.workerCheckTool(state, part, tree)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.commands.Open(ctx)()
+	runs := 0
+	e.cfg.Checks = retainedCheckFixture{run: func(req checks.Request) (checks.Result, error) {
+		runs++
+		return checks.Result{TreeID: req.TreeID, Command: req.Command, Stdout: "no candidate"}, nil
+	}}
+	if _, err := c.run(ctx); err != nil || runs != 1 { // its call returned early
+		t.Fatalf("%v, %d runs", err, runs)
+	}
+	for _, want := range []int{1, 2} {
+		if said, err := c.tool().Handle(ctx, []byte(`{}`)); err != nil || !strings.Contains(said, "no candidate") || runs != want {
+			t.Fatalf("%q %v, %d runs instead of %d", said, err, runs, want)
+		}
+	}
+}
+
 type workerHostFixture struct {
 	retainedCheckFixture
 	host func(context.Context, checks.Request) (checks.Result, error)
