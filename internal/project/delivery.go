@@ -448,6 +448,7 @@ func (e *Engine) deliver(ctx context.Context, s *projectState) error {
 			return err
 		}
 	}
+	programs := e.programsIn(ctx, s)
 	for _, m := range intent.Members {
 		member, err := s.member(m.ID)
 		if err != nil {
@@ -457,13 +458,13 @@ func (e *Engine) deliver(ctx context.Context, s *projectState) error {
 			return fmt.Errorf("%s: %w", member.Name, err)
 		}
 	}
-	return e.finishDelivery(ctx, s)
+	return e.finishDelivery(ctx, s, programs)
 }
 
 // finishDelivery runs once every folder has its candidate: the next
 // milestone starts from what was delivered, and one delivery message says it
-// all.
-func (e *Engine) finishDelivery(ctx context.Context, s *projectState) error {
+// all, also which of the customer's programs had the project open.
+func (e *Engine) finishDelivery(ctx context.Context, s *projectState, programs []string) error {
 	intent := s.Delivery
 	if err := e.bringBack(ctx, s, intent); err != nil {
 		return err
@@ -501,6 +502,9 @@ func (e *Engine) finishDelivery(ctx context.Context, s *projectState) error {
 		for _, path := range changed {
 			files = append(files, member.Name+"/"+path)
 		}
+	}
+	if again := loadAgain(programs); again != "" {
+		summary += "\n\n" + strings.TrimSpace(again)
 	}
 	if submodules {
 		summary += "\n\nPush the submodule branches before you push the main repository."

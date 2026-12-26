@@ -250,7 +250,7 @@ With pushing allowed and an upstream for every folder's checked-out branch, `pre
 
 A failure is a `notOnline`: its text is posted once per milestone, to the Lead when an agent can fix it, and the pass runs again after ten minutes, or after one while checks run. It never holds up the parts or the delivery.
 
-The delivery of such a milestone (`DeliverAsIs`) brings the integration branch's own commits into the operator's folder, not one new commit, so the folder and the upstream have the same history. `joinFolders` joins commits that the operator made meanwhile. `UpdateFolder` (`folder.go`, `POST /api/project/folder`) does the same during a milestone, up to `Carried`.
+The delivery of such a milestone (`DeliverAsIs`) brings the integration branch's own commits into the operator's folder, not one new commit, so the folder and the upstream have the same history. `joinFolders` joins commits that the operator made meanwhile. `UpdateFolder` (`folder.go`, `POST /api/project/folder`) does the same during a milestone, up to `Carried`. Both ask `platform.ProgramsWriting` (`lsof`) which programs hold files in the folders open for writing: the button names them before it changes anything, and the delivery, which mustn't wait for a forgotten window, names them in its message.
 
 `whereWorkIs` adds to each Lead turn, from Git, which finished parts aren't merged and which the operator's folder lacks.
 

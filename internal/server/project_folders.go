@@ -77,8 +77,9 @@ func (s *Server) addProjectFolder(ctx context.Context, projectID, path string) (
 // projectFolder brings the finished work into the project's own folder.
 func (s *Server) projectFolder(w http.ResponseWriter, r *http.Request) {
 	var input struct {
-		ProjectID string `json:"projectId"`
-		PutAside  bool   `json:"putAside"`
+		ProjectID string   `json:"projectId"`
+		Anyway    bool     `json:"anyway"`
+		Files     []string `json:"files"`
 	}
 	if !decodeBody(w, r, &input) {
 		return
@@ -96,7 +97,7 @@ func (s *Server) projectFolder(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusConflict, "This project is queued for removal.")
 		return
 	}
-	update, err := s.UpdateFolder(r.Context(), input.ProjectID, input.PutAside)
+	update, err := s.UpdateFolder(r.Context(), input.ProjectID, input.Anyway, input.Files)
 	if errors.Is(err, store.ErrNotFound) {
 		s.writeStoreError(w, err)
 		return

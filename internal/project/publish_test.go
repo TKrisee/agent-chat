@@ -470,6 +470,33 @@ func TestTheCustomersOwnCommitsStayTheirs(t *testing.T) {
 	}
 }
 
+// The customer's own files go aside only for the update. One that clashes
+// with the finished work stays in Git's stash, and the app says so.
+func TestFilesInTheWayAreKept(t *testing.T) {
+	t.Parallel()
+	p := newOnlineProject(t, onGitHub, "p-one", "p-two")
+	p.during = func(part string) {
+		if part != "p-two" {
+			return
+		}
+		p.waitOnline(t, "p-one.txt")
+		gittest.Write(t, p.folder, "p-one.txt", "mine\n")
+		gittest.Write(t, p.folder, "README.md", "mine\nseed\n")
+		got, err := p.engine.UpdateFolder(t.Context(), p.state.ProjectID, true, []string{"p-one.txt"})
+		if err != nil || !strings.Contains(got.Note, "clash with them") {
+			t.Errorf("the update: %+v %v", got, err)
+		}
+		if kept := gittest.Git(t, p.folder, "show", "stash@{0}^3:p-one.txt"); kept != "mine" {
+			t.Errorf("the stash has %q", kept)
+		}
+		if own, err := os.ReadFile(filepath.Join(p.folder, "README.md")); err != nil || string(own) != "mine\nseed\n" {
+			t.Errorf("a file that wasn't in the way became %q: %v", own, err)
+		}
+	}
+	p.run(t)
+	expectDelivered(t, p.folder, "p-one.txt", "p-two.txt")
+}
+
 // The button brings what is finished into the customer's folder during the
 // milestone. Their unsaved files are named first, and put aside only when
 // they say so.
@@ -477,6 +504,12 @@ func TestTheCustomerUpdatesTheirFolder(t *testing.T) {
 	t.Parallel()
 	p := newOnlineProject(t, onGitHub, "p-one", "p-two")
 	gittest.Write(t, p.folder, "notes.txt", "never saved\n")
+	p.engine.cfg.ProgramsWriting = func(_ context.Context, folders []string) []string {
+		if !slices.Equal(folders, []string{p.folder}) {
+			t.Errorf("looked in %q", folders)
+		}
+		return []string{"Editor"}
+	}
 	p.during = func(part string) {
 		if part != "p-two" {
 			return
@@ -486,21 +519,27 @@ func TestTheCustomerUpdatesTheirFolder(t *testing.T) {
 			time.Sleep(20 * time.Millisecond)
 		}
 		gittest.Write(t, p.folder, "p-one.txt", "mine\n")
-		update := func(aside bool) store.FolderUpdate {
-			got, err := p.engine.UpdateFolder(t.Context(), p.state.ProjectID, aside)
+		update := func(anyway bool, seen ...string) store.FolderUpdate {
+			got, err := p.engine.UpdateFolder(t.Context(), p.state.ProjectID, anyway, seen)
 			if err != nil {
 				t.Error(err)
 			}
 			return got
 		}
-		if got := update(false); !slices.Equal(got.Files, []string{"p-one.txt"}) || p.engine.FolderBehind(p.state.ProjectID) != 1 {
+		if got := update(false); !slices.Equal(got.Files, []string{"p-one.txt"}) || !slices.Equal(got.Programs, []string{"Editor"}) || p.engine.FolderBehind(p.state.ProjectID) != 1 {
 			t.Errorf("files in the way: %+v", got)
+		}
+		if got := update(true, "other.txt"); !slices.Equal(got.Files, []string{"p-one.txt"}) || p.engine.FolderBehind(p.state.ProjectID) != 1 {
+			t.Errorf("a file the customer hasn't seen named was put aside: %+v", got)
 		}
 		if err := os.Remove(filepath.Join(p.folder, "p-one.txt")); err != nil {
 			t.Error(err)
 		}
 		gittest.Write(t, p.folder, "README.md", "mine\nseed\n")
-		if got := update(false); !strings.HasPrefix(got.Note, "Your project folder has the finished tasks now.") || p.engine.FolderBehind(p.state.ProjectID) != 0 {
+		if got := update(false); len(got.Files) != 0 || len(got.Programs) != 1 || p.engine.FolderBehind(p.state.ProjectID) != 1 {
+			t.Errorf("an open program: %+v", got)
+		}
+		if got := update(true); !strings.HasPrefix(got.Note, "Your project folder has the finished tasks now. The project was open in Editor.") || p.engine.FolderBehind(p.state.ProjectID) != 0 {
 			t.Errorf("the update: %+v", got)
 		}
 		if got := update(false); got.Note != "Your folder already has everything that is finished." {
@@ -512,6 +551,9 @@ func TestTheCustomerUpdatesTheirFolder(t *testing.T) {
 	}
 	p.run(t)
 	expectDelivered(t, p.folder, "p-one.txt", "p-two.txt")
+	if said := p.said(t, "The project was open in Editor."); len(said) != 2 { // the update and the milestone
+		t.Errorf("the chat says %+v", said)
+	}
 	if got, err := os.ReadFile(filepath.Join(p.folder, "README.md")); err != nil || string(got) != "mine\nseed\n" {
 		t.Fatalf("the customer's own change became %q: %v", got, err)
 	}

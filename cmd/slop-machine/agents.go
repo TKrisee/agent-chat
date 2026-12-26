@@ -77,7 +77,7 @@ func openAgentRuns(ctx context.Context, providers *providerRuntime, platformRunt
 		return nil, err
 	}
 	engine, err := project.New(project.Config{
-		MCPProxy: binding.proxy, MCPProxyURL: binding.url, PullRequests: binding.pulls,
+		MCPProxy: binding.proxy, MCPProxyURL: binding.url, PullRequests: binding.pulls, ProgramsWriting: platform.ProgramsWriting,
 		Store: database, Runner: router, Checks: executor, Workspaces: workspaces,
 		ProjectsDir: projects, ContextDir: contextDirectory, Schemas: schemas.Files, Prompts: prompts.Files,
 		WorkerLimit: snapshot.Settings.WorkerLimit, CostPolicy: providers.costPolicy, CostUsage: providers.usageView,

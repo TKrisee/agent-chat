@@ -119,12 +119,14 @@ function FilesTab({ engine, projectId, onOpenFile, seq }: {
 function FolderBehind({ engine, project: p }: { engine: Engine; project: Project }) {
   const [busy, setBusy] = useState(false);
   const [files, setFiles] = useState<string[]>([]);
+  const [programs, setPrograms] = useState<string[]>([]);
   const [note, setNote] = useState('');
-  const update = async (putAside: boolean) => {
+  const asked = files.length > 0 || programs.length > 0;
+  const update = async (anyway: boolean) => {
     setBusy(true); setNote('');
     try {
-      const came = await engine.updateFolder(p.id, putAside);
-      setFiles(came.files ?? []); setNote(came.note ?? '');
+      const came = await engine.updateFolder(p.id, anyway, files);
+      setFiles(came.files ?? []); setPrograms(came.programs ?? []); setNote(came.note ?? '');
     } catch (error) { setNote(error instanceof Error ? error.message : 'Could not update your folder'); }
     setBusy(false);
   };
@@ -132,9 +134,10 @@ function FolderBehind({ engine, project: p }: { engine: Engine; project: Project
     <p>{p.folderBehind === 1 ? '1 finished task isn’t' : `${p.folderBehind} finished tasks aren’t`} in your project folder yet. {p.folderBehind === 1 ? 'It arrives' : 'They arrive'} with the milestone.</p>
     {files.length > 0 && <><p>You changed these files yourself and didn’t save them in Git. They can be put aside for the update and put back after it.</p>
       <ul>{files.map(file => <li key={file}>{file}</li>)}</ul></>}
-    <div class="answer-row"><button type="button" class="btn" aria-busy={busy} disabled={busy} onClick={() => void update(files.length > 0)}>
-      {busy && <i class="spin"></i>}{files.length > 0 ? 'Put mine aside and update' : 'Update my folder'}</button>
-      {files.length > 0 && <button type="button" class="btn" disabled={busy} onClick={() => setFiles([])}>Cancel</button>}</div>
+    {programs.length > 0 && <p>The project is open in {programs.join(', ')}. Save your work there first, because the update changes files under it.</p>}
+    <div class="answer-row"><button type="button" class="btn" aria-busy={busy} disabled={busy} onClick={() => void update(asked)}>
+      {busy && <i class="spin"></i>}{files.length > 0 ? 'Put mine aside and update' : asked ? 'Update anyway' : 'Update my folder'}</button>
+      {asked && <button type="button" class="btn" disabled={busy} onClick={() => { setFiles([]); setPrograms([]); }}>Cancel</button>}</div>
     {note && <p role="status">{note}</p>}
   </div>;
 }

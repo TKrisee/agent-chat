@@ -59,7 +59,7 @@ type Config struct {
 	RemoveProject      func(context.Context, string) error
 	// UpdateFolder brings the finished work into the project's folder, and
 	// FolderBehind counts what isn't in there yet.
-	UpdateFolder func(ctx context.Context, projectID string, putAside bool) (store.FolderUpdate, error)
+	UpdateFolder func(ctx context.Context, projectID string, anyway bool, seen []string) (store.FolderUpdate, error)
 	FolderBehind func(projectID string) int
 	// InspectFolder returns a project member's canonical repository root
 	// and its Git common directory.

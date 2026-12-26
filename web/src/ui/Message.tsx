@@ -278,7 +278,7 @@ function messageText(m: M, onChannel: (s: string) => void) {
 function Collection({ m, actions }: { m: M; actions: MessageActions }) {
   return <>
     <AttachmentList m={m} onOpen={actions.onOpenAttachment && (i => actions.onOpenAttachment!(m, i))} />
-    <p class="att-all"><a class="btn" download="" href={`/api/messages/${m.id}/collection`}>Download all</a>
+    <p class="att-all"><a class="btn" download="" href={`/api/messages/${m.id}/collection`}>Download all as zip</a>
       <span class="muted">{m.attachments.length === 1 ? '1 file' : `${m.attachments.length} files`}, {bytes(m.attachments.reduce((sum, a) => sum + a.size, 0))}</span></p>
   </>;
 }

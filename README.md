@@ -149,7 +149,7 @@ You can attach up to 10 files of up to 50 MB each (paste them, use **+**, or dro
 
 ### Pictures and videos to pass on
 
-Send `/approved`, or ask the lead in your own words. The command is answered beside the running work, also while the project is paused. The lead looks through everything the agents sent, takes the newest version you said yes to of each, by an answer on its card, an emoji or in words, and sends them as one message. **Download all** gives you one zip archive with a clear name for each file, ready to send to others. Of a large collection the chat shows the first few; the last, blurred one says how many more there are and opens them all, one by one. The message also says what is missing because you haven't approved it yet.
+Send `/approved`, or ask the lead in your own words. The command is answered beside the running work, also while the project is paused. The lead looks through everything the agents sent, takes the newest version you said yes to of each, by an answer on its card, an emoji or in words, and sends them as one message. **Download all as zip** gives you one archive with a clear name for each file, ready to send to others. Of a large collection the chat shows the first few; the last, blurred one says how many more there are and opens them all, one by one. The message also says what is missing because you haven't approved it yet.
 
 ## Checks and proof
 
@@ -205,7 +205,7 @@ When pushing is allowed and your checked-out branch follows a branch on a remote
 
 - **A task is finished.** It has passed its check and the Reviewer has tried it. Slop Machine pushes it to its own branch, `slop-machine/milestone-1-1a2b3c`, and on GitHub opens a pull request and merges it at once. Tasks that finish meanwhile go into the next pull request together. So your upstream can hold half of a milestone.
 - **A milestone is finished.** The lead has reviewed all of it together. The same commits then go into your project folder, joined with commits you made there yourself.
-- **In between.** When finished tasks aren't in your folder yet, **Now** in the project's sidebar says how many, and **Update my folder** brings them in. Files that you changed and didn't save in Git are listed first and put aside for the update only when you say so. They come back after it.
+- **In between.** When finished tasks aren't in your folder yet, **Now** in the project's sidebar says how many, and **Update my folder** brings them in. Files that you changed and didn't save in Git are listed first and put aside for the update only when you say so. They come back after it. When a program has the project open, such as an editor, it is named first too, so that you can save your work there. A finished milestone doesn't wait for that: its message names the program and says what to do when it asks about changed files. Slop Machine only sees programs that keep a file of the project open, as most big editors do, and none on Windows.
 - **Others change the upstream.** Their commits join the agents' work, and an agent brings conflicts together. The lead is told and looks at what it means for the plan.
 
 The lead knows what is merged and what your folder has, also when you merge or pull yourself, because Slop Machine asks Git each time. Every merge, failed merge and update of your folder is in the project's chat. When something fails, the chat says why once, and Slop Machine tries again every ten minutes.

@@ -18,11 +18,11 @@ func TestTheCustomersFolderIsUpdatedFromThePage(t *testing.T) {
 	s := newHandler(t, db, "127.0.0.1:8412")
 	cookie := signIn(t, s)
 	s.FolderBehind = func(string) int { return 3 }
-	s.UpdateFolder = func(_ context.Context, id string, aside bool) (store.FolderUpdate, error) {
+	s.UpdateFolder = func(_ context.Context, id string, anyway bool, seen []string) (store.FolderUpdate, error) {
 		if id != project.ID {
 			return store.FolderUpdate{}, store.ErrNotFound
 		}
-		if !aside {
+		if !anyway || len(seen) != 1 {
 			return store.FolderUpdate{Files: []string{"notes.txt"}}, nil
 		}
 		return store.FolderUpdate{Note: "Updated."}, nil
@@ -31,7 +31,7 @@ func TestTheCustomersFolderIsUpdatedFromThePage(t *testing.T) {
 		t.Fatal("the page doesn't learn what the folder lacks")
 	}
 	apiCall(t, s, cookie, "POST", "/api/project/folder", `{"projectId":"unknown"}`, 404)
-	for body, want := range map[string]string{`"putAside":false`: `"files":["notes.txt"]`, `"putAside":true`: `"note":"Updated."`} {
+	for body, want := range map[string]string{`"anyway":false`: `"files":["notes.txt"]`, `"anyway":true,"files":["notes.txt"]`: `"note":"Updated."`} {
 		if out := apiCall(t, s, cookie, "POST", "/api/project/folder", `{"projectId":"`+project.ID+`",`+body+`}`, 200); !strings.Contains(out.Body.String(), want) {
 			t.Fatalf("%s: %s", body, out.Body.String())
 		}

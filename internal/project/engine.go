@@ -34,6 +34,7 @@ type CheckExecutor interface {
 
 type Config struct {
 	PullRequests            githubpr.Service
+	ProgramsWriting         func(ctx context.Context, folders []string) []string // names the programs that have files there open
 	MCPProxy                *mcpproxy.Proxy
 	MCPProxyURL             string
 	Store                   *store.Store

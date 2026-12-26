@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/TKrisee/slop-machine/internal/store"
@@ -14,10 +15,12 @@ const asideForUpdate = "Slop Machine: put aside to update the folder"
 
 // UpdateFolder brings the finished parts into the customer's own project
 // folder before the milestone is delivered, because they pressed the button.
-// Files they changed and didn't save in Git stay as they are: when those are
-// in the way, nothing happens and Files names them, unless aside says to put
-// them aside for the update and back after it. Note says what came of it.
-func (e *Engine) UpdateFolder(ctx context.Context, projectID string, aside bool) (store.FolderUpdate, error) {
+// Files they changed and didn't save in Git stay as they are. When those are
+// in the way, or a program has the folder open and may hold unsaved work,
+// nothing happens and the answer names them. With anyway it goes ahead, and
+// puts the files that the customer has seen named aside for the update and back
+// after it. Note says what came of it.
+func (e *Engine) UpdateFolder(ctx context.Context, projectID string, anyway bool, seen []string) (store.FolderUpdate, error) {
 	s, err := e.stateOf(ctx, projectID)
 	if err != nil {
 		return store.FolderUpdate{}, err
@@ -71,12 +74,14 @@ func (e *Engine) UpdateFolder(ctx context.Context, projectID string, aside bool)
 		}
 		deliveries[member.ID] = delivery
 	}
-	switch {
-	case len(deliveries) == 0:
+	if len(deliveries) == 0 {
 		e.noteFolders(ctx, s)
 		return note("Your folder already has everything that is finished.")
-	case len(refused.Paths) != 0 && !aside:
-		return store.FolderUpdate{Files: refused.Paths}, nil
+	}
+	programs := e.programsIn(ctx, s)
+	unseen := func(file string) bool { return !slices.Contains(seen, file) } // saved since then, perhaps
+	if len(programs) != 0 && !anyway || slices.ContainsFunc(refused.Paths, unseen) {
+		return store.FolderUpdate{Files: refused.Paths, Programs: programs}, nil
 	}
 	stashes, err := e.saveOperatorChanges(ctx, s, "stash", refused.Paths, asideForUpdate)
 	for _, member := range s.Members {
@@ -92,12 +97,29 @@ func (e *Engine) UpdateFolder(ctx context.Context, projectID string, aside bool)
 			text += fmt.Sprintf(" Your own changes in %s clash with them, so Git keeps yours in its stash as “%s”.", stash.Folder, asideForUpdate)
 		}
 	}
+	text += loadAgain(programs)
 	e.noteFolders(ctx, s)
 	if err != nil {
 		return store.FolderUpdate{}, err
 	}
 	_, err = e.cfg.Store.SendAppMessage(ctx, store.AppMessageInput{ChannelID: s.ChannelID, Text: text, Detail: "New there:\n" + listed(fresh)})
 	return store.FolderUpdate{Note: text}, err
+}
+
+// programsIn names the customer's programs that have the project open.
+func (e *Engine) programsIn(ctx context.Context, s *projectState) []string {
+	if e.cfg.ProgramsWriting == nil {
+		return nil
+	}
+	return e.cfg.ProgramsWriting(ctx, s.folders())
+}
+
+// loadAgain tells what to do in programs whose files changed under them.
+func loadAgain(programs []string) string {
+	if len(programs) == 0 {
+		return ""
+	}
+	return fmt.Sprintf(" The project was open in %s. If it asks about changed files, have them loaded again. If you have something there that isn't saved yet, save it under another name first.", strings.Join(programs, ", "))
 }
 
 // stateOf reads a project's state beside its job.
