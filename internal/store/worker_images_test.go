@@ -116,17 +116,17 @@ func TestWorkerImageAtomicDelivery(t *testing.T) {
 			t.Fatalf("a message lost its file: %+v %v", posted, err)
 		}
 	}
-	page, err := st.ListAttachments(ctx, project.ID, 0, 10)
-	if err != nil || len(page.Attachments) != 3 || page.Attachments[0].ChannelID != channel.ID || page.Attachments[1].Kind != "image" {
-		t.Fatalf("the project's files: %+v %v", page, err)
+	page, err := st.ListAttachments(ctx, project.ID, false, 0, 10)
+	if err != nil || page.Total != 1 || len(page.Attachments) != 1 || page.Attachments[0].ChannelID != channel.ID {
+		t.Fatalf("the project's other files: %+v %v", page, err)
 	}
-	first, err := st.ListAttachments(ctx, project.ID, 0, 2)
-	if err != nil || len(first.Attachments) != 2 || first.NextBefore == 0 {
-		t.Fatalf("first files page: %+v %v", first, err)
+	newest, err := st.ListAttachments(ctx, project.ID, true, 0, 1)
+	if err != nil || newest.Total != 2 || len(newest.Attachments) != 1 || newest.Attachments[0].Kind != "image" {
+		t.Fatalf("first page of pictures: %+v %v", newest, err)
 	}
-	if rest, err := st.ListAttachments(ctx, project.ID, first.NextBefore, 2); err != nil || len(rest.Attachments) != 1 ||
-		rest.NextBefore != 0 || rest.Attachments[0].ID != page.Attachments[2].ID {
-		t.Fatalf("next files page: %+v %v", rest, err)
+	if older, err := st.ListAttachments(ctx, project.ID, true, 1, 1); err != nil || older.Total != 2 || len(older.Attachments) != 1 ||
+		older.Attachments[0].ID == newest.Attachments[0].ID {
+		t.Fatalf("next page of pictures: %+v %v", older, err)
 	}
 	saved, got, err := st.AttachmentContent(ctx, page.Attachments[0].ID)
 	if err != nil || saved.Name != "roadmap.md" || saved.Kind != "text" || saved.MIME != "text/plain; charset=utf-8" || !bytes.Equal(got, doc) {

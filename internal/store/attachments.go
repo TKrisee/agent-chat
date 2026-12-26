@@ -28,12 +28,11 @@ type AttachmentEntry struct {
 	ChannelID  string    `json:"channelId"`
 	At         time.Time `json:"at"`
 	AuthorName string    `json:"authorName"`
-	seq        int64
 }
 
 type AttachmentPage struct {
 	Attachments []AttachmentEntry `json:"attachments"`
-	NextBefore  int64             `json:"nextBefore,string,omitempty"`
+	Total       int               `json:"total"`
 }
 
 func (s *Store) SaveAttachment(ctx context.Context, channel, name, mime, kind string, data []byte) (Attachment, error) {
@@ -83,33 +82,31 @@ WHERE a.id=? AND (m.id IS NULL OR NOT m.deleted)`, id).
 	return a, data, recordError(err)
 }
 
-func (s *Store) ListAttachments(ctx context.Context, projectID string, before int64, limit int) (AttachmentPage, error) {
-	if projectID == "" || before < 0 || !validLimit(limit) {
+func (s *Store) ListAttachments(ctx context.Context, projectID string, images bool, offset, limit int) (AttachmentPage, error) {
+	if projectID == "" || offset < 0 || !validLimit(limit) {
 		return AttachmentPage{}, ErrInvalid
 	}
+	const wanted = `
+FROM attachments a JOIN messages m ON m.id=a.message_id JOIN channels c ON c.id=m.channel_id
+WHERE c.project_id=? AND NOT m.deleted AND (a.kind='image')=?`
 	var page AttachmentPage
-	entries, err := queryAll(ctx, s.db, func(row scanner) (AttachmentEntry, error) {
+	if err := s.db.QueryRowContext(ctx, `SELECT count(*)`+wanted, projectID, images).Scan(&page.Total); err != nil {
+		return page, err
+	}
+	var err error
+	page.Attachments, err = queryAll(ctx, s.db, func(row scanner) (AttachmentEntry, error) {
 		var a AttachmentEntry
 		var date string
-		if err := row.Scan(&a.ID, &a.Name, &a.MIME, &a.Size, &a.Kind, &a.URL, &a.MessageID, &a.ChannelID, &date, &a.AuthorName, &a.seq); err != nil {
+		if err := row.Scan(&a.ID, &a.Name, &a.MIME, &a.Size, &a.Kind, &a.URL, &a.MessageID, &a.ChannelID, &date, &a.AuthorName); err != nil {
 			return a, err
 		}
 		var err error
 		a.At, err = time.Parse(time.RFC3339Nano, date)
 		return a, err
 	}, `
-SELECT a.id,a.name,a.mime,a.size,a.kind,'/api/attachments/'||a.id,m.id,m.channel_id,m.created_at,m.author_name,a.rowid
-FROM attachments a JOIN messages m ON m.id=a.message_id JOIN channels c ON c.id=m.channel_id
-WHERE c.project_id=? AND NOT m.deleted AND (?=0 OR a.rowid<?)
-ORDER BY a.rowid DESC LIMIT ?`, projectID, before, before, limit+1)
-	if err != nil {
-		return page, err
-	}
-	if len(entries) > limit {
-		entries, page.NextBefore = entries[:limit], entries[limit-1].seq
-	}
-	page.Attachments = entries
-	return page, nil
+SELECT a.id,a.name,a.mime,a.size,a.kind,'/api/attachments/'||a.id,m.id,m.channel_id,m.created_at,m.author_name`+wanted+`
+ORDER BY m.seq DESC,a.position LIMIT ? OFFSET ?`, projectID, images, limit, offset)
+	return page, err
 }
 
 // played has the videos and sounds that browsers play, by file extension.

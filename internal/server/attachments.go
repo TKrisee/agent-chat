@@ -3,6 +3,7 @@ package server
 import (
 	"archive/zip"
 	"bytes"
+	"cmp"
 	"errors"
 	"fmt"
 	"io"
@@ -10,6 +11,7 @@ import (
 	"mime/multipart"
 	"net/http"
 	"os"
+	"strconv"
 	"time"
 
 	"github.com/TKrisee/slop-machine/internal/store"
@@ -87,12 +89,14 @@ func (s *Server) collection(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) listAttachments(w http.ResponseWriter, r *http.Request) {
-	before, limit, ok := page(r, 50)
-	if !ok {
+	query := r.URL.Query()
+	offset, offsetErr := strconv.Atoi(cmp.Or(query.Get("offset"), "0"))
+	limit, limitErr := strconv.Atoi(cmp.Or(query.Get("limit"), "50"))
+	if offsetErr != nil || limitErr != nil {
 		s.writeStoreError(w, store.ErrInvalid)
 		return
 	}
-	attachments, err := s.Store.ListAttachments(r.Context(), r.URL.Query().Get("projectId"), before, limit)
+	attachments, err := s.Store.ListAttachments(r.Context(), query.Get("projectId"), query.Get("images") == "1", offset, limit)
 	if err != nil {
 		s.writeStoreError(w, err)
 		return

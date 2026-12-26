@@ -264,10 +264,10 @@ export function httpEngine() {
       if (opts.pinned) query.set('pinned', '1');
       return (await get<{ messages: Message[] }>(`/api/messages?${query}`)).messages;
     },
-    async files(projectId: string, before?: string) {
-      const query = new URLSearchParams({ projectId, limit: '100' });
-      if (before) query.set('before', before);
-      return get<{ attachments: ProjectFile[]; nextBefore?: string }>(`/api/attachments?${query}`);
+    /** The project's pictures or its other files, newest first. */
+    async files(projectId: string, images: boolean, offset: number, limit: number) {
+      const query = new URLSearchParams({ projectId, images: images ? '1' : '0', offset: String(offset), limit: String(limit) });
+      return get<{ attachments: ProjectFile[]; total: number }>(`/api/attachments?${query}`);
     },
     /** Subfolders of a folder on this machine (default: the home folder), for the in-app folder browser. */
     async listFolders(path?: string) {

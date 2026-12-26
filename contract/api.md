@@ -115,7 +115,7 @@ The launch link carries a one-time token in the `#t=` fragment. The app opens it
 ## Attachments
 
 - `POST /api/attachments`: multipart with `channelId` and `file`, at most 50 MB (`413` above). Returns `{ok, attachment}`.
-- `GET /api/attachments?projectId=…&before=…&limit=…` (default 50) returns `{attachments: ProjectFile[], nextBefore?}` for the project's Files tab.
+- `GET /api/attachments?projectId=…&images=1&offset=…&limit=…` (default 50) returns `{attachments: ProjectFile[], total}` for a page of the project's Files tab, newest first: its pictures with `images=1`, otherwise its other files.
 - `POST /api/messages/<id>/folder` shows the message's `folder` in the system's file manager. The app sets `folder` when it has put packed files into the project's `Finished` folder. `409` when it isn't there any more.
 - `GET /api/messages/<id>/collection` sends the files of a message's `collection` as one zip archive. A collection is a selection of files from other messages that the lead sends to pass on; nothing is stored twice.
 - `GET /api/attachments/<id>` serves the file inline, or as a download with `download=1` or for types that aren't safe to show. Parts of it can be asked for with `Range`, which browsers do for a `video` and `audio`.
