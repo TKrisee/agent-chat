@@ -294,7 +294,7 @@ This limits writing only:
 
 **Run project** has no such limit: it runs in your own folder, as if you typed the command. The button shows the command first.
 
-For Unity, turn on **Run outside the sandbox**, leave **Use my home folder** off, and keep Unity Hub open. Hub gives the editor its licence.
+For Unity, turn on **Run outside the sandbox** and **Use my home folder**. The editor then finds the licence that Unity Hub keeps there. Hub doesn't have to be open while agents work. Open it now and then, because it renews the licence.
 
 ## MCP servers
 

@@ -391,7 +391,7 @@ The shared `/tmp` stays open for adding files, because tools such as Unity and .
 
 The operator's cache folder is open too (`checks.launch`): programs such as Unity's editor log errors, which fail their own tests, when they can't keep their caches.
 
-.NET keeps one compiler server per computer, found by a fixed name in `/tmp`. Started inside a fence it would serve other copies and the operator's own builds, and be refused their files. So checks and commands get `UseSharedCompilation=false` and `MSBUILDDISABLENODEREUSE=1`. Unity asks for the server whatever those say, so on macOS the fence also closes .NET's `global` folders in `/tmp`, and the compiler then works alone.
+.NET builds share a compiler server, found by a fixed name in `/tmp`. Started inside a fence it would serve other copies and the operator's own builds, and be refused their files. So checks and commands get `UseSharedCompilation=false` and `MSBUILDDISABLENODEREUSE=1`. Unity asks for the server whatever those say, so on macOS the fence refuses that server's locks in .NET's `global` folders in `/tmp`, and the compiler then works alone. The locks of other .NET programs are allowed: the licence service of Unity's editor doesn't start without one.
 
 The fence covers what the app starts itself. Codex workers' own shell runs in Codex's sandbox, which on Windows doesn't stop deletes outside the copy. README "Commands outside the sandbox" lists what else the fence doesn't cover.
 

@@ -42,7 +42,7 @@ export function ProjectWorkspace({ engine, project, pushDefault }: { engine: Eng
         options={[{ value: 'inherit', label: `Default (${pushDefault ? 'allowed' : 'not allowed'})` }, { value: 'allowed', label: 'Allowed' }, { value: 'denied', label: 'Not allowed' }]} />
       <p class="muted">{project.pushAllowed ? 'Each finished task goes online if the project is hosted, for example on GitHub. There the app also merges it into the main branch. Your own commits that the work was built on go with it.' : 'Finished work stays on this computer. When you allow it, each finished task goes online, with your own commits that it was built on.'}</p></div>
     {row('useHomeFolder', 'Use my home folder', 'Lets tools find your licences and sign-ins. The project\'s code can read them too.')}
-    {row('checksOutsideSandbox', 'Run outside the sandbox', 'Needed for apps such as Unity (keep Unity Hub open). Agents can then read all your files, but still change only their copy of the project.')}
+    {row('checksOutsideSandbox', 'Run outside the sandbox', 'Needed for apps such as Unity, which also needs your home folder for its licence. Agents can then read all your files, but still change only their copy of the project.')}
     <div class="ws-warm"><b>Worker copies start with</b>
       <p class="muted">{folders.length ? 'Folders the lead copies for each worker.' : 'Nothing yet. The lead adds folders here when they save time.'}</p>
       {folders.length > 0 && <ul class="warm-list">{folders.map(f => <li><code>{f.path}</code>

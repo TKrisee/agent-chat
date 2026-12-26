@@ -8,6 +8,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"testing"
 )
 
@@ -143,6 +144,29 @@ func TestOnlyAnAbandonedSocketMayBeRemovedFromTheSharedTemp(t *testing.T) {
 		}
 		if err := cmd.Run(); (err == nil) != removable {
 			t.Errorf("removing %s: %v", kind, err)
+		}
+	}
+}
+
+// .NET keeps its locks between programs in fixed folders in /tmp. A program
+// that can't make its lock doesn't start, but a compiler server must not.
+func TestOnlyCompilerServersAreRefusedTheirLocks(t *testing.T) {
+	if runtime.GOOS != "darwin" {
+		t.Skip("the rule is macOS's only")
+	}
+	locks := "/tmp/.dotnet/shm/global"
+	if err := os.MkdirAll(locks, 0o777); err != nil {
+		t.Fatal(err)
+	}
+	for end, allowed := range map[string]bool{"": true, ".server": false, ".client": false} {
+		lock := filepath.Join(locks, filepath.Base(t.TempDir())+strconv.Itoa(os.Getpid())+end)
+		t.Cleanup(func() { _ = os.Remove(lock) })
+		cmd := exec.Command("/usr/bin/touch", lock)
+		if err := Apply(cmd); err != nil {
+			t.Fatal(err)
+		}
+		if out, err := cmd.CombinedOutput(); (err == nil) != allowed {
+			t.Errorf("lock %q: %v %s", end, err, out)
 		}
 	}
 }

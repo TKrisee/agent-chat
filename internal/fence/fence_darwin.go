@@ -18,16 +18,18 @@ const (
 // The profile allows everything but writing. Settings are written by a
 // daemon, and Apple events and opened apps act outside the fence, so those
 // are refused too, as are signals to programs outside it. In .NET's global
-// folders, programs of different runs find each other: a compiler server
+// folders, programs of different runs find each other. A compiler server
 // started inside one fence would serve other copies and the operator's own
-// builds, and be refused their files. Without them each run compiles alone.
+// builds, and be refused their files. Without its locks, which end in .server
+// and .client, each run compiles alone. Other programs need theirs to start,
+// such as the licence service of Unity's editor.
 // The run's folders themselves can't be removed or moved: a link put in the
 // place of one would open what it points to for the next run.
 const profile = `(version 1)
 (allow default)
 (deny file-write*)
 (allow file-write* (subpath "/dev") (subpath "` + sharedTemp + `"))
-(deny file-write* (subpath "` + sharedTemp + `/.dotnet/shm/global") (subpath "` + sharedTemp + `/.dotnet/lockfiles/global"))
+(deny file-write* (regex #"^` + sharedTemp + `/\.dotnet/(shm|lockfiles)/global/.*\.(server|client)$"))
 %s(allow file-write* file-write-unlink%s)
 (deny file-write-unlink%s)
 (deny user-preference-write appleevent-send lsopen signal)
