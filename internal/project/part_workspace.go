@@ -37,8 +37,11 @@ func (e *Engine) partFolder(ctx context.Context, s *projectState, part partSpec)
 			return workspace.Worktree{}, err
 		}
 	}
+	s.mu.Lock()
+	members := slices.Clone(s.Members)
+	s.mu.Unlock()
 	var folders []workspace.Checkout
-	for _, other := range s.Members {
+	for _, other := range members {
 		base, err := e.cfg.Workspaces.InternalTip(ctx, other.Repository)
 		if err != nil {
 			return workspace.Worktree{}, err

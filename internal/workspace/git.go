@@ -72,8 +72,7 @@ type Delivery struct {
 	Anchor    string
 	Tip       string
 	Candidate string
-	Children  []ChildDelivery   `json:"children,omitempty"`
-	Branches  []MilestoneBranch `json:"branches,omitempty"`
+	Children  []ChildDelivery `json:"children,omitempty"`
 }
 
 var gitVersion = regexp.MustCompile(`\d+\.\d+`)
@@ -134,6 +133,8 @@ func execGit(ctx context.Context, dir string, run gitRun, args ...string) (out [
 		"--literal-pathspecs",
 		// The app walks submodules itself, one repository at a time.
 		"-c", "submodule.recurse=false",
+		// A connection that has gone dead ends in an error, not never.
+		"-c", "http.lowSpeedLimit=1", "-c", "http.lowSpeedTime=120",
 	}
 	// check-ignore consumes exact path names but rejects Git's literal-pathspec flag.
 	if len(args) > 0 && args[0] == "check-ignore" {

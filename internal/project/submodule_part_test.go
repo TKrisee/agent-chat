@@ -1,6 +1,7 @@
 package project
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"os"
@@ -13,7 +14,6 @@ import (
 	"github.com/TKrisee/slop-machine/internal/githubpr"
 	"github.com/TKrisee/slop-machine/internal/gittest"
 	"github.com/TKrisee/slop-machine/internal/runner"
-	"github.com/TKrisee/slop-machine/internal/store"
 )
 
 // submodulePart is the provider of one worker that edits the scene and both
@@ -21,7 +21,6 @@ import (
 // roles records each session's role.
 type submodulePart struct {
 	roles []string
-	push  *bool
 	round int
 	moved func() // the operator's commit while the worker runs
 }
@@ -29,7 +28,7 @@ type submodulePart struct {
 func (r *submodulePart) provider() scriptedRunner {
 	return func(_ context.Context, opts runner.SessionOptions) (runner.Channel, error) {
 		r.roles = append(r.roles, opts.Role)
-		push, round, moved := r.push, r.round, r.moved
+		round, moved := r.round, r.moved
 		return scriptedChannel(func(ctx context.Context, turn runner.TurnOptions) (*runner.Turn, error) {
 			switch opts.Role {
 			case "worker":
@@ -64,13 +63,6 @@ func (r *submodulePart) provider() scriptedRunner {
 				accepted := &review{Milestone: 1, Revision: 1, Verdict: "accept", Summary: "The scene and assets are ready."}
 				if round == 2 {
 					accepted.Milestone, accepted.Revision = 2, 2
-				}
-				if push != nil {
-					if !strings.Contains(turn.Input, "review.push") {
-						return nil, fmt.Errorf("lead did not get milestone branch instructions")
-					}
-					name := "milestone/scene-and-assets"
-					accepted.BranchName, accepted.Push = &name, push
 				}
 				return jsonTurn(leadTurn{Done: true, Review: accepted})
 			}
@@ -132,104 +124,88 @@ func TestMilestoneReappliesWhenBranchMovesBeforeFirstCandidate(t *testing.T) {
 	}
 }
 
-// A milestone branch is pushed only when the review asks, a follow-up to its
-// open pull request too. The operator's checkouts never move.
-func TestMilestoneBranchesRequireExplicitPush(t *testing.T) {
+// Changed submodules go online before the project that records them.
+func TestChangedSubmodulesAreMergedFirst(t *testing.T) {
 	t.Parallel()
-	for _, push := range []bool{false, true} {
-		t.Run(fmt.Sprintf("push=%t", push), func(t *testing.T) {
-			t.Parallel()
-			testMilestonePush(t, push)
-		})
+	engine, state, pins := submoduleMilestone(t, &submodulePart{})
+	parent := state.Repository.Folder
+	github := goOnline(t, engine, filepath.Dir(parent))
+	for _, path := range []string{"", "art", "audio", "unused"} {
+		folder, name := filepath.Join(parent, path), "example/"+cmp.Or(path, "app")+".git"
+		sshRemote(t, github.root, folder, name)
+		followOnline(t, folder, "ssh://git@github.com/"+name)
+	}
+	if err := engine.executeMilestone(t.Context(), state); err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Join(github.merged, " "); !state.Done || got != "art#1 audio#2 app#3" && got != "audio#1 art#2 app#3" {
+		t.Fatalf("merged %q", got)
+	}
+	if body := github.opened[2].Body; !strings.Contains(body, "https://github.com/example/") {
+		t.Fatalf("the project's pull request doesn't link the submodule's: %s", body)
+	}
+	for name, old := range pins {
+		online := filepath.Join(github.root, "example", name+".git")
+		recorded := gittest.Git(t, filepath.Join(github.root, "example/app.git"), "rev-parse", "main:"+name)
+		if gittest.Git(t, online, "merge-base", recorded, "main") != recorded || (recorded == old) != (name == "unused") {
+			t.Fatalf("main records %s for %s, which isn't in its main", recorded, name)
+		}
+		if gittest.Git(t, filepath.Join(parent, name), "rev-parse", "HEAD") != recorded {
+			t.Fatalf("the folder's %s isn't what is online", name)
+		}
 	}
 }
 
-func testMilestonePush(t *testing.T, push bool) {
-	ctx := t.Context()
-	fake := &submodulePart{push: &push}
-	engine, state, pins := submoduleMilestone(t, fake)
+// A submodule that changes again while the checks of its first change run goes
+// online as a whole before the project records it.
+func TestTheProjectNeverRecordsASubmoduleThatIsNotOnline(t *testing.T) {
+	t.Parallel()
+	engine, state, _ := submoduleMilestone(t, &submodulePart{})
 	parent := state.Repository.Folder
-	remotes := map[string]string{}
+	github := goOnline(t, engine, filepath.Dir(parent))
+	github.checks = githubpr.ChecksPending
 	for _, path := range []string{"", "art", "audio", "unused"} {
-		folder := filepath.Join(parent, path)
-		remotes[path] = filepath.Join(filepath.Dir(parent), "bare-"+path+".git")
-		gittest.Git(t, folder, "clone", "--quiet", "--bare", "--template=", folder, remotes[path])
-		gittest.Git(t, folder, "remote", "add", "origin", remotes[path])
-		gittest.Git(t, folder, "config", "branch.main.remote", "origin")
-		gittest.Git(t, folder, "config", "branch.main.merge", "refs/heads/main")
+		folder, name := filepath.Join(parent, path), "example/"+cmp.Or(path, "app")+".git"
+		sshRemote(t, github.root, folder, name)
+		followOnline(t, folder, "ssh://git@github.com/"+name)
 	}
-	pins[""] = gittest.Git(t, parent, "rev-parse", "HEAD")
-	expectUnmoved := func() {
-		t.Helper()
-		for name, old := range pins {
-			if got := gittest.Git(t, filepath.Join(parent, name), "rev-parse", "HEAD"); got != old {
-				t.Fatalf("the checked-out folder %q moved", name)
-			}
-		}
-	}
-	allow := true
-	if _, err := engine.cfg.Store.UpdateSettingsWithCatalog(ctx, store.SettingsPatch{AllowPush: &allow}, nil); err != nil {
+	if err := engine.executeMilestone(t.Context(), state); err != nil {
 		t.Fatal(err)
 	}
-	if err := engine.executeMilestone(ctx, state); err != nil {
+	integrateFiles(t, engine.cfg.Workspaces, state.Repository, gittest.Files{"art/more.txt": "more\n", "audio/more.txt": "more\n"}, "art", "audio")
+	github.checks = githubpr.ChecksPassed
+	engine.publish(t.Context(), state, func(step func() error) error { return step() })
+	for _, name := range []string{"art", "audio"} {
+		online := filepath.Join(github.root, "example", name+".git")
+		recorded := gittest.Git(t, filepath.Join(github.root, "example/app.git"), "rev-parse", "main:"+name)
+		if gittest.Git(t, online, "merge-base", recorded, "main") != recorded || gittest.Git(t, online, "show", "main:more.txt") != "more" {
+			t.Fatalf("main records %s for %s, which isn't online; merged %q", recorded, name, github.merged)
+		}
+	}
+}
+
+// On other hosts the submodules and the project are all there on the app's
+// branch, for the customer to merge.
+func TestSubmodulesOnAnyGitHostAreAllPushed(t *testing.T) {
+	t.Parallel()
+	engine, state, _ := submoduleMilestone(t, &submodulePart{})
+	parent := state.Repository.Folder
+	goOnline(t, engine, filepath.Dir(parent))
+	engine.cfg.PullRequests = noGitHub{t}
+	for _, path := range []string{"", "art", "audio", "unused"} {
+		folder, name := filepath.Join(parent, path), "example/"+cmp.Or(path, "app")+".git"
+		sshRemote(t, filepath.Dir(parent), folder, name)
+		followOnline(t, folder, "ssh://git@host.example/"+name)
+	}
+	if err := engine.executeMilestone(t.Context(), state); err != nil {
 		t.Fatal(err)
 	}
-	if !state.Done || strings.Join(fake.roles, ",") != "worker,lead" {
-		t.Fatalf("expected one worker and one review: done=%v roles=%v", state.Done, fake.roles)
-	}
-	expectUnmoved()
-	ref := "refs/heads/milestone/scene-and-assets"
-	candidate := gittest.Git(t, parent, "rev-parse", ref)
-	history := state.BranchHistory[state.Repository.CommonDir]
-	if len(history) != 3 {
-		t.Fatalf("expected parent plus changed child branch history, got %d", len(history))
-	}
-	var parentRecord *milestoneBranchRecord
-	for i := range history {
-		branch := history[i].Branch
-		if branch.Pushed != push {
-			t.Fatalf("incorrect push receipt for %s", branch.Path)
-		}
-		remoteRefs := gittest.Git(t, remotes[branch.Path], "for-each-ref", "--format=%(objectname)", ref)
-		if push && remoteRefs != branch.Candidate || !push && remoteRefs != "" {
-			t.Fatalf("incorrect remote state for %s", branch.Path)
-		}
-		if branch.Path == "" {
-			parentRecord = &history[i]
-		} else if got := gittest.Git(t, parent, "rev-parse", candidate+":"+branch.Path); got != branch.Candidate {
-			t.Fatalf("parent branch pointer did not include %s", branch.Path)
+	for name, want := range map[string]bool{"app": true, "art": true, "audio": true, "unused": false} {
+		if there := gittest.Git(t, filepath.Join(filepath.Dir(parent), "example", name+".git"), "for-each-ref", "refs/heads/slop-machine") != ""; there != want {
+			t.Errorf("%s is on the app's branch online: %t", name, there)
 		}
 	}
-	if !push {
-		return
-	}
-	if parentRecord == nil {
-		t.Fatal("first pushed milestone receipt missing")
-	}
-	pr := githubpr.PullRequest{Number: 1, State: "OPEN", Head: parentRecord.Branch.Name,
-		HeadSHA: parentRecord.Branch.Candidate, Base: parentRecord.Branch.Base}
-	parentRecord.PR = &pr
-	engine.cfg.PullRequests = milestonePRFixture{reads: map[string]githubpr.PullRequest{"/#1": pr}}
-	next := state.Plan
-	next.FollowUpPR = milestonePRSelection(*parentRecord)
-	next.Revision, next.Milestone.Number = 2, 2
-	next.Parts[0].Submodules = []string{"art"}
-	next.Parts[0].Check.Command = `test "$(cat art/asset.txt)" = "second art" && test "$(cat audio/asset.txt)" = "updated audio" && test "$(cat scene.txt)" = "Second scene revision"`
-	next.Parts[0].ReadSubmodules = []string{"audio"}
-	state.Roadmap = append(state.Roadmap, next.Milestone)
-	applyRevision(state, next)
-	state.Done, state.Turns, state.Allowance = false, 0, 10
-	fake.round = 2
-	engine.releaseLead(state.ProjectID)
-	if err := engine.executeMilestone(ctx, state); err != nil {
-		t.Fatal(err)
-	}
-	got := gittest.Git(t, parent, "rev-parse", ref)
-	if !state.Done || got == candidate || gittest.Git(t, remotes[""], "rev-parse", ref) != got || gittest.Git(t, parent, "rev-parse", got+"^") != candidate {
-		t.Fatal("follow-up did not fast-forward the same app branch")
-	}
-	expectUnmoved()
-	if pin := gittest.Git(t, parent, "rev-parse", got+":art"); gittest.Git(t, remotes["art"], "rev-parse", ref) != pin {
-		t.Fatal("follow-up did not publish the same child branch before the parent pointer")
+	if !state.BranchMode.Left {
+		t.Error("the app doesn't look again whether it was merged")
 	}
 }

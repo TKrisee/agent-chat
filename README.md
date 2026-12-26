@@ -187,7 +187,7 @@ Submodules:
 Git LFS:
 
 - Before a delivery writes anything, Slop Machine runs `git lfs fsck` to check that every large file is on your computer. If one is missing, the lead gets Git LFS's message as failed work.
-- Git LFS's own pre-push hook uploads large files when a milestone is pushed.
+- Git LFS's own pre-push hook uploads large files when finished work is pushed.
 - Agents can't change `.lfsconfig`. A worker's change to it isn't committed.
 
 Disk space: each worker gets its own copy, a `git worktree` of your repository with no branch checked out, so you can switch to any of your branches meanwhile. `git worktree list` shows the copies while they are in use. Only Slop Machine runs Git: agents never run `git` or `gh`, and their commands can read your repository's Git data but not change it, so they can't move your branches, tags or stash. The folders of a project with several folders lie side by side in the copy, as on your disk, so relative paths between them work. A worker gets only the submodules its part needs. Git LFS files come from your repository's own large-file store, never downloaded again, and the checked-out ones are copy-on-write clones of it where the disk supports it (`git lfs dedup`), so a copy's large files take almost no extra space. Copied ignored folders use copy-on-write where the disk supports it, as APFS does. Otherwise the chat says once how much space each worker's copy of that folder uses.
@@ -196,24 +196,22 @@ Disk space: each worker gets its own copy, a `git worktree` of your repository w
 
 Pushing is off by default. Turn on **Settings** > **General** > **Upload finished work** for every project, or set a project to **Default**, **Allowed** or **Not allowed** in its settings.
 
-When pushing is allowed and your checked-out branch follows a branch on a remote (its upstream):
+When pushing is allowed and your checked-out branch follows a branch on a remote (its upstream, such as `main` on GitHub), your upstream gets each task as soon as it is finished, and your project folder gets the whole milestone:
 
-- Each milestone goes on its own branch, named by the lead, and your checked-out branch stays as it is. The branch starts from the remote version of your branch, so your unpushed local commits stay out unless you chose **Commit them**. A later milestone can build on an earlier unmerged one.
-- The lead decides whether to push. Slop Machine pushes with plain `git push` and your own Git setup. It pushes only branches it created, only forward, and a new one only if its name is free on the remote. It never overwrites a branch, never pushes your own branches and never deletes remote branches. A refused push is reported, and the local commit stays.
-- Changed submodules need a branch with an upstream, and are pushed before the main repository.
+- **A task is finished.** It has passed its check and the Reviewer has tried it. Slop Machine pushes it to its own branch, `slop-machine/milestone-1-1a2b3c`, and on GitHub opens a pull request and merges it at once. Tasks that finish meanwhile go into the next pull request together. So your upstream can hold half of a milestone.
+- **A milestone is finished.** The lead has reviewed all of it together. The same commits then go into your project folder, joined with commits you made there yourself.
+- **In between.** When finished tasks aren't in your folder yet, **Now** in the project's sidebar says how many, and **Update my folder** brings them in. Files that you changed and didn't save in Git are listed first and put aside for the update only when you say so. They come back after it.
+- **Others change the upstream.** Their commits join the agents' work, and an agent brings conflicts together. The lead is told and looks at what it means for the plan.
 
-With GitLab, Bitbucket or another host, milestones arrive as branches and you open merge requests there.
+The lead knows what is merged and what your folder has, also when you merge or pull yourself, because Slop Machine asks Git each time. Every merge, failed merge and update of your folder is in the project's chat. When something fails, the chat says why once, and Slop Machine tries again every ten minutes.
 
-On GitHub, Slop Machine also handles pull requests:
+- Pushing uses plain `git push` and your own Git setup. Slop Machine pushes only its own branches, only forward, and never overwrites or deletes a branch. The first milestone starts from the remote version of your branch, so your unpushed local commits stay out unless you chose **Commit them**. When you allow pushing later, after a milestone was delivered on your computer only, what that work was built on goes online with it, your own commits included.
+- Every folder of the project, and every changed submodule, needs a branch with an upstream. A submodule goes before the project that uses it.
+- With GitLab, Bitbucket or another host, finished tasks arrive on Slop Machine's branch and you merge it there.
+- On GitHub, Slop Machine waits for the checks. When one fails, or GitHub refuses the merge, the lead gets the reviews, comments and check results and plans a fix.
+- GitHub needs the [Slop Machine MCP GitHub App](https://github.com/apps/slop-machine-mcp). Install it for the repository with **Choose repos** and sign in under **Settings** > **MCP servers**. It needs read and write access to **Contents** and **Pull requests**, and read access to **Checks** and **Commit statuses**. Slop Machine runs `gh` with that sign-in's token, so your own `gh` login isn't used or changed.
 
-- It opens a pull request with the milestone's title and description, written only then, so your edits on GitHub stay.
-- The lead reads the reviews, comments and check results and plans fixes like other work. Fixes go to the same branch. When your branch moves on, the lead merges it into the milestone branch, and the same for each submodule's pull request.
-- When the lead decides a milestone is ready, GitHub merges exactly the checked version. While required checks are still running, auto-merge is turned on: "GitHub will merge pull request #N when its required checks pass.". Failed checks block the merge. Each merge is reported in the chat.
-- A pull request built on an earlier one is moved to the right base once the earlier one merges.
-- This uses the [Slop Machine MCP GitHub App](https://github.com/apps/slop-machine-mcp). Install it for the repository with **Choose repos** and sign in under **Settings** > **MCP servers**. Give it read and write access to **Pull requests** and **Contents**, and read access to **Checks** and **Commit statuses** for check results. Slop Machine runs `gh` with that sign-in's token, so your own `gh` login isn't used or changed. Without the sign-in, or without `gh`, the chat says "The branch X was pushed. Open its pull request on GitHub."
-- Merged branches stay. To have GitHub delete them, turn on **Automatically delete head branches** in the repository's settings.
-
-With pushing off, or no upstream, every milestone is delivered locally.
+With pushing off, or no upstream, every milestone is delivered into your project folder only.
 
 ## Opening the app
 

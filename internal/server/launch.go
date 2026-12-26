@@ -14,7 +14,11 @@ type LaunchController interface {
 	Status(projectID string) store.LaunchResult
 }
 
-func (s *Server) applyLaunch(ctx context.Context, project *store.Project) {
+// applyLive adds what the running program knows about a project.
+func (s *Server) applyLive(ctx context.Context, project *store.Project) {
+	if s.FolderBehind != nil {
+		project.FolderBehind = s.FolderBehind(project.ID)
+	}
 	target, err := s.Store.ProjectLaunchTarget(ctx, project.ID)
 	if err != nil {
 		return
@@ -66,7 +70,7 @@ func (s *Server) launch(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
-	if err := s.Store.NotifyProjectLaunch(context.WithoutCancel(r.Context()), input.ProjectID); err != nil {
+	if err := s.Store.NotifyProject(context.WithoutCancel(r.Context()), input.ProjectID); err != nil {
 		s.Logger.Error("could not update project launch status", "error", err)
 	}
 	writeJSON(w, http.StatusOK, struct {

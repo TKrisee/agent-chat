@@ -15,8 +15,8 @@ import (
 )
 
 // One flow asks for access. Work needs a project setting that is off: a
-// connector for the lead or workers, the operator's home folder, commands
-// outside the sandbox, or pushing. Or it needs one of the operator's own
+// connector for the lead or workers, the operator's home folder, or
+// commands outside the sandbox. Or it needs one of the operator's own
 // skills that isn't in the library, or a program that isn't installed. The
 // Lead states it on a plan part, or a worker reports it. One card asks Allow or Deny, in words that say
 // what it means for the customer, and the store applies the answer and keeps
@@ -31,7 +31,7 @@ type connectorNeed struct {
 }
 
 // accessNeed is what a part or turn returns when it needs a setting that is
-// off. access is home_folder, outside_sandbox, program, push, skill or mcp; a skill
+// off. access is home_folder, outside_sandbox, program, skill or mcp; a skill
 // need names the skill, an mcp need the server by name or registry ID, and
 // the role that needs it. what is the need in the agent's plain words, such as
 // "Unity on your computer".
@@ -110,10 +110,6 @@ func (e *Engine) accessWait(ctx context.Context, s *projectState, need *accessNe
 		}
 		what, grant.Kind, grant.Programs = all, "program", strings.Join(names, " ")
 		card.Assumption = "The app installs " + strings.Join(names, " and ") + " in its own folder. Nothing else on your computer changes."
-	case "push":
-		what = "to upload its work to where you keep it online"
-		grant.Kind = "push"
-		card.Assumption = "Finished work goes online from now on. If you deny it, the work stays on this computer."
 	case "skill":
 		grant.Kind, grant.SkillName = "skillImport", need.server
 		wait.Kind = waitPersonalSkill
@@ -262,9 +258,7 @@ func (e *Engine) reconcileManualAccessQuestions(ctx context.Context, s *projectS
 }
 
 // settleAccess ends the wait. Allow resumes the work. Deny goes to the
-// Lead to plan around. A no on pushing during a delivery delivers the
-// milestone locally, a pull request follow-up too, as by hand; the Lead plans
-// on knowing it.
+// Lead to plan around.
 func (e *Engine) settleAccess(ctx context.Context, s *projectState, allowed bool, answers ...string) error {
 	wait := s.Wait
 	if wait.Kind == waitPersonalSkill {
@@ -283,19 +277,11 @@ func (e *Engine) settleAccess(ctx context.Context, s *projectState, allowed bool
 	card := wait.Payload
 	declined := fmt.Sprintf("Answer to %q: Deny. The work goes on without it.", card.Question)
 	s.assume(declined)
-	var delivering *review
-	if card.Grant.Kind == "push" && s.Delivery != nil {
-		delivering = s.Delivery.Review.Review
-	}
-	if delivering != nil {
-		local := false
-		delivering.Push, s.Plan.FollowUpPR = &local, ""
-	}
 	if err := e.save(ctx, s, answers...); err != nil {
 		return err
 	}
 	if _, err := e.cfg.Store.SendAppMessage(ctx, store.AppMessageInput{ChannelID: s.ChannelID, ClientID: "without:" + wait.CardID,
-		Text: "OK, I'll do the work without it."}); err != nil || delivering != nil {
+		Text: "OK, I'll do the work without it."}); err != nil {
 		return err
 	}
 	if len(card.Parts) != 0 { // the rest goes on

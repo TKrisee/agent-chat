@@ -137,8 +137,6 @@
             "revision",
             "verdict",
             "summary_md",
-            "branch_name",
-            "push",
             "launch"
           ],
           "properties": {
@@ -157,14 +155,6 @@
             },
             "summary_md": {
               "type": "string"
-            },
-            "branch_name": {
-              "type": ["string", "null"],
-              "description": "On branch-mode acceptance, the proposed milestone branch name; otherwise null."
-            },
-            "push": {
-              "type": ["boolean", "null"],
-              "description": "On accepted branch work, true requests pushing the checked milestone branch, false keeps it local. Otherwise null."
             },
             "launch": {
               "description": "Checked delivery launch, or null when the operator has no single local artifact or server to launch.",
@@ -365,17 +355,12 @@
           "required": [
             "revision",
             "based_on_revision",
-            "follow_up_pr",
             "milestone",
             "parts",
             "changes",
             "workspace"
           ],
           "properties": {
-            "follow_up_pr": {
-              "type": ["string", "null"],
-              "description": "Choose an exact offered open pull request for a related operator-requested follow-up. Null keeps the current selection on revisions or chooses no pull request for new work."
-            },
             "revision": {
               "type": "integer"
             },

@@ -21,8 +21,6 @@ func (req PermissionRequest) enabled(p Project) bool {
 	case "mcp":
 		roles := p.MCPServers[req.ServerID]
 		return req.Role == "worker" && roles.Worker || req.Role == "lead" && roles.Lead
-	case "push":
-		return p.PushAllowed
 	case "workerCommandsOutsideSandbox":
 		return p.ChecksOutsideSandbox
 	case "useHomeFolder":

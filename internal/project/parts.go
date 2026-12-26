@@ -459,7 +459,8 @@ func (e *Engine) lineUp(ctx context.Context, s *projectState, next plan, kept ma
 			receipt, done := s.Completed[part.ID]
 			project := receipt.Integration.Worktree.Project
 			here := project.Equal(member.Repository) || len(s.Members) == 1 && project.Equal(workspace.Project{})
-			if done && kept[part.ID] && here && receipt.Integration.Commit != receipt.Integration.Worktree.Base {
+			if done && kept[part.ID] && here && receipt.Integration.Commit != receipt.Integration.Worktree.Base &&
+				!e.cfg.Workspaces.Contains(ctx, member.Repository, member.start(), receipt.Integration.Commit) { // not one that is online
 				parts = append(parts, part)
 				if depth[part.ID], err = e.cfg.Workspaces.Depth(ctx, member.Repository, receipt.Integration.Commit); err != nil {
 					return changed, err

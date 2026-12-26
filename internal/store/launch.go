@@ -149,9 +149,9 @@ WHERE p.id=? ORDER BY m.seq DESC LIMIT 1`, projectID).
 	return target, nil
 }
 
-// NotifyProjectLaunch tells clients a launch started or stopped. The server
-// adds the launch itself to every project it sends.
-func (s *Store) NotifyProjectLaunch(ctx context.Context, projectID string) error {
+// NotifyProject tells clients that something changed that the server adds to
+// every project it sends, such as its launch.
+func (s *Store) NotifyProject(ctx context.Context, projectID string) error {
 	return s.write(ctx, func(tx *sql.Tx) error {
 		project, channel, err := lookupProjectChannel(ctx, tx, projectID)
 		if err != nil {

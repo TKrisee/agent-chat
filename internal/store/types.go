@@ -40,7 +40,10 @@ type Project struct {
 	MCPServers   map[string]MCPRoles `json:"mcpServers,omitempty"`
 	Profile      string              `json:"profile,omitempty"`
 	Launch       *LaunchPreview      `json:"launch,omitempty"`
-	Detail       string              `json:"detail,omitempty"`
+	// FolderBehind is how many finished changes the project's folder doesn't
+	// have yet. The server adds it.
+	FolderBehind int    `json:"folderBehind,omitempty"`
+	Detail       string `json:"detail,omitempty"`
 	// Folders lists every member, the main folder first.
 	Folders []ProjectFolder `json:"folders"`
 	// Rules hold for all work on the project, the oldest first.
@@ -54,6 +57,13 @@ type Project struct {
 	StatusText string            `json:"statusText"`
 	Milestone  *MilestoneSummary `json:"milestone"`
 	Rev        int               `json:"rev"`
+}
+
+// FolderUpdate is what came of bringing the finished work into the project's
+// folder. Files are the customer's own that are in the way.
+type FolderUpdate struct {
+	Files []string `json:"files,omitempty"`
+	Note  string   `json:"note,omitempty"`
 }
 
 // RemoveBackupBranch is the one local branch where Remove saves an imported

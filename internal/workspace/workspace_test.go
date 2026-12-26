@@ -118,7 +118,7 @@ func integratePart(t *testing.T, m *Manager, p Project, files gittest.Files, sub
 // prepareDelivery prepares the delivery of the work from anchor to tip.
 func prepareDelivery(t *testing.T, m *Manager, p Project, anchor, tip string) Delivery {
 	t.Helper()
-	d, err := m.PrepareDelivery(t.Context(), p, anchor, tip, "Milestone", nil)
+	d, err := m.PrepareDelivery(t.Context(), p, anchor, tip, "Milestone")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -398,7 +398,7 @@ func TestAppCommitsSkipTheOperatorsCommitHooks(t *testing.T) {
 		t.Fatal(err)
 	}
 	part := integratePart(t, m, p, gittest.Files{"part.txt": "part\n"})
-	if _, err := m.PrepareDelivery(ctx, p, tip, part, "Checked milestone", nil); err != nil {
+	if _, err := m.PrepareDelivery(ctx, p, tip, part, "Checked milestone"); err != nil {
 		t.Fatalf("the app's delivery commit ran the operator's hook: %v", err)
 	}
 }

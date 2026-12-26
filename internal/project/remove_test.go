@@ -97,7 +97,7 @@ func removalFixture(started chan<- string) scriptedRunner {
 
 // importedRemoval attaches an operator repository the way intake does and
 // returns an engine whose project uses it. The operator also has their own
-// branch, an ignored Library folder and one app milestone branch.
+// branch, an ignored Library folder and the app's own refs.
 func importedRemoval(t *testing.T) (*Engine, *projectState, func(...string) string) {
 	t.Helper()
 	ctx := t.Context()
@@ -117,7 +117,9 @@ func importedRemoval(t *testing.T) (*Engine, *projectState, func(...string) stri
 		t.Fatal(err)
 	}
 	repo := attachRepo(t, ws, folder)
-	git("branch", "slop-machine/milestone-1")
+	if err := ws.See(ctx, repo, repo.InitialTip); err != nil {
+		t.Fatal(err)
+	}
 	db, err := store.Open(filepath.Join(root, "state.sqlite3"), nil)
 	if err != nil {
 		t.Fatal(err)
@@ -134,8 +136,7 @@ func importedRemoval(t *testing.T) (*Engine, *projectState, func(...string) stri
 	plan, goal := initialPlan()
 	state := &projectState{ProjectID: project.ID, ChannelID: channel.ID, Repository: repo,
 		Plan: plan, Roadmap: []milestone{goal}, Members: []memberState{mainMember(repo, repo.InitialTip)},
-		Completed: map[string]partReceipt{}, Attempts: map[string]workspace.Worktree{},
-		BranchHistory: map[string][]milestoneBranchRecord{repo.CommonDir: {{Branch: workspace.MilestoneBranch{Name: "slop-machine/milestone-1", Candidate: git("rev-parse", "slop-machine/milestone-1")}}}}}
+		Completed: map[string]partReceipt{}, Attempts: map[string]workspace.Worktree{}}
 	e := &Engine{cfg: Config{Store: db, Workspaces: ws, ContextDir: root}}
 	if err := e.save(ctx, state); err != nil {
 		t.Fatal(err)
@@ -209,8 +210,8 @@ func TestRemoveImportedProjectRestoresFolderAndSavesBackup(t *testing.T) {
 			t.Fatalf("backup %s = %q, want %q", path, got, want)
 		}
 	}
-	if git("branch", "--list", "slop-machine/milestone-1") != "" || git("branch", "--list", "operator-idea") == "" {
-		t.Fatal("removal must delete the app's branch and keep the operator's")
+	if git("for-each-ref", "refs/agentchat/upstream") != "" || git("branch", "--list", "operator-idea") == "" {
+		t.Fatal("removal must delete the app's refs and keep the operator's")
 	}
 	if git("branch", "--list", integration) != "" {
 		t.Fatal("removal left the app's integration branch")
@@ -298,20 +299,6 @@ func TestRemoveRefusesFolderAnotherProjectUses(t *testing.T) {
 	if git("rev-parse", "HEAD") != head || git("status", "--porcelain") == "" {
 		t.Fatal("refused removal changed the folder")
 	}
-}
-
-func TestRemoveKeepsAnAppBranchThatMoved(t *testing.T) {
-	t.Parallel()
-	e, s, git := importedRemoval(t)
-	git("branch", "--force", "slop-machine/milestone-1", "main") // now holds the operator's level commit
-	tip := git("rev-parse", "main")
-	if err := removeNow(t, e, s); err != nil {
-		t.Fatal(err)
-	}
-	if git("rev-parse", "slop-machine/milestone-1") != tip {
-		t.Fatal("removal deleted a branch with the operator's commit")
-	}
-	expectShopMessage(t, e.cfg.Store, "Kept the branch slop-machine/milestone-1 because it has commits Slop Machine didn't make")
 }
 
 // addProjectInside registers another active project in a folder inside folder.
@@ -501,4 +488,13 @@ func TestRemoveKeepsTheProjectWhenItsFolderCannotBeDeleted(t *testing.T) {
 	if _, err := os.Stat(s.Repository.Folder); !errors.Is(err, os.ErrNotExist) || projectKept(t, e.cfg.Store, s.ProjectID) {
 		t.Fatal("Remove pressed again didn't delete the folder and the project")
 	}
+}
+
+func chatSays(t *testing.T, db *store.Store, s *projectState, text string) bool {
+	t.Helper()
+	messages, err := db.FilterMessages(t.Context(), s.ChannelID, "", false, 0, 40)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return slices.ContainsFunc(messages, func(m store.Message) bool { return strings.Contains(m.Text, text) })
 }

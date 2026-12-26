@@ -14,6 +14,8 @@ export interface Project {
     command?: string;
     /** The lead chose no merged-code check for this multi-part delivery; every part passed its own check. */
     mergedCheckSkipped?: boolean };
+  /** How many finished tasks the project's own folder doesn't have yet. */
+  folderBehind?: number;
   /** Raw technical detail behind statusText (shown collapsed). */
   detail?: string;
   /** MCP servers switched on for this project, by server id. Missing flags are off. */
@@ -30,7 +32,7 @@ export interface Project {
   rules: Rule[];
   /** The operator's push choice for this project; inherit follows Settings' allowPush. */
   push: ProjectPush;
-  /** Effective: whether this project's lead may push delivered milestones (read-only, from push and allowPush). */
+  /** Effective: whether this project's finished tasks go online (read-only, from push and allowPush). */
   pushAllowed: boolean;
   /** Slop Machine created the main folder, so Remove deletes it; otherwise Remove puts it back to how it was when added. */
   createdFolder?: boolean;
@@ -141,7 +143,7 @@ export interface Settings {
   startOnLogin: boolean; keepAwake: boolean;
   /** Look for newer releases on GitHub. The app only tells the operator; it never installs. Default on. */
   checkUpdates: boolean;
-  /** "Upload finished work": leads may push delivered milestones to the remote (and on GitHub open pull requests), unless a project says otherwise. Default off. */
+  /** "Upload finished work": each finished task goes online (and on GitHub into the main branch), unless a project says otherwise. Default off. */
   allowPush: boolean;
   /** Where new projects go; the start card can change it. */
   projectsDir: string;

@@ -126,6 +126,30 @@ function FilesTab({ engine, projectId, onOpenFile, seq }: {
   </>;
 }
 
+/** Finished tasks go online at once. The project's own folder gets them with the milestone, or when this is pressed. */
+function FolderBehind({ engine, project: p }: { engine: Engine; project: Project }) {
+  const [busy, setBusy] = useState(false);
+  const [files, setFiles] = useState<string[]>([]);
+  const [note, setNote] = useState('');
+  const update = async (putAside: boolean) => {
+    setBusy(true); setNote('');
+    try {
+      const came = await engine.updateFolder(p.id, putAside);
+      setFiles(came.files ?? []); setNote(came.note ?? '');
+    } catch (error) { setNote(error instanceof Error ? error.message : 'Could not update your folder'); }
+    setBusy(false);
+  };
+  return <div class="now-folder">
+    <p>{p.folderBehind === 1 ? '1 finished task isn’t' : `${p.folderBehind} finished tasks aren’t`} in your project folder yet. {p.folderBehind === 1 ? 'It arrives' : 'They arrive'} with the milestone.</p>
+    {files.length > 0 && <><p>You changed these files yourself and didn’t save them in Git. They can be put aside for the update and put back after it.</p>
+      <ul>{files.map(file => <li key={file}>{file}</li>)}</ul></>}
+    <div class="answer-row"><button type="button" class="btn" aria-busy={busy} disabled={busy} onClick={() => void update(files.length > 0)}>
+      {busy && <i class="spin"></i>}{files.length > 0 ? 'Put mine aside and update' : 'Update my folder'}</button>
+      {files.length > 0 && <button type="button" class="btn" disabled={busy} onClick={() => setFiles([])}>Cancel</button>}</div>
+    {note && <p role="status">{note}</p>}
+  </div>;
+}
+
 /** What happens in the project at this moment, and what waits for the operator. */
 function Now({ s, project: p, engine, go, onOpenPart, onPlan }: {
   s: Snapshot; project: Project; engine: Engine; go: (channelId: string, messageId?: string) => void; onOpenPart: (id: string) => void; onPlan: () => void;
@@ -148,6 +172,7 @@ function Now({ s, project: p, engine, go, onOpenPart, onPlan }: {
       <b>{milestone.name || milestone.title}</b>
       {all > 0 && <><div class="bar"><i style={`width:${percent}%`}></i></div><span class="muted">{done} of {all} parts done</span></>}
     </button>}
+    {Boolean(p.folderBehind) && <FolderBehind engine={engine} project={p} />}
     {asks.length > 0 && <div class="lbl"><span>Needs you</span><span>{asks.length}</span></div>}
     {asks.map(i => <button type="button" key={i.id} class="card men now-ask" onClick={() => { void engine.openInbox(i.id).catch(() => undefined); go(i.channelId, i.messageId); }}>
       <b>{i.title}</b><span>{plain(i.preview)}</span></button>)}

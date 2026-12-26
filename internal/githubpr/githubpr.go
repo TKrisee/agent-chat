@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -22,8 +23,12 @@ import (
 var (
 	// ErrUnavailable: there is no gh or no GitHub sign-in.
 	ErrUnavailable = errors.New("GitHub pull requests are unavailable")
+	ErrNoProgram   = fmt.Errorf("%w: GitHub's program gh isn't installed", ErrUnavailable)
+	ErrSignedOut   = fmt.Errorf("%w: the app isn't signed in to GitHub", ErrUnavailable)
 	// ErrRefused: gh ran and failed.
 	ErrRefused = errors.New("GitHub could not perform the pull request operation")
+	// ErrNotAllowed: the sign-in lacks a permission, or can't reach the repository.
+	ErrNotAllowed = fmt.Errorf("%w: a permission is missing", ErrRefused)
 )
 
 type Repository struct{ Owner, Name string }
@@ -35,31 +40,20 @@ type Request struct {
 
 type PullRequest struct {
 	Number int
-	// ID is GitHub's node ID, which auto-merge needs.
-	ID, URL string
+	URL    string
 	// State is GitHub's: OPEN, CLOSED or MERGED.
-	State   string
-	Base    string `json:"baseRefName"`
-	Head    string `json:"headRefName"`
-	HeadSHA string `json:"headRefOid"`
+	State string
 }
 
-func (p PullRequest) Open() bool   { return p.State == "OPEN" }
-func (p PullRequest) Merged() bool { return p.State == "MERGED" }
-
 type Service interface {
-	// Ensure opens a pull request, or finds the one the head branch has.
+	// Ensure opens a pull request, or finds the open one the head branch has.
 	Ensure(context.Context, Request) (PullRequest, error)
-	Read(context.Context, Repository, int) (PullRequest, error)
 	// Checks is GitHub's own summary of the checks on one commit.
-	Checks(ctx context.Context, repo Repository, commit string) Checks
-	// Merge merges the pull request at exactly head. With wait, only GitHub's
-	// auto-merge may merge it, once the required checks have passed. Without,
-	// gh merges now when GitHub can, and otherwise turns auto-merge on. Read
-	// tells which happened.
-	Merge(ctx context.Context, repo Repository, pr PullRequest, head string, wait bool) error
-	Retarget(ctx context.Context, repo Repository, number int, base string) error
-	// Feedback is what reviewers and checks said about the pull request.
+	Checks(ctx context.Context, repo Repository, commit string) (Checks, error)
+	// Merge merges the pull request at exactly head, or says why GitHub's
+	// rules don't allow it yet.
+	Merge(ctx context.Context, repo Repository, pr PullRequest, head string) error
+	// Feedback is what reviewers and failed checks said about the pull request.
 	Feedback(context.Context, Repository, PullRequest) (string, error)
 }
 
@@ -68,10 +62,9 @@ type Checks string
 const (
 	// ChecksNone: GitHub shows no checks. Its branch rules still decide
 	// whether a merge is allowed.
-	ChecksNone   Checks = "none"
-	ChecksPassed Checks = "passed"
-	ChecksFailed Checks = "failed"
-	// ChecksPending is also the answer while they can't be read.
+	ChecksNone    Checks = "none"
+	ChecksPassed  Checks = "passed"
+	ChecksFailed  Checks = "failed"
 	ChecksPending Checks = "pending"
 )
 
@@ -89,12 +82,12 @@ func New(token func(context.Context) (string, error)) *Client {
 // run runs gh with the app's token.
 func (c *Client) run(ctx context.Context, stdin string, args ...string) (out []byte, err error) {
 	defer debug.Took("gh", "args", args)(&err)
-	if c.gh == "" || c.token == nil {
-		return nil, ErrUnavailable
+	if c.gh == "" {
+		return nil, ErrNoProgram
 	}
 	token, err := c.token(ctx)
 	if err != nil || token == "" {
-		return nil, ErrUnavailable
+		return nil, ErrSignedOut
 	}
 	ctx, cancel := context.WithTimeout(ctx, time.Minute)
 	defer cancel()
@@ -110,7 +103,11 @@ func (c *Client) run(ctx context.Context, stdin string, args ...string) (out []b
 		return nil, ctx.Err()
 	}
 	if err != nil {
-		return nil, fmt.Errorf("%w: %s", ErrRefused, strings.TrimSpace(stderr.String()))
+		refused := ErrRefused
+		if strings.Contains(stderr.String(), "not accessible by integration") {
+			refused = ErrNotAllowed
+		}
+		return nil, fmt.Errorf("%w: %s", refused, strings.TrimSpace(stderr.String()))
 	}
 	return out, nil
 }
@@ -126,68 +123,51 @@ func (c *Client) view(ctx context.Context, repo Repository, pr, fields string, o
 	return json.Unmarshal(raw, out)
 }
 
-func (c *Client) read(ctx context.Context, repo Repository, pr string) (PullRequest, error) {
-	var out PullRequest
-	err := c.view(ctx, repo, pr, "number,id,url,state,baseRefName,headRefName,headRefOid", &out)
-	return out, err
-}
-
-func (c *Client) Read(ctx context.Context, repo Repository, number int) (PullRequest, error) {
-	return c.read(ctx, repo, strconv.Itoa(number))
-}
-
 func (c *Client) Ensure(ctx context.Context, request Request) (PullRequest, error) {
-	// gh refuses a second pull request for a branch, so after a crash the
-	// first one is found. A closed one is of an earlier branch of that name.
+	// gh refuses a second open pull request for a branch, so the first one is
+	// found. A closed one is of earlier work on that branch.
 	_, refused := c.run(ctx, request.Body, "pr", "create", request.Repository.flag(), "--head="+request.Head, "--base="+request.Base,
 		"--title="+request.Title, "--body-file=-")
-	pr, err := c.read(ctx, request.Repository, request.Head)
-	if err != nil || refused != nil && !pr.Open() {
+	var pr PullRequest
+	err := c.view(ctx, request.Repository, request.Head, "number,url,state", &pr)
+	if err != nil || refused != nil && pr.State != "OPEN" {
 		return PullRequest{}, cmp.Or(refused, err)
 	}
 	return pr, nil
 }
 
-const enableAutoMerge = `mutation($id:ID!,$oid:GitObjectID!){enablePullRequestAutoMerge(input:{pullRequestId:$id,expectedHeadOid:$oid,mergeMethod:MERGE}){clientMutationId}}`
-
-func (c *Client) Merge(ctx context.Context, repo Repository, pr PullRequest, head string, wait bool) error {
-	args := []string{"pr", "merge", strconv.Itoa(pr.Number), repo.flag(), "--auto", "--merge", "--match-head-commit=" + head}
-	if wait {
-		// gh pr merge --auto merges at once when no check is required.
-		args = []string{"api", "graphql", "-f", "query=" + enableAutoMerge, "-f", "id=" + pr.ID, "-f", "oid=" + head}
-	}
-	_, err := c.run(ctx, "", args...)
-	return err
-}
-
-func (c *Client) Retarget(ctx context.Context, repo Repository, number int, base string) error {
-	_, err := c.run(ctx, "", "pr", "edit", strconv.Itoa(number), repo.flag(), "--base="+base)
+func (c *Client) Merge(ctx context.Context, repo Repository, pr PullRequest, head string) error {
+	_, err := c.run(ctx, "", "pr", "merge", strconv.Itoa(pr.Number), repo.flag(), "--merge", "--match-head-commit="+head)
 	return err
 }
 
 const checksState = `query($owner:String!,$name:String!,$oid:GitObjectID!){repository(owner:$owner,name:$name){object(oid:$oid){...on Commit{statusCheckRollup{state}}}}}`
 
-func (c *Client) Checks(ctx context.Context, repo Repository, commit string) Checks {
-	out, _ := c.run(ctx, "", "api", "graphql", "-f", "query="+checksState, "-f", "owner="+repo.Owner, "-f", "name="+repo.Name, "-f", "oid="+commit,
+func (c *Client) Checks(ctx context.Context, repo Repository, commit string) (Checks, error) {
+	out, err := c.run(ctx, "", "api", "graphql", "-f", "query="+checksState, "-f", "owner="+repo.Owner, "-f", "name="+repo.Name, "-f", "oid="+commit,
 		"--jq", `.data.repository.object | select(.) | .statusCheckRollup.state // "NONE"`)
+	if err != nil {
+		return "", err
+	}
 	switch strings.TrimSpace(string(out)) {
 	case "NONE":
-		return ChecksNone
+		return ChecksNone, nil
 	case "SUCCESS":
-		return ChecksPassed
+		return ChecksPassed, nil
 	case "FAILURE", "ERROR":
-		return ChecksFailed
+		return ChecksFailed, nil
 	}
-	return ChecksPending
+	return ChecksPending, nil
 }
 
-// Feedback returns GitHub's own reviews, comments and checks as plain text.
-// Agents can't run gh, so this is how the Lead reads them.
+// Feedback returns GitHub's own reviews, comments and failed checks as plain
+// text, the same as long as nobody adds any. Agents can't run gh, so this is
+// how the Lead reads them.
 func (c *Client) Feedback(ctx context.Context, repo Repository, pr PullRequest) (string, error) {
 	type author struct{ Login string }
 	var view struct {
 		// A check run, or a commit status with a context and a state instead.
-		StatusCheckRollup []struct{ Name, Status, Conclusion, Context, State string }
+		StatusCheckRollup []struct{ Name, Conclusion, Context, State string }
 		Reviews           []struct {
 			Author      author
 			State, Body string
@@ -215,9 +195,10 @@ func (c *Client) Feedback(ctx context.Context, repo Repository, pr PullRequest) 
 		return "", err
 	}
 	var b strings.Builder
-	fmt.Fprintf(&b, "Pull request #%d (%s into %s), head %s.\n", pr.Number, pr.Head, pr.Base, pr.HeadSHA)
 	for _, check := range view.StatusCheckRollup {
-		fmt.Fprintf(&b, "- check %s: %s\n", cmp.Or(check.Name, check.Context), cmp.Or(check.Conclusion, check.State, check.Status))
+		if how := cmp.Or(check.Conclusion, check.State); slices.Contains([]string{"FAILURE", "ERROR", "TIMED_OUT", "CANCELLED", "ACTION_REQUIRED", "STARTUP_FAILURE"}, how) {
+			fmt.Fprintf(&b, "- check %s: %s\n", cmp.Or(check.Name, check.Context), how)
+		}
 	}
 	for _, review := range view.Reviews {
 		fmt.Fprintf(&b, "- review by %s (%s): %s\n", review.Author.Login, review.State, review.Body)

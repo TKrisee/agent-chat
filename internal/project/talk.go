@@ -225,15 +225,11 @@ func (e *Engine) readChat(ctx context.Context, s *projectState, at *seat) (chang
 		prompt += "\nThis is a contextual skill request. Reply about the current project without a plan."
 	}
 	change = leadChange{revision: s.Plan.Revision, done: s.Done, starting: s.Starting, held: s.paused() || s.Control != "" && operatorMessage(at.heard).Seq > s.ControlSeq}
-	var offer map[string]bool
 	switch {
 	case s.Starting:
 		prompt += "\n" + s.startPrompt() + "\nIf the messages change anything, return the whole start card and plan again with the correction in it. If they only ask something, answer in replies and leave the card as it is. If the customer says to start with the card as it stands, put the card's ID in answered."
 	case s.Done && !bare:
 		prompt += fmt.Sprintf("\nEverything planned so far is delivered. For requested work, return a roadmap that goes on with milestone %d, and the plan for that milestone, based on revision %d with revision %d. Leave the changes lists empty.", len(s.Roadmap)+1, s.Plan.Revision, s.Plan.Revision+1)
-		var offered string
-		offer, offered = e.offerMilestoneFollowUps(ctx, s)
-		prompt += offered
 	case s.Delivery != nil:
 		prompt += "\nThe finished milestone is being checked and delivered. If a message changes it, return a corrected plan for this milestone. To hold the delivery for the customer, ask a blocking question."
 	}
@@ -270,20 +266,7 @@ func (e *Engine) readChat(ctx context.Context, s *projectState, at *seat) (chang
 		case !s.Done || out.Plan == nil:
 			return s.validateRevision(*out, s.Plan.Milestone.Number)
 		}
-		proposed := *out.Plan
-		if proposed.FollowUpPR != "" {
-			if !offer[proposed.FollowUpPR] {
-				return errors.New("use an offered open pull request identifier or null")
-			}
-			for _, part := range proposed.Parts {
-				member, err := s.member(part.Folder)
-				if err != nil || member.Repository.CommonDir != s.Repository.CommonDir {
-					return errors.New("an open pull request follow-up must keep its work in the pull request repository")
-				}
-			}
-			proposed.FollowUpPR = ""
-		}
-		return s.validateRevision(leadTurn{Plan: &proposed, Roadmap: out.Roadmap}, len(s.Roadmap)+1)
+		return s.validateRevision(*out, len(s.Roadmap)+1)
 	})
 	if err == nil {
 		change.begin = e.saidStart(ctx, s, *out, at.heard)

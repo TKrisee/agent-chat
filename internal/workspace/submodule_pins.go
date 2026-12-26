@@ -33,13 +33,10 @@ func (p Project) childPinRef() string {
 	return "refs/agentchat/submodules/" + p.AttachmentID
 }
 
-// AdoptDelivery returns the next milestone's base after a published local
-// delivery: the delivered commit becomes the private integration tip, so the
-// next workers start from exactly what was delivered and the next delivery
+// AdoptDelivery returns the next milestone's base after a local delivery:
+// the delivered commit becomes the private integration tip, so the next
+// workers start from exactly what was delivered and the next delivery
 // re-applies only its own commits.
 func (m *Manager) AdoptDelivery(ctx context.Context, parent Project, d Delivery) (string, error) {
-	if len(d.Branches) != 0 {
-		return d.Tip, nil
-	}
 	return d.Candidate, m.Advance(ctx, parent, d.Tip, d.Candidate)
 }

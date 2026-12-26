@@ -99,20 +99,6 @@ func TestProjectPermissionQuestions(t *testing.T) {
 		t.Fatal("a removed server revision was turned on")
 	}
 
-	push := PermissionRequest{Kind: "push", ProjectID: p.ID}
-	q = ask("decline", push)
-	resolve(q, press(q, "decline_permission"), false)
-	if allowed, err := s.ProjectPushAllowed(ctx, p.ID); err != nil || allowed {
-		t.Fatal("Deny turned pushing on")
-	}
-	q = ask("push", push)
-	resolve(q, press(q, allowPermission), true)
-	if allowed, err := s.ProjectPushAllowed(ctx, p.ID); err != nil || !allowed {
-		t.Fatal("project push not allowed")
-	}
-	if settings, err := s.Settings(ctx); err != nil || settings.AllowPush {
-		t.Fatal("global push changed")
-	}
 	q = ask("outside", PermissionRequest{Kind: "workerCommandsOutsideSandbox", ProjectID: p.ID})
 	resolve(q, press(q, allowPermission), true)
 	if state, err := s.ProjectWorkspace(ctx, p.ID); err != nil || !state.ChecksOutsideSandbox || state.UseHomeFolder {

@@ -104,7 +104,7 @@ func TestRestoreImportDeletesTheSubmodulePins(t *testing.T) {
 		t.Fatal(err)
 	}
 	clean(t, m, p)
-	if _, _, err := m.RestoreImport(ctx, p, "slop-machine-backup", nil); err != nil {
+	if _, err := m.RestoreImport(ctx, p, "slop-machine-backup"); err != nil {
 		t.Fatal(err)
 	}
 	if left := pins(); left != "" {
@@ -128,7 +128,7 @@ func TestRestoreImportPutsADetachedSubmoduleBackOffline(t *testing.T) {
 	gittest.Write(t, child, "asset.txt", "operator edit\n")
 	gittest.Git(t, child, "commit", "--quiet", "-am", "Operator art")
 	gittest.Write(t, child, "sketch.txt", "untracked\n")
-	if _, _, err := m.RestoreImport(ctx, p, "slop-machine-backup", nil); err != nil {
+	if _, err := m.RestoreImport(ctx, p, "slop-machine-backup"); err != nil {
 		t.Fatal(err)
 	}
 	if head := gittest.Git(t, child, "rev-parse", "HEAD"); head != pins["art"] {

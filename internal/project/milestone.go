@@ -1,7 +1,6 @@
 package project
 
 import (
-	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -29,7 +28,7 @@ func (e *Engine) execute(ctx context.Context, s *projectState) error {
 		return errors.Join(e.save(ctx, s), e.showQuestion(ctx, s), e.flushCleanup(ctx, s))
 	}
 	if s.Done || e.parked(ctx, s) {
-		return errors.Join(e.flushCleanup(ctx, s), e.mergeStackedChildren(ctx, s))
+		return e.flushCleanup(ctx, s)
 	}
 	err := e.executeMilestone(ctx, s)
 	if refused := (*workspace.DeliveryRefusedError)(nil); errors.As(err, &refused) && ctx.Err() == nil {
@@ -96,7 +95,7 @@ func (e *Engine) executeMilestone(ctx context.Context, s *projectState) error {
 	if s.Starting {
 		return e.prepareStart(ctx, s)
 	}
-	if err := errors.Join(e.flushCleanup(ctx, s), e.mergeStackedChildren(ctx, s)); err != nil {
+	if err := e.flushCleanup(ctx, s); err != nil {
 		return err
 	}
 	if s.Delivery != nil {
@@ -184,11 +183,8 @@ func validateReview(state *projectState, output leadTurn) error {
 func applyRevision(s *projectState, next plan) {
 	if next.Milestone.Number != s.Plan.Milestone.Number {
 		s.Turns, s.Allowance, s.Repairs, s.Failures = 0, 3*len(next.Parts)+6, 0, 0
-	} else {
-		next.FollowUpPR = cmp.Or(next.FollowUpPR, s.Plan.FollowUpPR)
-		if s.Failures == 0 && len(s.Completed) < len(s.Plan.Parts) {
-			s.Allowance = max(s.Allowance, 3*len(next.Parts)+6)
-		}
+	} else if s.Failures == 0 && len(s.Completed) < len(s.Plan.Parts) {
+		s.Allowance = max(s.Allowance, 3*len(next.Parts)+6)
 	}
 	kept := map[string]partReceipt{}
 	attempts := map[string]workspace.Worktree{}

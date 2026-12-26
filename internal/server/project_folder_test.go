@@ -1,0 +1,43 @@
+package server
+
+import (
+	"context"
+	"strings"
+	"testing"
+
+	"github.com/TKrisee/slop-machine/internal/store"
+)
+
+func TestTheCustomersFolderIsUpdatedFromThePage(t *testing.T) {
+	t.Parallel()
+	db := openStore(t, nil)
+	project, _, err := db.CreateProject(t.Context(), "", store.ProjectInput{Name: "Fixture", Folder: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := newHandler(t, db, "127.0.0.1:8412")
+	cookie := signIn(t, s)
+	s.FolderBehind = func(string) int { return 3 }
+	s.UpdateFolder = func(_ context.Context, id string, aside bool) (store.FolderUpdate, error) {
+		if id != project.ID {
+			return store.FolderUpdate{}, store.ErrNotFound
+		}
+		if !aside {
+			return store.FolderUpdate{Files: []string{"notes.txt"}}, nil
+		}
+		return store.FolderUpdate{Note: "Updated."}, nil
+	}
+	if out := apiCall(t, s, cookie, "GET", "/api/snapshot", "", 200); !strings.Contains(out.Body.String(), `"folderBehind":3`) {
+		t.Fatal("the page doesn't learn what the folder lacks")
+	}
+	apiCall(t, s, cookie, "POST", "/api/project/folder", `{"projectId":"unknown"}`, 404)
+	for body, want := range map[string]string{`"putAside":false`: `"files":["notes.txt"]`, `"putAside":true`: `"note":"Updated."`} {
+		if out := apiCall(t, s, cookie, "POST", "/api/project/folder", `{"projectId":"`+project.ID+`",`+body+`}`, 200); !strings.Contains(out.Body.String(), want) {
+			t.Fatalf("%s: %s", body, out.Body.String())
+		}
+	}
+	if _, err := db.QueueProjectRemoval(t.Context(), project.ID, "remove"); err != nil {
+		t.Fatal(err)
+	}
+	apiCall(t, s, cookie, "POST", "/api/project/folder", `{"projectId":"`+project.ID+`"}`, 409)
+}

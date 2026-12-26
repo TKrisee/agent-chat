@@ -48,7 +48,7 @@ func checkedDelivery(t *testing.T) (*Engine, *projectState, string) {
 	}
 
 	combined := integrateFiles(t, git, repo, gittest.Files{"result.txt": "synthetic\n"})
-	candidate, err := git.PrepareDelivery(ctx, repo, repo.InitialTip, combined, "First milestone", nil)
+	candidate, err := git.PrepareDelivery(ctx, repo, repo.InitialTip, combined, "First milestone")
 	if err != nil {
 		t.Fatal(err)
 	}

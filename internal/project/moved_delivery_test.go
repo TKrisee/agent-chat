@@ -292,7 +292,7 @@ func TestMovedOnePartMilestoneRechecksWithThePartsOwnCheck(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	candidate, err := git.PrepareDelivery(ctx, repo, repo.InitialTip, tip, s.Plan.Milestone.Title, nil)
+	candidate, err := git.PrepareDelivery(ctx, repo, repo.InitialTip, tip, s.Plan.Milestone.Title)
 	if err != nil {
 		t.Fatal(err)
 	}

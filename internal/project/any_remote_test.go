@@ -23,20 +23,12 @@ func (g noGitHub) Ensure(context.Context, githubpr.Request) (githubpr.PullReques
 	g.t.Error("GitHub Ensure called")
 	return githubpr.PullRequest{}, githubpr.ErrRefused
 }
-func (g noGitHub) Read(context.Context, githubpr.Repository, int) (githubpr.PullRequest, error) {
-	g.t.Error("GitHub Read called")
-	return githubpr.PullRequest{}, githubpr.ErrRefused
-}
-func (g noGitHub) Checks(context.Context, githubpr.Repository, string) githubpr.Checks {
+func (g noGitHub) Checks(context.Context, githubpr.Repository, string) (githubpr.Checks, error) {
 	g.t.Error("GitHub Checks called")
-	return githubpr.ChecksPending
+	return "", githubpr.ErrRefused
 }
-func (g noGitHub) Merge(context.Context, githubpr.Repository, githubpr.PullRequest, string, bool) error {
+func (g noGitHub) Merge(context.Context, githubpr.Repository, githubpr.PullRequest, string) error {
 	g.t.Error("GitHub Merge called")
-	return githubpr.ErrRefused
-}
-func (g noGitHub) Retarget(context.Context, githubpr.Repository, int, string) error {
-	g.t.Error("GitHub Retarget called")
 	return githubpr.ErrRefused
 }
 func (g noGitHub) Feedback(context.Context, githubpr.Repository, githubpr.PullRequest) (string, error) {
@@ -45,7 +37,7 @@ func (g noGitHub) Feedback(context.Context, githubpr.Repository, githubpr.PullRe
 }
 
 // anyRemoteRunner is one worker that writes the milestone's file and runs
-// its check, and a Lead that accepts and pushes when it is offered a branch.
+// its check, and a Lead that accepts.
 func anyRemoteRunner(current *int) scriptedRunner {
 	return func(_ context.Context, opts runner.SessionOptions) (runner.Channel, error) {
 		milestone := *current
@@ -62,10 +54,6 @@ func anyRemoteRunner(current *int) scriptedRunner {
 				return jsonTurn(workerReport{Status: "done", Summary: "Wrote " + name})
 			case "lead":
 				accepted := &review{Milestone: milestone, Revision: milestone, Verdict: "accept", Summary: "Milestone ready."}
-				if strings.Contains(turn.Input, "review.branch_name") && strings.Contains(turn.Input, "review.push") {
-					name, push := fmt.Sprintf("milestone/m%d", milestone), true
-					accepted.BranchName, accepted.Push = &name, &push
-				}
 				return jsonTurn(leadTurn{Done: true, Review: accepted})
 			}
 			return nil, fmt.Errorf("unexpected role %s", opts.Role)
@@ -205,36 +193,29 @@ func sshRemote(t *testing.T, root, folder, path string) {
 	gittest.Git(t, folder, "config", "ssh.variant", "simple")
 }
 
-// A milestone branch is pushed to any remote Git accepts, without GitHub.
+// Without GitHub the finished work goes online on the app's branch, and the
+// customer merges it there. Their folder gets it with the milestone.
 func TestPushingToAnyGitHostNeedsNoGitHub(t *testing.T) {
 	t.Parallel()
-	var bare string
-	p := newAnyRemoteProject(t, true, func(root string) string {
-		sshRemote(t, root, filepath.Join(root, "project"), "team/app.git")
-		bare = filepath.Join(root, "team/app.git")
-		return "ssh://git@gitlab.example/team/app.git"
-	})
-	before := gittest.Git(t, p.folder, "rev-parse", "HEAD")
+	p := newOnlineProject(t, "ssh://git@gitlab.example/team/app.git")
+	before := gittest.Git(t, p.online, "rev-parse", "main")
 	p.run(t)
-	first := gittest.Git(t, bare, "rev-parse", "refs/heads/milestone/m1")
-	if got := gittest.Git(t, p.folder, "rev-parse", "refs/heads/milestone/m1"); got != first {
-		t.Fatalf("pushed branch %s differs from the local one %s", first, got)
+	branch := strings.TrimSpace(gittest.Git(t, p.online, "branch", "--list", "--format=%(refname:short)", "slop-machine/milestone-1-*"))
+	first := gittest.Git(t, p.online, "rev-parse", branch)
+	if gittest.Git(t, p.folder, "rev-parse", "HEAD") != first {
+		t.Fatal("the folder doesn't have the commit that is online")
 	}
-	chat := p.chat(t)
-	if !strings.Contains(chat, "milestone/m1") || !strings.Contains(chat, "Pushed") || strings.Contains(strings.ToLower(chat), "pull request") {
-		t.Fatalf("chat does not say the branch was pushed, or mentions a pull request:\n%s", chat)
+	if chat := p.chat(t); !strings.Contains(chat, "on the branch "+branch) || strings.Contains(chat, "pull request") || strings.Contains(chat, "merged into") {
+		t.Fatalf("the chat doesn't say where the work is online:\n%s", chat)
 	}
 	p.next(t)
 	p.run(t)
-	second := gittest.Git(t, bare, "rev-parse", "refs/heads/milestone/m2")
-	if gittest.Git(t, bare, "rev-parse", second+"^") != first {
-		t.Fatal("the second milestone did not stack on the first pushed branch")
+	expectDelivered(t, p.folder, "m1.txt", "m2.txt")
+	if gittest.Git(t, p.online, "rev-parse", "slop-machine/milestone-2-"+branch[len(branch)-6:]+"^") != first {
+		t.Fatal("the second milestone doesn't build on the first one")
 	}
-	if strings.Contains(strings.ToLower(p.chat(t)), "pull request") {
-		t.Fatalf("chat mentions a pull request:\n%s", p.chat(t))
-	}
-	if gittest.Git(t, p.folder, "rev-parse", "HEAD") != before || gittest.Git(t, bare, "rev-parse", "refs/heads/main") != before {
-		t.Fatal("pushing moved the operator's branch or the upstream")
+	if gittest.Git(t, p.online, "rev-parse", "main") != before {
+		t.Fatal("the app moved main itself")
 	}
 }
 
@@ -267,10 +248,7 @@ func TestLocalDeliveryWithoutRemoteOrPushing(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			if branches := gittest.Git(t, p.folder, "branch", "--list", "milestone/*"); branches != "" {
-				t.Fatalf("local delivery made milestone branches: %s", branches)
-			}
-			if chat := strings.ToLower(p.chat(t)); strings.Contains(chat, "pull request") || strings.Contains(chat, "pushed") {
+			if chat := strings.ToLower(p.chat(t)); strings.Contains(chat, "pull request") || strings.Contains(chat, "online") {
 				t.Fatalf("local delivery talks about pushing:\n%s", chat)
 			}
 		})

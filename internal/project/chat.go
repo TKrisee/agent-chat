@@ -270,8 +270,8 @@ func hideSecrets(text string) string {
 }
 
 // leadChat is what every Lead turn sees of the chat: who takes part, its open
-// questions and the latest messages, also the ones between the customer and
-// a worker. The messages the turn is about are in its own prompt, and a
+// questions, where the finished work is, and the latest messages, also the
+// ones between the customer and a worker. The messages the turn is about are in its own prompt, and a
 // command that is answered beside the work, such as /learn, has its own turn.
 func (e *Engine) leadChat(ctx context.Context, s *projectState, at *seat) (string, error) {
 	members, err := e.chatMembers(ctx, s.ProjectID, leadID(s.ProjectID))
@@ -312,6 +312,7 @@ func (e *Engine) leadChat(ctx context.Context, s *projectState, at *seat) (strin
 			}
 		}
 	}
+	text += e.whereWorkIs(ctx, s)
 	if log != "" {
 		text += "\nThe project chat before this:\n" + log
 	}

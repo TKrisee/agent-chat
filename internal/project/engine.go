@@ -52,34 +52,36 @@ type Config struct {
 }
 
 type Engine struct {
-	cfg      Config
-	schemas  map[string][]byte
-	prompts  map[string]string
-	wake     chan struct{}
-	slots    chan struct{}
-	heavy    chan struct{} // places for commands that may take long
-	leadMu   sync.Mutex
-	leads    map[string]runner.Channel
-	leadMCP  map[string]string
-	activeMu sync.Mutex
-	active   map[string]func(command string) // passes a control to a project's running job
-	live     map[string]*liveTurn            // running turns by member
-	given    map[string]bool                 // waiting messages an agent has, by message
-	unheard  map[string]bool                 // the customer's messages a busy Lead didn't hear in time: true until answerOnce has answered
-	patience time.Duration                   // how long the customer waits for that
-	seats    map[string]bool                 // projects whose Lead is at work, by channel
-	handed   map[string][]stateChange        // changes for the job that writes the project's state, by channel
-	builds   map[string]chan struct{}        // running builds, by channel
-	tests    map[string]*testRun             // the Tester's runs since the app started, by project
-	reviews  map[string]int                  // parts the Reviewer looks at now, by project
-	idle     map[string]idling               // projects with free workers, by channel; only the run loop uses it
+	cfg       Config
+	schemas   map[string][]byte
+	prompts   map[string]string
+	wake      chan struct{}
+	slots     chan struct{}
+	heavy     chan struct{} // places for commands that may take long
+	leadMu    sync.Mutex
+	leads     map[string]runner.Channel
+	leadMCP   map[string]string
+	activeMu  sync.Mutex
+	active    map[string]func(command string) // passes a control to a project's running job
+	live      map[string]*liveTurn            // running turns by member
+	given     map[string]bool                 // waiting messages an agent has, by message
+	unheard   map[string]bool                 // the customer's messages a busy Lead didn't hear in time: true until answerOnce has answered
+	patience  time.Duration                   // how long the customer waits for that
+	seats     map[string]bool                 // projects whose Lead is at work, by channel
+	handed    map[string][]stateChange        // changes for the job that writes the project's state, by channel
+	builds    map[string]chan struct{}        // running builds, by channel
+	tests     map[string]*testRun             // the Tester's runs since the app started, by project
+	reviews   map[string]int                  // parts the Reviewer looks at now, by project
+	idle      map[string]idling               // projects with free workers, by channel; only the run loop uses it
+	settling  time.Duration                   // how long GitHub gets to start a new commit's checks
+	publishAt map[string]time.Time            // when finished work that isn't online yet is tried again, by channel
+	behind    map[string]int                  // finished changes the customer's folder doesn't have, by project
 }
 
 type projectState struct {
-	Wait                 *operatorWait                      `json:",omitempty"`
-	BranchMode           *milestoneBranchMode               `json:",omitempty"`
-	BranchHistory        map[string][]milestoneBranchRecord `json:",omitempty"`
-	Members              []memberState                      `json:",omitempty"`
+	Wait                 *operatorWait `json:",omitempty"`
+	BranchMode           *onlineMode   `json:",omitempty"`
+	Members              []memberState `json:",omitempty"`
 	mu                   sync.Mutex
 	copied               bool // read by a talk; only the project's own job saves
 	ProjectID, ChannelID string
@@ -257,6 +259,7 @@ func newEngine(cfg Config) *Engine {
 		leads: map[string]runner.Channel{}, leadMCP: map[string]string{}, active: map[string]func(string){},
 		live: map[string]*liveTurn{}, given: map[string]bool{}, unheard: map[string]bool{}, patience: 20 * time.Second, seats: map[string]bool{},
 		handed: map[string][]stateChange{}, builds: map[string]chan struct{}{}, reviews: map[string]int{}, idle: map[string]idling{},
+		settling: 15 * time.Second, publishAt: map[string]time.Time{}, behind: map[string]int{},
 	}
 }
 
@@ -305,6 +308,13 @@ func (e *Engine) Run(stop context.Context) (runErr error) {
 	if err := e.reconcileCleanup(ctx); err != nil {
 		return err
 	}
+	states, err := e.load(ctx)
+	if err != nil {
+		return err
+	}
+	for _, state := range states {
+		e.noteFolders(ctx, state)
+	}
 	type done struct {
 		key, id    string
 		err        error
@@ -314,8 +324,7 @@ func (e *Engine) Run(stop context.Context) (runErr error) {
 	busy := map[string]bool{}
 	failed := map[string]bool{}
 	resting := map[string]*leadRests{} // the Leads out of allowance, by channel
-	stackChecked := map[string]bool{}
-	deferred := map[string]bool{} // jobs whose next step needs the Lead, which still has messages to read
+	deferred := map[string]bool{}      // jobs whose next step needs the Lead, which still has messages to read
 	talks := 0
 	start := func(key, id string, interruptible bool, job func(context.Context) error) {
 		busy[key] = true
@@ -372,6 +381,7 @@ func (e *Engine) Run(stop context.Context) (runErr error) {
 		case <-e.cfg.Store.ProjectAccessChanges():
 			e.activeMu.Lock()
 			building := slices.Collect(maps.Keys(e.builds))
+			clear(e.publishAt)
 			e.activeMu.Unlock()
 			for _, channel := range building { // the others look below
 				e.hand(channel, e.reconcileManualAccessQuestions)
@@ -561,8 +571,7 @@ func (e *Engine) Run(stop context.Context) (runErr error) {
 				}
 				w := state.Wait
 				unpostedQuestion := w.asks() && w.CardID == ""
-				stack := state.Done && !stackChecked[key] && state.unresolvedStack()
-				runnable := state.Control == "" && ((unpostedQuestion || !state.Done && !e.parked(ctx, state)) || stack)
+				runnable := state.Control == "" && (unpostedQuestion || !state.Done && !e.parked(ctx, state))
 				if until := state.until(); !failed[state.ProjectID] && state.Control == "" && !until.IsZero() {
 					if !until.After(now) {
 						runnable = true
@@ -571,8 +580,16 @@ func (e *Engine) Run(stop context.Context) (runErr error) {
 					}
 				}
 				if !failed[state.ProjectID] && runnable {
-					stackChecked[key] = stackChecked[key] || stack
 					start(key, state.ProjectID, true, func(jobCtx context.Context) error { return e.execute(jobCtx, state) })
+				} else if state.online() && state.BranchMode.Left && !state.onHold() {
+					if at := e.publishesAt(state); at.After(now) {
+						wakeAt(at)
+						continue
+					}
+					start(key, state.ProjectID, true, func(jobCtx context.Context) error {
+						e.publish(jobCtx, state, func(step func() error) error { return step() })
+						return nil
+					})
 				}
 			}
 			wakeTimer.Stop()

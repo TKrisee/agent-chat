@@ -3,7 +3,6 @@ package workspace
 import (
 	"context"
 	"fmt"
-	"strings"
 )
 
 // ChildDelivery is a submodule's part of a delivery. Parent == Candidate
@@ -14,24 +13,32 @@ type ChildDelivery struct {
 	Parent, Candidate string
 }
 
-// Onto is where a milestone that goes on its own branch is delivered: the
-// project's branch, without its name yet, at the base the workers started
-// from, and the earlier milestone branches its submodule branches may build
-// on. Without it a delivery goes on the operator's checked-out branch.
-type Onto struct {
-	Branch   MilestoneBranch
-	Previous []MilestoneBranch
-}
-
 // PrepareDelivery makes the milestone, the changes between anchor and tip,
 // one commit on anchor in the project and in each submodule it changed, for
 // the caller to review before Deliver. These are the files the workers
-// checked. onto names the milestone's own branch, if it goes on one.
-func (m *Manager) PrepareDelivery(ctx context.Context, project Project, anchor, tip, subject string, onto *Onto) (Delivery, error) {
+// checked.
+func (m *Manager) PrepareDelivery(ctx context.Context, project Project, anchor, tip, subject string) (Delivery, error) {
 	delivery := Delivery{TargetRef: project.TargetRef, Anchor: anchor, Tip: tip, Parent: anchor}
-	err := m.makeCandidate(ctx, project, &delivery, subject, nil)
-	if err == nil && onto != nil {
-		delivery.Branches, err = m.milestoneBranches(ctx, delivery, *onto)
+	return delivery, m.makeCandidate(ctx, project, &delivery, subject, nil)
+}
+
+// DeliverAsIs delivers candidate, finished work that is in the upstream or on
+// its way there, with the commits it has.
+func (m *Manager) DeliverAsIs(ctx context.Context, project Project, anchor, tip, candidate string) (Delivery, error) {
+	delivery := Delivery{TargetRef: project.TargetRef, Anchor: anchor, Tip: tip, Parent: anchor, Candidate: candidate}
+	if err := m.verifyProject(ctx, project); err != nil || len(project.Submodules) == 0 {
+		return delivery, err
+	}
+	if err := m.verifyAttachedSubmodules(ctx, project); err != nil {
+		return delivery, err
+	}
+	old, err := m.boundLinks(ctx, project, "HEAD")
+	if err != nil {
+		return delivery, err
+	}
+	links, err := m.boundLinks(ctx, project, candidate)
+	for _, s := range project.Submodules {
+		delivery.Children = append(delivery.Children, ChildDelivery{Path: s.Path, Repository: s.Repository, Parent: old[s.Path], Candidate: links[s.Path]})
 	}
 	return delivery, err
 }
@@ -102,40 +109,22 @@ const (
 	Ready     = "ready"
 )
 
-// move is one branch a delivery moves to its candidate. A milestone branch
-// moves from the commit from, or is new when that is empty. A checked-out
-// branch moves from wherever it can fast-forward.
+// move is one checked-out branch a delivery moves forward to its candidate.
 type move struct {
-	repo       Project
-	path, ref  string
-	from, to   string
-	checkedOut bool
+	repo          Project
+	path, ref, to string
 }
 
 // moves lists the branches a delivery moves, submodules first and the
-// project last, since the project records its submodules' new commits: the
-// checked-out branches, or the milestone branches once they are named.
-func (d Delivery) moves(p Project) ([]move, error) {
+// project last, since the project records its submodules' new commits.
+func (d Delivery) moves(p Project) []move {
 	var out []move
-	if len(d.Branches) != 0 {
-		for _, b := range d.Branches {
-			repo, err := milestoneRepository(p, b)
-			if err != nil {
-				return nil, err
-			}
-			if b.Name == "" {
-				return nil, fmt.Errorf("%w: the milestone branch has no name yet", ErrPending)
-			}
-			out = append(out, move{repo: repo, path: b.Path, ref: "refs/heads/" + b.Name, from: b.Previous, to: b.Candidate})
-		}
-		return out, nil
-	}
 	for _, c := range d.Children {
 		if c.Parent != c.Candidate {
-			out = append(out, move{repo: c.Repository, path: c.Path, ref: c.Repository.TargetRef, to: c.Candidate, checkedOut: true})
+			out = append(out, move{repo: c.Repository, path: c.Path, ref: c.Repository.TargetRef, to: c.Candidate})
 		}
 	}
-	return append(out, move{repo: p, ref: p.TargetRef, to: d.Candidate, checkedOut: true}), nil
+	return append(out, move{repo: p, ref: p.TargetRef, to: d.Candidate})
 }
 
 // at reads where the move's branch is, "" when there is no such branch, and
@@ -155,20 +144,13 @@ func (m *Manager) DeliveryState(ctx context.Context, project Project, d Delivery
 	if err := m.verifyProject(ctx, project); err != nil {
 		return "", err
 	}
-	moves, err := d.moves(project)
-	if err != nil {
-		return "", err
-	}
+	moves := d.moves(project)
 	if _, done := m.at(ctx, moves[len(moves)-1]); done {
 		return Delivered, nil
 	}
 	for _, mv := range moves {
-		switch tip, done := m.at(ctx, mv); {
-		case done, mv.checkedOut && m.isAncestor(ctx, mv.repo.Folder, tip, mv.to), !mv.checkedOut && tip == mv.from:
-		case mv.checkedOut:
+		if tip, done := m.at(ctx, mv); !done && !m.isAncestor(ctx, mv.repo.Folder, tip, mv.to) {
 			return Moved, nil
-		default:
-			return "", fmt.Errorf("%w: the branch %s already exists or moved", ErrPending, strings.TrimPrefix(mv.ref, "refs/heads/"))
 		}
 	}
 	return Ready, nil
@@ -180,30 +162,21 @@ func (m *Manager) isAncestor(ctx context.Context, folder, commit, tip string) bo
 }
 
 // Deliver moves each branch that doesn't have its candidate yet, submodules
-// first. A checked-out branch moves with `git merge --ff-only`, so Git
-// refuses rather than overwrite anything. Running it again after a crash
-// finishes what is left.
+// first, with `git merge --ff-only`, so Git refuses rather than overwrite
+// anything. Running it again after a crash finishes what is left.
 func (m *Manager) Deliver(ctx context.Context, project Project, d Delivery) error {
-	moves, err := d.moves(project)
-	if err != nil {
-		return err
-	}
-	for _, mv := range moves {
+	for _, mv := range d.moves(project) {
 		tip, done := m.at(ctx, mv)
-		switch {
-		case done:
+		if done {
 			continue
-		case mv.checkedOut && !m.isAncestor(ctx, mv.repo.Folder, tip, mv.to), !mv.checkedOut && tip != mv.from:
-			return fmt.Errorf("%w: %s moved", ErrStale, mv.ref)
-		case mv.checkedOut:
-			if _, err := m.TargetTip(ctx, mv.repo); err != nil {
-				return branchError(mv.path, err)
-			}
-			err = m.fastForward(ctx, mv)
-		default:
-			err = m.moveBranch(ctx, mv)
 		}
-		if err != nil {
+		if !m.isAncestor(ctx, mv.repo.Folder, tip, mv.to) {
+			return fmt.Errorf("%w: %s moved", ErrStale, mv.ref)
+		}
+		if _, err := m.TargetTip(ctx, mv.repo); err != nil {
+			return branchError(mv.path, err)
+		}
+		if err := m.fastForward(ctx, mv); err != nil {
 			return err
 		}
 	}

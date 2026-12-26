@@ -39,14 +39,10 @@ func (e *DeliveryRefusedError) AddFolder(folder string, other *DeliveryRefusedEr
 // to make in the operator's folders would go through, before anything is
 // written.
 func (m *Manager) CheckDelivery(ctx context.Context, p Project, d Delivery) error {
-	moves, err := d.moves(p)
-	if err != nil {
-		return err
-	}
 	refused := &DeliveryRefusedError{}
-	for _, mv := range moves {
+	for _, mv := range d.moves(p) {
 		tip, done := m.at(ctx, mv)
-		if done || !mv.checkedOut {
+		if done {
 			continue
 		}
 		if _, err := m.TargetTip(ctx, mv.repo); err != nil {

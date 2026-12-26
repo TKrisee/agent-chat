@@ -795,7 +795,7 @@ func TestTheContextIsWrittenFromSeveralSidesAtOnce(t *testing.T) {
 func TestTheWorkGoesOnAfterARestartBesideAnUnansweredMessage(t *testing.T) {
 	t.Parallel()
 	f := newChatFixture(t)
-	f.state.BranchMode = &milestoneBranchMode{Number: 1}
+	f.state.BranchMode = &onlineMode{Number: 1}
 	if err := f.save(t.Context(), f.state); err != nil {
 		t.Fatal(err)
 	}

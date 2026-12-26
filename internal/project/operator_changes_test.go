@@ -350,12 +350,7 @@ func TestOperatorChoicesRunAtOnceAndNeverOnAnEditedFile(t *testing.T) {
 // the work. The operator's other local commits stay on their computer.
 func TestWithPushingOnOnlyTheChosenCommitTravels(t *testing.T) {
 	t.Parallel()
-	var bare string
-	p := newAnyRemoteProject(t, true, func(root string) string {
-		sshRemote(t, root, filepath.Join(root, "project"), "team/app.git")
-		bare = filepath.Join(root, "team/app.git")
-		return "ssh://git@host.example/team/app.git"
-	})
+	p := newOnlineProject(t, "ssh://git@github.com/example/app.git")
 	gittest.Commit(t, p.folder, gittest.Files{"Private.md": "not for the agents\n"})
 	gittest.Write(t, p.folder, "Notes.md", "plan\n")
 	p.state.Plan.Parts[0].Check.Command = `test "$(cat Notes.md m1.txt)" = "$(printf 'plan\ndone')"`
@@ -369,8 +364,8 @@ func TestWithPushingOnOnlyTheChosenCommitTravels(t *testing.T) {
 		}), err
 	})}}
 	p.run(t)
-	if files := gittest.Git(t, bare, "ls-tree", "-r", "--name-only", "refs/heads/milestone/m1"); files != "Notes.md\nREADME.md\nm1.txt" {
-		t.Fatalf("the pushed branch holds %q", files)
+	if files := gittest.Git(t, p.online, "ls-tree", "-r", "--name-only", "main"); files != "Notes.md\nREADME.md\nm1.txt" {
+		t.Fatalf("main holds %q online", files)
 	}
 }
 

@@ -78,8 +78,6 @@ func resolvePermission(ctx context.Context, tx *sql.Tx, channelID string, req Pe
 INSERT INTO project_mcp(project_id,server_id,lead,worker) VALUES(?,?,?,?)
 ON CONFLICT(project_id,server_id) DO UPDATE SET lead=excluded.lead,worker=excluded.worker`,
 			project.ID, req.ServerID, roles.Lead, roles.Worker)
-	case "push":
-		_, err = tx.ExecContext(ctx, "UPDATE projects SET push=? WHERE id=?", PushAllowed, project.ID)
 	case "workerCommandsOutsideSandbox":
 		_, err = tx.ExecContext(ctx, "UPDATE projects SET checks_outside_sandbox=1 WHERE id=?", project.ID)
 	case "useHomeFolder":

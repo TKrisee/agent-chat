@@ -159,7 +159,7 @@ export function SettingsView({ s, engine, update }: { s: Snapshot; engine: Engin
           <Select class="wide-select" label="Desktop notifications" value={st.notifications}
             options={[{ value: 'mentions_deliveries', label: 'Mentions and deliveries' }, { value: 'off', label: 'Off' }]}
             onChange={v => void save({ notifications: v as Settings['notifications'] }, 'Notifications')} /></div>
-        <div class="setting"><div><h2>Upload finished work</h2><p>Finished milestones go online if the project is hosted, for example on GitHub. There the lead also merges them. Each project can choose differently.</p></div>
+        <div class="setting"><div><h2>Upload finished work</h2><p>Each finished task goes online if the project is hosted, for example on GitHub. There the app also merges it into the main branch. Your own commits that the work was built on go with it. Each project can choose differently.</p></div>
           <Switch on={st.allowPush} label="Upload finished work" set={v => void save({ allowPush: v }, 'Upload finished work')} /></div>
       </section>
       <section class="sectionbox"><h2>New projects</h2>

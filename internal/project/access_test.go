@@ -157,7 +157,7 @@ func TestAccessCardOnlyForConcreteNeeds(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
 	e, state, _ := checkedDelivery(t)
-	for cause, kind := range map[*accessNeed]string{{access: "outside_sandbox"}: "workerCommandsOutsideSandbox", {access: "push"}: "push",
+	for cause, kind := range map[*accessNeed]string{{access: "outside_sandbox"}: "workerCommandsOutsideSandbox",
 		{access: "home_folder"}: "useHomeFolder"} {
 		wait, err := e.accessWait(ctx, state, cause)
 		if err != nil || wait == nil || wait.Payload.Grant.Kind != kind || wait.Payload.Grant.ProjectID != state.ProjectID {
@@ -304,97 +304,27 @@ func TestAllowTurnedOffAgainAsksWithANewCard(t *testing.T) {
 	}
 }
 
-// Pushing turned off while the worker runs: the checked change is prepared
-// without the network, the milestone asks on the push card at delivery,
-// and after Deny it is delivered locally on its branch, nothing
-// is pushed, and the run goes on.
+// Pushing turned off while the worker runs: nothing goes online any more, and
+// the milestone is delivered into the operator's folder without a question.
 func TestPushTurnedOffWhileTheWorkerRunsDeliversLocally(t *testing.T) {
 	t.Parallel()
-	var bare string
-	p := newAnyRemoteProject(t, true, func(root string) string {
-		sshRemote(t, root, filepath.Join(root, "project"), "team/app.git")
-		bare = filepath.Join(root, "team/app.git")
-		return "ssh://git@host.example/team/app.git"
-	})
-	ctx := t.Context()
+	p := newOnlineProject(t, "ssh://git@host.example/team/app.git")
 	off := false
-	// Pushing is turned off when the worker's session opens, after the
-	// milestone started on a branch to push.
-	turnOff := scriptedRunner(func(session context.Context, opts runner.SessionOptions) (runner.Channel, error) {
+	p.engine.cfg.Runner = &runner.Router{Providers: map[string]runner.Runner{"codex": scriptedRunner(func(session context.Context, opts runner.SessionOptions) (runner.Channel, error) {
 		if opts.Role == "worker" {
-			if _, err := p.db.UpdateSettingsWithCatalog(ctx, store.SettingsPatch{AllowPush: &off}, nil); err != nil {
+			if _, err := p.db.UpdateSettingsWithCatalog(t.Context(), store.SettingsPatch{AllowPush: &off}, nil); err != nil {
 				t.Error(err)
 			}
 		}
 		return p.fake.Open(session, opts)
-	})
-	p.engine.cfg.Runner = &runner.Router{Providers: map[string]runner.Runner{"codex": turnOff}}
-	if err := p.engine.execute(ctx, p.state); err != nil {
-		t.Fatal(err)
+	})}}
+	p.run(t)
+	if remote := gittest.Git(t, p.online, "branch", "--list", "slop-machine/*"); remote != "" {
+		t.Fatalf("pushed without permission: %s", remote)
 	}
-	wait := p.state.Wait
-	if p.state.Delivery == nil || wait == nil || wait.Payload.Grant.Kind != "push" || wait.CardID == "" {
-		t.Fatalf("wanted the push card during delivery: delivery=%v wait=%+v", p.state.Delivery != nil, wait)
-	}
-	answer, err := p.db.QueueAnswer(ctx, wait.CardID, "no", "", "decline_permission")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := p.engine.answerCard(ctx, p.state, answer); err != nil || p.engine.parked(ctx, p.state) {
-		t.Fatalf("Deny stopped the run: %v wait=%+v", err, p.state.Wait)
-	}
-	if err := p.engine.execute(ctx, p.state); err != nil {
-		t.Fatal(err)
-	}
-	if !p.state.Done || p.state.Delivery != nil || p.engine.parked(ctx, p.state) {
-		t.Fatalf("the milestone was not delivered locally: done=%v wait=%+v", p.state.Done, p.state.Wait)
-	}
-	if local := gittest.Git(t, p.folder, "branch", "--list", "milestone/m1"); local == "" {
-		t.Fatal("the milestone branch was not delivered locally")
-	}
-	if remote := gittest.Git(t, bare, "branch", "--list", "milestone/*"); remote != "" {
-		t.Fatalf("a declined push was pushed: %s", remote)
-	}
-	if cards, err := p.db.OpenQuestions(ctx, p.state.ChannelID); err != nil || len(cards) != 0 {
-		t.Fatalf("the declined push asked again: %d %v", len(cards), err)
-	}
-	if !slices.ContainsFunc(p.state.Assumptions, func(a string) bool { return strings.Contains(a, "Deny") }) {
-		t.Fatalf("the Lead was not told about the no: %q", p.state.Assumptions)
-	}
-}
-
-// A Deny on pushing that is asked again in the same milestone, now
-// during the delivery, delivers locally as well instead of pausing.
-func TestReusedPushDeclineDuringDeliveryDeliversLocally(t *testing.T) {
-	t.Parallel()
-	ctx := t.Context()
-	e, state, _ := checkedDelivery(t)
-	db := e.cfg.Store
-	delivery := state.Delivery
-	if delivery == nil || delivery.Review.Review == nil {
-		t.Fatal("fixture has no reviewed delivery")
-	}
-	push := true
-	delivery.Review.Review.Push = &push
-	state.Delivery = nil
-	need := &accessNeed{access: "push"}
-	if asked, err := e.pauseForPermission(ctx, state, need, ""); err != nil || !asked {
-		t.Fatalf("the push need did not ask: %v %v", asked, err)
-	}
-	card := state.Wait.CardID
-	answer, err := db.QueueAnswer(ctx, card, "no", "", "decline_permission")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := db.ResolveQuestion(ctx, card, answer.ID); err != nil {
-		t.Fatal(err)
-	}
-	state.Wait, state.Delivery = nil, delivery
-	if asked, err := e.pauseForPermission(ctx, state, need, ""); err != nil || !asked {
-		t.Fatalf("the push need during delivery did not settle: %v %v", asked, err)
-	}
-	if state.Wait.asks() || e.parked(ctx, state) || delivery.Review.Review.Push == nil || *delivery.Review.Review.Push {
-		t.Fatalf("the reused no did not deliver locally: wait=%+v", state.Wait)
+	expectDelivered(t, p.folder, "m1.txt")
+	if cards, err := p.db.OpenQuestions(t.Context(), p.state.ChannelID); err != nil || len(cards) != 0 {
+		t.Fatalf("the app asked about pushing: %d %v", len(cards), err)
 	}
 }
 

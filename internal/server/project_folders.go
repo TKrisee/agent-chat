@@ -73,3 +73,41 @@ func (s *Server) addProjectFolder(ctx context.Context, projectID, path string) (
 	}
 	return s.Store.AddProjectFolder(ctx, projectID, root, common, mainCommon)
 }
+
+// projectFolder brings the finished work into the project's own folder.
+func (s *Server) projectFolder(w http.ResponseWriter, r *http.Request) {
+	var input struct {
+		ProjectID string `json:"projectId"`
+		PutAside  bool   `json:"putAside"`
+	}
+	if !decodeBody(w, r, &input) {
+		return
+	}
+	if s.UpdateFolder == nil {
+		writeError(w, http.StatusConflict, "Start Slop Machine with agent runs enabled before updating a project's folder.")
+		return
+	}
+	pending, err := s.Store.ProjectRemovalPending(r.Context(), input.ProjectID)
+	if err != nil {
+		s.writeStoreError(w, err)
+		return
+	}
+	if pending {
+		writeError(w, http.StatusConflict, "This project is queued for removal.")
+		return
+	}
+	update, err := s.UpdateFolder(r.Context(), input.ProjectID, input.PutAside)
+	if errors.Is(err, store.ErrNotFound) {
+		s.writeStoreError(w, err)
+		return
+	}
+	if err != nil {
+		s.Logger.Error("could not update a project's folder", "error", err)
+		writeError(w, http.StatusConflict, "Your folder could not be updated: "+err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, struct {
+		OK bool `json:"ok"`
+		store.FolderUpdate
+	}{true, update})
+}

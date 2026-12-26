@@ -50,18 +50,16 @@ const savedReason = "Saved by Slop Machine before removing the project"
 
 // RestoreImport saves the imported folder p and its submodules on the local
 // branch backup, puts each back on the branch and commit it had at import,
-// and deletes the app's integration ref, its submodule pins and its own
-// local branches while each still points at the commit the app left there.
-// It returns the folders whose backup branch holds something new and the
-// branches kept. Run again after it stopped halfway, each step finds in Git
-// what is done and goes on.
-func (m *Manager) RestoreImport(ctx context.Context, p Project, backup string, branches []MilestoneBranch) (saved, kept []string, err error) {
+// and deletes the app's own refs. It returns the folders whose backup branch
+// holds something new. Run again after it stopped halfway, each step finds in
+// Git what is done and goes on.
+func (m *Manager) RestoreImport(ctx context.Context, p Project, backup string) (saved []string, err error) {
 	if err := m.verifyProject(ctx, p); err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 	for _, child := range p.Submodules {
 		if err := m.verifySubmoduleIdentity(ctx, p, child); err != nil {
-			return nil, nil, err
+			return nil, err
 		}
 	}
 	git := func(r Submodule, args ...string) error {
@@ -80,21 +78,21 @@ func (m *Manager) RestoreImport(ctx context.Context, p Project, backup string, b
 	for _, r := range repos(p) {
 		head, err := m.resolve(ctx, r.Repository.Folder, "HEAD")
 		if err != nil {
-			return nil, nil, branchError(r.Path, err)
+			return nil, branchError(r.Path, err)
 		}
 		onto := []string{"switch", "--quiet", "-c", backup}
 		if exists(r, backupRef) {
 			onto = []string{"switch", "--quiet", "--no-overwrite-ignore", backup}
 		}
 		if err := git(r, onto...); err != nil {
-			return nil, nil, err
+			return nil, err
 		}
 		if err := git(r, "add", "-A"); err != nil {
-			return nil, nil, err
+			return nil, err
 		}
 		if git(r, "diff", "--cached", "--quiet") != nil {
 			if err := git(r, "commit", "--quiet", "--no-verify", "-m", savedReason); err != nil {
-				return nil, nil, err
+				return nil, err
 			}
 		}
 		merge := []string{"merge", "--quiet", "--no-verify", "--no-edit", "-s", "ours", "-m", savedReason, head}
@@ -102,7 +100,7 @@ func (m *Manager) RestoreImport(ctx context.Context, p Project, backup string, b
 			merge = append(merge, r.Repository.TargetRef)
 		}
 		if err := git(r, merge...); err != nil {
-			return nil, nil, err
+			return nil, err
 		}
 	}
 	// Each folder goes back to its branch at the import commit, or to the
@@ -118,15 +116,11 @@ func (m *Manager) RestoreImport(ctx context.Context, p Project, backup string, b
 			own = p.IntegrationRef
 		}
 		if err := git(r, append(append([]string{"switch", "--quiet", "--no-overwrite-ignore"}, back...), r.Gitlink)...); err != nil {
-			return nil, nil, err
+			return nil, err
 		}
-		if err := git(r, "update-ref", "--no-deref", "-d", own); err != nil {
-			return nil, nil, err
-		}
-		for _, branch := range branches {
-			ref := "refs/heads/" + branch.Name
-			if branch.Path == r.Path && git(r, "update-ref", "--no-deref", "-d", ref, branch.Candidate) != nil && exists(r, ref) {
-				kept = append(kept, branch.Name)
+		for _, ref := range []string{own, p.seenRef()} {
+			if err := git(r, "update-ref", "--no-deref", "-d", ref); err != nil {
+				return nil, err
 			}
 		}
 		// A backup still at the import commit holds nothing.
@@ -134,7 +128,7 @@ func (m *Manager) RestoreImport(ctx context.Context, p Project, backup string, b
 			saved = append(saved, r.Repository.Folder)
 		}
 	}
-	return saved, kept, nil
+	return saved, nil
 }
 
 // PutBackUncommitted puts the files that weren't committed when RestoreImport

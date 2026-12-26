@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"time"
 )
 
 // runningPart is a part whose worker is at work, until its result is in.
@@ -19,7 +20,7 @@ type runningPart struct {
 // what builds on it. A decision from the chat applies between two of these
 // steps: the parts a new plan drops stop, those it keeps run on, and its new
 // ones start at once. The worker slots bound how many run at the
-// same time across all projects.
+// same time across all projects. Beside that, finished parts go online.
 func (e *Engine) runParts(ctx context.Context, s *projectState, packet string) error {
 	if err := e.syncIntegration(ctx, s); err != nil {
 		return err
@@ -31,6 +32,17 @@ func (e *Engine) runParts(ctx context.Context, s *projectState, packet string) e
 	defer closeBuild()
 	running := map[string]*runningPart{}
 	finished := make(chan startedPart)
+	steps, published := make(chan func()), make(chan struct{})
+	turn := func(step func() error) error {
+		done := make(chan error, 1)
+		select {
+		case steps <- func() { done <- step() }:
+			return <-done
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+	fresh, publishing := true, false
 	revision := s.Plan.Revision
 	var failures error
 	for {
@@ -61,7 +73,19 @@ func (e *Engine) runParts(ctx context.Context, s *projectState, packet string) e
 				go func() { finished <- e.startPart(partCtx, s, part, packet) }()
 			}
 		}
-		if len(running) == 0 {
+		var look <-chan time.Time
+		if s.online() && !publishing && failures == nil && ctx.Err() == nil && !s.onHold() {
+			if wait := time.Until(e.publishesAt(s)); fresh || s.BranchMode.Left && wait <= 0 {
+				fresh, publishing = false, true
+				go func() {
+					e.publish(ctx, s, turn)
+					published <- struct{}{}
+				}()
+			} else if s.BranchMode.Left {
+				look = time.After(wait)
+			}
+		}
+		if len(running) == 0 && !publishing {
 			s.waitForDrops()
 			if err := errors.Join(ctx.Err(), failures); err != nil {
 				return err
@@ -77,6 +101,11 @@ func (e *Engine) runParts(ctx context.Context, s *projectState, packet string) e
 		case <-changed:
 			failures = errors.Join(failures, e.applyHanded(ctx, s))
 			s.setPause(ctx)
+		case step := <-steps:
+			step()
+		case <-published:
+			publishing = false
+		case <-look:
 		case item := <-finished:
 			part := running[item.result.part.ID]
 			part.stop()
@@ -86,6 +115,8 @@ func (e *Engine) runParts(ctx context.Context, s *projectState, packet string) e
 				if err := e.settlePart(ctx, s, item, packet); !errors.Is(err, errInputPending) {
 					failures = errors.Join(failures, err)
 				}
+				_, done := s.Completed[item.result.part.ID]
+				fresh = fresh || done
 			}
 			if s.onHold() { // by the third failure in a row
 				s.setPause(ctx)

@@ -146,6 +146,11 @@ export function httpEngine() {
     async stopLaunch(projectId: string) {
       await post('/api/launch/stop', { projectId });
     },
+    /** Brings the finished tasks into the project's own folder. `files` are the operator's unsaved ones in the way:
+     * nothing happened then, and putAside puts them aside for the update and back after it. */
+    async updateFolder(projectId: string, putAside: boolean) {
+      return post<{ files?: string[]; note?: string }>('/api/project/folder', { projectId, putAside });
+    },
     async openInbox(id: string) {
       await post('/api/inbox', { id });
     },

@@ -256,7 +256,7 @@ func TestOperatorChangesCommitAStagedSubmodulePointer(t *testing.T) {
 func TestOperatorCommitReachesWorkersAndPublishesLocallyOnce(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
-	m, p, _ := milestoneFixture(t)
+	m, p, _ := onlineProject(t)
 	anchor, err := m.InternalTip(ctx, p)
 	if err != nil {
 		t.Fatal(err)

@@ -122,11 +122,7 @@ func (e *Engine) undoProjectFolders(ctx context.Context, s *projectState) (text 
 			}
 			continue
 		}
-		var branches []workspace.MilestoneBranch
-		for _, record := range s.BranchHistory[repo.CommonDir] {
-			branches = append(branches, record.Branch)
-		}
-		saved, kept, err := e.cfg.Workspaces.RestoreImport(ctx, repo, backup, branches)
+		saved, err := e.cfg.Workspaces.RestoreImport(ctx, repo, backup)
 		if err == nil && len(saved) != 0 {
 			restored = append(restored, repo)
 		}
@@ -140,9 +136,6 @@ func (e *Engine) undoProjectFolders(ctx context.Context, s *projectState) (text 
 			lines = append(lines, "Put "+repo.Folder+" back to the version from when you added it. Nothing had changed there.")
 		default:
 			lines = append(lines, "Put "+repo.Folder+" back to the version from when you added it. What you had there is saved on the branch "+backup+" in "+strings.Join(saved, ", ")+".")
-		}
-		for _, name := range kept {
-			lines = append(lines, "Kept the branch "+name+" because it has commits Slop Machine didn't make.")
 		}
 	}
 	if failed {

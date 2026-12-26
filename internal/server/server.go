@@ -57,6 +57,10 @@ type Config struct {
 	Reacted            func(ctx context.Context, on store.Message, emoji string)
 	RulesChanged       func(ctx context.Context, channelID, news string)
 	RemoveProject      func(context.Context, string) error
+	// UpdateFolder brings the finished work into the project's folder, and
+	// FolderBehind counts what isn't in there yet.
+	UpdateFolder func(ctx context.Context, projectID string, putAside bool) (store.FolderUpdate, error)
+	FolderBehind func(projectID string) int
 	// InspectFolder returns a project member's canonical repository root
 	// and its Git common directory.
 	InspectFolder func(context.Context, string) (string, string, error)
@@ -183,6 +187,7 @@ func (s *Server) routes() *http.ServeMux {
 		"POST /api/mcp/servers/remove":        jsonRoute(s, s.removeMCPServer),
 		"POST /api/project":                   s.projectPreferences,
 		"POST /api/project/remove":            s.projectRemove,
+		"POST /api/project/folder":            s.projectFolder,
 		"POST /api/project/folders":           s.projectFolders,
 		"POST /api/project/folders/remove":    s.projectFolders,
 		"POST /api/inbox":                     jsonRoute(s, s.inbox),
@@ -313,7 +318,7 @@ func (s *Server) snapshot(w http.ResponseWriter, r *http.Request) {
 	}
 	snapshot.Usage = append(snapshot.Usage, s.applyRuntime(r.Context(), &snapshot.Settings)...)
 	for i := range snapshot.Projects {
-		s.applyLaunch(r.Context(), &snapshot.Projects[i])
+		s.applyLive(r.Context(), &snapshot.Projects[i])
 	}
 	writeJSON(w, http.StatusOK, struct {
 		store.Snapshot
@@ -525,7 +530,7 @@ func (s *Server) streamEvents(w http.ResponseWriter, r *http.Request, heartbeat 
 			case "settings.updated":
 				event.Data, err = reshape(event.Data, func(settings *store.Settings) { s.applyRuntime(r.Context(), settings) })
 			case "project.updated":
-				event.Data, err = reshape(event.Data, func(project *store.Project) { s.applyLaunch(r.Context(), project) })
+				event.Data, err = reshape(event.Data, func(project *store.Project) { s.applyLive(r.Context(), project) })
 			}
 			if err != nil {
 				return

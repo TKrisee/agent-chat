@@ -53,15 +53,6 @@ func (intent *deliveryIntent) member(id string) *memberDelivery {
 	return nil
 }
 
-// branches copies each folder's milestone branches as they stand.
-func (intent *deliveryIntent) branches() [][]workspace.MilestoneBranch {
-	out := make([][]workspace.MilestoneBranch, len(intent.Members))
-	for i, m := range intent.Members {
-		out[i] = slices.Clone(m.Candidate.Branches)
-	}
-	return out
-}
-
 // describe names each folder's candidate for the Lead.
 func (intent *deliveryIntent) describe(s *projectState) string {
 	var details []string
@@ -92,6 +83,8 @@ func (p plan) isSink(id string) bool {
 func (s *projectState) setAnchor(id, base string) { s.setStart(id, base, "") }
 
 func (s *projectState) setStart(id, base, carried string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	for i := range s.Members {
 		if s.Members[i].ID == id {
 			s.Members[i].Anchor, s.Members[i].Carried = base, carried
@@ -99,9 +92,9 @@ func (s *projectState) setStart(id, base, carried string) {
 	}
 }
 
-// prepareDelivery makes the milestone one commit in every folder it changed
-// and saves them as one draft, which the Lead then reviews. They hold the
-// files the workers checked.
+// prepareDelivery makes the milestone one commit in every folder it changed,
+// or takes the parts' own commits when they go online, and saves them as one
+// draft, which the Lead then reviews. They hold the files the workers checked.
 func (e *Engine) prepareDelivery(ctx context.Context, s *projectState) error {
 	intent := &deliveryIntent{}
 	var folders []workspace.Checkout
@@ -114,12 +107,12 @@ func (e *Engine) prepareDelivery(ctx context.Context, s *projectState) error {
 		if tip == member.Anchor {
 			continue // the milestone didn't change this folder
 		}
-		var onto *workspace.Onto
-		if s.branchMilestone() {
-			bound := s.BranchMode.Members[id]
-			onto = &bound
+		var candidate workspace.Delivery
+		if s.online() {
+			candidate, err = e.cfg.Workspaces.DeliverAsIs(ctx, member.Repository, member.Anchor, tip, tip)
+		} else {
+			candidate, err = e.cfg.Workspaces.PrepareDelivery(ctx, member.Repository, member.Anchor, tip, s.Plan.Milestone.Title)
 		}
-		candidate, err := e.cfg.Workspaces.PrepareDelivery(ctx, member.Repository, member.Anchor, tip, s.Plan.Milestone.Title, onto)
 		if err != nil {
 			return fmt.Errorf("%s: %w", member.Name, err)
 		}
@@ -153,10 +146,12 @@ func (e *Engine) prepareDelivery(ctx context.Context, s *projectState) error {
 // agents worked. Right before the delivery, Git puts the work on the newest
 // state of every folder that moved, and the check of every sink part runs
 // once more there, with the folders the milestone didn't change as the
-// operator has them now. (A milestone on its own branch starts every folder
-// from its milestone base, so those stay there.) Work that no longer fits
-// goes to the Lead.
+// operator has them now. Work that no longer fits goes to the Lead. Parts that
+// are online already stay as they are: they only join what the operator has.
 func (e *Engine) catchUp(ctx context.Context, s *projectState) error {
+	if s.online() {
+		return e.joinFolders(ctx, s)
+	}
 	intent := s.Delivery
 	caughtUp, others := map[string]workspace.Delivery{}, map[string]string{}
 	moved, commits := map[string]string{}, map[string]string{}
@@ -178,7 +173,7 @@ func (e *Engine) catchUp(ctx context.Context, s *projectState) error {
 			if commit = candidate.Candidate; candidate.Parent != member.Anchor {
 				moved[id] = candidate.Parent
 			}
-		} else if !s.branchMilestone() {
+		} else {
 			var err error
 			if commit, err = e.cfg.Workspaces.TargetTip(ctx, member.Repository); err != nil {
 				return err
@@ -220,6 +215,45 @@ func (e *Engine) catchUp(ctx context.Context, s *projectState) error {
 		if err := e.follow(ctx, s, id, base); err != nil {
 			return err
 		}
+	}
+	return e.save(ctx, s)
+}
+
+// joinFolders brings the milestone together with the operator's own commits
+// in every folder that has some. The project's private branch stays without
+// them: only the operator puts those online.
+func (e *Engine) joinFolders(ctx context.Context, s *projectState) error {
+	moved := false
+	for i := range s.Delivery.Members {
+		d := &s.Delivery.Members[i].Candidate
+		member, err := s.member(s.Delivery.Members[i].ID)
+		if err != nil {
+			return err
+		}
+		repo := member.Repository
+		state, err := e.cfg.Workspaces.DeliveryState(ctx, repo, *d)
+		if err != nil {
+			return err
+		}
+		if state != workspace.Moved {
+			continue
+		}
+		mine, err := e.cfg.Workspaces.TargetTip(ctx, repo)
+		if err != nil {
+			return err
+		}
+		both, err := e.join(ctx, s, repo, mine, d.Candidate, "They come from the operator's own commits in the project's folder. Keep what both sides are for.")
+		if err != nil {
+			return err
+		}
+		tree := d.Worktree
+		if *d, err = e.cfg.Workspaces.DeliverAsIs(ctx, repo, d.Anchor, d.Tip, both); err != nil {
+			return err
+		}
+		d.Worktree, moved = tree, true
+	}
+	if !moved {
+		return nil
 	}
 	return e.save(ctx, s)
 }
@@ -313,15 +347,13 @@ func (e *Engine) reviewDelivery(ctx context.Context, s *projectState) error {
 	evidence += s.reviews()
 	prompt := fmt.Sprintf("Review milestone %d revision %d against the candidate: %s. Context: %s. %s\nReturn review with the exact current revision. On acceptance include launch when the project can be tried: kind open with the path of a file to open, or kind run with the start command as argv (run in the project folder) and the local http://127.0.0.1:PORT URL it serves, and the folder it is in. Otherwise set launch to null. On accept and remaining milestones, return the very next plan with revision+1, current based_on_revision and empty changes lists. On final success use done=true and plan=null. On rework return a new revision of the same milestone.",
 		s.Plan.Milestone.Number, s.Plan.Revision, intent.describe(s), packet, evidence)
-	prompt += milestoneBranchReviewPrompt(s)
 	var output leadTurn
-	unnamed := intent.branches()
 	key := fmt.Sprintf("review:%d:%s", s.Plan.Revision, intent.Members[0].Candidate.Candidate)
 	if err := e.askLead(ctx, channel, s, at, "Reviewing milestone", prompt, &output, func() error {
 		if err := validateReview(s, output); err != nil {
 			return err
 		}
-		return e.checkReview(ctx, s, intent, unnamed, output)
+		return s.validateLaunch(intent, output.Review)
 	}); err != nil {
 		return err
 	}
@@ -332,38 +364,6 @@ func (e *Engine) reviewDelivery(ctx context.Context, s *projectState) error {
 	}
 	if s.Delivery == nil {
 		return e.flushCleanup(ctx, s)
-	}
-	return nil
-}
-
-// checkReview checks what an accepted review says about the candidates. A
-// milestone on its own branch gets the Lead's name for it, unless it has
-// one; a delivery into the operator's folders may name a launch.
-func (e *Engine) checkReview(ctx context.Context, s *projectState, intent *deliveryIntent, unnamed [][]workspace.MilestoneBranch, output leadTurn) error {
-	review := output.Review
-	if !s.branchMilestone() {
-		return s.validateLaunch(intent, review)
-	}
-	review.Launch = nil
-	if review.Verdict != "accept" {
-		return nil
-	}
-	name := ""
-	if review.BranchName != nil {
-		name = strings.TrimSpace(*review.BranchName)
-	}
-	for i := range intent.Members {
-		d := &intent.Members[i].Candidate
-		if d.Branches = slices.Clone(unnamed[i]); len(d.Branches) == 0 {
-			continue
-		}
-		member, err := s.member(intent.Members[i].ID)
-		if err != nil {
-			return err
-		}
-		if err := e.cfg.Workspaces.NameDelivery(ctx, member.Repository, d, name); err != nil {
-			return err
-		}
 	}
 	return nil
 }
@@ -460,10 +460,9 @@ func (e *Engine) deliver(ctx context.Context, s *projectState) error {
 	return e.finishDelivery(ctx, s)
 }
 
-// finishDelivery runs once every folder has its candidate: a milestone on
-// its own branch is pushed and gets its pull request when the Lead said so,
-// the next milestone starts from what was delivered, and one delivery
-// message says it all.
+// finishDelivery runs once every folder has its candidate: the next
+// milestone starts from what was delivered, and one delivery message says it
+// all.
 func (e *Engine) finishDelivery(ctx context.Context, s *projectState) error {
 	intent := s.Delivery
 	if err := e.bringBack(ctx, s, intent); err != nil {
@@ -480,19 +479,18 @@ func (e *Engine) finishDelivery(ctx context.Context, s *projectState) error {
 		if err != nil {
 			return err
 		}
-		if err := e.completeMilestonePush(ctx, s, member.Repository, &m.Candidate, review); err != nil {
-			return err
-		}
-		summary += milestoneBranchSummary(m.Candidate)
-		submodules = submodules || len(m.Candidate.Branches) == 0 && slices.ContainsFunc(m.Candidate.Children, func(c workspace.ChildDelivery) bool { return c.Parent != c.Candidate })
+		submodules = submodules || !s.online() && slices.ContainsFunc(m.Candidate.Children, func(c workspace.ChildDelivery) bool { return c.Parent != c.Candidate })
 		changed, err := e.cfg.Workspaces.ChangedFiles(ctx, member.Repository, m.Candidate.Anchor, m.Candidate.Tip)
 		if err != nil {
 			return err
 		}
-		// The next milestone starts from what was delivered.
-		base, err := e.cfg.Workspaces.AdoptDelivery(ctx, member.Repository, m.Candidate)
-		if err != nil {
-			return fmt.Errorf("%s: %w", member.Name, err)
+		// The next milestone starts from what was delivered, or from the parts
+		// as they are online.
+		base := m.Candidate.Tip
+		if !s.online() {
+			if base, err = e.cfg.Workspaces.AdoptDelivery(ctx, member.Repository, m.Candidate); err != nil {
+				return fmt.Errorf("%s: %w", member.Name, err)
+			}
 		}
 		s.setAnchor(m.ID, base)
 		if len(s.Members) == 1 {
@@ -526,6 +524,7 @@ func (e *Engine) finishDelivery(ctx context.Context, s *projectState) error {
 		return err
 	}
 	s.Delivery = nil
+	e.noteFolders(ctx, s)
 	s.Done = done
 	if intent.Review.Plan != nil {
 		applyRevision(s, *intent.Review.Plan)

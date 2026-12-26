@@ -40,7 +40,7 @@ export function ProjectWorkspace({ engine, project, pushDefault }: { engine: Eng
     <div class="ws-row"><b>Upload finished work</b>
       <Select class="push-select" label="Upload finished work" value={project.push} onChange={v => setPush(v as ProjectPush)}
         options={[{ value: 'inherit', label: `Default (${pushDefault ? 'allowed' : 'not allowed'})` }, { value: 'allowed', label: 'Allowed' }, { value: 'denied', label: 'Not allowed' }]} />
-      <p class="muted">{project.pushAllowed ? 'Finished milestones go online if the project is hosted, for example on GitHub. There the lead also merges them.' : 'Finished milestones stay on this computer.'}</p></div>
+      <p class="muted">{project.pushAllowed ? 'Each finished task goes online if the project is hosted, for example on GitHub. There the app also merges it into the main branch. Your own commits that the work was built on go with it.' : 'Finished work stays on this computer. When you allow it, each finished task goes online, with your own commits that it was built on.'}</p></div>
     {row('useHomeFolder', 'Use my home folder', 'Lets tools find your licences and sign-ins. The project\'s code can read them too.')}
     {row('checksOutsideSandbox', 'Run outside the sandbox', 'Needed for apps such as Unity (keep Unity Hub open). Agents can then read all your files, but still change only their copy of the project.')}
     <div class="ws-warm"><b>Worker copies start with</b>

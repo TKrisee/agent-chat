@@ -85,13 +85,12 @@ type planWorkspace struct {
 }
 
 type plan struct {
-	FollowUpPR string         `json:"follow_up_pr,omitempty"`
-	Workspace  *planWorkspace `json:"workspace,omitempty"`
-	Revision   int            `json:"revision"`
-	BasedOn    *int           `json:"based_on_revision"`
-	Milestone  milestone      `json:"milestone"`
-	Parts      []partSpec     `json:"parts"`
-	Changes    planChanges    `json:"changes"`
+	Workspace *planWorkspace `json:"workspace,omitempty"`
+	Revision  int            `json:"revision"`
+	BasedOn   *int           `json:"based_on_revision"`
+	Milestone milestone      `json:"milestone"`
+	Parts     []partSpec     `json:"parts"`
+	Changes   planChanges    `json:"changes"`
 }
 
 type imageRequest struct {
@@ -135,13 +134,11 @@ type startProposal struct {
 }
 
 type review struct {
-	Push       *bool             `json:"push"`
-	BranchName *string           `json:"branch_name"`
-	Milestone  int               `json:"milestone"`
-	Revision   int               `json:"revision"`
-	Verdict    string            `json:"verdict"`
-	Summary    string            `json:"summary_md"`
-	Launch     *store.LaunchSpec `json:"launch"`
+	Milestone int               `json:"milestone"`
+	Revision  int               `json:"revision"`
+	Verdict   string            `json:"verdict"`
+	Summary   string            `json:"summary_md"`
+	Launch    *store.LaunchSpec `json:"launch"`
 }
 
 // reply is a chat message of the Lead, to the customer or to the agents it
@@ -305,9 +302,6 @@ func absent(value *string) bool {
 // acyclic dependencies, known requirement ids, kept parts it can reuse, and
 // check commands it can run. Coverage, wording and sizes are the Lead's call.
 func validatePlan(next plan, previous *plan, expected milestone) error {
-	if next.FollowUpPR != "" && (previous == nil || previous.Milestone.Number != next.Milestone.Number || previous.FollowUpPR != next.FollowUpPR) {
-		return errors.New("a plan may only use a pull request offered for this operator follow-up")
-	}
 	if next.Workspace != nil {
 		if err := validateWarmFolders(next.Workspace.Folders); err != nil {
 			return err

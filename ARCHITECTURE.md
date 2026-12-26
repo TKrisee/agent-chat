@@ -149,7 +149,7 @@ The project's rules (`internal/project/rules.go`, table `project_rules`) are wha
 
 1. resumes a delivery that was in progress (`bringBack`, then `deliver`);
 2. has the Lead judge the operator's uncommitted files (`judgeOperatorChanges`, see below);
-3. decides whether the milestone goes on its own branch (`prepareMilestoneMode` in `milestone_branch.go`);
+3. decides whether the finished parts go online (`prepareMilestoneMode` in `publish.go`);
 4. writes the context packet (`contextPacket` in `turns.go`), with the Lead's notes in `Assumptions`, each under an ID (`noteID`) by which the Lead drops it when it no longer holds. It is long: a worker gets its goal, the text of its requirements and the project's rules in its first message, and searches the packet for the rest;
 5. runs the parts (`runParts` in `wave.go`).
 
@@ -221,7 +221,7 @@ A part whose check passes without changing a file is finished and has nothing to
 2. **Catching up.** `catchUp` is the one path for a branch the operator moved while the agents worked. `DeliveryState` asks Git, for each folder, whether the candidate is already delivered or no longer goes on the operator's branch. `workspace.CatchUp` puts a moved folder's work on the branch's newest commit. Then every sink part's check runs once more in the part's own copy, moved to those commits (`checkAgain`), with the folders the milestone didn't change as the operator has them now. A conflict or a failed check restarts the milestone on the new base and goes to the Lead like any failed work (`restart`).
 3. **Rehearsal.** `CheckDelivery` asks Git in every folder, before anything is written, whether the delivery would overwrite something (`git read-tree -m -u -n`, in `workspace/delivery_refusal.go`), and runs `git lfs fsck` when the project uses LFS. In a folder that refuses, `git merge --ff-only` refuses too and names all the files. An ignored file in the way is found only by the delivery itself.
 4. **Delivery.** `Deliver` fast-forwards each folder with `git merge --ff-only --no-overwrite-ignore --no-autostash`. Changed submodules go first.
-5. **Finish.** `finishDelivery` pushes or opens pull requests if the milestone is on a branch, adopts the delivered commit as the next base (`AdoptDelivery`), saves the delivery card, asks the Lead to learn from the milestone and applies the next plan.
+5. **Finish.** `finishDelivery` adopts the delivered commit as the next base (`AdoptDelivery`; when the parts go online, the integration branch just goes on), saves the delivery card, asks the Lead to learn from the milestone and applies the next plan.
 
 A started multi-folder delivery is finished rather than dropped (`deliveryStarted`, read from Git): the project pauses with Git's message and Resume finishes the other folders.
 
@@ -237,19 +237,22 @@ The same look runs when Git refuses a delivery because of the operator's files (
 
 The card lists the files with their state. Its buttons are **Commit**, **Put aside**, **Throw away** and **Leave**. Each runs one Git action (`SaveOperatorChanges` in `workspace/operator_git.go`: `commit`, `stash push`, or `stash push` and `stash drop`), and the delivery then continues by itself. A file's path is its ID everywhere. The card's own ID holds a digest of what its files contain (`FileContents`): "Leave" holds while it stays the same, and "Throw away" does nothing when it changed. Any other refusal from Git goes to the Lead as failed work.
 
-### 9. Branches, pushing and pull requests
+### 9. Online: a merge per finished part
 
-With pushing allowed and an upstream for every folder's checked-out branch, the milestone goes on its own branch, named by the Lead in its review (`NameDelivery`), and the operator's checked-out branch stays as it is. `MilestoneBase` (`workspace/milestone_branch.go`) decides where the branch starts: the fetched upstream, the newest earlier milestone branch that isn't in it yet, or the branch of the pull request it follows up.
+With pushing allowed and an upstream for every folder's checked-out branch, `prepareMilestoneMode` (`publish.go`) lets the milestone's parts go online one by one. The first milestone starts from the fetched upstream, and a later one joins it into the work so far (`milestoneBase`).
 
-Delivery creates or moves the local branch with `git fetch . <commit>:refs/heads/<name>`, which only moves it forward and refuses a branch that is checked out. `projectState.BranchHistory` keeps one record per branch, with its pull request.
+`runParts` starts `publish` beside the parts whenever one has finished. Steps that touch the project's state run between two steps of the build (`inTurn`). Projects without a running build publish from the engine's loop while `BranchMode.Left` is set. One pass over a folder (`publishFolder`) repeats these steps until its upstream holds the integration branch's tip:
 
-`completeMilestonePush` (`milestone_pr.go`) then works like this:
+1. **Look.** `workspace.Publications` fetches the upstream into the object database only, so the operator's remote-tracking refs stay as they are, and compares it with the tip. Git alone decides what is online. Nothing about pull requests is saved.
+2. **Tell.** `sayNews` compares the upstream with `refs/agentchat/upstream/<folder>`, the last commit the app told about. The app's own parts are said in the chat, and commits of others go to the Lead.
+3. **Take in.** `takeIn` joins the upstream into the integration branch (`workspace.Join`; an agent resolves conflicts) and saves the result as the folder's `Carried` commit. Parts below it stay as they are from then on: they are online or on their way there, so only a new part undoes them.
+4. **Merge.** `mergeOnline` pushes the tip to `slop-machine/milestone-<n>-<id>`, submodules first, with a plain push, so only forward. While GitHub's checks run on what is there already (`workspace.Pushed`), newer parts wait for the next pull request. On GitHub, `githubpr.Service` opens the pull request or finds the one that is open, reads the checks of the commit, and merges exactly that commit (`gh pr merge --merge --match-head-commit`). On other hosts the branch is the result, and the app looks every ten minutes whether it was merged.
 
-- **Pushing.** `PushMilestone` (`workspace/milestone_remote.go`) pushes when the Lead's review says `push`, submodules first. A new branch goes with `--force-with-lease=refs/heads/<name>:`, which Git accepts only while the name is free on the remote. A follow-up is a plain push, so only forward. The app never overwrites a branch and never pushes one it didn't create.
-- **Other hosts.** On any host other than GitHub, the branch is the result.
-- **GitHub.** `githubpr.Service.Ensure` opens the pull request, or finds the one a crash left, and `mergeMilestonePR` merges the exact checked head (`gh pr merge --match-head-commit`), or turns on auto-merge while checks run.
-- **Stacked pull requests.** `mergeStackedChildren` moves a stacked pull request to the upstream and merges it once its parent is merged.
-- **Follow-ups.** `offerMilestoneFollowUps` gives the Lead the open pull requests, with the reviews and checks of the newest, so it can plan fixes on the same branch. `mergeMovedBase` merges a base that moved on first.
+A failure is a `notOnline`: its text is posted once per milestone, to the Lead when an agent can fix it, and the pass runs again after ten minutes, or after one while checks run. It never holds up the parts or the delivery.
+
+The delivery of such a milestone (`DeliverAsIs`) brings the integration branch's own commits into the operator's folder, not one new commit, so the folder and the upstream have the same history. `joinFolders` joins commits that the operator made meanwhile. `UpdateFolder` (`folder.go`, `POST /api/project/folder`) does the same during a milestone, up to `Carried`.
+
+`whereWorkIs` adds to each Lead turn, from Git, which finished parts aren't merged and which the operator's folder lacks.
 
 `gh` runs with `GH_TOKEN` set to the app's GitHub App token from the MCP device sign-in (`server/github_pull_requests.go`). Agents never run `gh` and never see that token.
 
