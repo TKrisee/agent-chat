@@ -143,20 +143,38 @@ func (c changedPlan) ProviderLimited(_ context.Context, provider string) bool {
 func TestWorkGoesOnOnceTheAllowanceIsBackEarly(t *testing.T) {
 	t.Parallel()
 	t.Run("both out at once", func(t *testing.T) {
-		workGoesOnOnceClaudeIsBack(t, nil, &runner.LimitError{Provider: "codex", Also: []string{"claude"}})
+		workGoesOnOnceClaudeIsBack(t, nil, &runner.LimitError{Provider: "codex", Also: []string{"claude"}}, 48*time.Hour)
+	})
+	t.Run("no reset known", func(t *testing.T) {
+		workGoesOnOnceClaudeIsBack(t, nil, &runner.LimitError{Provider: "codex", Also: []string{"claude"}}, -time.Hour)
 	})
 	t.Run("side by side", func(t *testing.T) {
-		workGoesOnOnceClaudeIsBack(t, nil, errors.Join(partExecutionError("p-main", &runner.LimitError{Provider: "codex"}), partExecutionError("p-tests", &runner.LimitError{Provider: "claude"})))
+		workGoesOnOnceClaudeIsBack(t, nil, errors.Join(partExecutionError("p-main", &runner.LimitError{Provider: "codex"}), partExecutionError("p-tests", &runner.LimitError{Provider: "claude"})), 48*time.Hour)
 	})
 	t.Run("one took over from the other", func(t *testing.T) {
-		workGoesOnOnceClaudeIsBack(t, map[string]*modelOutcomeError{"p-main": {Outcome: runner.OutcomeLimited, Provider: "claude"}}, &runner.LimitError{Provider: "codex"})
+		workGoesOnOnceClaudeIsBack(t, map[string]*modelOutcomeError{"p-main": {Outcome: runner.OutcomeLimited, Provider: "claude"}}, &runner.LimitError{Provider: "codex"}, 48*time.Hour)
 	})
 }
 
-func workGoesOnOnceClaudeIsBack(t *testing.T, limited map[string]*modelOutcomeError, cause error) {
+// A limit that the usage doesn't show can't be seen to end, so only Resume
+// ends that wait: the work would run into it again every minute.
+func TestALimitTheUsageDoesNotShowWaitsForResume(t *testing.T) {
+	t.Parallel()
+	ctx, shown := t.Context(), true
+	engine, state, _ := checkedDelivery(t)
+	engine.cfg.Runner = changedPlan{limitedLead{}, &shown}
+	if waits, err := engine.waitForProvider(ctx, state, &runner.LimitError{Provider: "claude"}); !waits || err != nil {
+		t.Fatal(waits, err)
+	}
+	if err := errors.Join(engine.wakeEarly(ctx, nil), engine.applyHanded(ctx, state)); err != nil || !state.paused() {
+		t.Fatalf("paused %v: %v", state.paused(), err)
+	}
+}
+
+func workGoesOnOnceClaudeIsBack(t *testing.T, limited map[string]*modelOutcomeError, cause error, until time.Duration) {
 	ctx := t.Context()
 	engine, state, _ := checkedDelivery(t)
-	reset, back := time.Now().Add(48*time.Hour), false
+	reset, back := time.Now().Add(until), false
 	engine.cfg.Runner = changedPlan{limitedLead{reset}, &back}
 	state.limited = limited
 	if waits, err := engine.waitForProvider(ctx, state, cause); !waits || err != nil || state.limited != nil || !slices.Equal(state.Wait.Payload.Providers, []string{"claude", "codex"}) {

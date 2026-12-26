@@ -212,7 +212,7 @@ func (s *projectState) resume() {
 	if !s.Wait.asks() {
 		s.Wait = nil
 	} else {
-		s.Wait.Payload.Until = time.Time{}
+		s.Wait.Payload.Until, s.Wait.Payload.Providers = time.Time{}, nil
 	}
 }
 

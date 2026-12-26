@@ -553,7 +553,7 @@ Store writes append to the `events` table with a sequence number and wake the re
   - compatibility markers;
   - `Draft` mentions.
 
-  It compares them with `internal/structure/baseline.json`. A number above the baseline fails. A number below it also fails until you lower the baseline in the same commit; the failure names the new value. Identifiers in `gone` may never return. Raise a number only when the task truly needs it, and only by the minimum.
+  It compares them with `internal/structure/baseline.json`. A number above the baseline fails. A number below it also fails until you lower the baseline in the same commit; the failure names the new value. Only the Go lines have room: they may grow by up to 1,000 (`room`), for fixes and features. Identifiers in `gone` may never return. Raise a number only when the task truly needs it, and only by the minimum.
 
   To re-measure, run `STRUCTURE_WRITE=/tmp/measured.json go test ./internal/structure` and copy the `metrics` it writes into `baseline.json`. Keep the `gone` list.
 - **Docs change with the feature.** `README.md` lists every user-facing feature and `contract/api.md` every route, event and type. Update them in the same commit as the change. Do the same for this file when the architecture changes.

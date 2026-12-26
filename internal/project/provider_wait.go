@@ -70,15 +70,10 @@ func (e *Engine) waitForProvider(ctx context.Context, s *projectState, cause err
 	}
 	s.pause(until, message)
 	s.mu.Lock()
-	s.Wait.Payload.Providers = providers
+	// Only one whose usage shows the limit can be seen to be back.
+	s.Wait.Payload.Providers = slices.DeleteFunc(providers, e.providerBack(ctx))
 	s.mu.Unlock()
-	if err := e.save(ctx, s); err != nil {
-		return true, err
-	}
-	if err := e.progress(ctx, s, "paused", message); err != nil {
-		return true, err
-	}
-	return true, e.post(ctx, s, message)
+	return true, errors.Join(e.save(ctx, s), e.progress(ctx, s, "paused", message), e.post(ctx, s, message))
 }
 
 // localTime is a time as the customer reads it on their clock.
@@ -100,16 +95,18 @@ func (e *Engine) providerWakeAt(ctx context.Context, provider string) time.Time 
 	return time.Time{}
 }
 
-// wakeEarly ends the waits for an allowance that is back before its reset,
-// such as after the customer changed their plan.
-func (e *Engine) wakeEarly(ctx context.Context, resting map[string]*leadRests) error {
+// providerBack says whether a provider is known to have usage left.
+func (e *Engine) providerBack(ctx context.Context) func(string) bool {
 	router, ok := e.cfg.Runner.(interface {
 		ProviderLimited(context.Context, string) bool
 	})
-	if !ok {
-		return nil
-	}
-	back := func(provider string) bool { return !router.ProviderLimited(ctx, provider) }
+	return func(provider string) bool { return ok && !router.ProviderLimited(ctx, provider) }
+}
+
+// wakeEarly ends the waits for an allowance that is back before its reset,
+// such as after the customer changed their plan.
+func (e *Engine) wakeEarly(ctx context.Context, resting map[string]*leadRests) error {
+	back := e.providerBack(ctx)
 	for channel, rest := range resting {
 		if slices.ContainsFunc(rest.providers, back) {
 			delete(resting, channel)
@@ -118,7 +115,7 @@ func (e *Engine) wakeEarly(ctx context.Context, resting map[string]*leadRests) e
 	}
 	states, err := e.load(ctx)
 	for channel, s := range states {
-		if s.Control == "" && !s.until().IsZero() && slices.ContainsFunc(s.Wait.Payload.Providers, back) {
+		if s.Control == "" && s.Wait != nil && slices.ContainsFunc(s.Wait.Payload.Providers, back) {
 			e.hand(channel, func(ctx context.Context, s *projectState) error {
 				s.mu.Lock()
 				s.resume()

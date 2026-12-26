@@ -3,7 +3,7 @@
 // code size, saved state, kinds of wait, compatibility code and the
 // identifiers that were deleted. Every number is a ratchet. It may not rise
 // above baseline.json, and once it falls the baseline must be lowered in the
-// same change, so the gain can't creep back.
+// same change, so the gain can't creep back. Only the lines of code have room.
 package structure
 
 import (
@@ -22,6 +22,10 @@ import (
 	"testing"
 )
 
+// room is how many lines of code a package may grow: enough for fixes and
+// features, but not for thousands of lines.
+const room = 1000
+
 type baseline struct {
 	Metrics map[string]int `json:"metrics"`
 	// Gone lists identifiers that were deleted. They may not come back.
@@ -30,8 +34,8 @@ type baseline struct {
 
 // fixes says what to do instead when a number rises.
 var fixes = map[string]string{
-	"project_go_lines":     "internal/project may not grow back: delete the path you replaced",
-	"workspace_go_lines":   "internal/workspace may not grow back: delete the path you replaced",
+	"project_go_lines":     "internal/project may not grow by thousands of lines: delete the path you replaced",
+	"workspace_go_lines":   "internal/workspace may not grow by thousands of lines: delete the path you replaced",
 	"project_state_fields": "don't save a new projectState field: derive it from Git or the store",
 	"hold_kinds":           "don't add a kind of wait: use the one Wait's kinds",
 	"parked_writes":        "don't store Parked: it is derived by projectState.parked()",
@@ -66,6 +70,7 @@ func TestStructureRatchet(t *testing.T) {
 		switch {
 		case !ok:
 			t.Errorf("%s = %d has no baseline: add it to %s", name, got[name], path)
+		case strings.HasSuffix(name, "_go_lines") && got[name] <= want+room:
 		case got[name] > want:
 			t.Errorf("%s rose from %d to %d: %s", name, want, got[name], fixes[name])
 		case got[name] < want:

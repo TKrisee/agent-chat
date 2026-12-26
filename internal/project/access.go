@@ -200,10 +200,6 @@ func (s *projectState) dropCard() string {
 func (e *Engine) showPermissionQuestion(ctx context.Context, s *projectState, wait *operatorWait) error {
 	card := wait.Payload
 	grant := card.Grant
-	continuing := "The work waits for your answer."
-	if len(card.Parts) != 0 {
-		continuing = "Only the work that needs this waits for your answer."
-	}
 	// One card per need and milestone: a need asked again reuses a Deny. A
 	// new card, keyed after the last one, asks again after an Allow whose
 	// setting is off again, and after a card that was closed unanswered.
@@ -215,7 +211,7 @@ func (e *Engine) showPermissionQuestion(ctx context.Context, s *projectState, wa
 	for {
 		card, err := e.cfg.Store.SaveQuestion(ctx, store.QuestionInput{
 			ChannelID: s.ChannelID, ClientID: key, Blocking: true,
-			Question: card.Question, Assumption: card.Assumption, Continuing: continuing, Permission: &grant,
+			Question: card.Question, Assumption: card.Assumption, Continuing: "The work that needs this waits for your answer.", Permission: &grant,
 			Options: []store.QuestionOption{{ID: "allow_permission", Label: "Allow"}, {ID: "decline_permission", Label: "Deny"}},
 		})
 		if errors.Is(err, store.ErrNotFound) {
@@ -312,7 +308,13 @@ func (e *Engine) settleAccess(ctx context.Context, s *projectState, allowed bool
 		return err
 	}
 	cause := &workFailure{cause: errors.New(declined)}
-	if handled, err := e.repairWorkFailure(ctx, s, cause); handled {
+	handled, err := e.repairWorkFailure(ctx, s, cause)
+	if errors.Is(err, errInputPending) { // the Lead is busy: it reads this next
+		_, err = e.cfg.Store.SendAppMessage(ctx, store.AppMessageInput{ChannelID: s.ChannelID, TargetMemberID: leadID(s.ProjectID),
+			Text: "The Lead is still busy with something else and plans around this next.", Detail: declined + " Return a revised plan that neither needs nor names it."})
+		e.signal()
+	}
+	if handled {
 		return err
 	}
 	s.pause(time.Time{}, declined)

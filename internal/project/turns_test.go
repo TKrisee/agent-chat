@@ -301,6 +301,27 @@ func TestADenyAfterTheThirdFailureReachesTheLead(t *testing.T) {
 	}
 }
 
+// A Deny while the Lead is in a talk waits for it as a message, so that it
+// isn't lost and the rest of the work goes on.
+func TestADenyWhileTheLeadIsBusyWaitsForIt(t *testing.T) {
+	t.Parallel()
+	p := newAnyRemoteProject(t, false, nil)
+	ctx := t.Context()
+	if asked, err := p.engine.pauseForPermission(ctx, p.state, &accessNeed{access: "home_folder", role: "worker"}, ""); err != nil || !asked {
+		t.Fatalf("no card: %v", err)
+	}
+	answer, err := p.db.QueueAnswer(ctx, p.state.Wait.CardID, "deny", "", "decline_permission")
+	handled(t, err)
+	at := p.engine.takeLead(p.state)
+	handled(t, p.engine.answerCard(ctx, p.state, answer))
+	p.engine.leave(at)
+	waiting, err := p.db.PendingProjectInputs(ctx)
+	handled(t, err)
+	if len(waiting) != 1 || p.state.addressee(waiting[0]) != leadID(p.state.ProjectID) || !strings.Contains(waiting[0].Detail, "Deny") {
+		t.Fatalf("the Lead doesn't hear of it: %+v", waiting)
+	}
+}
+
 // A failure while an access card is open keeps the card as the wait, and
 // answering it lets the work go on, so the message says so instead of
 // asking for a Resume that would change nothing.

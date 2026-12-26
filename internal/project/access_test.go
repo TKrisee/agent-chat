@@ -62,7 +62,7 @@ func TestPlanAccessNeedRunsIndependentPartsAndAsksOnce(t *testing.T) {
 	state.Completed[after.ID] = partReceipt{ID: after.ID}
 	cards, err := db.OpenQuestions(ctx, state.ChannelID)
 	if err != nil || len(cards) != 1 || !cards[0].Card.QuestionCard.Blocking || cards[0].Card.QuestionCard.Permission.Kind != "mcp" ||
-		cards[0].Card.QuestionCard.Continuing != "Only the work that needs this waits for your answer." {
+		cards[0].Card.QuestionCard.Continuing != "The work that needs this waits for your answer." {
 		t.Fatalf("wanted one access card: %d %v", len(cards), err)
 	}
 }
