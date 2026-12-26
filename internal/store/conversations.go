@@ -28,6 +28,13 @@ func lookupChannel(ctx context.Context, q querier, id string) (Channel, error) {
 	return scanChannel(q.QueryRowContext(ctx, "SELECT "+channelColumns+channelJoins+"WHERE c.id=?", id))
 }
 
+// ProjectChannel is the project chat a channel belongs to, which for a part's
+// thread is another channel.
+func (s *Store) ProjectChannel(ctx context.Context, id string) (channel string, err error) {
+	err = s.db.QueryRowContext(ctx, "SELECT p.id FROM channels c JOIN channels p ON p.project_id=c.project_id AND p.part_id IS NULL WHERE c.id=?", id).Scan(&channel)
+	return channel, recordError(err)
+}
+
 // CreateProject saves a project with its chat. A messageID is the Shop
 // request it is for: that request is handled in the same write, so a restart
 // finds the project with its first state, or the request still waiting.

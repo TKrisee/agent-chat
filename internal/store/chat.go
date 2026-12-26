@@ -139,9 +139,9 @@ func (s *Store) Post(ctx context.Context, in ChatPost) (Message, *Member, error)
 	return message, target, err
 }
 
-// AnswerTo is what a member last wrote on a message, or empty.
+// AnswerTo is what a member, or the operator, last wrote on a message, or empty.
 func (s *Store) AnswerTo(ctx context.Context, messageID, member string) (string, error) {
-	answer, err := queryMessage(ctx, s.db, "WHERE m.reply_to=? AND m.author_id=? AND NOT m.deleted ORDER BY m.seq DESC LIMIT 1", messageID, member)
+	answer, err := queryMessage(ctx, s.db, "WHERE m.reply_to=? AND m.author_id=? AND m.body<>'' AND NOT m.deleted ORDER BY m.seq DESC LIMIT 1", messageID, member)
 	if errors.Is(err, ErrNotFound) {
 		err = nil
 	}

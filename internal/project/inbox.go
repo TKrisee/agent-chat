@@ -211,18 +211,28 @@ func (e *Engine) leadLine(ctx context.Context, s *projectState, message store.Me
 
 // Reacted tells the agents at work that the customer put an emoji on a message:
 // the one who wrote it, and the Lead. The others see it when they read the chat.
+// What the customer wrote about that message comes along: it may have gone to the
+// Lead alone, and the author would ask what they mean.
 func (e *Engine) Reacted(ctx context.Context, on store.Message, emoji string) {
 	if on.Card.AgentQuestion() && on.Card.Answered == emoji {
 		e.signal() // the answer to their question reaches them as a message
 		return
 	}
-	const what = "The customer put %s on message #%d in the project chat, which %s wrote: %s\n\nTake it as if they had said it in words, but don't answer it. " +
-		"When it goes against what you are doing or were told to do next, stop that and tell whoever decides it. When the message has more than one thing in it and you can't tell which they mean, ask them in a sentence."
+	meant := "When the message has more than one thing in it and you can't tell which they mean, ask them in a sentence."
+	if wrote, err := e.cfg.Store.AnswerTo(ctx, on.ID, store.OperatorID); err == nil && wrote != "" {
+		meant = "They also wrote about that message: “" + wrote + "” Don't ask them what they have said there."
+	}
+	what := fmt.Sprintf("The customer put %s on message #%d in the project chat, which %s wrote: %s\n\nTake it as if they had said it in words, but don't answer it. "+
+		"When it goes against what you are doing or were told to do next, stop that and tell whoever decides it. %s", emoji, on.Seq, on.Author.Name, on.Text, meant)
+	channel, err := e.cfg.Store.ProjectChannel(ctx, on.ChannelID)
+	if err != nil {
+		return // the Shop has no agents at work
+	}
 	e.activeMu.Lock()
 	defer e.activeMu.Unlock()
 	for _, live := range e.live {
-		if live.channelID == on.ChannelID && (live.member == on.Author.ID || live.name == "Lead") {
-			live.giving.Go(func() { _ = live.steer(ctx, fmt.Sprintf(what, emoji, on.Seq, on.Author.Name, on.Text)) })
+		if live.channelID == channel && (live.member == on.Author.ID || live.name == "Lead") {
+			live.giving.Go(func() { _ = live.steer(ctx, what) })
 		}
 	}
 }

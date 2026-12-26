@@ -3,6 +3,7 @@ package project
 import (
 	"context"
 	"encoding/json"
+	"sync"
 
 	"github.com/TKrisee/slop-machine/internal/runner"
 )
@@ -86,9 +87,14 @@ func (c policyFixtureChannel) Start(_ context.Context, turn runner.TurnOptions) 
 func (policyFixtureChannel) Close(context.Context) error { return nil }
 
 // recordedSteer is a running worker turn that takes every steered input.
-type recordedSteer struct{ inputs []string }
+type recordedSteer struct {
+	mu     sync.Mutex // several messages can come at once
+	inputs []string
+}
 
 func (r *recordedSteer) Steer(_ context.Context, input string) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
 	r.inputs = append(r.inputs, input)
 	return nil
 }

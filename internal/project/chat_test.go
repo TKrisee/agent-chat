@@ -939,11 +939,27 @@ func TestTheCustomersReactionReachesItsAuthorAtWork(t *testing.T) {
 		t.Fatal(err)
 	}
 	f.Reacted(t.Context(), shown, "👍")
+	// Their words about it went to the Lead. The author hears them with the next emoji, so it needn't ask.
+	if _, err := f.cfg.Store.Send(t.Context(), store.SendInput{ChannelID: f.state.ChannelID, ClientID: "why", ReplyTo: shown.ID, Text: "The green is ugly."}); err != nil {
+		t.Fatal(err)
+	}
+	f.Reacted(t.Context(), shown, "👎")
+	// Its report is only in the task's own thread.
+	if err := f.cfg.Store.SendPartMessage(t.Context(), store.PartMessageInput{ProjectID: f.state.ProjectID, PartID: store.ProjectPartID(f.state.ProjectID, 1, "p-main"), ClientID: "report", Text: "The logo is done.", Author: shown.Author}); err != nil {
+		t.Fatal(err)
+	}
+	snapshot, err := f.cfg.Store.Snapshot(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	thread := snapshot.Messages["thread:"+store.ProjectPartID(f.state.ProjectID, 1, "p-main")]
+	f.Reacted(t.Context(), thread[len(thread)-1], "🎉")
 	for _, done := range leave {
 		done()
 	}
 	for _, turn := range []*recordedSteer{author, lead} {
-		if len(turn.inputs) != 1 || !strings.Contains(turn.inputs[0], "👍") || !strings.Contains(turn.inputs[0], "Here is your logo.") {
+		heard := strings.Join(turn.inputs, "\n")
+		if len(turn.inputs) != 3 || !strings.Contains(heard, "👍") || !strings.Contains(heard, "The logo is done.") || strings.Count(heard, "Here is your logo.") != 2 || strings.Count(heard, "The green is ugly.") != 1 {
 			t.Errorf("heard %q", turn.inputs)
 		}
 	}
