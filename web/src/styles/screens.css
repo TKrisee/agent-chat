@@ -89,6 +89,7 @@ pre.check-output{max-height:220px;overflow:auto;white-space:pre-wrap;overflow-wr
 @keyframes spin{to{transform:rotate(360deg)}}
 @media (prefers-reduced-motion:reduce){.spin{animation:none}}
 .m:hover .tools-h,.m .tools-h.open{display:flex}
+.tools-h.open{z-index:5}
 .ib{display:inline-grid;place-items:center;min-width:28px;height:28px;background:transparent;border:0;color:var(--tx1);font-size:15px;padding:3px 6px;border-radius:6px;cursor:pointer;line-height:1}
 .ib:hover{background:var(--bg3)}
 .answer-row{display:flex;gap:8px;flex-wrap:wrap;margin-top:10px}
@@ -242,6 +243,7 @@ button.now-row:hover{background:var(--bg2)}
 .sys-detail{width:100%;margin-top:4px;font-size:12px;color:var(--tx3)}
 .sys-detail summary{cursor:pointer;width:max-content}
 .sys-detail pre{white-space:pre-wrap;overflow-wrap:anywhere;background:var(--bg1);border:1px solid var(--line);border-radius:6px;padding:8px 10px;margin:6px 0 0;font:12px var(--mono);color:var(--tx2)}
+.msg-menu{overflow-y:auto}
 .menu-quick{display:flex;gap:4px;padding:2px 2px 6px}
 .menu-quick .ib{flex:1;height:34px;background:var(--bg3);border-radius:8px;font-size:17px}
 /* Cards */
@@ -349,7 +351,7 @@ button.now-row:hover{background:var(--bg2)}
 .emoji-picker .field{width:100%;min-width:0;padding:6px 9px;font-size:13px}
 .ep-scroll{max-height:260px;overflow-y:auto;overscroll-behavior:contain}
 .ep-head{font-size:11px;font-weight:600;letter-spacing:.05em;text-transform:uppercase;color:var(--tx3);padding:6px 4px 3px}
-.ep-grid{display:grid;grid-template-columns:repeat(8,1fr);gap:2px}
+.ep-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(32px,1fr));gap:2px}
 .ep-item{height:32px;border:0;border-radius:6px;background:transparent;font-size:19px;cursor:pointer;line-height:1}
 .ep-item:hover,.ep-item:focus-visible{background:var(--bg3);outline:none}
 .ep-none{padding:8px 4px;font-size:12.5px}

@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
 import { Icon } from './icons';
 import { EmojiPicker } from './EmojiPicker';
 import { FirstPicture } from './FirstPicture';
+import { beside } from './beside';
 import type { Message as M, Card, ChannelKind, Engine, Project } from '../contract';
 import { bytes, fmt, partLabel, partPill, time } from './format';
 import { Markdown, isBlock } from './Markdown';
@@ -220,16 +221,8 @@ function Menu({ m, mine, agentMemberId, actions, anchor, close, onOpenThread, on
   onOpenThread?: () => void; onEdit?: () => void; onPicker?: () => void; react: (emoji: string) => void;
 }) {
   const box = useRef<HTMLDivElement>(null);
-  const [pos, setPos] = useState<{ top: number; left: number } | null>(null);
-  // Fixed position next to the ⋯ button, flipped to stay inside the window (the chat list clips absolute menus).
-  useEffect(() => {
-    const el = box.current;
-    if (!el) return;
-    const h = el.offsetHeight, w = el.offsetWidth;
-    const below = anchor.bottom + 6, above = anchor.top - 6 - h;
-    const top = below + h <= window.innerHeight - 8 ? below : Math.max(8, above);
-    setPos({ top, left: Math.max(8, Math.min(anchor.right - w, window.innerWidth - w - 8)) });
-  }, [anchor]);
+  const [place, setPlace] = useState('visibility:hidden;top:0;left:0');
+  useEffect(() => { if (box.current) setPlace(beside(box.current, anchor, 'below')); }, [anchor]);
   useEffect(() => {
     const down = (e: MouseEvent) => { if (box.current && !box.current.contains(e.target as Node)) close(); };
     const key = (e: KeyboardEvent) => { if (e.key === 'Escape') close(); };
@@ -242,7 +235,7 @@ function Menu({ m, mine, agentMemberId, actions, anchor, close, onOpenThread, on
   const item = (ico: string, label: string, run: (() => void) | undefined, danger?: boolean) => run &&
     <button type="button" role="menuitem" class={`mi${danger ? ' danger' : ''}`} onClick={() => { close(); run(); }}><Icon name={ico} />{label}</button>;
   const link = `${location.origin}${location.pathname}?c=${encodeURIComponent(m.channelId)}${m.threadOf ? `&part=${encodeURIComponent(m.threadOf)}` : ''}#m=${m.id}`;
-  return <div ref={box} class="menu msg-menu" role="menu" style={pos ? `top:${pos.top}px;left:${pos.left}px` : 'visibility:hidden;top:0;left:0'}>
+  return <div ref={box} class="menu msg-menu" role="menu" style={place}>
     {actions.onReact && <div class="menu-quick">{quick(actions.favorites, 6).map(e => <button type="button" class="ib" aria-label={`React ${e}`} onClick={() => { close(); react(e); }}>{e}</button>)}</div>}
     {item('smile', 'Add reaction', actions.onReact && onPicker)}
     <div class="sep"></div>

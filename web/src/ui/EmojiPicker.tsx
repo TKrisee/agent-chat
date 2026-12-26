@@ -1,6 +1,7 @@
-// Reaction picker: fixed to the window (the chat list would clip it), flips to stay visible,
+// Reaction picker: fixed to the window and placed at its button (beside.ts),
 // searchable by name, closes on outside click, Escape or scroll.
 import { useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks';
+import { beside } from './beside';
 
 const GROUPS: [string, [string, string][]][] = [
   ['Common', [['👍', 'thumbs up yes ok'], ['👎', 'thumbs down no'], ['❤️', 'heart love'], ['🎉', 'party tada done'], ['👀', 'eyes looking'], ['✅', 'check done yes'], ['❌', 'cross no wrong'], ['🙏', 'thanks please'], ['🚀', 'rocket ship launch'], ['🔥', 'fire hot'], ['💯', 'hundred perfect'], ['⚠️', 'warning']]],
@@ -14,13 +15,9 @@ export function EmojiPicker({ anchor, onPick, onClose }: { anchor: DOMRect; onPi
   const box = useRef<HTMLDivElement>(null);
   const input = useRef<HTMLInputElement>(null);
   const [q, setQ] = useState('');
-  const [pos, setPos] = useState<{ top: number; left: number } | null>(null);
+  const [place, setPlace] = useState('visibility:hidden');
   useLayoutEffect(() => {
-    const el = box.current!;
-    const h = el.offsetHeight, w = el.offsetWidth;
-    const above = anchor.top - 6 - h, below = anchor.bottom + 6;
-    const top = above >= 8 ? above : Math.min(below, innerHeight - h - 8);
-    setPos({ top: Math.max(8, top), left: Math.max(8, Math.min(anchor.right - w, innerWidth - w - 8)) });
+    setPlace(beside(box.current!, anchor, 'above'));
     requestAnimationFrame(() => input.current?.focus());
   }, []);
   useEffect(() => {
@@ -33,7 +30,7 @@ export function EmojiPicker({ anchor, onPick, onClose }: { anchor: DOMRect; onPi
   const term = q.trim().toLowerCase();
   const groups = GROUPS.map(([name, list]) => [name, term ? list.filter(([e, words]) => words.includes(term) || e === term) : list] as const).filter(([, list]) => list.length);
   const first = groups[0]?.[1][0]?.[0];
-  return <div ref={box} class="emoji-picker" role="dialog" aria-label="Add reaction" style={pos ? `top:${pos.top}px;left:${pos.left}px` : 'visibility:hidden'}>
+  return <div ref={box} class="emoji-picker" role="dialog" aria-label="Add reaction" style={place}>
     <input ref={input} class="field" placeholder="Search emoji" value={q} onInput={e => setQ((e.target as HTMLInputElement).value)}
       onKeyDown={e => { if (e.key === 'Enter' && first) { e.preventDefault(); onPick(first); } }} />
     <div class="ep-scroll">
