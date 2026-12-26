@@ -283,8 +283,11 @@ func (m *Manager) set(path string) string {
 // in it outside any sandbox, and Git runs the programs a repository's
 // settings name, so .git in the folder and in each submodule's folder in it
 // names Git's own data again, or goes where the folder has none, whatever a
-// command made of it.
+// command made of it. Git also leaves out what goes to the customer as files.
 func (m *Manager) PointGit(tree Worktree) error {
+	if err := hideFinished(tree.Project.CommonDir); err != nil {
+		return err
+	}
 	root, err := os.OpenRoot(tree.Path)
 	if err != nil {
 		return err

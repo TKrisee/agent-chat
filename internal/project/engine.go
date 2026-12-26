@@ -228,7 +228,8 @@ type partReceipt struct {
 	Attempt         workspace.Worktree
 	Integration     workspace.Integration
 	Check           checks.Result
-	Review          string // what came of the Reviewer's look
+	Review          string   // what came of the Reviewer's look
+	Files           []string `json:",omitempty"` // what the customer got of it in their Finished folder
 }
 
 func New(cfg Config) (*Engine, error) {

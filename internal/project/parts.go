@@ -341,7 +341,22 @@ func (e *Engine) combine(ctx context.Context, s *projectState, r partResult, pac
 		integration = workspace.Integration{Worktree: workspace.Worktree{Project: r.tree.Project}}
 	}
 	receipt.Integration = integration
+	if receipt.Files, err = e.giveFiles(ctx, s, r); err != nil {
+		return err
+	}
 	return e.finishPart(ctx, s, receipt)
+}
+
+// giveFiles brings the files that a finished part gives the customer, such as
+// a packed game, into their project folder and tells them where they are.
+func (e *Engine) giveFiles(ctx context.Context, s *projectState, r partResult) ([]string, error) {
+	handed, err := e.cfg.Workspaces.HandOver(ctx, r.tree, r.part.Title)
+	if err != nil || handed.Folder == "" {
+		return nil, err
+	}
+	_, err = e.cfg.Store.SendAppMessage(ctx, store.AppMessageInput{ChannelID: s.ChannelID, Folder: handed.Folder,
+		Text: fmt.Sprintf("Finished and in your project folder, under **%s**: %s", workspace.FinishedFolder, strings.Join(handed.Names, ", ")), Detail: handed.Folder})
+	return handed.Names, err
 }
 
 // resolveConflicts has the worker on channel resolve the folder's merge

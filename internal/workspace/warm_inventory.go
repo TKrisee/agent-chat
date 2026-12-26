@@ -17,7 +17,7 @@ func (m *Manager) WarmDirectoryCandidates(ctx context.Context, project Project) 
 	}
 	var paths []string
 	for _, entry := range splitNUL(out) {
-		if dir, ok := strings.CutSuffix(entry, "/"); ok {
+		if dir, ok := strings.CutSuffix(entry, "/"); ok && dir != FinishedFolder {
 			paths = append(paths, dir)
 		}
 	}

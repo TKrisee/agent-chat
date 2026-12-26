@@ -10,6 +10,7 @@ type messageInteraction struct {
 	TargetMemberID string
 	Action         *ProjectAction
 	Collection     []Attachment `json:",omitempty"`
+	Folder         string       `json:",omitempty"`
 }
 
 func validateRouting(ctx context.Context, tx *sql.Tx, channel Channel, input SendInput) error {

@@ -143,7 +143,9 @@ type Message struct {
 	MentionsMe  bool         `json:"mentionsMe"`
 	Attachments []Attachment `json:"attachments"`
 	// Collection are files of other messages that this one gives as one download.
-	Collection       []Attachment   `json:"collection,omitempty"`
+	Collection []Attachment `json:"collection,omitempty"`
+	// Folder is one on this computer that the message has a button for.
+	Folder           string         `json:"folder,omitempty"`
 	Reactions        []Reaction     `json:"reactions"`
 	Card             *MessageCard   `json:"card,omitempty"`
 	ProjectChannelID string         `json:"projectChannelId,omitempty"`
@@ -398,6 +400,7 @@ type AppMessageInput struct {
 	ReplyTo         string // the message it is about
 	TargetMemberID  string // the member who acts on it
 	Skill           string // the command it gives that member
+	Folder          string // one its button opens
 	MentionOperator bool
 }
 

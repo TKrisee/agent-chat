@@ -104,11 +104,11 @@ func (e *Engine) prepareDelivery(ctx context.Context, s *projectState) error {
 		if err != nil {
 			return err
 		}
-		if tip == member.Anchor {
+		if tip == member.Anchor && !s.gaveFiles(member) {
 			continue // the milestone didn't change this folder
 		}
 		var candidate workspace.Delivery
-		if s.online() {
+		if s.online() || tip == member.Anchor {
 			candidate, err = e.cfg.Workspaces.DeliverAsIs(ctx, member.Repository, member.Anchor, tip, tip)
 		} else {
 			candidate, err = e.cfg.Workspaces.PrepareDelivery(ctx, member.Repository, member.Anchor, tip, s.Plan.Milestone.Title)
@@ -140,6 +140,16 @@ func (e *Engine) prepareDelivery(ctx context.Context, s *projectState) error {
 	}
 	s.Delivery = intent
 	return e.save(ctx, s)
+}
+
+// gaveFiles says whether the customer got files out of this folder's parts.
+func (s *projectState) gaveFiles(member memberState) bool {
+	for _, receipt := range s.Completed {
+		if len(receipt.Files) != 0 && receipt.Attempt.Project.Equal(member.Repository) {
+			return true
+		}
+	}
+	return false
 }
 
 // catchUp is what happens when the operator's branches moved while the
@@ -337,7 +347,9 @@ func (e *Engine) reviewDelivery(ctx context.Context, s *projectState) error {
 	}
 	var unchanged []string
 	for _, part := range s.Plan.Parts {
-		if s.Completed[part.ID].Integration.Commit == "" {
+		if files := s.Completed[part.ID].Files; len(files) != 0 {
+			evidence += fmt.Sprintf("\nThe customer has these files of %s in the folder %s of their project folder: %s.", part.ID, workspace.FinishedFolder, strings.Join(files, ", "))
+		} else if s.Completed[part.ID].Integration.Commit == "" {
 			unchanged = append(unchanged, fmt.Sprintf("%s (%s)", part.ID, part.Title))
 		}
 	}
@@ -390,7 +402,9 @@ func (s *projectState) validateLaunch(intent *deliveryIntent, review *review) er
 // already. A started delivery finishes before new chat is handled, so all
 // folders change or none.
 func (e *Engine) deliveryStarted(ctx context.Context, s *projectState) bool {
-	return s.Delivery != nil && slices.ContainsFunc(s.Delivery.Members, func(m memberDelivery) bool { return e.delivered(ctx, s, m) })
+	return s.Delivery != nil && slices.ContainsFunc(s.Delivery.Members, func(m memberDelivery) bool {
+		return m.Candidate.Tip != m.Candidate.Anchor && e.delivered(ctx, s, m)
+	})
 }
 
 // delivered reports whether Git shows the candidate in the folder.

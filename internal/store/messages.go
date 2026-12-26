@@ -78,7 +78,7 @@ func scanMessage(row scanner) (Message, error) {
 			return Message{}, err
 		}
 		message.TargetMemberID, message.Action = interaction.TargetMemberID, interaction.Action
-		message.Skill = interaction.Skill
+		message.Skill, message.Folder = interaction.Skill, interaction.Folder
 		if !message.Deleted {
 			message.Collection = interaction.Collection
 		}
@@ -233,7 +233,7 @@ func (s *Store) SendAppMessage(ctx context.Context, input AppMessageInput) (Mess
 		message := Message{
 			ChannelID: input.ChannelID, ClientID: input.ClientID,
 			Author: appAuthor, Kind: "app", Text: input.Text, Detail: input.Detail, MentionsMe: input.MentionOperator,
-			TargetMemberID: input.TargetMemberID, Skill: input.Skill,
+			TargetMemberID: input.TargetMemberID, Skill: input.Skill, Folder: input.Folder,
 		}
 		if input.ReplyTo != "" {
 			source, err := queryMessage(ctx, tx, "WHERE m.id=?", input.ReplyTo)
@@ -273,8 +273,8 @@ func insertMessage(ctx context.Context, tx *sql.Tx, message Message) (Message, e
 		}
 	}
 	var interaction []byte
-	if message.TargetMemberID != "" || message.Action != nil || message.Skill != "" || len(message.Collection) != 0 {
-		interaction, err = json.Marshal(messageInteraction{Skill: message.Skill, TargetMemberID: message.TargetMemberID, Action: message.Action, Collection: message.Collection})
+	if message.TargetMemberID != "" || message.Action != nil || message.Skill != "" || len(message.Collection) != 0 || message.Folder != "" {
+		interaction, err = json.Marshal(messageInteraction{Skill: message.Skill, TargetMemberID: message.TargetMemberID, Action: message.Action, Collection: message.Collection, Folder: message.Folder})
 		if err != nil {
 			return Message{}, err
 		}

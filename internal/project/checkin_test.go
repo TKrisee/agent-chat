@@ -11,6 +11,7 @@ import (
 
 	"github.com/TKrisee/slop-machine/internal/checks"
 	"github.com/TKrisee/slop-machine/internal/store"
+	"github.com/TKrisee/slop-machine/internal/workspace"
 )
 
 const howFar = "has read nothing new"
@@ -155,7 +156,8 @@ func TestTheLineShowsWhatACommandDoes(t *testing.T) {
 	if _, err := f.cfg.Store.UpdateProjectSettings(ctx, f.state.ProjectID, nil, nil, nil, &on, nil); err != nil {
 		t.Fatal(err)
 	}
-	tool := &workerCheckTool{engine: f.Engine, project: f.state.ProjectID}
+	tool := &workerCheckTool{engine: f.Engine, project: f.state.ProjectID,
+		tree: workspace.Worktree{Project: workspace.Project{CommonDir: t.TempDir()}}}
 	defer tool.commands.Open(ctx)()
 	shows(name + " is working on the part")
 	done := make(chan struct{})

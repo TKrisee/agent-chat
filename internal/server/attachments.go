@@ -9,6 +9,7 @@ import (
 	"mime"
 	"mime/multipart"
 	"net/http"
+	"os"
 	"time"
 
 	"github.com/TKrisee/slop-machine/internal/store"
@@ -28,6 +29,28 @@ func (s *Server) attachment(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Disposition", mime.FormatMediaType(disposition, map[string]string{"filename": a.Name}))
 	w.Header().Set("Content-Security-Policy", "sandbox; default-src 'none'; frame-ancestors 'self'")
 	http.ServeContent(w, r, a.Name, time.Time{}, bytes.NewReader(data))
+}
+
+// openFolder shows the folder that a message has a button for.
+func (s *Server) openFolder(w http.ResponseWriter, r *http.Request) {
+	message, err := s.Store.Message(r.Context(), r.PathValue("id"))
+	if err == nil && message.Folder == "" {
+		err = store.ErrNotFound
+	}
+	if err != nil {
+		s.writeStoreError(w, err)
+		return
+	}
+	if _, err := os.Stat(message.Folder); err != nil {
+		writeError(w, http.StatusConflict, "This folder isn't there any more. It was moved or deleted.")
+		return
+	}
+	if err := s.OpenFolder(r.Context(), message.Folder); err != nil {
+		s.Logger.Error("could not open a folder", "error", err)
+		writeError(w, http.StatusConflict, "Could not open the folder.")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }
 
 // collection sends the files a message collects as one zip archive.

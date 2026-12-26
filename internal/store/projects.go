@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 )
 
@@ -152,7 +153,7 @@ func (s *Store) SaveDelivery(ctx context.Context, input DeliveryInput) (Message,
 		if err != nil {
 			return Message{}, err
 		}
-		clientID := "delivery:" + input.Commit
+		clientID := fmt.Sprintf("delivery:%d:%s", input.Milestone, input.Commit) // one that only packs has the commit of the one before
 		if existing, err := messageByClient(ctx, tx, channel.ID, appAuthor.ID, clientID); !errors.Is(err, ErrNotFound) {
 			return existing, err
 		}

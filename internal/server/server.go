@@ -61,6 +61,8 @@ type Config struct {
 	// FolderBehind counts what isn't in there yet.
 	UpdateFolder func(ctx context.Context, projectID string, anyway bool, seen []string) (store.FolderUpdate, error)
 	FolderBehind func(projectID string) int
+	// OpenFolder shows a folder on the operator's screen.
+	OpenFolder func(context.Context, string) error
 	// InspectFolder returns a project member's canonical repository root
 	// and its Git common directory.
 	InspectFolder func(context.Context, string) (string, string, error)
@@ -164,6 +166,7 @@ func (s *Server) routes() *http.ServeMux {
 		"GET /api/events":                     s.events,
 		"GET /api/messages":                   s.messages,
 		"GET /api/messages/{id}/collection":   s.collection,
+		"POST /api/messages/{id}/folder":      s.openFolder,
 		"GET /api/search":                     s.search,
 		"GET /api/folders":                    s.folders,
 		"GET /api/update":                     func(w http.ResponseWriter, r *http.Request) { s.updateStatus(w, r, false) },

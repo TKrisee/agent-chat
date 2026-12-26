@@ -151,6 +151,9 @@ export function httpEngine() {
     async updateFolder(projectId: string, anyway: boolean, files: string[]) {
       return post<{ files?: string[]; programs?: string[]; note?: string }>('/api/project/folder', { projectId, anyway, files });
     },
+    async openFolder(messageId: string) {
+      await post(`/api/messages/${messageId}/folder`, {});
+    },
     async openInbox(id: string) {
       await post('/api/inbox', { id });
     },

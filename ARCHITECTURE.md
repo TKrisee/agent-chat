@@ -209,7 +209,9 @@ A Stop ends a look. `finishedBefore` in `parts.go` then takes the part up at its
 1. puts the part's changes on the folder's integration branch as one commit, with `git merge-tree` and without a copy (`workspace.Combine` in `workspace/combine.go`). A submodule's changes are combined in its own repository;
 2. on a conflict, sets up a copy with Git's conflict marks (`PrepareConflict`) and gives a worker a turn to resolve it (`Resolve`).
 
-A part whose check passes without changing a file is finished and has nothing to combine. A milestone in which no part changed anything goes to the Lead as a failure.
+A part whose check passes without changing a file is finished and has nothing to combine. A milestone in which no part changed or packed anything goes to the Lead as a failure.
+
+**Packed files.** What the customer gets as a file, such as a packed game, has no place in Git. The worker puts it into `Finished` in its copy, and `giveFiles` copies it into `Finished` in the project folder once the part is combined (`workspace.HandOver` in `finished.go`), in a folder of its own that shows up once it is complete. The chat message has the button that opens it (`Message.Folder`). `PointGit` keeps `Finished` out of Git with a line in the repository's `info/exclude`. `partReceipt.Files` tells the Lead's review what the customer got, and lets a milestone that only packs be delivered.
 
 `finishPart` saves the receipt first. It then moves the integration ref with Git's compare-and-swap (`update-ref new old`, `workspace.Advance`). After a crash, or once a part has to be redone, `syncIntegration` lines the ref up with the finished parts (`lineUp`): they keep the order they were combined in, and where a part between them went, `Combine` puts those after it on the work before it.
 

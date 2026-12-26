@@ -154,6 +154,7 @@ export interface MessageActions {
   onMarkUnread?: (m: M) => void;
   onDirect?: (memberId: string) => void;
   onOpenAttachment?: (m: M, index: number) => void;
+  onOpenFolder?: (m: M) => void;
   /** Opens the project's delivered app; Chat passes it to the latest delivery card only. */
   onLaunch?: () => void;
   /** What onLaunch opens or runs. */
@@ -172,6 +173,7 @@ export function messageActions(engine: Engine, markUnread: (m: M) => Promise<voi
     onPin: (m, on) => void engine.pin(m.id, on).catch(onError),
     onMarkUnread: m => void markUnread(m).catch(onError),
     onOpenAttachment: openAttachment,
+    onOpenFolder: m => void engine.openFolder(m.id).catch(onError),
   };
 }
 
@@ -322,6 +324,7 @@ export function MessageView({ m, me, onChannel, onOpenChannel, linkedKind, onOpe
   if (m.kind === 'app') return (
     <div class="sys" id={`msg-${m.id}`} data-message-kind={m.kind}><span class="si">⚙</span>
       <div class="st"><SysText text={m.text} onChannel={onChannel} />
+        {m.folder && <p class="att-all"><button type="button" class="btn pri" onClick={() => actions.onOpenFolder?.(m)}>Open the folder</button></p>}
         {m.detail && <details class="sys-detail"><summary>Details</summary><pre>{m.detail}</pre></details>}</div>
       <span class="sys-act">{m.projectChannelId && onOpenChannel && (() => {
         const label = linkedKind === 'thread' ? 'Open part thread' : 'Open project';

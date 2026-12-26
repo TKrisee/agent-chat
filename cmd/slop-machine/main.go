@@ -139,7 +139,7 @@ func runWithOptions(ctx context.Context, dataDirectory string, noBrowser, enable
 	providers.measureStorage(serviceContext)
 	config := server.Config{
 		Store: database, Host: address, Assets: web.Assets(), Logger: slog.Default(), StartPort: prefs.Port,
-		Updates: updates, Launches: projectLauncher, MCPOAuth: oauth, MCPProxy: proxy, Skills: library,
+		Updates: updates, Launches: projectLauncher, MCPOAuth: oauth, MCPProxy: proxy, Skills: library, OpenFolder: openOnScreen,
 		UsageView:   providers.usageView,
 		RuntimeView: providers.view,
 		SettingsChanged: func(_ context.Context, patch store.SettingsPatch, settings store.Settings) error {
@@ -199,7 +199,7 @@ func runWithOptions(ctx context.Context, dataDirectory string, noBrowser, enable
 			if err != nil {
 				return err
 			}
-			return openBrowser(serviceContext, url)
+			return openOnScreen(serviceContext, url)
 		})
 	}()
 	defer func() {
@@ -223,7 +223,7 @@ func runWithOptions(ctx context.Context, dataDirectory string, noBrowser, enable
 		}
 		if noBrowser {
 			fmt.Println(url)
-		} else if err := openBrowser(ctx, url); err != nil {
+		} else if err := openOnScreen(ctx, url); err != nil {
 			fmt.Fprintln(os.Stderr, "Could not open a browser. Open this one-use launch URL:")
 			fmt.Println(url)
 		}
@@ -280,10 +280,11 @@ func listenPreview(port int) (net.Listener, error) {
 
 const openTimeout = 5 * time.Second
 
-func openBrowser(ctx context.Context, url string) error {
+// openOnScreen opens an address in the browser, or a folder.
+func openOnScreen(ctx context.Context, target string) error {
 	ctx, cancel := context.WithTimeout(ctx, openTimeout)
 	defer cancel()
-	return platform.OpenWithSystem(ctx, url)
+	return platform.OpenWithSystem(ctx, target)
 }
 
 var errInstanceRunning = errors.New("Slop Machine is already running for this data directory")

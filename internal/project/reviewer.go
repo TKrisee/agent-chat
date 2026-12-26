@@ -11,6 +11,7 @@ import (
 
 	"github.com/TKrisee/slop-machine/internal/runner"
 	"github.com/TKrisee/slop-machine/internal/store"
+	"github.com/TKrisee/slop-machine/internal/workspace"
 )
 
 // The Reviewer tries a finished part out while its worker can still fix it.
@@ -43,11 +44,13 @@ type partReview struct {
 
 // reviewPart has the Reviewer look at a part whose check has passed, and fix
 // have its worker answer. What came of it is the result's review. A small
-// part's check is enough, and a part that changed nothing has nothing to see.
+// part's check is enough, and a part that changed and packed nothing has
+// nothing to see.
 func (e *Engine) reviewPart(ctx context.Context, s *projectState, result *partResult, packet string, scope turnScope, fix func(input string) error) error {
 	part, tree := result.part, result.tree
-	if part.Narrow || result.commit == tree.Base {
-		return nil
+	files, err := e.cfg.Workspaces.Finished(tree)
+	if err != nil || part.Narrow || result.commit == tree.Base && len(files) == 0 {
+		return err
 	}
 	dir, err := e.contextDir(s.ProjectID)
 	if err != nil {
@@ -64,6 +67,9 @@ func (e *Engine) reviewPart(ctx context.Context, s *projectState, result *partRe
 		part.ID, part.Title, result.workerName, tree.Path, part.Goal, s.needs(part), packet)
 	if roots := siblingRoots(tree); len(roots) != 0 {
 		r.about += "\nThe project's other folders, read-only: " + strings.Join(roots, ", ") + "."
+	}
+	if len(files) != 0 {
+		r.about += fmt.Sprintf("\nThe customer gets these files of it, which are in its folder %s: %s. Try exactly those, and leave that folder as it is.", workspace.FinishedFolder, strings.Join(files, ", "))
 	}
 	found, err := r.look(ctx, "")
 	if err != nil || found == nil {

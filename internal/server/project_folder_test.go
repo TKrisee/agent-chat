@@ -41,3 +41,34 @@ func TestTheCustomersFolderIsUpdatedFromThePage(t *testing.T) {
 	}
 	apiCall(t, s, cookie, "POST", "/api/project/folder", `{"projectId":"`+project.ID+`"}`, 409)
 }
+
+// Only a folder that a message of the app's own names can be opened.
+func TestAFolderInTheChatOpens(t *testing.T) {
+	t.Parallel()
+	db := openStore(t, nil)
+	folder := t.TempDir()
+	_, channel, err := db.CreateProject(t.Context(), "", store.ProjectInput{Name: "Fixture", Folder: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	send := func(folder string) string {
+		message, err := db.SendAppMessage(t.Context(), store.AppMessageInput{ChannelID: channel.ID, Text: "Finished", Folder: folder})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return "/api/messages/" + message.ID + "/folder"
+	}
+	s := newHandler(t, db, "127.0.0.1:8412")
+	cookie := signIn(t, s)
+	opened := ""
+	s.OpenFolder = func(_ context.Context, path string) error { opened = path; return nil }
+	apiCall(t, s, cookie, "POST", send(""), "{}", 404)
+	apiCall(t, s, cookie, "POST", send(folder+"/gone"), "{}", 409)
+	if opened != "" {
+		t.Fatalf("opened %q", opened)
+	}
+	apiCall(t, s, cookie, "POST", send(folder), "{}", 200)
+	if opened != folder {
+		t.Fatalf("opened %q", opened)
+	}
+}

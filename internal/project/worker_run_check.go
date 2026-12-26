@@ -23,6 +23,7 @@ type workerCheckTool struct {
 	request  checks.Request
 	commands mcpproxy.Background
 	last     checks.Result // of a command; its TreeID is the commit it ran on
+	packed   bool          // whether there were packed files after it, which Git doesn't see
 }
 
 func (e *Engine) workerCheckTool(s *projectState, part partSpec, tree workspace.Worktree) (*workerCheckTool, error) {
@@ -53,7 +54,11 @@ const messageCame = "It still runs and goes on by itself. A message came for you
 func (c *workerCheckTool) run(ctx context.Context) (string, error) {
 	began := time.Now()
 	err := c.engine.cfg.Workspaces.Check(ctx, c.tree, c.part.subject(), func(commit string) error {
-		if c.last.Passed && c.last.TreeID == commit {
+		packed, err := c.engine.cfg.Workspaces.Finished(c.tree)
+		if err != nil {
+			return err
+		}
+		if c.last.Passed && c.last.TreeID == commit && len(packed) == 0 && !c.packed {
 			return nil // nothing changed since it passed
 		}
 		defer c.engine.room(ctx, c.request.Timeout)()
@@ -62,6 +67,8 @@ func (c *workerCheckTool) run(ctx context.Context) (string, error) {
 		result, err := c.engine.runCheck(ctx, c.project, commit, c.request)
 		if err == nil {
 			c.last = result
+			packed, err = c.engine.cfg.Workspaces.Finished(c.tree)
+			c.packed = len(packed) != 0
 		}
 		return err
 	})

@@ -79,7 +79,7 @@ func serveLauncher(listener *net.UnixListener, directory string, open func() err
 }
 
 // requestOpen asks the running app to open itself in the browser. It waits
-// for an app that is still starting, and longer than openBrowser may take.
+// for an app that is still starting, and longer than openOnScreen may take.
 func requestOpen(ctx context.Context, directory string) error {
 	ctx, cancel := context.WithTimeout(ctx, 2*openTimeout)
 	defer cancel()

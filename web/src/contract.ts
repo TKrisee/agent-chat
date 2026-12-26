@@ -99,6 +99,8 @@ export interface Message {
   kind: MessageKind; text: string; replyTo?: ReplyRef; ping: boolean; mentionsMe: boolean; attachments: Attachment[];
   /** Files of other messages, given here as one download (GET /api/messages/<id>/collection). */
   collection?: Attachment[];
+  /** A folder on this computer that the message has a button for (POST /api/messages/<id>/folder). */
+  folder?: string;
   card?: Card; edited?: { at: string; consumedBefore: boolean };
   deleted?: boolean; reactions: Reaction[];
   targetMemberId?: string; pinned?: boolean;
