@@ -309,6 +309,8 @@ Paste a standard `mcpServers` JSON object in **Settings** > **MCP servers**. Eac
 
 A new server is off in every project. Switching it on for the lead or the workers approves all its tools for that role. A command-line server runs with your normal permissions and can write outside the project. A web server's tools can change data in that service. The project's chat then tells the lead, which gives you a new start card or changes the plan when the server matters for the work. When your request names a tool or service the lead can't use yet, the lead looks on the web for how agents can use it. A card in the chat then tells you step by step what to set up, or you go on without it. For an MCP server you don't have to report back: the card ticks its steps off when the server is switched on in the project, and the lead hears it. The lead also hears it when a server can't be used any more, because you switched it off or removed it, or its sign-in ran out, and asks again if the work needs it.
 
+A server that doesn't answer within 15 seconds when an agent starts is left out for that agent, which works on with its other tools.
+
 Slop Machine is the only MCP server agents talk to. It calls your servers for them and keeps the secrets and sign-ins itself, in your system's credential store (the macOS Keychain, the Linux Secret Service or the Windows Credential Manager). A tool whose description or answer contains a stored secret is withheld. Where no credential store is available, the app refuses to save secrets. When it can't read the store, the servers show as locked. macOS may ask for Keychain access; choose **Always Allow**.
 
 ### A browser for the agents

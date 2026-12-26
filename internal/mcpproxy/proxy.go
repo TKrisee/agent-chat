@@ -90,6 +90,10 @@ type upstream struct {
 	secrets   []string
 }
 
+// connectTime is how long servers get to start and list their tools; agents
+// wait 30 seconds for all of them.
+var connectTime = 15 * time.Second
+
 func New(cfg Config) *Proxy {
 	return &Proxy{cfg: cfg, sessions: make(map[string]*Session)}
 }
@@ -146,32 +150,40 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 }
 
 // refresh lists every upstream's tools and advertises them as server__tool.
-// A server that can't be reached contributes no tools this time.
+// A server that can't be reached contributes no tools this time, and holds up
+// neither the other servers nor the app's own tools for long.
 func (s *Session) refresh(ctx context.Context) {
 	s.refreshMu.Lock()
 	defer s.refreshMu.Unlock()
-	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, connectTime)
 	defer cancel()
+	var servers sync.WaitGroup
+	var mu sync.Mutex
 	seen := make(map[string]bool)
 	for server, u := range s.upstreams {
-		client, err := u.connect(ctx, s)
-		if err != nil {
-			continue
-		}
-		for tool, err := range client.Tools(ctx, nil) {
+		servers.Go(func() {
+			client, err := u.connect(ctx, s)
 			if err != nil {
-				break
+				return
 			}
-			name := server + "__" + tool.Name
-			public := &mcp.Tool{Name: name, Title: tool.Title, Description: tool.Description, InputSchema: tool.InputSchema, OutputSchema: tool.OutputSchema, Annotations: tool.Annotations}
-			if !u.allows(public) || u.containsKnownSecret(public) {
-				continue
+			for tool, err := range client.Tools(ctx, nil) {
+				if err != nil {
+					return
+				}
+				name := server + "__" + tool.Name
+				public := &mcp.Tool{Name: name, Title: tool.Title, Description: tool.Description, InputSchema: tool.InputSchema, OutputSchema: tool.OutputSchema, Annotations: tool.Annotations}
+				if !u.allows(public) || u.containsKnownSecret(public) {
+					continue
+				}
+				if s.add(public, s.upstreamHandler(server, public)) {
+					mu.Lock()
+					seen[name] = true
+					mu.Unlock()
+				}
 			}
-			if s.add(public, s.upstreamHandler(server, public)) {
-				seen[name] = true
-			}
-		}
+		})
 	}
+	servers.Wait()
 	for name := range s.tools {
 		if !seen[name] {
 			s.downstream.RemoveTools(name)
@@ -319,7 +331,7 @@ func (u *upstream) connect(ctx context.Context, s *Session) (*mcp.ClientSession,
 	client := mcp.NewClient(&mcp.Implementation{Name: "slop-machine", Version: "1"}, &mcp.ClientOptions{
 		ToolListChangedHandler: func(context.Context, *mcp.ToolListChangedRequest) { go s.refresh(s.ctx) },
 	})
-	connected, err := client.Connect(s.ctx, transport, nil)
+	connected, err := client.Connect(ctx, transport, nil)
 	if err != nil {
 		return nil, err
 	}

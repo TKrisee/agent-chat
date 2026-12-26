@@ -492,6 +492,8 @@ The library folder is a read root, and the agent opens the files with its own re
 - The runner gives that token to Claude in a private config file it can't read (`runner/mcp_proxy.go`), and to Codex as its one `mcp_servers` entry. All of the operator's own Codex servers are disabled for the thread (`codex_mcp.go`).
 - The session serves the app's internal tools (`mcpproxy.Internal`: `run_check`, `get_finished_work`, `run_host_command`, `post_message`, `read_chat`, `read_history`, `send_collection`, `save_skill`, `find_programs`, `note_finding`). `openMCP` tells each of them where the calling agent works (`workplace`).
 - It forwards `tools/list` and `tools/call` to the operator's servers that are switched on for that role in that project (`project/mcp.go`).
+- All servers start side by side and get 15 seconds to list their tools. One that doesn't answer in time is left out, and the agent has the app's tools and the other servers' (`Session.refresh`).
+- A session that closes ends its open calls first, because a server may never answer one.
 - On GitHub's MCP host, only read-only tools are offered.
 - A tool description or answer that contains a stored secret is withheld.
 

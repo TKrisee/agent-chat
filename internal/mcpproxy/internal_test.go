@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -85,5 +86,45 @@ func TestClosingASessionEndsItsOpenCall(t *testing.T) {
 		case <-time.After(8 * time.Second):
 			t.Fatalf("closing waits for the call of %s", tool)
 		}
+	}
+}
+
+// A server's program can run without ever answering.
+func TestASilentServerLeavesTheOtherTools(t *testing.T) {
+	was := connectTime
+	connectTime = time.Second
+	defer func() { connectTime = was }()
+	server := mcp.NewServer(&mcp.Implementation{Name: "fixture", Version: "1"}, nil)
+	server.AddTool(&mcp.Tool{Name: "check", InputSchema: map[string]any{"type": "object"}}, func(context.Context, *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: "ok"}}}, nil
+	})
+	remote := httptest.NewServer(mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return server }, nil))
+	defer remote.Close()
+	silent := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		_, _ = io.Copy(io.Discard, r.Body) // only then does it notice that nobody waits any more
+		<-r.Context().Done()
+	}))
+	defer silent.Close()
+	proxy := New(Config{})
+	defer proxy.Close()
+	downstream := httptest.NewServer(proxy)
+	defer downstream.Close()
+	session, err := proxy.Open(Scope{CWD: t.TempDir(), Servers: map[string]Upstream{"remote": {URL: remote.URL}, "silent": {URL: silent.URL}}, Internal: []Internal{{
+		Name: "own", InputSchema: map[string]any{"type": "object"},
+		Handle: func(context.Context, json.RawMessage) (string, error) { return "", nil },
+	}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer session.Close()
+	agent := agentClient(t, downstream.URL, session)
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	catalog, err := agent.ListTools(ctx, nil)
+	if err != nil || len(catalog.Tools) != 2 {
+		t.Fatalf("a silent server took the other tools along: %+v %v", catalog, err)
+	}
+	if result, err := agent.CallTool(ctx, &mcp.CallToolParams{Name: "remote__check"}); err != nil || result.IsError {
+		t.Fatalf("a connection must outlast the time for starting: %+v %v", result, err)
 	}
 }

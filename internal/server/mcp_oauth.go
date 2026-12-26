@@ -39,19 +39,27 @@ type mcpSignInStart struct {
 // flow with PKCE and dynamic client registration (the SDK's handler), then
 // refreshes the stored token for agent sessions.
 type MCPOAuth struct {
-	database      *store.Store
-	origin        string
-	client        *http.Client
-	flowsMu       sync.Mutex
-	flows         map[string]mcpOAuthFlow
-	credentialsMu sync.Mutex
-	devicesMu     sync.Mutex
-	devices       map[string]*mcpDeviceFlow
+	database    *store.Store
+	origin      string
+	client      *http.Client
+	flowsMu     sync.Mutex
+	flows       map[string]mcpOAuthFlow
+	credentials sync.Map // each server's *sync.Mutex, see lock
+	devicesMu   sync.Mutex
+	devices     map[string]*mcpDeviceFlow
 }
 
 func NewMCPOAuth(database *store.Store, origin string) *MCPOAuth {
 	return &MCPOAuth{database: database, origin: strings.TrimRight(origin, "/"), client: http.DefaultClient,
 		flows: map[string]mcpOAuthFlow{}, devices: map[string]*mcpDeviceFlow{}}
+}
+
+// lock lets one request at a time read or change a server's sign-in. A
+// refresh can take long, and the other servers don't wait for it.
+func (o *MCPOAuth) lock(id string) (unlock func()) {
+	mu, _ := o.credentials.LoadOrStore(id, &sync.Mutex{})
+	mu.(*sync.Mutex).Lock()
+	return mu.(*sync.Mutex).Unlock
 }
 
 func (s *Server) mcpOAuthSignIn(w http.ResponseWriter, r *http.Request) {
@@ -137,8 +145,7 @@ func (o *MCPOAuth) signIn(request context.Context, id string) (mcpSignInStart, e
 			}
 		},
 		NewTokenSource: func(ctx context.Context, config *oauth2.Config, token *oauth2.Token) (oauth2.TokenSource, error) {
-			o.credentialsMu.Lock()
-			defer o.credentialsMu.Unlock()
+			defer o.lock(id)()
 			err := o.database.SaveMCPOAuth(flowCtx, id, target, &store.MCPOAuthCredentials{Config: *config, Token: *token})
 			return oauth2.StaticTokenSource(token), err
 		},
@@ -220,8 +227,7 @@ func transport(client *http.Client) http.RoundTripper {
 // token, or the token endpoint's OAuth error or 401. Any other failure, such
 // as a dropped connection, keeps the token, and the next request tries again.
 func (o *MCPOAuth) refresh(ctx context.Context, id, target string) (*oauth2.Token, error) {
-	o.credentialsMu.Lock()
-	defer o.credentialsMu.Unlock()
+	defer o.lock(id)()
 	credentials, err := o.database.MCPOAuthCredentials(ctx, id, target)
 	if err != nil || credentials == nil {
 		return nil, err
@@ -229,7 +235,10 @@ func (o *MCPOAuth) refresh(ctx context.Context, id, target string) (*oauth2.Toke
 	if credentials.Token.Valid() {
 		return &credentials.Token, nil
 	}
-	token, err := credentials.Config.TokenSource(context.WithValue(ctx, oauth2.HTTPClient, o.client), &credentials.Token).Token()
+	// The server's other requests wait for this one.
+	exchange, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+	token, err := credentials.Config.TokenSource(context.WithValue(exchange, oauth2.HTTPClient, o.client), &credentials.Token).Token()
 	if err != nil {
 		var refused *oauth2.RetrieveError
 		if credentials.Token.RefreshToken == "" || errors.As(err, &refused) && (refused.ErrorCode != "" || refused.Response.StatusCode == http.StatusUnauthorized) {
@@ -243,8 +252,7 @@ func (o *MCPOAuth) refresh(ctx context.Context, id, target string) (*oauth2.Toke
 }
 
 func (o *MCPOAuth) requireSignIn(ctx context.Context, id, target string) {
-	o.credentialsMu.Lock()
-	defer o.credentialsMu.Unlock()
+	defer o.lock(id)()
 	o.markSignIn(ctx, id, target)
 }
 

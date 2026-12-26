@@ -33,6 +33,8 @@ func (c *Codex) threadMCPConfig(ctx context.Context, opts SessionOptions) (map[s
 		servers[mcpProxyName] = map[string]any{"enabled": true, "url": proxy.URL,
 			"http_headers":                map[string]string{"Authorization": "Bearer " + proxy.Token},
 			"default_tools_approval_mode": "approve",
+			// The app gives a project's MCP servers 15 of them to start.
+			"startup_timeout_sec": 30,
 			// A project's own MCP servers get 200 seconds.
 			"tool_timeout_sec": max(200, int(opts.ToolTimeout/time.Second)),
 		}

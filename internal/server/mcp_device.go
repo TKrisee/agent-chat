@@ -59,9 +59,9 @@ func (o *MCPOAuth) startDevice(ctx context.Context, id string) (mcpSignInStart, 
 			status = "expired"
 		}
 		if err == nil {
-			o.credentialsMu.Lock()
+			unlock := o.lock(id)
 			err = o.database.SaveMCPOAuth(pollCtx, id, githubMCPURL, &store.MCPOAuthCredentials{Config: config, Token: *token})
-			o.credentialsMu.Unlock()
+			unlock()
 			if err == nil {
 				status = "signed_in"
 			}
