@@ -19,6 +19,9 @@ type Config struct {
 	StallTimeout   time.Duration
 	// TempOwner names the turns' TMPDIRs (checkscratch.Owner).
 	TempOwner string
+	// Private is an empty folder of the app for what only a session's own
+	// process may read. Empty uses the system's temporary folder.
+	Private string
 }
 
 type Runner interface {

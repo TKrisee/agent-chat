@@ -21,7 +21,7 @@ func TestClaudeWorkerNetworkRequiresFailClosedSandbox(t *testing.T) {
 		{"nonworker", SessionOptions{Role: "lead", WritableRoot: work, AllowWorkerNetwork: true}, false},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			channel := claudeChannel{parent: &Claude{}, private: privateConfig{private}, opts: test.options}
+			channel := claudeChannel{parent: &Claude{}, private: privateConfig{dir: private, closed: private}, opts: test.options}
 			args, err := channel.args([]byte(echoSchema))
 			if err != nil {
 				t.Fatal(err)

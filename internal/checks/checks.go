@@ -42,6 +42,8 @@ type Config struct {
 	// Programs is the folder with the programs the app installed, which every
 	// run can read.
 	Programs string
+	// Private is an existing folder no sandboxed run can read.
+	Private string
 }
 
 type Request struct {
@@ -74,7 +76,7 @@ type Result struct {
 }
 
 type Executor struct {
-	codex, dataDir, temp, programs string
+	codex, dataDir, temp, programs, private string
 }
 
 func New(config Config) (*Executor, error) {
@@ -99,7 +101,7 @@ func New(config Config) (*Executor, error) {
 	if _, err := shell.Argv(""); err != nil {
 		return nil, fmt.Errorf("checks run with a POSIX shell: %w", err)
 	}
-	return &Executor{codex: codex, dataDir: data, temp: config.TempOwner, programs: config.Programs}, nil
+	return &Executor{codex: codex, dataDir: data, temp: config.TempOwner, programs: config.Programs, private: config.Private}, nil
 }
 
 // Run runs a planned check in a worker's folder: in the sandbox, or on the
@@ -114,7 +116,7 @@ func (e *Executor) Run(ctx context.Context, req Request) (Result, error) {
 	}
 	run := launch{dir: req.Worktree, argv: argv, useHome: req.UseHomeFolder, cache: req.Cache}
 	if !req.ChecksOutsideSandbox {
-		run.sandbox = &sandbox{reads: append([]string{argv[0], e.programs}, req.Reads...)}
+		run.sandbox = &sandbox{reads: append([]string{argv[0], e.programs}, req.Reads...), private: e.private}
 	}
 	return e.launch(ctx, req.Timeout, req.Command, req.TreeID, run)
 }
@@ -321,7 +323,10 @@ func operatorHome() (string, error) {
 	return home, nil
 }
 
-type sandbox struct{ reads []string }
+type sandbox struct {
+	reads   []string
+	private string
+}
 
 // profile is the run's Codex permission profile. A sandboxed run can read
 // the computer, apart from the home folder when the project doesn't use it,
@@ -344,6 +349,13 @@ func (s *sandbox) profile(writes []string, codexHome string, useHome bool) ([]by
 		grants[write] = "write"
 	}
 	grants[codexHome] = "deny"
+	if s.private != "" {
+		private, err := filepath.EvalSymlinks(s.private)
+		if err != nil {
+			return nil, err
+		}
+		grants[private] = "deny"
+	}
 	if !useHome {
 		for _, root := range toolRoots(home) {
 			grants[root] = "read"

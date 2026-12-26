@@ -6,6 +6,8 @@ import (
 	"path/filepath"
 	"syscall"
 	"testing"
+
+	"github.com/TKrisee/slop-machine/internal/shell/shelltest"
 )
 
 // TEMP often holds the 8.3 short form, such as C:\Users\KRISTO~1\AppData\Local\Temp.
@@ -27,7 +29,7 @@ func TestClaudePrivateFolderIsInLongForm(t *testing.T) {
 	}
 	t.Setenv("TMP", short)
 	t.Setenv("TEMP", short)
-	config, err := writePrivateConfig(SessionOptions{})
+	config, err := writePrivateConfig("", SessionOptions{})
 	if err != nil {
 		t.Fatalf("TEMP=%s: %v", short, err)
 	}
@@ -42,8 +44,21 @@ func TestClaudeFromNPMIsRefused(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(bin, "claude.cmd"), []byte("@echo "+MinimumClaudeVersion+" (Claude Code)\r\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("PATH", bin)
+	home := t.TempDir()
+	t.Setenv("USERPROFILE", home)
+	t.Setenv("PATH", bin+";"+os.Getenv("PATH"))
 	if _, err := NewClaude(t.Context(), Config{}); !errors.Is(err, ErrClaudeFromNPM) {
 		t.Fatalf("started Claude Code from a command file: %v", err)
+	}
+	// Claude's own installer leaves the one from npm and the PATH as they are.
+	native := filepath.Join(home, ".local", "bin")
+	if err := os.MkdirAll(native, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := shelltest.Program(filepath.Join(native, "claude"), "echo '"+MinimumClaudeVersion+" (Claude Code)'\n"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := NewClaude(t.Context(), Config{}); err != nil {
+		t.Fatalf("didn't find Claude Code where its own installer puts it: %v", err)
 	}
 }

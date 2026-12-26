@@ -1,7 +1,11 @@
 # Unpacks the download and starts the app the way a double-click does, signs in,
 # opens it a second time and quits it. The app's output is in its log file.
+# CODEX and CLAUDE name npm packages. The app refuses the Claude Code of npm, so
+# it has to find the one that Claude's own installer adds.
 param([Parameter(Mandatory)][string]$Zip)
 $ErrorActionPreference = 'Stop'
+npm install --silent --global $env:CODEX $env:CLAUDE
+Invoke-RestMethod https://claude.ai/install.ps1 | Invoke-Expression
 $folder = Join-Path $env:RUNNER_TEMP 'smoke download'
 Expand-Archive $Zip $folder
 $app = "$folder\Slop Machine.exe"
@@ -23,7 +27,10 @@ $base, $token = $link -split '/#t='
 $origin = @{ Origin = $base }
 $null = Invoke-RestMethod "$base/api/session" -Method Post -Headers ($origin + @{ Authorization = "Bearer $token" }) -SessionVariable session
 $snapshot = Invoke-RestMethod "$base/api/snapshot" -WebSession $session
-"Signed in. The snapshot has: $($snapshot.PSObject.Properties.Name -join ', ')"
+$providers = $snapshot.settings.providers
+$providers | ForEach-Object { "$($_.provider) $($_.version) $($_.note)" }
+if (-not $snapshot.agentRuns -or @($providers | Where-Object { $_.version -and -not $_.note }).Count -ne 2) { throw "agents can't run: $($snapshot.agentProblem)" }
+'Signed in. Agents can run.'
 
 $second = Start-Process $app -ArgumentList '--data-dir', "`"$data`"" -PassThru
 $null = $second.Handle

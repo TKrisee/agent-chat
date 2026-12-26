@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 )
 
 // loginItem is the system's own start-at-login entry: a launchd agent on
@@ -36,12 +37,15 @@ func temporary(path string) bool {
 }
 
 // loginPathName is the file with the PATH the app had at its last start. A
-// login session may give it a shorter one that lacks the provider CLIs, and
-// Windows allows an entry only 260 characters.
+// login session may give it a shorter one that lacks the provider CLIs. On
+// Windows it gets the whole one, also with what was installed since.
 const loginPathName = ".login-path"
 
 // UseLoginPath gives the app started at login the PATH of its last start.
 func UseLoginPath(dataDirectory string) error {
+	if runtime.GOOS == "windows" {
+		return nil
+	}
 	path, err := os.ReadFile(filepath.Join(dataDirectory, loginPathName))
 	if err != nil {
 		return err

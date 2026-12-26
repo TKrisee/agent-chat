@@ -29,14 +29,19 @@ func (opts SessionOptions) validateMCPProxy() error {
 
 // privateConfig is the folder with what a session's Claude process reads as
 // it starts. Its connection to the app has a secret, and the instructions
-// are longer than a command line may be on Windows.
-type privateConfig struct{ dir string }
+// are longer than a command line may be on Windows. No agent may read what
+// is in closed: every session's folder, if the app gave them one place.
+type privateConfig struct{ dir, closed string }
 
 func (c privateConfig) mcp() string          { return filepath.Join(c.dir, "mcp.json") }
 func (c privateConfig) instructions() string { return filepath.Join(c.dir, "instructions.md") }
 
-func writePrivateConfig(opts SessionOptions) (privateConfig, error) {
-	dir, err := os.MkdirTemp("", "slop-machine-claude-")
+// PrivatePrefix starts the name of every session's folder.
+const PrivatePrefix = "slop-machine-claude-"
+
+// writePrivateConfig makes the folder in root, or as a temporary one.
+func writePrivateConfig(root string, opts SessionOptions) (privateConfig, error) {
+	dir, err := os.MkdirTemp(root, PrivatePrefix)
 	if err != nil {
 		return privateConfig{}, errors.New("cannot allocate private Claude configuration")
 	}
@@ -45,6 +50,10 @@ func writePrivateConfig(opts SessionOptions) (privateConfig, error) {
 	config := privateConfig{dir: dir}
 	if config.dir, err = filepath.EvalSymlinks(dir); err != nil {
 		return privateConfig{}, errors.Join(errors.New("cannot allocate private Claude configuration"), os.Remove(dir))
+	}
+	config.closed = config.dir
+	if root != "" {
+		config.closed = filepath.Dir(config.dir)
 	}
 	servers := map[string]any{}
 	if opts.MCPProxy != nil {

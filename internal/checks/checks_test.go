@@ -171,6 +171,12 @@ func TestSandboxedCheckReadsNothingOfTheHomeFolder(t *testing.T) {
 	if result, err := executor.Run(t.Context(), req); err != nil || !result.Passed || result.OutsideSandbox {
 		t.Fatalf("sandboxed check: %+v %v", result, err)
 	}
+	// A project that uses the home folder still can't read the app's private files.
+	executor.private, req.UseHomeFolder = filepath.Join(home, ".ssh"), true
+	req.Command = `cat ` + strconv.Quote(secret) + ` && ! ls ` + strconv.Quote(executor.private)
+	if result, err := executor.Run(t.Context(), req); err != nil || !result.Passed {
+		t.Fatalf("sandboxed check with the home folder: %+v %v", result, err)
+	}
 }
 
 func TestOutsideCheckCancelsItsProcessGroup(t *testing.T) {

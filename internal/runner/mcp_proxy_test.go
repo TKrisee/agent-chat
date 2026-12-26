@@ -80,7 +80,7 @@ func TestTheCLIWaitsForTheLongestAppTool(t *testing.T) {
 	c := startCodex(t)
 	ch := openChannel(t, c, opts)
 	defer ch.Close(t.Context())
-	config, err := writePrivateConfig(opts)
+	config, err := writePrivateConfig("", opts)
 	if err != nil {
 		t.Fatal(err)
 	}

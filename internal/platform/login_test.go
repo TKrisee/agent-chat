@@ -73,6 +73,9 @@ func TestStartOnLoginAddsAndRemovesTheSystemsEntry(t *testing.T) {
 	}
 	wanted := os.Getenv("PATH")
 	t.Setenv("PATH", "/usr/bin") // what a login session may give
+	if goruntime.GOOS == "windows" {
+		wanted = "/usr/bin" // the whole one there
+	}
 	if err := UseLoginPath(data); err != nil || os.Getenv("PATH") != wanted {
 		t.Fatalf("started at login with PATH %q, want %q: %v", os.Getenv("PATH"), wanted, err)
 	}

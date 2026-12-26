@@ -6,6 +6,10 @@ on:
     tags: ['v*'] # the packed files of this run are the release's
   workflow_dispatch:
 
+env: # the oldest ones the README allows
+  CODEX: "@openai/codex@0.177.1"
+  CLAUDE: "@anthropic-ai/claude-code@2.1.353"
+
 permissions:
   contents: read
 

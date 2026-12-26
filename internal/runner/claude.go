@@ -13,6 +13,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -23,7 +24,8 @@ import (
 
 // Claude opens isolated, ephemeral, structured-input CLI processes.
 type Claude struct {
-	executable, version, temp    string
+	executable, version          string
+	temp, private                string
 	requestTimeout, stallTimeout time.Duration
 	mu                           sync.Mutex
 	closed                       bool
@@ -36,9 +38,25 @@ var _ Runner = (*Claude)(nil)
 // file, and one takes no more than 8,191 characters. A Lead's turn has more.
 var ErrClaudeFromNPM = errors.New("Claude Code from npm can't take an agent's instructions on Windows. Install it with `irm https://claude.ai/install.ps1 | iex` in PowerShell and restart Slop Machine.")
 
+// nativeClaude finds the claude.exe of Claude's own installer, which leaves
+// one from npm in place and its own folder out of the PATH. It is empty if
+// there is none.
+func nativeClaude() string {
+	home, _ := os.UserHomeDir()
+	for _, file := range []string{"claude.exe", filepath.Join(home, ".local", "bin", "claude.exe")} {
+		if path, err := exec.LookPath(file); err == nil {
+			return path
+		}
+	}
+	return ""
+}
+
 // NewClaude probes local capabilities without opening a session or making a
 // model request.
 func NewClaude(ctx context.Context, config Config) (*Claude, error) {
+	if runtime.GOOS == "windows" && config.Executable == "" {
+		config.Executable = nativeClaude()
+	}
 	path, version, err := probeCLI(ctx, &config, "Claude Code", "claude", claudeVersion, MinimumClaudeVersion)
 	if err == nil && strings.EqualFold(filepath.Ext(path), ".cmd") {
 		err = ErrClaudeFromNPM
@@ -46,7 +64,7 @@ func NewClaude(ctx context.Context, config Config) (*Claude, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &Claude{executable: path, version: version, temp: config.TempOwner, requestTimeout: config.RequestTimeout, stallTimeout: config.StallTimeout,
+	return &Claude{executable: path, version: version, temp: config.TempOwner, private: config.Private, requestTimeout: config.RequestTimeout, stallTimeout: config.StallTimeout,
 		channels: make(map[*claudeChannel]bool)}, nil
 }
 
@@ -129,7 +147,7 @@ func (c *Claude) Open(ctx context.Context, opts SessionOptions) (Channel, error)
 		roots = append(roots, real)
 	}
 	opts.ReadRoots = roots
-	private, err := writePrivateConfig(opts)
+	private, err := writePrivateConfig(c.private, opts)
 	if err != nil {
 		return nil, err
 	}
@@ -228,7 +246,7 @@ func (s *claudeChannel) args(schema []byte) ([]string, error) {
 	if s.opts.MCPProxy != nil {
 		allow = append(allow, "mcp__"+mcpProxyName+"__*")
 	}
-	private := "/" + claudeRulePath(s.private.dir)
+	private := "/" + claudeRulePath(s.private.closed)
 	deny = append(deny, "Read("+private+"/**)", "Read("+private+")", "Edit("+private+"/**)", "Edit("+private+")")
 	settingsObject := map[string]any{"disableAllHooks": true}
 	// Commands outside the sandbox go through the app's own tool, on every
@@ -242,7 +260,7 @@ func (s *claudeChannel) args(schema []byte) ([]string, error) {
 		deny = append(deny, "Bash(git:*)", "Bash(gh:*)")
 		protectedWrites := []string{filepath.Join(s.opts.WritableRoot, ".git"), filepath.Join(s.opts.WritableRoot, ".claude")}
 		protectedWrites = append(append(protectedWrites, s.opts.GitData...), s.opts.ReadRoots...)
-		filesystem := map[string]any{"denyRead": []string{s.private.dir}, "denyWrite": append(protectedWrites, s.private.dir)}
+		filesystem := map[string]any{"denyRead": []string{s.private.closed}, "denyWrite": append(protectedWrites, s.private.closed)}
 		if s.shellScratch != nil {
 			filesystem["allowWrite"] = s.shellScratch.writable()
 		}

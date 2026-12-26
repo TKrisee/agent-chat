@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
 
@@ -48,7 +49,19 @@ func openAgentRuns(ctx context.Context, providers *providerRuntime, platformRunt
 	if err != nil {
 		return nil, err
 	}
-	discoverProviders(ctx, providers, temp)
+	// So do the private files of its sessions.
+	private := filepath.Join(dataDirectory, "private")
+	if err := os.MkdirAll(private, 0700); err != nil {
+		return nil, err
+	}
+	leftovers, err := fs.Glob(os.DirFS(private), runner.PrivatePrefix+"*")
+	for _, name := range leftovers {
+		err = errors.Join(err, os.RemoveAll(filepath.Join(private, name)))
+	}
+	if err != nil {
+		return nil, err
+	}
+	discoverProviders(ctx, providers, temp, private)
 	keepProviders := false
 	defer func() {
 		if !keepProviders {
@@ -68,7 +81,7 @@ func openAgentRuns(ctx context.Context, providers *providerRuntime, platformRunt
 	if err != nil {
 		return nil, err
 	}
-	executor, err := checks.New(checks.Config{DataDir: filepath.Join(dataDirectory, "checks"), TempOwner: temp, Programs: filepath.Join(dataDirectory, "tools")})
+	executor, err := checks.New(checks.Config{DataDir: filepath.Join(dataDirectory, "checks"), TempOwner: temp, Programs: filepath.Join(dataDirectory, "tools"), Private: private})
 	if err != nil {
 		return nil, err
 	}

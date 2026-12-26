@@ -491,7 +491,7 @@ The library folder is a read root, and the agent opens the files with its own re
 `internal/mcpproxy` is the only MCP server agents talk to. It is served at `/api/mcp/proxy`.
 
 - `Proxy.Open` makes one session per channel with a random bearer token.
-- The runner gives that token to Claude in a private file it can't read (`privateConfig` in `runner/mcp_proxy.go`), and to Codex as its one `mcp_servers` entry. All of the operator's own Codex servers are disabled for the thread (`codex_mcp.go`).
+- The runner gives that token to Claude in a private file (`privateConfig` in `runner/mcp_proxy.go`), and to Codex as its one `mcp_servers` entry. The private files are in the data folder's `private`, which Claude's own tools and sandboxed commands and checks can't read. Each start removes the ones a crash left. All of the operator's own Codex servers are disabled for the thread (`codex_mcp.go`).
 - The session serves the app's internal tools (`mcpproxy.Internal`: `run_check`, `get_finished_work`, `run_host_command`, `post_message`, `read_chat`, `read_history`, `send_collection`, `save_skill`, `find_programs`, `note_finding`). `openMCP` tells each of them where the calling agent works (`workplace`).
 - It forwards `tools/list` and `tools/call` to the operator's servers that are switched on for that role in that project (`project/mcp.go`).
 - All servers start side by side and get 15 seconds to list their tools. One that doesn't answer in time is left out, and the agent has the app's tools and the other servers' (`Session.refresh`).

@@ -73,8 +73,8 @@ func (a account) used() float64 {
 
 // discoverProviders checks the installed CLIs and reads their accounts. Until
 // it runs, p only measures storage and reports no providers.
-func discoverProviders(ctx context.Context, p *providerRuntime, temp string) {
-	config := runner.Config{TempOwner: temp}
+func discoverProviders(ctx context.Context, p *providerRuntime, temp, private string) {
+	config := runner.Config{TempOwner: temp, Private: private}
 	codex, codexErr := runner.NewCodex(ctx, config)
 	p.add("codex", "Codex", runner.MinimumCodexVersion, codex, codexErr, func(ctx context.Context, a *account) { readCodex(ctx, codex, a) })
 	claude, claudeErr := runner.NewClaude(ctx, config)
