@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 
@@ -31,6 +32,11 @@ type Checkout struct {
 	Submodules []string
 }
 
+// unindexed ends the names of the app's large folders on macOS: Spotlight
+// leaves such a folder out. The search of Windows and of Linux desktops leaves
+// out the place where the app keeps its data.
+var unindexed = map[string]string{"darwin": ".noindex"}[runtime.GOOS]
+
 // workFile marks a set of folders with a worker's work in it, which is
 // archived before the folders go. It names the repositories they belong to.
 const workFile = ".agentchat-work"
@@ -49,7 +55,7 @@ func (m *Manager) PrepareFolders(ctx context.Context, folders []Checkout) ([]Wor
 	if err != nil {
 		return nil, err
 	}
-	set, err := os.MkdirTemp(m.root, "worktree-")
+	set, err := os.MkdirTemp(m.root, "worktree-*"+unindexed)
 	if err != nil {
 		return nil, err
 	}

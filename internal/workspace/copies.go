@@ -207,7 +207,7 @@ func (m *Manager) commitUnsaved(ctx context.Context, tree Worktree, head string)
 // module cache, shared by its workers and checks. It lives beside the
 // project's folders and goes with them.
 func (m *Manager) CacheFolder(projectID string) (string, error) {
-	name := "cache-" + projectID
+	name := "cache-" + projectID + unindexed
 	if projectID == "" || filepath.Base(name) != name {
 		return "", ErrUnsafe
 	}
