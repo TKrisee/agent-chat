@@ -45,6 +45,13 @@ func (e *Engine) runParts(ctx context.Context, s *projectState, packet string) e
 			_, err := e.contextPacket(ctx, s) // workers read the plan there
 			failures = errors.Join(failures, err)
 		}
+		s.left = slices.DeleteFunc(s.left, func(old partReceipt) bool {
+			if running[old.ID] != nil {
+				return false // it is still stopping
+			}
+			e.dropCopy(ctx, s, old.Attempt)
+			return true
+		})
 		if failures == nil && ctx.Err() == nil {
 			var ready []partSpec
 			ready, failures = e.nextParts(ctx, s, running)
@@ -55,6 +62,7 @@ func (e *Engine) runParts(ctx context.Context, s *projectState, packet string) e
 			}
 		}
 		if len(running) == 0 {
+			s.waitForDrops()
 			if err := errors.Join(ctx.Err(), failures); err != nil {
 				return err
 			}

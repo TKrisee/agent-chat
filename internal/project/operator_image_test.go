@@ -213,6 +213,7 @@ func TestProjectImagePartReachesCheckedDelivery(t *testing.T) {
 	if err := e.combine(ctx, state, result, ""); err != nil {
 		t.Fatal(err)
 	}
+	state.waitForDrops()
 	tip := state.Completed[part.ID].Integration.Commit
 	combined, err := e.cfg.Workspaces.Prepare(ctx, state.Repository, tip)
 	if err != nil {

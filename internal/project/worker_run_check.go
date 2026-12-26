@@ -100,6 +100,9 @@ func (c *workerCheckTool) update(ctx context.Context, s *projectState) (string, 
 	c.tree = tree
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.Attempts[c.part.ID].Path != tree.Path {
+		return "", errors.New("the plan has no use for this folder any more")
+	}
 	s.Attempts[c.part.ID] = tree
 	text := fmt.Sprintf("Your folder has it now, with your own changes on top. %d files differ from before", len(files))
 	if len(files) > 40 {

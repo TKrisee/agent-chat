@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -59,10 +60,12 @@ func (p partSpec) subject() string { return "Part " + p.ID + ": " + p.Title }
 // reopen makes a part of p count as not done, and with it every part that
 // built on it.
 func (s *projectState) reopen(p plan, id string) {
-	if _, done := s.Completed[id]; !done {
+	receipt, done := s.Completed[id]
+	if !done {
 		return
 	}
 	delete(s.Completed, id)
+	s.left = append(s.left, receipt)
 	for _, part := range p.Parts {
 		if slices.Contains(part.Dependencies, id) {
 			s.reopen(p, part.ID)
@@ -80,10 +83,12 @@ func (e *Engine) prepareWavePart(ctx context.Context, s *projectState, part part
 	s.mu.Lock()
 	tree = s.Attempts[part.ID]
 	s.mu.Unlock()
-	// A part that moved to another folder starts again; its old one is
-	// cleaned up.
+	// A part that moved to another folder starts again.
 	if tree.Path == "" || !tree.Project.Equal(member.Repository) || len(tree.Siblings) != len(s.Members)-1 {
-		tree, err = e.preparePartAttempt(ctx, s, part)
+		old := tree
+		if tree, err = e.preparePartAttempt(ctx, s, part); err == nil {
+			e.dropCopy(ctx, s, old)
+		}
 		return tree, false, err
 	}
 	return tree, true, e.cfg.Workspaces.UndoCheck(ctx, tree)
@@ -298,7 +303,9 @@ func (e *Engine) combine(ctx context.Context, s *projectState, r partResult, pac
 	}
 	integration, err := e.cfg.Workspaces.Combine(ctx, r.tree.Project, tip, r.tree.Base, r.commit, r.part.subject())
 	if conflict := (*workspace.ConflictError)(nil); errors.As(err, &conflict) {
-		if integration, err = e.cfg.Workspaces.PrepareConflict(ctx, r.tree.Project, conflict); err != nil {
+		integration, err = e.cfg.Workspaces.PrepareConflict(ctx, r.tree.Project, conflict)
+		defer e.dropCopy(ctx, s, integration.Worktree)
+		if err != nil {
 			return err
 		}
 		repairModel, repairEffort := "", ""
@@ -389,14 +396,32 @@ func (e *Engine) finishPart(ctx context.Context, s *projectState, item partRecei
 		}
 		break
 	}
-	if !slices.ContainsFunc(s.Plan.sinks(), func(part partSpec) bool { return part.ID == item.ID }) {
-		// The others may still build for hours, and a copy can be large.
-		if err := e.cfg.Workspaces.Drop(ctx, append([]workspace.Worktree{item.Attempt}, item.Attempt.Siblings...)...); err != nil {
-			slog.Warn("Slop Machine kept a finished part's copy for now", "part", item.ID, "error", err)
-		}
+	if !s.Plan.isSink(item.ID) {
+		e.dropCopy(ctx, s, item.Attempt)
 	}
 	e.signal() // messages for the worker are the Lead's from now on
 	return nil
+}
+
+// dropCopy removes a folder nothing uses any more. The other parts may still
+// build for hours, and a copy can be large. That also takes a while, so the
+// work doesn't wait for it; runParts does before it returns.
+func (e *Engine) dropCopy(ctx context.Context, s *projectState, tree workspace.Worktree) {
+	if _, err := os.Stat(tree.Path); err != nil {
+		return // it is gone already
+	}
+	s.dropping.RLock()
+	go func() {
+		defer s.dropping.RUnlock()
+		if err := e.cfg.Workspaces.Drop(context.WithoutCancel(ctx), s.ProjectID, append([]workspace.Worktree{tree}, tree.Siblings...)...); err != nil {
+			slog.Warn("Slop Machine kept a copy it doesn't need for now", "folder", tree.Path, "error", err)
+		}
+	}()
+}
+
+func (s *projectState) waitForDrops() {
+	s.dropping.Lock()
+	defer s.dropping.Unlock()
 }
 
 // syncIntegration lines each folder's private integration ref up with the

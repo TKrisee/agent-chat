@@ -148,7 +148,7 @@ func (e *Engine) test(ctx context.Context, run *testRun) (string, error) {
 		return "", err
 	}
 	defer func() {
-		if err := e.cfg.Workspaces.Drop(context.WithoutCancel(ctx), trees...); err != nil {
+		if err := e.cfg.Workspaces.Drop(context.WithoutCancel(ctx), run.projectID, trees...); err != nil {
 			slog.Warn("Slop Machine kept the Tester's copy of a project", "project", run.projectID, "error", err)
 		}
 	}()

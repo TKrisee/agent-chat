@@ -264,11 +264,12 @@ func TestAWorkerBuildsOnWhatTheOthersFinished(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	var tool *workerCheckTool
 	e.cfg.Runner = &runner.Router{Providers: map[string]runner.Runner{"codex": scriptedRunner(func(context.Context, runner.SessionOptions) (runner.Channel, error) {
 		return scriptedChannel(func(ctx context.Context, _ runner.TurnOptions) (*runner.Turn, error) {
 			gittest.Write(t, attempt.Path, "mine.txt", "mine\n")
 			integrateFiles(t, e.cfg.Workspaces, state.Repository, gittest.Files{"theirs.txt": "theirs\n"})
-			tool := ctx.Value(workerRunCheckKey{}).(*workerCheckTool)
+			tool = ctx.Value(workerRunCheckKey{}).(*workerCheckTool)
 			if said, err := tool.updateTool(state).Handle(ctx, json.RawMessage(`{}`)); err != nil || !strings.Contains(said, "theirs.txt") {
 				t.Errorf("the worker was told %q, %v", said, err)
 			}
@@ -285,6 +286,12 @@ func TestAWorkerBuildsOnWhatTheOthersFinished(t *testing.T) {
 	own, err := e.cfg.Workspaces.ChangedFiles(ctx, state.Repository, result.tree.Base, result.commit)
 	if err != nil || len(own) != 1 || own[0] != "mine.txt" || state.Attempts[part.ID].Base != result.tree.Base {
 		t.Fatalf("the part's work is %v, %v", own, err)
+	}
+	// A new plan starts the part in another folder while the worker fetches.
+	delete(state.Attempts, part.ID)
+	integrateFiles(t, e.cfg.Workspaces, state.Repository, gittest.Files{"more.txt": "more\n"})
+	if said, err := tool.update(ctx, state); err == nil || len(state.Attempts) != 0 {
+		t.Fatalf("a folder the plan dropped is the part's again: %q, %v", said, state.Attempts)
 	}
 }
 

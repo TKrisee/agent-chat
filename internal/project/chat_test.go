@@ -10,10 +10,12 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/TKrisee/slop-machine/internal/gittest"
+	"github.com/TKrisee/slop-machine/internal/platform"
 	"github.com/TKrisee/slop-machine/internal/runner"
 	"github.com/TKrisee/slop-machine/internal/store"
 	"github.com/TKrisee/slop-machine/internal/workspace"
@@ -57,6 +59,8 @@ type chatFixture struct {
 	mu      sync.Mutex
 	lead    []string               // Lead prompts, in order
 	workers map[string]string      // a worker's first prompt, by part
+	folders map[string]string      // where a part's worker works, and "conflict" for who resolves one
+	writes  string                 // what every worker writes to notes.txt, after its part's ID; someone resolves the conflicts then
 	stopped map[string]bool        // workers whose turn was cancelled
 	finish  map[string]chan string // ends a part's worker turn with a message; one with a question mark says that it waits for the answer
 	answer  func(prompt string) leadTurn
@@ -65,7 +69,7 @@ type chatFixture struct {
 func newChatFixture(t *testing.T, parts ...string) *chatFixture {
 	t.Helper()
 	e, state, _ := checkedDelivery(t)
-	f := &chatFixture{Engine: e, t: t, state: state, workers: map[string]string{}, stopped: map[string]bool{}, finish: map[string]chan string{}}
+	f := &chatFixture{Engine: e, t: t, state: state, workers: map[string]string{}, folders: map[string]string{}, stopped: map[string]bool{}, finish: map[string]chan string{}}
 	state.Delivery, state.Allowance = nil, 20
 	state.Completed, state.Attempts = map[string]partReceipt{}, map[string]workspace.Worktree{}
 	for i := range state.Plan.Parts {
@@ -88,11 +92,25 @@ func newChatFixture(t *testing.T, parts ...string) *chatFixture {
 				}
 				return jsonTurn(answer(turn.Input))
 			}
+			if f.writes != "" && strings.Contains(turn.Input, "Resolve the merge conflicts in ") {
+				f.mu.Lock()
+				f.folders["conflict"] = opts.CWD
+				f.mu.Unlock()
+				if err := os.WriteFile(filepath.Join(opts.CWD, "notes.txt"), []byte("both\n"), 0o600); err != nil {
+					return nil, err
+				}
+				return jsonTurn(workerReport{Status: "done", Summary: "Both are in."})
+			}
 			for id, finish := range f.finish {
 				if strings.Contains(turn.Input, "Your part is "+id+" ") {
 					f.mu.Lock()
-					f.workers[id] = turn.Input
+					f.workers[id], f.folders[id] = turn.Input, opts.CWD
 					f.mu.Unlock()
+					if f.writes != "" {
+						if err := os.WriteFile(filepath.Join(opts.CWD, "notes.txt"), []byte(id+f.writes), 0o600); err != nil {
+							return nil, err
+						}
+					}
 					select {
 					case message := <-finish:
 						if strings.HasSuffix(message, "?") {
@@ -230,6 +248,130 @@ func TestANewPlanStopsOnlyWhatNoLongerFits(t *testing.T) {
 	})
 	if chat := f.read(); !strings.Contains(chat, "Worker 2: Wrong input is refused now.") || !strings.Contains(chat, "Worker 1: The command prints its version.") {
 		t.Fatalf("the reports aren't in the chat:\n%s", chat)
+	}
+}
+
+// A long milestone goes through many folders, and each can be large: one that
+// nothing uses any more goes while the other parts still build.
+func TestAFolderNothingUsesGoesDuringTheWork(t *testing.T) {
+	t.Parallel()
+	f := newChatFixture(t, "p-first", "p-second", "p-after")
+	f.writes = " was here\n"
+	parts := f.state.Plan.Parts
+	base := parts[0]
+	base.Dependencies = nil
+	part := func(id string, on ...string) partSpec {
+		p := base
+		p.ID, p.Dependencies = id, on
+		return p
+	}
+	f.state.Plan.Parts = []partSpec{part("p-first"), part("p-second"), part("p-main"), part("p-tests")}
+	f.state.Plan.Revision++
+	if err := f.projectPlan(t.Context(), f.state); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.save(t.Context(), f.state); err != nil {
+		t.Fatal(err)
+	}
+	next := f.state.Plan
+	prior := next.Revision
+	next.Revision, next.BasedOn = prior+1, &prior
+	next.Parts = []partSpec{part("p-after", "p-first")}
+	next.Changes = planChanges{Keep: []string{"p-first", "p-second", "p-tests"}, Cancel: []string{"p-main"}}
+	f.answer = func(prompt string) leadTurn {
+		if strings.Contains(prompt, "Leave the main part out.") {
+			return leadTurn{Plan: &next, Replies: []reply{{Text: "I change the plan."}}}
+		}
+		return leadTurn{}
+	}
+	runEngine(t, f.Engine)
+	f.waitFor("the workers", func() bool { return len(f.workers) == 4 })
+	there := func(who string) bool {
+		_, err := os.Stat(f.folders[who])
+		return err == nil
+	}
+	f.finish["p-first"] <- "The first is in."
+	waitFor(t, "the first part", func() bool { return f.workersDone("p-first") })
+	f.finish["p-second"] <- "The second is in."
+	waitFor(t, "the second part", func() bool { return f.workersDone("p-second") })
+	f.waitFor("the conflict's folder to go", func() bool { return f.folders["conflict"] != "" && !there("conflict") })
+	f.mu.Lock()
+	if !there("p-first") || !there("p-second") {
+		t.Error("the folder of a part whose check may run again before the delivery is gone")
+	}
+	f.mu.Unlock()
+	f.send("Leave the main part out.", "")
+	f.waitFor("the folders the new plan has no use for", func() bool { return !there("p-main") && !there("p-first") })
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if !there("p-second") || !there("p-tests") || f.stopped["p-tests"] {
+		t.Error("the new plan took a folder it still uses")
+	}
+	saved := gittest.Git(t, f.state.Repository.Folder, "for-each-ref", "--format=%(refname)", "refs/agentchat/archives/"+f.state.ProjectID)
+	if saved == "" || strings.Contains(saved, "\n") || gittest.Git(t, f.state.Repository.Folder, "show", saved+":notes.txt") != "p-main was here" {
+		t.Errorf("the stopped worker's unsaved work is kept as %q", saved)
+	}
+}
+
+// A Pause that comes while the last part is combined holds before the
+// milestone's own check, which can take long.
+func TestAPauseAtTheEndOfTheBuildHolds(t *testing.T) {
+	t.Parallel()
+	f := newChatFixture(t)
+	f.writes = " was here\n"
+	f.cfg.Workspaces.Dropped = func(folder string) error {
+		f.mu.Lock()
+		last := folder == f.folders["conflict"]
+		f.mu.Unlock()
+		if !last {
+			return nil
+		}
+		message, err := f.cfg.Store.QueueControl(t.Context(), f.state.ProjectID, "late", "pause")
+		if err == nil {
+			err = f.Submit(t.Context(), message)
+		}
+		time.Sleep(300 * time.Millisecond)
+		return err
+	}
+	runEngine(t, f.Engine)
+	f.waitFor("both workers", func() bool { return len(f.workers) == 2 })
+	f.finish["p-main"] <- "The command is in."
+	f.finish["p-tests"] <- "The tests are in."
+	waitFor(t, "the pause", func() bool { return loadState(t, f.Engine, f.state.ChannelID).Control == "pause" })
+	if s := loadState(t, f.Engine, f.state.ChannelID); len(s.Completed) != 2 || s.Delivery != nil {
+		t.Fatalf("%d parts are done, and the delivery began after the Pause: %+v", len(s.Completed), s.Delivery)
+	}
+}
+
+// A folder that is still being deleted holds space that the next part needs.
+func TestAPartWaitsForTheSpaceBeingFreed(t *testing.T) {
+	t.Parallel()
+	f := newChatFixture(t)
+	f.writes = " was here\n"
+	f.state.Plan.Parts[1].Dependencies = []string{"p-main"}
+	var deleting atomic.Bool
+	f.cfg.AdmitWork = func(string) error {
+		if deleting.Load() {
+			return &platform.LowDiskError{Free: 1, Floor: 2}
+		}
+		return nil
+	}
+	f.cfg.Workspaces.Dropped = func(string) error {
+		deleting.Store(true)
+		time.Sleep(time.Second)
+		deleting.Store(false)
+		return nil
+	}
+	f.state.Plan.Revision++
+	if err := errors.Join(f.projectPlan(t.Context(), f.state), f.save(t.Context(), f.state)); err != nil {
+		t.Fatal(err)
+	}
+	runEngine(t, f.Engine)
+	f.waitFor("the first worker", func() bool { return len(f.workers) == 1 })
+	f.finish["p-main"] <- "The command is in."
+	f.waitFor("the second worker", func() bool { return len(f.workers) == 2 })
+	if s := loadState(t, f.Engine, f.state.ChannelID); s.Wait != nil {
+		t.Errorf("the project waits for space that is being freed: %+v", s.Wait)
 	}
 }
 

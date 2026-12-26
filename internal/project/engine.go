@@ -105,6 +105,8 @@ type projectState struct {
 	limited              map[string]*modelOutcomeError // a part's usage limit, for its next attempt only
 	held                 []string                      // the parts that waited for an answer or the Lead when this was loaded
 	allHeld              bool                          // all of them did
+	left                 []partReceipt                 // whose folders the plan has no use for any more
+	dropping             sync.RWMutex                  // read-locked while a folder is being removed
 }
 
 // operatorWait is the one thing a project waits for besides Stop and Pause:

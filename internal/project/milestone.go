@@ -135,6 +135,9 @@ func (e *Engine) executeMilestone(ctx context.Context, s *projectState) error {
 	if e.parked(ctx, s) || len(s.Completed) < len(s.Plan.Parts) {
 		return nil // a wait, or a decision the next pass runs
 	}
+	if err := e.inputQueued(ctx, s); err != nil {
+		return err // such as a Pause that came as the last part went in
+	}
 	if err := e.prepareDelivery(ctx, s); err != nil {
 		return err
 	}
@@ -204,6 +207,16 @@ func applyRevision(s *projectState, next plan) {
 		i := slices.IndexFunc(s.Plan.Parts, func(old partSpec) bool { return old.ID == part.ID })
 		if unfinished && next.Milestone.Number == s.Plan.Milestone.Number && i >= 0 && sameGround(s.Plan.Parts[i], part, next.Changes.Keep) {
 			attempts[part.ID] = tree
+		}
+	}
+	for id, tree := range s.Attempts {
+		if attempts[id].Path != tree.Path {
+			s.left = append(s.left, partReceipt{ID: id, Attempt: tree})
+		}
+	}
+	for id, receipt := range s.Completed {
+		if _, ok := kept[id]; !ok || !next.isSink(id) {
+			s.left = append(s.left, receipt)
 		}
 	}
 	s.Completed = kept

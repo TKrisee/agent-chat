@@ -127,13 +127,13 @@ func (m *Manager) worktrees(commonDir string) ([]Worktree, error) {
 }
 
 // Drop removes folders that PrepareFolders set up together, with everything
-// in them.
-func (m *Manager) Drop(ctx context.Context, trees ...Worktree) error {
+// in them. A worker's unsaved work goes on an archive ref first.
+func (m *Manager) Drop(ctx context.Context, projectID string, trees ...Worktree) error {
 	var all []Worktree
 	for _, tree := range trees {
 		all = append(all, tree.repositories()...)
 	}
-	return m.dropSet(ctx, m.set(trees[0].Path), all, "")
+	return m.dropSet(ctx, m.set(trees[0].Path), all, projectID)
 }
 
 // dropSet removes folders that were set up together, and Git's record of

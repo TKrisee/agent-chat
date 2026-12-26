@@ -85,6 +85,10 @@ func (p plan) sinks() []partSpec {
 	})
 }
 
+func (p plan) isSink(id string) bool {
+	return slices.ContainsFunc(p.sinks(), func(part partSpec) bool { return part.ID == id })
+}
+
 func (s *projectState) setAnchor(id, base string) { s.setStart(id, base, "") }
 
 func (s *projectState) setStart(id, base, carried string) {

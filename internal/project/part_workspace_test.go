@@ -1,6 +1,9 @@
 package project
 
 import (
+	"context"
+	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"testing"
@@ -8,6 +11,11 @@ import (
 	"github.com/TKrisee/slop-machine/internal/checks"
 	"github.com/TKrisee/slop-machine/internal/workspace"
 )
+
+// droppedLate is cancelled, but only the app's last look sees that.
+type droppedLate struct{ context.Context }
+
+func (droppedLate) Err() error { return context.Canceled }
 
 // A part in one folder reads the project's other folders beside its own, at
 // their combined tips, so a consumer sees what its producer in another folder
@@ -41,6 +49,24 @@ func TestSiblingFoldersCarryDependentWork(t *testing.T) {
 	state.Plan.Parts = []partSpec{producer, consumer}
 	if err := e.projectPlan(ctx, state); err != nil {
 		t.Fatal(err)
+	}
+	// One whose part the plan drops while it is prepared isn't the part's.
+	if tree, err := e.preparePartAttempt(droppedLate{ctx}, state, producer); err == nil || len(state.Attempts) != 0 {
+		t.Fatalf("the part works in %s: %v", tree.Path, err)
+	}
+	// A part that moves to another folder of the project leaves its old copy.
+	moved := producer
+	moved.Folder = "project"
+	old, err := e.preparePartAttempt(ctx, state, moved)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if tree, resumed, err := e.prepareWavePart(ctx, state, producer); err != nil || resumed || !tree.Project.Equal(sibling) {
+		t.Fatalf("the moved part works in %s: %v", tree.Path, err)
+	}
+	state.waitForDrops()
+	if _, err := os.Stat(old.Path); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("the moved part's old copy is still there: %v", err)
 	}
 	for i, part := range []partSpec{producer, consumer} {
 		ready := readyParts(state.Plan, state.Completed)
@@ -76,6 +102,7 @@ func TestSiblingFoldersCarryDependentWork(t *testing.T) {
 		if err := e.combine(ctx, state, partResult{part: part, tree: tree, commit: head, check: checked}, ""); err != nil {
 			t.Fatal(err)
 		}
+		state.waitForDrops()
 		receipt := state.Completed[part.ID]
 		if !receipt.Integration.Worktree.Project.Equal(tree.Project) {
 			t.Fatalf("receipt names the wrong folder: %+v", receipt)

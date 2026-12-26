@@ -10,6 +10,10 @@ import (
 // preparePartAttempt gives a part its own folder and saves it.
 func (e *Engine) preparePartAttempt(ctx context.Context, s *projectState, part partSpec) (workspace.Worktree, error) {
 	tree, err := e.partFolder(ctx, s, part)
+	if err == nil && ctx.Err() != nil { // the plan may have dropped the part meanwhile
+		e.dropCopy(ctx, s, tree)
+		err = ctx.Err()
+	}
 	if err != nil {
 		return tree, err
 	}
@@ -28,7 +32,10 @@ func (e *Engine) partFolder(ctx context.Context, s *projectState, part partSpec)
 		return workspace.Worktree{}, err
 	}
 	if err := e.admitWork(member.Repository.Folder); err != nil {
-		return workspace.Worktree{}, err
+		s.waitForDrops() // they may free enough
+		if err := e.admitWork(member.Repository.Folder); err != nil {
+			return workspace.Worktree{}, err
+		}
 	}
 	var folders []workspace.Checkout
 	for _, other := range s.Members {
