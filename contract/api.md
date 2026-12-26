@@ -39,7 +39,7 @@ The launch link carries a one-time token in the `#t=` fragment. The app opens it
 | Route | Request | Response |
 | --- | --- | --- |
 | `GET /api/messages` | `channel`, optional `before` (exclusive seq), `limit` 1–200 (default 200), `threadOf`, `pinned=1` | `{messages}`, oldest first |
-| `GET /api/search` | `q` (up to 200 characters), optional `projectId`, `before`, `limit` (default 50) | `{hits: SearchHit[], nextBefore?}` |
+| `GET /api/search` | `q` (up to 200 characters), optional `projectId`, `before`, `limit` (default 50) | `{hits: SearchHit[], nextBefore?}`. `#12` finds the message with that number first, as `named`, or the question when that message is a pressed answer |
 | `POST /api/send` | `SendCommand`: `clientId`, `channelId`, `text`, `ping`, `attachmentIds` (up to 10), optional `replyTo`, `targetMemberId`, `skill` | `{ok, message}` |
 | `POST /api/answer` | `messageId`, `clientId`, and `text` or `optionId`. A folder chosen for a card is `optionId: "folder"` with its path as `text` | `{ok, message}` |
 | `POST /api/control` | `projectId`, `clientId`, `action`: `stop`, `pause` or `resume`. The text of a sent message never controls a project. | `{ok, message}` |

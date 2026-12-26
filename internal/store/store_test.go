@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -202,6 +203,27 @@ func TestSearchPagesNewestFirst(t *testing.T) {
 	rest, err := st.Search(ctx, "apple", "", first.NextBefore, 2)
 	if err != nil || len(rest.Hits) != 1 || rest.Hits[0].MessageID != sent[0].ID || rest.NextBefore != 0 {
 		t.Fatalf("next page: %+v %v", rest, err)
+	}
+	number := fmt.Sprintf("#%d", sent[1].Seq)
+	mention, err := st.Send(ctx, SendInput{ClientID: "mention", ChannelID: ShopID, Text: "As I said in " + number})
+	if err != nil {
+		t.Fatal(err)
+	}
+	found, err := st.Search(ctx, number, "", 0, 50)
+	if err != nil || len(found.Hits) != 2 || found.Hits[0].MessageID != sent[1].ID || !found.Hits[0].Named || found.Hits[1].Named || found.Hits[1].MessageID != mention.ID {
+		t.Fatalf("by number: %+v %v", found, err)
+	}
+	card, err := st.SaveQuestion(ctx, QuestionInput{ChannelID: ShopID, ClientID: "ask", Question: "Go on?", Options: []QuestionOption{{ID: "start", Label: "Start"}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	pressed, err := st.QueueAnswer(ctx, card.ID, "press", "", "start")
+	if err != nil {
+		t.Fatal(err)
+	}
+	found, err = st.Search(ctx, fmt.Sprintf("#%d", pressed.Seq), "", 0, 50)
+	if err != nil || len(found.Hits) != 1 || found.Hits[0].MessageID != card.ID || !found.Hits[0].Named {
+		t.Fatalf("by the number of a pressed answer: %+v %v", found, err)
 	}
 }
 

@@ -525,6 +525,7 @@ Store writes append to the `events` table with a sequence number and wake the re
 - `GET /api/snapshot` returns everything at one sequence.
 - `GET /api/events` streams sequenced events from there over SSE, plus `activity` lines and `usage`, which aren't sequenced (`streamEvents`). The page (`App.tsx`) draws once for everything that arrives together, and marks an open chat as read once for each new message, not for each event: being read is an event too.
 - A cursor ahead of the log, or with a gap, gets `resync`.
+- A page that connects again looks whether the app now serves another build of it (`renewPage` in `http-engine.ts`). If so it reloads itself, once no text is typed, no file attached and no picture open.
 - The line under a chat (`store/activity.go`) is in memory only. Each agent at work has one `ActivityHandle` for the project chat and its part's thread. It shows the step that has run longest and since when: what the agent says a `run_host_command` does (`doing`), the check, a connected tool, or what the provider reports (`showStep`). Of several agents, the project chat shows the one that has been at the same step the longest, and how many more are at work; the **Now** tab shows each part's own.
 
 ### Where the UI code lives

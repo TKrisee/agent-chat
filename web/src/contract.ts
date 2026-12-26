@@ -182,6 +182,8 @@ export type SettingsPatch = Partial<Omit<EditableSettings, 'reservePct'>> & { re
 export interface SearchHit {
   messageId: string; channelId: string; projectId?: string; threadOf?: string; kind: MessageKind | 'file' | 'commit';
   at: string; snippet: string; file?: string; commit?: string;
+  /** The message whose number, such as #12, was searched for. */
+  named?: boolean;
 }
 export interface SkillRow {
   name: string; description: string; archived: boolean;

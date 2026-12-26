@@ -6,8 +6,8 @@ import { Lexer, type Token, type Tokens } from 'marked';
 import { smileys } from './smileys';
 
 interface MdOptions {
-  /** Makes #channel words clickable (chat only). */
-  onChannel?: (slug: string) => void;
+  /** Makes #channel words and message numbers such as #12 clickable (chat only). */
+  onChannel?: (name: string) => void;
   /** Chat style: @mentions and #channels are highlighted, smileys show as emojis, single newlines are line breaks. */
   chat?: boolean;
 }
@@ -25,7 +25,7 @@ function externalLink(href: string): string | undefined {
 const ENTITIES: Record<string, string> = { '&amp;': '&', '&lt;': '<', '&gt;': '>', '&quot;': '"', '&#39;': "'" };
 const unescape = (s: string) => s.replace(/&(amp|lt|gt|quot|#39);/g, m => ENTITIES[m]);
 
-// @mentions ("@Worker 2") and #channels inside plain text, chat only.
+// @mentions ("@Worker 2"), #channels and #12, a message's number, inside plain text, chat only.
 const CHAT_WORDS = /(?<![\w@])@([A-Za-z][\w-]*(?: \d+\b)?)|(?<![\w&#/])#([a-z0-9][a-z0-9-]*)/g;
 function chatText(text: string, o: MdOptions): Node[] {
   if (!o.chat) return [text];
@@ -35,7 +35,8 @@ function chatText(text: string, o: MdOptions): Node[] {
   for (const m of text.matchAll(CHAT_WORDS)) {
     if (m.index! > last) out.push(text.slice(last, m.index));
     if (m[1]) out.push(<span class="mention">{m[0]}</span>);
-    else { const slug = m[2]; out.push(<span class="chan" onClick={() => o.onChannel?.(slug)}>{m[0]}</span>); }
+    else if (o.onChannel) { const name = m[2]; out.push(<span class="chan" onClick={() => o.onChannel!(name)}>{m[0]}</span>); }
+    else out.push(m[0]);
     last = m.index! + m[0].length;
   }
   if (last < text.length) out.push(text.slice(last));
@@ -54,8 +55,8 @@ function inlineTokens(tokens: Token[] | undefined, o: MdOptions): Node[] {
       case 'codespan': out.push(<code>{unescape((t as Tokens.Codespan).text)}</code>); break;
       case 'br': out.push(<br />); break;
       case 'link': {
-        const l = t as Tokens.Link, safe = externalLink(l.href);
-        out.push(safe ? <a href={safe} target="_blank" rel="noopener noreferrer">{inlineTokens(l.tokens, o)}</a> : <span class="md-ref" title={l.href}>{inlineTokens(l.tokens, o)}</span>);
+        const l = t as Tokens.Link, safe = externalLink(l.href), label = inlineTokens(l.tokens, { ...o, onChannel: undefined }); // one link, not two
+        out.push(safe ? <a href={safe} target="_blank" rel="noopener noreferrer">{label}</a> : <span class="md-ref" title={l.href}>{label}</span>);
         break;
       }
       case 'image': { // never load remote images from agent text; show a link instead

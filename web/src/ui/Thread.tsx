@@ -12,8 +12,8 @@ import { useOlder } from './useOlder';
 import { usePlace } from './usePlace';
 
 /** A part's conversation, shown in the main chat area; its details sit in the side panel (PartInfo). */
-export function PartThread({ channel, part, s, engine, onClose, actions, focus }: {
-  channel: Channel | undefined; part: Part; s: Snapshot; engine: Engine; onClose: () => void; actions: MessageActions; focus?: Focus;
+export function PartThread({ channel, part, s, engine, onClose, onChannel, actions, focus }: {
+  channel: Channel | undefined; part: Part; s: Snapshot; engine: Engine; onClose: () => void; onChannel: (name: string) => void; actions: MessageActions; focus?: Focus;
 }) {
   const owner = s.channels.find(c => c.projectId === part.projectId && c.kind === 'project');
   // The part's own record, and what the project chat says to and from its worker.
@@ -44,7 +44,7 @@ export function PartThread({ channel, part, s, engine, onClose, actions, focus }
       <div class="rows" ref={rows}>
       {messages.length === 0 && <p class="thread-empty">Worker reports and checks appear here.</p>}
       {messages.filter(hasRow).map(message => <MessageView key={message.id} m={message} me={s.me.initials}
-        onChannel={() => undefined} onJump={id => void jump(id, loadOlder)}
+        onChannel={onChannel} onJump={id => void jump(id, loadOlder)}
         actions={{ ...actions, onReply: setReplyTo }} replying={replyTo?.id === message.id}
         recipientName={members.find(m => m.id === message.targetMemberId)?.name} />)}
       </div>

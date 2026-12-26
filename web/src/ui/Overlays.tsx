@@ -45,10 +45,41 @@ export function SearchOverlay({ s, engine, projectId, onClose, go }: {
 
 export interface ViewerItem { attachment: Attachment; messageId: string; channelId: string; at: string; authorName: string }
 
-export function Viewer({ items, index, onClose, onJump }: {
-  items: ViewerItem[]; index: number; onClose: () => void; onJump: (item: ViewerItem) => void;
+/** The list that the viewer's items are a page of: `first` is the place of the first one, and `at` hears which one is shown. */
+export interface ViewerList {
+  first: number; total: number; at: (place: number) => void;
+  load: (offset: number, limit: number) => Promise<{ items: ViewerItem[]; total: number }>;
+}
+
+export function Viewer({ items: opened, index, list, onClose, onJump }: {
+  items: ViewerItem[]; index: number; list?: ViewerList; onClose: () => void; onJump: (item: ViewerItem) => void;
 }) {
-  const [i, setI] = useState(index);
+  const [view, setView] = useState({ items: opened, i: index, first: list?.first ?? 0, total: list?.total ?? opened.length });
+  const { items, i, first, total } = view;
+  const [failed, setFailed] = useState(false);
+  const wish = useRef(0); // a step onto an item that is still being loaded
+  const setI = (to: number) => { wish.current = 0; setView(v => ({ ...v, i: to })); };
+  const go = (by: number) => {
+    if (items[i + by]) return setI(i + by);
+    wish.current = by; setFailed(false);
+  };
+  // The strip shows six on each side. When fewer are left on one, the list's next ones are loaded there.
+  const older = i > items.length - 8 && first + items.length < total, newer = i < 7 && first > 0;
+  useEffect(() => {
+    if (!list || failed || !older && !newer) return;
+    let current = true;
+    const from = older ? first + items.length : Math.max(0, first - 24);
+    list.load(from, older ? 24 : first - from).then(got => {
+      if (!current) return;
+      if (got.total !== total) return setView(v => ({ ...v, first: Math.max(0, first + got.total - total), total: got.total })); // new files came first: ask again
+      const more = got.items.filter(x => !items.some(y => y.attachment.id === x.attachment.id));
+      const all = older ? [...items, ...more] : [...more, ...items], by = wish.current;
+      wish.current = 0;
+      setView(v => ({ items: all, i: Math.max(0, Math.min(all.length - 1, v.i + by + (older ? 0 : more.length))), first: older ? first : from, total }));
+    }).catch(() => { if (current) setFailed(true); }); // the next press asks again
+    return () => { current = false; };
+  }, [older, newer, first, items.length, total, failed]);
+  useEffect(() => { list?.at(first + i); }, [first + i]);
   const [zoom, setZoom] = useState(false);
   const [text, setText] = useState<string | null>(null);
   const item = items[i];
@@ -57,12 +88,12 @@ export function Viewer({ items, index, onClose, onJump }: {
     const key = (e: KeyboardEvent) => {
       if (e.key === 'Escape') onClose();
       if (e.target instanceof HTMLMediaElement) return; // the arrows seek there
-      if (e.key === 'ArrowRight') setI(x => Math.min(items.length - 1, x + 1));
-      if (e.key === 'ArrowLeft') setI(x => Math.max(0, x - 1));
+      if (e.key === 'ArrowRight') go(1);
+      if (e.key === 'ArrowLeft') go(-1);
     };
     window.addEventListener('keydown', key);
     return () => window.removeEventListener('keydown', key);
-  }, [items.length]);
+  }, [items, i]);
   useEffect(() => {
     setText(null); setZoom(false);
     if (!a || (a.kind !== 'text' && a.kind !== 'csv' && a.kind !== 'code')) return;
@@ -82,7 +113,7 @@ export function Viewer({ items, index, onClose, onJump }: {
         <a download={a.name} href={`${a.url}?download=1`}>Download</a>
         <button type="button" aria-label="Close" onClick={onClose}>✕</button></div></div>
     <div class="stage">
-      {i > 0 && <button type="button" class="nav" style="left:20px" aria-label="Previous" onClick={() => setI(i - 1)}>‹</button>}
+      {first + i > 0 && <button type="button" class="nav" style="left:20px" aria-label="Previous" onClick={() => go(-1)}>‹</button>}
       {a.kind === 'image' ? (zoom
         ? <div class="pan" tabIndex={0}><img src={a.url} alt={a.name} onLoad={e => {
           const pan = e.currentTarget.parentElement!;
@@ -94,9 +125,9 @@ export function Viewer({ items, index, onClose, onJump }: {
         : a.kind === 'pdf' ? <iframe src={a.url} title={a.name} />
         : text !== null ? (/\.(md|markdown)$/i.test(a.name) ? <div class="md-doc"><Markdown text={text} /></div> : <pre>{text}</pre>)
         : <div class="card" style="max-width:420px"><div class="ct">{a.name}</div><p>No preview for this file type. Download it to open it in its own app.</p></div>}
-      {i < items.length - 1 && <button type="button" class="nav" style="right:20px" aria-label="Next" onClick={() => setI(i + 1)}>›</button>}
+      {first + i < total - 1 && <button type="button" class="nav" style="right:20px" aria-label="Next" onClick={() => go(1)}>›</button>}
     </div>
-    <div class="cap">{i + 1} of {items.length}. <button type="button" class="link-btn" style="color:var(--acc)" onClick={() => { onJump(item); onClose(); }}>Jump to message</button></div>
+    <div class="cap">{first + i + 1} of {total}. <button type="button" class="link-btn" style="color:var(--acc)" onClick={() => { onJump(item); onClose(); }}>Jump to message</button></div>
     <div class="strip">{items.slice(Math.max(0, i - 6), i + 7).map(x => { const k = items.indexOf(x); return <button type="button" class={`th${k === i ? ' on' : ''}`} onClick={() => setI(k)}>
       {x.attachment.kind === 'image' ? <img src={x.attachment.url} alt="" /> : x.attachment.kind.toUpperCase()}</button>; })}</div>
   </div>;

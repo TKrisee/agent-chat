@@ -2,7 +2,7 @@ import { useEffect, useState } from 'preact/hooks';
 import { usageWindowNotes, windowName } from './when';
 import type { Engine, Member, Part, Project, ProjectFile, Snapshot } from '../contract';
 import { Doing } from './Doing';
-import type { ViewerItem } from './Overlays';
+import type { ViewerItem, ViewerList } from './Overlays';
 import { RulesTab } from './Rules';
 import { FirstPicture } from './FirstPicture';
 import { fmt, projectDot } from './format';
@@ -80,7 +80,7 @@ const panelTabs = { now: 'Now', plan: 'Plan', rules: 'Rules', files: 'Files' };
 
 export function ProjectPanel({ s, engine, projectId, go, onOpenPart, onOpenFile }: {
   s: Snapshot; engine: Engine; projectId: string; go: (channelId: string, messageId?: string) => void;
-  onOpenPart: (id: string) => void; onOpenFile: (items: ViewerItem[], index: number) => void;
+  onOpenPart: (id: string) => void; onOpenFile: (items: ViewerItem[], index: number, list: ViewerList) => void;
 }) {
   const [tab, setTab] = useState<keyof typeof panelTabs>('now');
   const project = s.projects.find(x => x.id === projectId)!;
@@ -95,7 +95,9 @@ export function ProjectPanel({ s, engine, projectId, go, onOpenPart, onOpenFile 
     </div></aside>;
 }
 
-/** One page of the project's pictures or of its other files, newest first. */
+const viewerItem = (f: ProjectFile): ViewerItem => ({ attachment: f, messageId: f.messageId, channelId: f.channelId, at: f.at, authorName: f.authorName });
+
+/** One page of the project's pictures or of its other files, newest first. The viewer goes on through the others, and the page with it. */
 function useFilePage(engine: Engine, projectId: string, images: boolean, size: number, seq: number) {
   const [asked, setPage] = useState(0);
   const [got, setGot] = useState<{ attachments: ProjectFile[]; total: number; page: number } | null>(null);
@@ -110,8 +112,11 @@ function useFilePage(engine: Engine, projectId: string, images: boolean, size: n
     }).catch(e => { if (!left) { setProblem(e instanceof Error ? e.message : 'Could not load files'); setPage(page); } });
     return () => { left = true; };
   }, [projectId, asked, seq]);
-  const items: ViewerItem[] = (got?.attachments ?? []).map(f => ({ attachment: f, messageId: f.messageId, channelId: f.channelId, at: f.at, authorName: f.authorName }));
-  return { items, total: got?.total, problem, page, setPage, pages: Math.ceil((got?.total ?? 0) / size) };
+  const list: ViewerList = {
+    first: page * size, total: got?.total ?? 0, at: place => setPage(Math.floor(place / size)),
+    load: (offset, limit) => engine.files(projectId, images, offset, limit).then(r => ({ items: r.attachments.map(viewerItem), total: r.total })),
+  };
+  return { items: (got?.attachments ?? []).map(viewerItem), list, total: got?.total, problem, page, setPage, pages: Math.ceil((got?.total ?? 0) / size) };
 }
 
 function FilesHead({ title, of: { total, page, setPage, pages } }: { title: string; of: ReturnType<typeof useFilePage> }) {
@@ -123,7 +128,7 @@ function FilesHead({ title, of: { total, page, setPage, pages } }: { title: stri
 }
 
 function FilesTab({ engine, projectId, onOpenFile, seq }: {
-  engine: Engine; projectId: string; onOpenFile: (items: ViewerItem[], index: number) => void; seq: number;
+  engine: Engine; projectId: string; onOpenFile: (items: ViewerItem[], index: number, list: ViewerList) => void; seq: number;
 }) {
   const images = useFilePage(engine, projectId, true, 24, seq);
   const others = useFilePage(engine, projectId, false, 10, seq);
@@ -133,9 +138,9 @@ function FilesTab({ engine, projectId, onOpenFile, seq }: {
     {(images.total === undefined || others.total === undefined) && !problem && <p class="muted">Loading…</p>}
     {images.total === 0 && others.total === 0 && <p class="muted">No files yet. Paste, drop or use + in the chat. Agents attach their outputs here too.</p>}
     {!!images.total && <><FilesHead title="Images" of={images} />
-      <div class="files-grid">{images.items.map((x, i) => <button key={x.attachment.id} type="button" title={x.attachment.name} onClick={() => onOpenFile(images.items, i)}><img src={x.attachment.url} alt={x.attachment.name} /></button>)}</div></>}
+      <div class="files-grid">{images.items.map((x, i) => <button key={x.attachment.id} type="button" title={x.attachment.name} onClick={() => onOpenFile(images.items, i, images.list)}><img src={x.attachment.url} alt={x.attachment.name} /></button>)}</div></>}
     {!!others.total && <><FilesHead title="Files" of={others} />
-      {others.items.map((x, i) => <button key={x.attachment.id} type="button" class="file-row" onClick={() => onOpenFile(others.items, i)}>{x.attachment.kind === 'video' ? <span class="file-thumb att-video"><FirstPicture url={x.attachment.url} /></span> : <b>{x.attachment.kind.toUpperCase()}</b>} <span class="file-name">{x.attachment.name}</span><span class="muted">{x.authorName}</span></button>)}</>}
+      {others.items.map((x, i) => <button key={x.attachment.id} type="button" class="file-row" onClick={() => onOpenFile(others.items, i, others.list)}>{x.attachment.kind === 'video' ? <span class="file-thumb att-video"><FirstPicture url={x.attachment.url} /></span> : <b>{x.attachment.kind.toUpperCase()}</b>} <span class="file-name">{x.attachment.name}</span><span class="muted">{x.authorName}</span></button>)}</>}
   </>;
 }
 

@@ -69,7 +69,7 @@ The sidebar has the **Shop**, the **Inbox**, your projects, and **Search everyth
 - The **Shop** is where you ask for new work. Its right side shows each provider's remaining usage.
 - The **Inbox** shows a number for what is new and for every question you haven't answered yet. It has three groups: **Needs you** (open questions), **Mentions and deliveries**, and **Done**. When an agent needs your word, such as an OK on a picture, its message has buttons and stays under **Needs you** until you press one, react with an emoji or reply.
 - Each project has a chat with a status dot and unread and mention counts.
-- Search covers messages, cards, file names and commits. You can limit it to one project.
+- A message's number in a text, such as #12, takes you to that message. Search finds it by its number too. It covers messages, cards, file names and commits. You can limit it to one project.
 
 ## The Shop
 
@@ -109,7 +109,7 @@ The project header shows the current milestone, **Open project** or **Run projec
 - **Now**: the status, how far the current milestone is, the questions that wait for you, and everyone at work, with what they are doing, for how many minutes, and on which model. Point at a row to read all of it. Click a question to go to it, or a part to open its thread.
 - **Plan**: the milestones, each with a short name. Open one to see what it delivers and its parts: stopped, in progress, up next, done and dropped, with the worker, the folder in a multi-folder project and, until the part is done, the latest note; its model shows on hover.
 - **Rules**: what you decided for all work on the project. The Lead writes down the rules you tell it in the chat, and you can add, change or remove one here. Every agent gets them with its work, and the ones at work hear of a change at once.
-- **Files**: every file attached in the project, newest first. Pictures and other files have pages of their own.
+- **Files**: every file attached in the project, newest first. Pictures and other files have pages of their own. In an open picture, the arrows go on through all of them, from page to page.
 
 Each part has its own thread with its requirements, check, skills, agent and copy.
 

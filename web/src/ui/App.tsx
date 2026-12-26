@@ -7,7 +7,7 @@ import { Chat, InboxView, type Focus } from './Chat';
 import { ShopLive, ProjectPanel } from './Live';
 import { PartInfo, PartThread } from './Thread';
 import { SettingsView } from './Settings';
-import { SearchOverlay, Viewer, type ViewerItem } from './Overlays';
+import { SearchOverlay, Viewer, type ViewerItem, type ViewerList } from './Overlays';
 import { slug } from './format';
 import { plain } from './Markdown';
 import { messageActions } from './Message';
@@ -25,7 +25,7 @@ export function App({ engine }: { engine: Engine }) {
   const [focus, setFocus] = useState<Focus | undefined>();
   const [searching, setSearching] = useState(false);
   const unreadHold = useRef<string>();
-  const [viewer, setViewer] = useState<{ items: ViewerItem[]; index: number } | null>(null);
+  const [viewer, setViewer] = useState<{ items: ViewerItem[]; index: number; list?: ViewerList } | null>(null);
 
   useEffect(() => {
     let disposed = false;
@@ -127,7 +127,13 @@ export function App({ engine }: { engine: Engine }) {
     </main>;
   }
 
-  const goSlug = (name: string) => {
+  /** Opens the chat with that name or the message with that number. */
+  const goSlug = async (name: string) => {
+    if (/^\d+$/.test(name)) {
+      const hit = (await engine.search(`#${name}`, channel?.projectId).catch(() => undefined))?.hits.find(h => h.named);
+      if (hit) go(hit.channelId, hit.messageId, hit.threadOf);
+      return;
+    }
     const project = s.projects.find(p => slug(p.name) === name);
     const destination = project && s.channels.find(c => c.projectId === project.id && c.kind === 'project');
     if (destination) go(destination.id);
@@ -148,7 +154,7 @@ export function App({ engine }: { engine: Engine }) {
       <Sidebar s={s} sel={channelId} go={go} onSearch={() => setSearching(true)} updateReady={update.status?.state === 'available'} />
       {channelId === 'inbox' ? <InboxView s={s} engine={engine} go={go} />
         : channelId === 'settings' ? <SettingsView s={s} engine={engine} update={update} />
-        : part ? <PartThread key={part.id} channel={threadChannel} part={part} s={s} engine={engine} focus={focus} onClose={() => showPart(null)} actions={threadActions} />
+        : part ? <PartThread key={part.id} channel={threadChannel} part={part} s={s} engine={engine} focus={focus} onChannel={goSlug} onClose={() => showPart(null)} actions={threadActions} />
         : <Chat key={channelId} s={s} engine={engine} channelId={channelId} onChannel={goSlug} onOpenChannel={go}
             onOpenPart={showPart} onOpenAttachment={openAttachment} onMarkUnread={markUnread} onSearch={() => setSearching(true)}
             focus={focus} />}
@@ -156,9 +162,9 @@ export function App({ engine }: { engine: Engine }) {
       {!page && part
         ? <PartInfo part={part} providers={s.settings.providers} />
         : !page && channel?.projectId && <ProjectPanel s={s} engine={engine} projectId={channel.projectId} go={go} onOpenPart={showPart}
-            onOpenFile={(items, index) => setViewer({ items, index })} />}
+            onOpenFile={(items, index, list) => setViewer({ items, index, list })} />}
       {searching && <SearchOverlay s={s} engine={engine} projectId={channel?.projectId} onClose={() => setSearching(false)} go={go} />}
-      {viewer && <Viewer items={viewer.items} index={viewer.index} onClose={() => setViewer(null)}
+      {viewer && <Viewer items={viewer.items} index={viewer.index} list={viewer.list} onClose={() => setViewer(null)}
         onJump={item => go(item.channelId, item.messageId)} />}
     </div>
   );

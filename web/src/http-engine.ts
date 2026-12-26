@@ -14,7 +14,18 @@ async function responseData<T>(response: Response): Promise<T> {
   return await response.json() as T;
 }
 
+/** After an update of the app an open page is the old one, which may not fit the app any more. It loads again, once
+ * nothing the operator writes or looks at gets lost by it. */
+async function renewPage() {
+  const script = document.querySelector<HTMLScriptElement>('script[type="module"]')?.src;
+  const page = await fetch('/').then(r => r.ok ? r.text() : '').catch(() => '');
+  if (!script || !page || page.includes(new URL(script).pathname)) return;
+  const busy = () => document.querySelector('.viewer,.upchip') || [...document.querySelectorAll<HTMLInputElement>('textarea,input')].some(x => x.type !== 'checkbox' && x.value);
+  setInterval(() => { if (!busy()) location.reload(); }, 1000);
+}
+
 export function httpEngine() {
+  let connected = false;
   let bootstrap: Promise<void> | undefined;
   async function establishSession(): Promise<void> {
     const fragment = new URLSearchParams(location.hash.slice(1));
@@ -87,6 +98,7 @@ export function httpEngine() {
         connection = new EventSource(`/api/events?since=${latest}`);
         connection.addEventListener('keepalive', () => { heard = Date.now(); });
         connection.addEventListener('resync', resync);
+        connection.addEventListener('open', () => { if (connected) void renewPage(); connected = true; });
         for (const type of eventTypes) connection.addEventListener(type, raw => take(type, raw as MessageEvent<string>));
       };
       const take = (type: typeof eventTypes[number], event: MessageEvent<string>) => {
