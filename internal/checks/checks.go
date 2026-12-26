@@ -294,6 +294,7 @@ func environment(home, cache, temp string) ([]string, error) {
 	}
 	env := []string{
 		"HOME=" + home, "USERPROFILE=" + home, "TMPDIR=" + temp, "TMP=" + temp, "TEMP=" + temp,
+		"TMPPREFIX=" + filepath.Join(temp, "zsh"), // zsh keeps the text of a << there, and otherwise in /tmp
 		"PATH=" + strings.Join(path, string(os.PathListSeparator)),
 		// A Git prompt would hang an unattended run, so Git fails instead.
 		"GIT_TERMINAL_PROMPT=0",

@@ -50,6 +50,7 @@ func (s *turnScratch) env() map[string]string {
 	maps.Copy(env, map[string]string{
 		"PATH": launchExecutablePath(), "HOME": cmp.Or(s.operatorHome, s.privateHome()),
 		"TMPDIR": tmp, "TMP": tmp, "TEMP": tmp,
+		"TMPPREFIX": filepath.Join(tmp, "zsh"), // zsh keeps the text of a << there, and otherwise in /tmp
 	})
 	return env
 }

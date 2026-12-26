@@ -29,7 +29,7 @@ func TestWorkerWorkspaceHome(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = scratch.close() })
 	codex := scratch.env()
-	if codex["HOME"] != home || len(codex["TMPDIR"]) >= 40 || platform.Inside(home, codex["TMPDIR"]) || codex["TMPDIR"] != codex["TEMP"] || codex["TMPDIR"] != codex["TMP"] {
+	if codex["HOME"] != home || len(codex["TMPDIR"]) >= 40 || platform.Inside(home, codex["TMPDIR"]) || codex["TMPDIR"] != codex["TEMP"] || filepath.Dir(codex["TMPPREFIX"]) != codex["TMPDIR"] || codex["TMPDIR"] != codex["TMP"] {
 		t.Fatal("Codex did not keep its private temp with opt-in HOME")
 	}
 	if err := errors.Join(scratch.prepare(), writeClaudeShellEnv(scratch)); err != nil {
