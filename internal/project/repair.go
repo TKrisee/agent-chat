@@ -62,6 +62,7 @@ func (e *Engine) partStopped(ctx context.Context, s *projectState, r partResult)
 
 // settled checks that the Lead's turn says how each part goes on that stopped.
 // One it says nothing about waits for the answer to its worker's own question.
+// A message starts a part's worker again, so one that waits gets none.
 func (e *Engine) settled(ctx context.Context, s *projectState, out leadTurn, heard []store.Message) error {
 	stopped := s.stopped(heard)
 	held, all := e.heldParts(ctx, s)
@@ -73,20 +74,76 @@ func (e *Engine) settled(ctx context.Context, s *projectState, out leadTurn, hea
 		return errors.New("nothing goes on as planned: return a revised plan, or a blocking question without parts")
 	}
 	pending, err := e.cfg.Store.PendingProjectInputs(ctx)
+	open, openErr := e.cfg.Store.OpenQuestions(ctx, s.ChannelID)
+	waits, waitsErr := e.waits(ctx, s)
+	err = errors.Join(err, openErr, waitsErr)
+	for _, wait := range out.Waiting {
+		if waits[wait.Part] = wait.On; !slices.Contains(stopped, wait.Part) {
+			err = errors.Join(err, fmt.Errorf("waiting names %q, which isn't a part that stopped", wait.Part))
+		}
+	}
+	writes := func(name string) bool {
+		return slices.ContainsFunc(out.Replies, func(r reply) bool {
+			return slices.ContainsFunc(r.To, func(to string) bool { return strings.EqualFold(to, name) })
+		})
+	}
 	for _, id := range stopped {
 		worker, memberErr := e.cfg.Store.Member(ctx, s.ProjectID, workerID(s.partID(id)))
+		if waits[id] != "" {
+			if !s.canWait(waits, id, open) && e.came(ctx, s, waits[id]) == "" {
+				err = errors.Join(err, fmt.Errorf("the part %s can't wait for %q: name an unfinished part that doesn't need this one, or the ID of an open question", id, waits[id]))
+			}
+			if writes(worker.Name) {
+				err = errors.Join(err, fmt.Errorf("a reply to %s starts the part %s again: send it, or let the part wait", worker.Name, id))
+			}
+			continue
+		}
 		if memberErr == nil && !slices.Contains(held, id) &&
 			!slices.ContainsFunc(out.Questions, func(q question) bool { return q.Blocking && (len(q.Parts) == 0 || slices.Contains(q.Parts, id)) }) &&
-			!slices.ContainsFunc(out.Replies, func(r reply) bool { return slices.Contains(r.To, worker.Name) }) &&
-			!slices.ContainsFunc(pending, func(m store.Message) bool { return m.TargetMemberID == worker.ID }) {
-			waits, waitErr := e.cfg.Store.WaitForAnswer(ctx, s.ChannelID, worker.ID, id)
-			if err = errors.Join(err, waitErr); waits {
+			!writes(worker.Name) &&
+			!slices.ContainsFunc(pending, func(m store.Message) bool { return m.TargetMemberID == worker.ID && !isNonWorkInput(m) }) {
+			asked, askedErr := e.cfg.Store.WaitForAnswer(ctx, s.ChannelID, worker.ID, id)
+			if err = errors.Join(err, askedErr); asked {
 				continue
 			}
-			err = errors.Join(err, fmt.Errorf("say how the stopped part %s goes on: a reply to %s, a revised plan, or a blocking question that names it in parts", id, worker.Name))
+			err = errors.Join(err, fmt.Errorf("say how the stopped part %s goes on: a reply to %s, a revised plan, what it waits for in waiting, or a blocking question that names it in parts", id, worker.Name))
 		}
 	}
 	return err
+}
+
+// letWait has stopped parts wait for what the Lead says. Each part's record
+// keeps it until the part starts again.
+func (e *Engine) letWait(ctx context.Context, s *projectState, parts []partWait, heard []store.Message) (err error) {
+	stopped := s.stopped(heard)
+	for _, wait := range parts {
+		if slices.Contains(stopped, wait.Part) {
+			note := "Waits for your answer"
+			if on := s.Plan.part(wait.On); on.ID != "" {
+				note = "Waits for “" + on.Title + "”"
+			}
+			err = errors.Join(err, e.cfg.Store.UpdatePart(ctx, store.Part{ID: s.partID(wait.Part), ProjectID: s.ProjectID, Status: "queued", Note: note, WaitsFor: wait.On}))
+		}
+	}
+	return err
+}
+
+// came tells a part's worker that what the part waited for is there. A
+// message that ended the wait says so itself.
+func (e *Engine) came(ctx context.Context, s *projectState, on string) string {
+	if on == "" {
+		return ""
+	}
+	if _, done := s.Completed[on]; done {
+		return "\nYour part waited for “" + s.Plan.part(on).Title + "”, which is finished now. get_finished_work brings it into your folder."
+	}
+	if question, err := e.cfg.Store.Message(ctx, on); err == nil && question.Card != nil && question.Card.Answered != "" {
+		if question.Card.AnswerMessageID == "" {
+			return "\nYour part waited for the answer to “" + question.Card.Question + "”. The question was closed without one."
+		}
+		return fmt.Sprintf("\nYour part waited for the answer to “%s”. It is: %s", question.Card.Question, question.Card.Answered)
+	}
+	return ""
 }
 
 // workFailure is the milestone's work failing: a finished part that isn't on

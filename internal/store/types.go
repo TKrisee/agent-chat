@@ -351,6 +351,9 @@ type Part struct {
 	Requirements []string `json:"requirements,omitempty"`
 	Skills       []string `json:"skills,omitempty"`
 	Worktree     string   `json:"worktree,omitempty"`
+	// WaitsFor is what a stopped part rests for until its status changes:
+	// another part of the plan or an open question, by ID.
+	WaitsFor string `json:"waitsFor,omitempty"`
 	// Folder names the member a part changes in a multi-folder project.
 	Folder string `json:"folder,omitempty"`
 }

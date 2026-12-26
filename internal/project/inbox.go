@@ -140,6 +140,7 @@ func (e *Engine) handOver(ctx context.Context, s *projectState, messages []store
 		case live == nil:
 			e.wakeBuild(s.ChannelID) // it may be what the member's part waits for
 		case !live.offered[message.ID]:
+			e.wakeBuild(s.ChannelID) // another part may wait for this answer
 			e.given[message.ID], live.offered[message.ID] = true, true
 			live.giving.Go(func() { e.give(ctx, s, live, message) })
 		}

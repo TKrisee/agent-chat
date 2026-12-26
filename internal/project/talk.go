@@ -73,6 +73,9 @@ func (e *Engine) talk(ctx context.Context, at *seat) error {
 				return err
 			}
 		}
+		if len(s.stopped(at.heard)) != 0 {
+			e.hand(at.channelID, e.showRest) // it may have been the last part that could run
+		}
 		return e.cfg.Store.MarkProjectInput(ctx, messageIDs(at.heard)...)
 	}
 	leave = false
@@ -108,6 +111,14 @@ func (e *Engine) restStatus(ctx context.Context, s *projectState) error {
 		return e.progress(ctx, s, "done", "Delivered")
 	}
 	return nil
+}
+
+// showRest shows it when all that is left waits for the customer's answer.
+func (e *Engine) showRest(ctx context.Context, s *projectState) error {
+	if s.onHold() || !e.hasOpenQuestion(ctx, s) {
+		return nil
+	}
+	return e.showQuestion(ctx, s)
 }
 
 // unreadable says that the Lead could not answer. It answers by itself when
@@ -221,7 +232,7 @@ func (e *Engine) readChat(ctx context.Context, s *projectState, at *seat) (chang
 		prompt += "\nThe finished milestone is being checked and delivered. If a message changes it, return a corrected plan for this milestone. To hold the delivery for the customer, ask a blocking question."
 	}
 	if len(s.stopped(at.heard)) != 0 {
-		prompt += "\nThe work on a part stopped, and it waits until you say how it goes on; the rest runs on. Look at why, then do one of these: write its worker what it needs to go on, in a reply to it; return a revised plan; or, when only the customer can decide, ask one blocking question that names the part in parts. When all it waits for is the answer to its worker's own open question, do nothing: it goes on with that answer by itself."
+		prompt += "\nThe work on a part stopped, and it waits until you say how it goes on; the rest runs on. Look at why, then do one of these: write its worker what it needs to go on, in a reply to it, which starts it again at once; return a revised plan; when what it lacks comes from another part, or with the answer to someone else's open question, put it in waiting and don't write to its worker; or, when only the customer can decide, ask one blocking question that names the part in parts. When all it waits for is the answer to its worker's own open question, do nothing: it goes on with that answer by itself."
 	}
 	switch {
 	case s.Starting:
@@ -338,7 +349,10 @@ func (e *Engine) speak(ctx context.Context, s *projectState, out *leadTurn, key 
 			}
 		}
 	}
-	out.Replies, out.Answered = nil, nil
+	if err := e.letWait(ctx, s, out.Waiting, heard); err != nil {
+		return err
+	}
+	out.Replies, out.Answered, out.Waiting = nil, nil, nil
 	return nil
 }
 

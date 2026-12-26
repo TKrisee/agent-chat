@@ -73,6 +73,7 @@ type partSpec struct {
 	Effort         *string         `json:"effort"`
 	Narrow         bool            `json:"narrow"`
 	Image          bool            `json:"image,omitempty"`
+	waited         string          // for its worker: what it waited for and has now
 }
 
 type planChanges struct {
@@ -169,6 +170,14 @@ type leadTurn struct {
 	Done        bool           `json:"done"`
 	GoOn        bool           `json:"go_on"` // the customer wants stopped or paused work to go on
 	Start       *startProposal `json:"start,omitempty"`
+	Waiting     []partWait     `json:"waiting"`
+}
+
+// partWait is a stopped part that goes on with another part or with the answer
+// to an open question, whose ID on is.
+type partWait struct {
+	Part string `json:"part"`
+	On   string `json:"on"`
 }
 
 type blocker struct {
@@ -381,6 +390,16 @@ func validateChanges(next plan, before *plan) error {
 		}
 	}
 	return nil
+}
+
+// part is the plan's part with this ID, or an empty one.
+func (p plan) part(id string) partSpec {
+	for _, part := range p.Parts {
+		if part.ID == id {
+			return part
+		}
+	}
+	return partSpec{}
 }
 
 // fillKept adds the parts the Lead keeps and didn't write out again, each part

@@ -151,10 +151,15 @@ func (e *Engine) nextParts(ctx context.Context, s *projectState, running map[str
 	if err := e.progress(ctx, s, "running", "Building milestone"); err != nil {
 		return nil, err
 	}
+	waits, err := e.waits(ctx, s)
+	if err != nil {
+		return nil, err
+	}
 	for i, part := range ready {
 		if ready[i], err = e.settlePartSkills(ctx, s, part); err != nil {
 			return ready[:i], err
 		}
+		ready[i].waited = e.came(ctx, s, waits[part.ID])
 	}
 	_, err = e.contextPacket(ctx, s) // with the answers since the last one
 	return ready, err

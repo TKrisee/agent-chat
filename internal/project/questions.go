@@ -45,8 +45,9 @@ func (e *Engine) hasOpenQuestion(ctx context.Context, s *projectState) bool {
 	return !slices.ContainsFunc(readyParts(s.Plan, s.Completed), func(part partSpec) bool { return !slices.Contains(held, part.ID) })
 }
 
-// heldParts lists the unfinished parts that wait for the answer to an open
-// question or access card. all means that one holds the whole project.
+// heldParts lists the unfinished parts that wait for another part, or for the
+// answer to an open question or access card. all means that one holds the
+// whole project.
 // Questions are read from the store, their only record; an access card holds
 // something only while it is the project's wait.
 func (e *Engine) heldParts(ctx context.Context, s *projectState) (held []string, all bool) {
@@ -76,7 +77,59 @@ func (e *Engine) heldParts(ctx context.Context, s *projectState) (held []string,
 			}
 		}
 	}
+	waits, err := e.waits(ctx, s)
+	if err != nil || len(waits) == 0 {
+		return held, err != nil
+	}
+	pending, err := e.cfg.Store.PendingProjectInputs(ctx)
+	if err != nil {
+		return nil, true
+	}
+	for id := range waits {
+		worker := workerID(store.ProjectPartID(s.ProjectID, s.Plan.Milestone.Number, id))
+		if s.canWait(waits, id, cards) && !slices.ContainsFunc(pending, func(m store.Message) bool { return m.TargetMemberID == worker && !isNonWorkInput(m) }) {
+			held = append(held, id)
+		}
+	}
 	return held, false
+}
+
+// waits is what the unfinished parts wait for, both by ID.
+func (e *Engine) waits(ctx context.Context, s *projectState) (map[string]string, error) {
+	waits := map[string]string{}
+	stored, err := e.cfg.Store.PartWaits(ctx, s.ProjectID, s.Plan.Milestone.Number)
+	for _, part := range s.Plan.Parts {
+		on := stored[store.ProjectPartID(s.ProjectID, s.Plan.Milestone.Number, part.ID)]
+		if _, done := s.Completed[part.ID]; on != "" && !done {
+			waits[part.ID] = on
+		}
+	}
+	return waits, err
+}
+
+// canWait reports whether what a part waits for can still come: the answer to
+// an open question, or an unfinished part that doesn't itself need this one.
+// A message to its worker ends the wait too.
+func (s *projectState) canWait(waits map[string]string, id string, open []store.Message) bool {
+	on := waits[id]
+	if slices.ContainsFunc(open, func(card store.Message) bool { return card.ID == on }) {
+		return true
+	}
+	if _, done := s.Completed[on]; done || s.Plan.part(on).ID == "" {
+		return false
+	}
+	needs := []string{on}
+	for i := 0; i < len(needs); i++ {
+		if _, done := s.Completed[needs[i]]; done {
+			continue
+		}
+		for _, next := range append(slices.Clone(s.Plan.part(needs[i]).Dependencies), waits[needs[i]]) {
+			if !slices.Contains(needs, next) {
+				needs = append(needs, next)
+			}
+		}
+	}
+	return !slices.Contains(needs, id)
 }
 
 func (e *Engine) saveQuestions(ctx context.Context, s *projectState, questions []question, source string) error {

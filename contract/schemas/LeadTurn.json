@@ -13,13 +13,27 @@
     "roadmap",
     "done",
     "go_on",
-    "answered"
+    "answered",
+    "waiting"
   ],
   "properties": {
     "answered": {
       "type": "array",
       "description": "IDs of open questions to the customer that the chat messages answered. Empty otherwise.",
       "items": {"type": "string"}
+    },
+    "waiting": {
+      "type": "array",
+      "description": "Stopped parts that can go on only once something else has come. Such a part starts again by itself when it is there, or when anyone writes to its worker. Empty otherwise",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["part", "on"],
+        "properties": {
+          "part": {"type": "string", "description": "The ID of the part that stopped"},
+          "on": {"type": "string", "description": "The ID of the unfinished part whose work or word it needs, or of the open question whose answer it needs"}
+        }
+      }
     },
     "replies": {
       "type": "array",

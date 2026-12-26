@@ -1192,6 +1192,163 @@ func TestAPartWaitsForTheAnswerToItsWorker(t *testing.T) {
 	}
 }
 
+// A part that waits for another worker rests without a further word, until that
+// part is finished, the question is answered or someone writes to its worker.
+func TestAStoppedPartWaitsForAnotherOne(t *testing.T) {
+	t.Parallel()
+	for _, ends := range []string{"finished", "message", "answer", "last"} {
+		t.Run(ends, func(t *testing.T) {
+			t.Parallel()
+			f := newChatFixture(t)
+			f.answer = func(string) leadTurn { return leadTurn{Waiting: []partWait{{Part: "p-main", On: "p-tests"}}} }
+			runEngine(t, f.Engine)
+			f.waitFor("both workers", func() bool { return len(f.workers) == 2 })
+			// The other worker's turn runs on when its question is answered.
+			defer f.listen(&seat{member: f.worker("p-tests"), channelID: f.state.ChannelID}, &recordedSteer{})()
+			question, _, err := f.say(t.Context(), store.ChatPost{ProjectID: f.state.ProjectID, From: f.worker("p-tests"), Text: "Is this door right?", Ask: []string{"Looks good"}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if ends == "last" { // only the customer can end the wait
+				f.finish["p-tests"] <- "Done."
+				waitFor(t, "the other part", func() bool { return f.workersDone("p-tests") })
+			}
+			if ends == "answer" || ends == "last" {
+				f.mu.Lock()
+				f.answer = func(string) leadTurn { return leadTurn{Waiting: []partWait{{Part: "p-main", On: question.ID}}} }
+				f.mu.Unlock()
+			}
+			f.mu.Lock()
+			delete(f.workers, "p-main")
+			f.mu.Unlock()
+			f.finish["p-main"] <- "I need the other worker's word?"
+			waitFor(t, "the part to wait", func() bool {
+				waits, err := f.waits(t.Context(), f.state)
+				return err == nil && len(waits) == 1 && len(f.waiting()) == 0
+			})
+			for range 5 { // a look of the engine starts nothing
+				f.signal()
+				time.Sleep(20 * time.Millisecond)
+			}
+			f.mu.Lock()
+			if len(f.lead) != 1 || f.workers["p-main"] != "" {
+				t.Errorf("it goes round: %d turns of the Lead, the worker got %q", len(f.lead), f.workers["p-main"])
+			}
+			f.mu.Unlock()
+			brief := map[string]string{"finished": "which is finished now", "message": "Take the second door.", "answer": "It is: Looks good", "last": "It is: Looks good"}[ends]
+			if ends == "last" {
+				waitFor(t, "the project to say so", func() bool {
+					status, err := f.cfg.Store.ProjectStatus(t.Context(), f.state.ProjectID)
+					return err == nil && strings.HasPrefix(status, "Waiting for your answer")
+				})
+			}
+			switch ends {
+			case "finished":
+				f.finish["p-tests"] <- "Done."
+			case "message":
+				worker, memberErr := f.cfg.Store.Member(t.Context(), f.state.ProjectID, f.worker("p-main"))
+				_, _, err = f.say(t.Context(), store.ChatPost{ProjectID: f.state.ProjectID, From: f.worker("p-tests"), To: worker.Name, Text: "Take the second door."})
+				err = errors.Join(memberErr, err)
+			case "answer", "last":
+				_, err = f.cfg.Store.QueueAnswer(t.Context(), question.ID, "press", "", "1")
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			f.signal()
+			f.waitFor("the worker to go on", func() bool { return strings.Contains(f.workers["p-main"], brief) })
+			if waits, err := f.waits(t.Context(), f.state); err != nil || len(waits) != 0 {
+				t.Errorf("it still waits: %v, %v", waits, err)
+			}
+		})
+	}
+}
+
+// Parts never wait for each other in a circle, and a message to the worker
+// would end the wait at once.
+func TestWhatAStoppedPartCanWaitFor(t *testing.T) {
+	t.Parallel()
+	f := newChatFixture(t)
+	ctx, s := t.Context(), f.state
+	main, tests := s.Plan.Parts[0].ID, s.Plan.Parts[1].ID
+	if err := f.partStopped(ctx, s, partResult{part: s.Plan.Parts[0], err: errBlocked}); err != nil {
+		t.Fatal(err)
+	}
+	member, err := f.cfg.Store.SetPartWorker(ctx, s.ProjectID, s.partID(main), false, "codex", "gpt-main", "low")
+	if err != nil {
+		t.Fatal(err)
+	}
+	try := func(out leadTurn) error { return f.settled(ctx, s, out, f.waiting()) }
+	on := func(id string) leadTurn { return leadTurn{Waiting: []partWait{{Part: main, On: id}}} }
+	if err := try(on(tests)); err != nil {
+		t.Fatalf("it can't wait for an unfinished part: %v", err)
+	}
+	told := on(tests)
+	told.Replies = []reply{{To: []string{strings.ToLower(member.Name)}, Text: "Wait for the tests."}}
+	for what, out := range map[string]leadTurn{"itself": on(main), "nothing": on("p-none"), "a part and a message": told,
+		"a part that runs": {Waiting: []partWait{{Part: tests, On: main}, {Part: main, On: tests}}}} {
+		if try(out) == nil {
+			t.Errorf("it waits for %s", what)
+		}
+	}
+	s.Plan.Parts[1].Dependencies = []string{main}
+	if try(on(tests)) == nil {
+		t.Error("it waits for a part that builds on it")
+	}
+	s.Plan.Parts[1].Dependencies = nil
+	s.Completed[tests] = partReceipt{ID: tests}
+	// When only the customer can end it, the project says so.
+	question, _, err := f.say(ctx, store.ChatPost{ProjectID: s.ProjectID, From: f.worker("p-tests"), Text: "Is this door right?", Ask: []string{"Looks good"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := errors.Join(try(on(question.ID)), f.applyLead(ctx, s, on(question.ID), leadSource{key: "test", messages: f.waiting()})); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.cfg.Store.Send(ctx, store.SendInput{ClientID: "status", ChannelID: s.ChannelID, Text: "/status", Skill: "status", TargetMemberID: member.ID}); err != nil {
+		t.Fatal(err)
+	}
+	if !f.hasOpenQuestion(ctx, s) {
+		t.Error("the project doesn't wait for the answer")
+	}
+	// The customer was quicker than the Lead.
+	if _, err := f.cfg.Store.QueueAnswer(ctx, question.ID, "press", "", "1"); err != nil {
+		t.Fatal(err)
+	}
+	if f.hasOpenQuestion(ctx, s) {
+		t.Error("it waits for an answer that is there")
+	}
+	if err := f.partStopped(ctx, s, partResult{part: s.Plan.Parts[0], err: errBlocked}); err != nil {
+		t.Fatal(err)
+	}
+	if err := try(on(question.ID)); err != nil {
+		t.Errorf("the answer came while the Lead decided: %v", err)
+	}
+	// So was a Pause, and a question can go without an answer.
+	closed, _, err := f.say(ctx, store.ChatPost{ProjectID: s.ProjectID, From: member.ID, Text: "Is this roof right?", Ask: []string{"Looks good"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := try(leadTurn{}); err != nil {
+		t.Errorf("a /status for the worker counts as the Lead's word: %v", err)
+	}
+	if !f.hasOpenQuestion(ctx, s) {
+		t.Error("the part doesn't wait for its own question")
+	}
+	before, err := f.cfg.Store.ProjectStatus(ctx, s.ProjectID)
+	s.Control = "pause"
+	err = errors.Join(err, f.showRest(ctx, s))
+	if after, statusErr := f.cfg.Store.ProjectStatus(ctx, s.ProjectID); err != nil || statusErr != nil || after != before {
+		t.Errorf("a paused project shows %q instead of %q: %v, %v", after, before, err, statusErr)
+	}
+	if err := f.cfg.Store.CloseQuestion(ctx, closed.ID, "No longer needed."); err != nil {
+		t.Fatal(err)
+	}
+	if told := f.came(ctx, s, closed.ID); !strings.Contains(told, "closed without one") {
+		t.Errorf("the worker takes the app's note for an answer: %q", told)
+	}
+}
+
 // An agent attaches files from its folder and its TMPDIR. They are in the chat
 // for good, and other agents open them by the path they read.
 func TestAgentsAttachFilesToTheirMessages(t *testing.T) {

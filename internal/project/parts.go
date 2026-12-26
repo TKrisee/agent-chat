@@ -206,7 +206,7 @@ func (e *Engine) runPart(ctx context.Context, s *projectState, part partSpec, tr
 			if resumed {
 				brief += "\nThis part was worked on before, and that work is still in this folder. If you remember doing it, go on where you were: what ran then has ended, and your $TMPDIR is empty. If not, look at it first. Keep what fits the assignment. The customer knows that the work goes on, so don't write that you're back."
 			}
-			input, briefed = strings.TrimSpace(brief+"\n"+input), true
+			input, briefed = strings.TrimSpace(brief+part.waited+"\n"+input), true
 		}
 		rules, err := e.rulesText(ctx, s.ProjectID, false) // they may have changed since its last turn
 		if err != nil {

@@ -101,7 +101,7 @@ ON CONFLICT(project_id) DO UPDATE SET milestone=excluded.milestone,revision=excl
 			running := false
 			if old, ok := previous[part.ID]; ok && keep[part.ID] {
 				part.Status, part.Worker, part.Provider, part.Model, part.Effort = old.Status, old.Worker, old.Provider, old.Model, old.Effort
-				part.Note, part.Worktree = old.Note, old.Worktree
+				part.Note, part.Worktree, part.WaitsFor = old.Note, old.Worktree, old.WaitsFor
 				worker, err := projectMember(ctx, tx, projectID, "worker:"+part.ID)
 				if err != nil {
 					return err
@@ -261,7 +261,7 @@ func (s *Store) UpdatePart(ctx context.Context, update Part) error {
 		if err != nil {
 			return err
 		}
-		part.Status, part.Note = update.Status, update.Note
+		part.Status, part.Note, part.WaitsFor = update.Status, update.Note, update.WaitsFor
 		if update.Provider != "" {
 			part.Provider, part.Model = update.Provider, update.Model
 		}
@@ -273,6 +273,17 @@ func (s *Store) UpdatePart(ctx context.Context, update Part) error {
 		}
 		return writeWorkerPresence(ctx, tx, projectChannel.ID, part, part.Status == "running")
 	})
+}
+
+// PartWaits is what a milestone's parts wait for, by the part's ID.
+func (s *Store) PartWaits(ctx context.Context, projectID string, milestone int) (map[string]string, error) {
+	parts, err := readRecords[Part](ctx, s.db, `SELECT data FROM project_parts
+WHERE project_id=? AND milestone=? AND json_extract(CAST(data AS TEXT),'$.waitsFor') IS NOT NULL`, projectID, milestone)
+	waits := make(map[string]string, len(parts))
+	for _, part := range parts {
+		waits[part.ID] = part.WaitsFor
+	}
+	return waits, err
 }
 
 // writeWorkerPresence shows a part's worker: running, waiting for its first
