@@ -3,6 +3,13 @@
 VERSION ?= $(shell git describe --tags --exact-match 2>/dev/null)
 export VERSION
 
+# On macOS the program would otherwise need the build computer's version.
+# packaging/macos/Info.plist names the same one.
+ifeq ($(shell uname),Darwin)
+export CGO_CFLAGS := -O2 -g -mmacosx-version-min=13.0
+export CGO_LDFLAGS := -O2 -g -mmacosx-version-min=13.0
+endif
+
 # debug is build with a log of what the app does, see ARCHITECTURE.md.
 build: TAGS := -tags frontend
 debug: TAGS := -tags frontend,debug
