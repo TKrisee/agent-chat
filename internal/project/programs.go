@@ -53,12 +53,17 @@ func (e *Engine) validatePrograms(ctx context.Context, next *plan) error {
 	if next == nil {
 		return nil
 	}
+	var asked []string // many parts can need the same program
 	for _, part := range next.Parts {
 		for _, need := range part.AccessNeeds {
 			if (need.Access == "program") != (need.Program != "") || strings.TrimSpace(need.What) == "" {
 				return fmt.Errorf("part %s: an access need says in what for the customer, and access program goes with the program's name", part.ID)
 			}
-			if need.Program == "" || !e.cfg.Programs.Missing(ctx, need.Program) {
+			if need.Program == "" || slices.Contains(asked, need.Program) {
+				continue
+			}
+			asked = append(asked, need.Program)
+			if !e.cfg.Programs.Missing(ctx, need.Program) {
 				continue
 			}
 			if _, err := e.cfg.Programs.Find(ctx, need.Program); err != nil {
@@ -80,9 +85,13 @@ func (e *Engine) missingPrograms(ctx context.Context, s *projectState) (names []
 		}
 	}
 	s.mu.Unlock()
-	var each []string
+	var each, asked []string
 	for _, need := range needs {
-		if need.Program != "" && !slices.Contains(names, need.Program) && e.cfg.Programs.Missing(ctx, need.Program) {
+		if need.Program == "" || slices.Contains(asked, need.Program) {
+			continue
+		}
+		asked = append(asked, need.Program)
+		if e.cfg.Programs.Missing(ctx, need.Program) {
 			names, each = append(names, need.Program), append(each, need.What+" ("+need.Program+")")
 		}
 	}
