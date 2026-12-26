@@ -336,7 +336,7 @@ Every part works in its own copy under `worktrees/`. The code is in `workspace/w
 - **Codex leads and replies** are `readOnly`.
 - **Claude workers** get Claude Code's own sandbox (`runner/claude.go`):
   - `failIfUnavailable`, with unsandboxed commands off;
-  - writes allowed only in the turn's private folders;
+  - writes allowed only in the turn's private folders, of which its file tools open `$TMPDIR`, where its commands leave pictures (`--add-dir`);
   - `denyWrite` on `.git`, `.claude`, the operator's Git data (`SessionOptions.GitData`) and the read-only roots;
   - `allowLocalBinding`, so a server they start can listen on localhost, where a browser's MCP server reaches it. Codex allows that with the network;
   - Edit rules limited to the copy.

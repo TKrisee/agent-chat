@@ -13,6 +13,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -206,6 +207,13 @@ func (s *claudeChannel) args(schema []byte) ([]string, error) {
 			deny = append(deny, "Edit(/"+rule+")", "Edit(/"+rule+"/**)")
 		}
 	}
+	folders := s.opts.ReadRoots
+	if s.shellScratch != nil {
+		// What its commands leave in $TMPDIR, such as a screenshot, is its own.
+		tmp := s.shellScratch.tmp()
+		folders = append(slices.Clone(folders), tmp)
+		allow = append(allow, "Edit(/"+claudeRulePath(tmp)+"/**)")
+	}
 	if s.opts.nativeWebEnabled() {
 		tools += ",WebSearch,WebFetch"
 		allow = append(allow, "WebSearch", "WebFetch")
@@ -273,8 +281,8 @@ func (s *claudeChannel) args(schema []byte) ([]string, error) {
 	if s.opts.Effort != "" {
 		args = append(args, "--effort", s.opts.Effort)
 	}
-	for _, root := range s.opts.ReadRoots {
-		args = append(args, "--add-dir", root)
+	for _, folder := range folders {
+		args = append(args, "--add-dir", folder)
 	}
 	return args, nil
 }
@@ -297,6 +305,9 @@ func (s *claudeChannel) startLocked(schema []byte) error {
 			return err
 		}
 		s.shellScratch = scratch
+		if err := scratch.prepare(); err != nil {
+			return err
+		}
 	}
 	args, err := s.args(schema)
 	if err != nil {

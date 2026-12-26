@@ -64,3 +64,27 @@ func TestClaudeWorkerNetworkRequiresFailClosedSandbox(t *testing.T) {
 		})
 	}
 }
+
+// An agent looks at the pictures its commands make, and those go to $TMPDIR.
+func TestClaudeOpensFilesInItsOwnTemporaryFolder(t *testing.T) {
+	work := t.TempDir()
+	scratch, err := newTurnScratch("", "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = scratch.close() })
+	channel := claudeChannel{parent: &Claude{}, shellScratch: scratch, opts: SessionOptions{Role: "worker", WritableRoot: work, AllowWorkerNetwork: true}}
+	args, err := channel.args([]byte(echoSchema))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var opened []string
+	for i, arg := range args {
+		if arg == "--add-dir" {
+			opened = append(opened, args[i+1])
+		}
+	}
+	if !slices.Equal(opened, []string{scratch.tmp()}) { // not the home beside it, nor the file with the shell's settings
+		t.Fatalf("Claude can open %v besides the copy, want only %s", opened, scratch.tmp())
+	}
+}
