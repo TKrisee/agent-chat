@@ -66,7 +66,7 @@ Each run and each agent turn gets its own temporary folder, `/tmp/ac-<hash of da
 
 - loads every project's state;
 - starts control messages, which carry an action (`handleControl`: stop, pause, resume, remove). The customer pressed a button and wrote nothing, so no agent can answer it (`Post` in `internal/store`). Agents read Stop, Pause and Resume with the chat, as a line without a number that says what the press means (`pressed` in `chat.go`): one who starts afterwards would otherwise take an old pause for a current one. Stop and Remove cancel the project's running job. Pause lets its running turns finish, and `ask` starts no new one. A running build takes Pause and Resume at once (`toBuild`), so the chat goes on meanwhile;
-- starts the one answer to `/status`, `/how`, `/why`, `/teach` or `/learn` (`answerOnce`), which runs beside the project's work. A tagged worker that is running answers `/status` itself;
+- starts the one answer to `/status`, `/how`, `/why`, `/teach`, `/learn` or `/approved` (`answerOnce`), which runs beside the project's work. A tagged worker that is running answers `/status` itself;
 - starts Shop messages (`intake`);
 - hands every waiting chat message to its agent (`handOver`), and starts a Lead turn when some wait for the Lead (`talk`);
 - starts the Tester of a project that was just imported (`tryOut`);
@@ -266,7 +266,7 @@ What agents learn goes into the skill library, for every project, and only throu
 
 The library is tidied when the app starts and when the Lead saves a skill (`tidy` in `library.go`): a learned skill that nobody has used for `unusedFor` (30 days) is archived. A skill's note counts its uses, and the note's date says when the skill was last saved, used or restored. A use is an agent's session that was given the skill, for its role or picked for its work (`addSkillContext`). What the Lead opens in the library itself doesn't count. Merging skills on the same subject is the Lead's work, with `out_of_use`.
 
-A `/learn` turn runs like `/status`, beside the work (`answerOnce` in `one_answer.go`).
+A `/learn` turn runs like `/status`, beside the work (`answerOnce` in `one_answer.go`). So does `/approved`, with `read_chat` and `send_collection`: the message with the files is its answer.
 
 ## State and ownership
 
@@ -488,7 +488,7 @@ The library folder is a read root, and the agent opens the files with its own re
 
 - `Proxy.Open` makes one session per channel with a random bearer token.
 - The runner gives that token to Claude in a private config file it can't read (`runner/mcp_proxy.go`), and to Codex as its one `mcp_servers` entry. All of the operator's own Codex servers are disabled for the thread (`codex_mcp.go`).
-- The session serves the app's internal tools (`mcpproxy.Internal`: `run_check`, `get_finished_work`, `run_host_command`, `post_message`, `read_chat`, `read_history`, `save_skill`, `find_programs`, `note_finding`). `openMCP` tells each of them where the calling agent works (`workplace`).
+- The session serves the app's internal tools (`mcpproxy.Internal`: `run_check`, `get_finished_work`, `run_host_command`, `post_message`, `read_chat`, `read_history`, `send_collection`, `save_skill`, `find_programs`, `note_finding`). `openMCP` tells each of them where the calling agent works (`workplace`).
 - It forwards `tools/list` and `tools/call` to the operator's servers that are switched on for that role in that project (`project/mcp.go`).
 - On GitHub's MCP host, only read-only tools are offered.
 - A tool description or answer that contains a stored secret is withheld.

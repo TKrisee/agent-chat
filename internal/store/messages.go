@@ -18,7 +18,7 @@ coalesce((SELECT part_id FROM channels WHERE id=m.channel_id),''),
 m.interaction,m.detail,
 EXISTS(SELECT 1 FROM handled_inputs WHERE message_id=m.id),
 m.pinned,m.deleted,m.edited_at,m.consumed_before,
-coalesce(r.id,''),coalesce(r.author_name,''),coalesce(r.author_kind,''),coalesce(nullif(r.body,''),'/'||nullif(json_extract(CAST(r.interaction AS TEXT),'$.Skill'),''),''),coalesce(r.deleted,0),
+coalesce(r.id,''),coalesce(r.seq,0),coalesce(r.author_name,''),coalesce(r.author_kind,''),coalesce(nullif(r.body,''),'/'||nullif(json_extract(CAST(r.interaction AS TEXT),'$.Skill'),''),''),coalesce(r.deleted,0),
 EXISTS(SELECT 1 FROM attachments WHERE message_id=r.id AND NOT r.deleted),
 (SELECT json_group_array(json_object('id',id,'name',name,'mime',mime,'kind',kind,'size',size,'url','/api/attachments/'||id))
  FROM (SELECT * FROM attachments WHERE message_id=m.id AND NOT m.deleted ORDER BY position)),
@@ -38,7 +38,7 @@ func scanMessage(row scanner) (Message, error) {
 		&message.Author.Kind, &message.Author.ID, &message.Author.Name, &message.Author.Provider, &message.Author.Model,
 		&date, &message.Kind, &message.Text, &message.Ping, &message.MentionsMe, &message.Seq, &card, &message.ProjectChannelID,
 		&message.ThreadOf, &rawInteraction, &message.Detail, &handled, &message.Pinned, &message.Deleted, &editedAt, &consumedBefore,
-		&reply.MessageID, &reply.AuthorName, &reply.AuthorKind, &reply.Excerpt, &replyDeleted, &reply.HasAttachment, &rawAttachments, &rawReactions)
+		&reply.MessageID, &reply.Seq, &reply.AuthorName, &reply.AuthorKind, &reply.Excerpt, &replyDeleted, &reply.HasAttachment, &rawAttachments, &rawReactions)
 	if err != nil {
 		return Message{}, recordError(err)
 	}
@@ -79,6 +79,9 @@ func scanMessage(row scanner) (Message, error) {
 		}
 		message.TargetMemberID, message.Action = interaction.TargetMemberID, interaction.Action
 		message.Skill = interaction.Skill
+		if !message.Deleted {
+			message.Collection = interaction.Collection
+		}
 	}
 	message.Waiting = !handled && message.waits()
 	if reply.MessageID != "" {
@@ -270,8 +273,8 @@ func insertMessage(ctx context.Context, tx *sql.Tx, message Message) (Message, e
 		}
 	}
 	var interaction []byte
-	if message.TargetMemberID != "" || message.Action != nil || message.Skill != "" {
-		interaction, err = json.Marshal(messageInteraction{Skill: message.Skill, TargetMemberID: message.TargetMemberID, Action: message.Action})
+	if message.TargetMemberID != "" || message.Action != nil || message.Skill != "" || len(message.Collection) != 0 {
+		interaction, err = json.Marshal(messageInteraction{Skill: message.Skill, TargetMemberID: message.TargetMemberID, Action: message.Action, Collection: message.Collection})
 		if err != nil {
 			return Message{}, err
 		}
@@ -329,7 +332,7 @@ func replyTo(source Message) *ReplyRef {
 	if source.Text == "" && source.Skill != "" {
 		source.Text = "/" + source.Skill
 	}
-	return &ReplyRef{MessageID: source.ID, AuthorName: source.Author.Name, AuthorKind: source.Author.Kind,
+	return &ReplyRef{MessageID: source.ID, Seq: source.Seq, AuthorName: source.Author.Name, AuthorKind: source.Author.Kind,
 		Excerpt: excerpt(source.Text, 160), HasAttachment: len(source.Attachments) > 0}
 }
 

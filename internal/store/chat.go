@@ -15,13 +15,15 @@ import (
 // needs; the chat shows it folded. A post with a ClientID is made once. A
 // Given one doesn't wait for its member, who has it from the app. On is the
 // number of the message it answers. An emoji alone goes on that message
-// instead and wakes nobody.
+// instead and wakes nobody. Collection names files of the chat by ID, each
+// with the name it gets in the download.
 type ChatPost struct {
 	ProjectID, From, To, ClientID, Text, Detail string
 	Files                                       []WorkerAttachment
 	Given                                       bool
 	On                                          int64
 	Ask                                         []string // answers the operator can press; makes it a question
+	Collection                                  []Attachment
 }
 
 var emojiOnly = regexp.MustCompile(`^\p{So}[\p{So}\p{Sk}\x{200D}\x{FE0F}]{0,10}$`)
@@ -87,6 +89,14 @@ func (s *Store) Post(ctx context.Context, in ChatPost) (Message, *Member, error)
 		}
 		message := Message{ChannelID: channel.ID, ClientID: in.ClientID, Kind: "text", Text: strings.TrimSpace(in.Text), Detail: strings.TrimSpace(in.Detail), ReplyTo: answers,
 			Author: Author{ID: author.ID, Kind: author.Kind, Name: author.Name, Provider: author.Provider, Model: author.Model}}
+		for _, file := range in.Collection {
+			err := tx.QueryRowContext(ctx, "SELECT mime,size,kind FROM attachments WHERE id=? AND channel_id=? AND message_id IS NOT NULL", file.ID, channel.ID).Scan(&file.MIME, &file.Size, &file.Kind)
+			if err != nil {
+				return Message{}, recordError(err)
+			}
+			file.URL = "/api/attachments/" + file.ID
+			message.Collection = append(message.Collection, file)
+		}
 		if len(in.Ask) != 0 {
 			card := &QuestionCard{Question: message.Text}
 			for i, label := range in.Ask {
@@ -174,6 +184,19 @@ AND coalesce(json_extract(CAST(m.interaction AS TEXT),'$.Action.kind'),'')<>'rem
 AND (?='' OR m.author_id=? OR json_extract(CAST(m.interaction AS TEXT),'$.TargetMemberID')=?
  OR json_extract(CAST(m.interaction AS TEXT),'$.Action.kind') IN ('stop','pause','resume'))
 AND instr(CASE WHEN json_extract(CAST(m.interaction AS TEXT),'$.Action.kind') IN ('stop','pause','resume') THEN '/stop /pause /resume' ELSE lower(m.body) END,lower(?))>0 ORDER BY m.seq DESC LIMIT ?`, projectID, member, member, member, find, limit)
+	slices.Reverse(messages)
+	return messages, err
+}
+
+// FileLog is what the project chat says about its files: the messages that
+// came with some, and what the operator wrote. They often say what they think
+// of a picture without replying to it.
+func (s *Store) FileLog(ctx context.Context, projectID string, before int64, limit int) ([]Message, error) {
+	messages, err := queryMessages(ctx, s.db, `
+JOIN channels c ON c.id=m.channel_id
+WHERE c.project_id=? AND c.part_id IS NULL AND NOT m.deleted AND (?=0 OR m.seq<?)
+AND (m.author_kind='operator' AND m.body<>'' OR EXISTS(SELECT 1 FROM attachments a WHERE a.message_id=m.id))
+ORDER BY m.seq DESC LIMIT ?`, projectID, before, before, limit)
 	slices.Reverse(messages)
 	return messages, err
 }

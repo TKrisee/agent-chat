@@ -97,6 +97,8 @@ export interface Reaction { emoji: string; by?: string }
 export interface Message {
   id: string; clientId?: string; channelId: string; threadOf?: string; author: Author; at: string;
   kind: MessageKind; text: string; replyTo?: ReplyRef; ping: boolean; mentionsMe: boolean; attachments: Attachment[];
+  /** Files of other messages, given here as one download (GET /api/messages/<id>/collection). */
+  collection?: Attachment[];
   card?: Card; edited?: { at: string; consumedBefore: boolean };
   deleted?: boolean; reactions: Reaction[];
   targetMemberId?: string; pinned?: boolean;

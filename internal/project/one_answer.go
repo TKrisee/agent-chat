@@ -3,6 +3,7 @@ package project
 import (
 	"cmp"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -10,6 +11,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync/atomic"
 
 	"github.com/TKrisee/slop-machine/internal/mcpproxy"
 	"github.com/TKrisee/slop-machine/internal/store"
@@ -17,7 +19,7 @@ import (
 
 // isNonWorkInput reports a command that changes nothing in the project.
 func isNonWorkInput(message store.Message) bool {
-	return slices.Contains([]string{"status", "how", "why", "teach", "learn"}, message.Skill)
+	return slices.Contains([]string{"status", "how", "why", "teach", "learn", "approved"}, message.Skill)
 }
 
 // workerAnswers reports a /status for a worker that answers it itself, in the
@@ -107,9 +109,24 @@ func (e *Engine) leadAnswer(ctx context.Context, s *projectState, message store.
 		return "", err
 	}
 	scope := turnScope{ProjectID: s.ProjectID, ReadRoots: folders, Picks: picks, PicksOnly: true, ReplyOnly: true}
-	if message.Skill == "learn" {
+	var sent atomic.Bool // what the customer asked for, without words
+	switch message.Skill {
+	case "learn":
+		sent.Store(true) // often there is nothing to learn
 		scope.PicksOnly, scope.mcpDirectory = false, s.Repository.Folder
 		scope.appTools = []mcpproxy.Internal{e.historyTool(s), e.skillTool(s.ProjectID)}
+	case "approved":
+		scope.mcpDirectory = s.Repository.Folder
+		collect := e.collectionTool(s.ProjectID)
+		post := collect.Handle
+		collect.Handle = func(ctx context.Context, args json.RawMessage) (string, error) {
+			said, err := post(ctx, args)
+			if err == nil {
+				sent.Store(true)
+			}
+			return said, err
+		}
+		scope.appTools = append(e.chatTools(s.ProjectID, leadID(s.ProjectID))[1:], collect)
 	}
 	channel, err := e.open(ctx, filepath.Dir(packet), "lead", "", "", false, scope)
 	if err != nil {
@@ -122,7 +139,7 @@ func (e *Engine) leadAnswer(ctx context.Context, s *projectState, message store.
 	if err := e.ask(ctx, channel, nil, "Answer", prompt, &reply); err != nil {
 		return "", err
 	}
-	if strings.TrimSpace(reply.Answer) == "" && message.Skill != "learn" {
+	if strings.TrimSpace(reply.Answer) == "" && !sent.Load() {
 		return "", errors.New("the Lead gave no answer")
 	}
 	return strings.TrimSpace(reply.Answer), nil

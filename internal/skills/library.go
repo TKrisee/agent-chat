@@ -398,7 +398,7 @@ func parse(entry []byte) (header, error) {
 // choice, and skills whose header says so. The app's commands come first.
 func (h header) command() bool {
 	return !slices.Contains([]string{"stop", "pause", "resume", "model", "open"}, h.Name) && (h.Invocable == true ||
-		slices.Contains([]string{"bro", "ketchup", "sharpen", "reframe", "in-your-own-words", "tdd", "unslop", "status", "eta", "how", "why", "teach", "correct", "learn"}, h.Name))
+		slices.Contains([]string{"bro", "ketchup", "sharpen", "reframe", "in-your-own-words", "tdd", "unslop", "status", "eta", "how", "why", "teach", "correct", "learn", "approved"}, h.Name))
 }
 
 // split separates a SKILL.md into its YAML header and its text.

@@ -163,6 +163,7 @@ func (s *Server) routes() *http.ServeMux {
 		"GET /api/snapshot":                   s.snapshot,
 		"GET /api/events":                     s.events,
 		"GET /api/messages":                   s.messages,
+		"GET /api/messages/{id}/collection":   s.collection,
 		"GET /api/search":                     s.search,
 		"GET /api/folders":                    s.folders,
 		"GET /api/update":                     func(w http.ResponseWriter, r *http.Request) { s.updateStatus(w, r, false) },

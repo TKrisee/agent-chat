@@ -3,6 +3,7 @@ package project
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -84,18 +85,27 @@ func (b bearer) RoundTrip(r *http.Request) (*http.Response, error) {
 	return http.DefaultTransport.RoundTrip(r)
 }
 
-// noteFinding calls the app's tool the way the Tester's CLI does.
-func noteFinding(ctx context.Context, opts runner.SessionOptions, finding string, files ...string) error {
+// useTool calls one of the app's tools the way an agent's CLI does.
+func useTool(ctx context.Context, opts runner.SessionOptions, name string, args map[string]any) (string, error) {
 	client, err := mcp.NewClient(&mcp.Implementation{Name: "fixture", Version: "1"}, nil).Connect(ctx,
 		&mcp.StreamableClientTransport{Endpoint: opts.MCPProxy.URL, HTTPClient: &http.Client{Transport: bearer(opts.MCPProxy.Token)}}, nil)
 	if err != nil {
-		return err
+		return "", err
 	}
 	defer client.Close()
-	result, err := client.CallTool(ctx, &mcp.CallToolParams{Name: "note_finding", Arguments: map[string]any{"finding": finding, "files": files}})
-	if err == nil && result.IsError {
-		err = errors.New("the finding was refused")
+	result, err := client.CallTool(ctx, &mcp.CallToolParams{Name: name, Arguments: args})
+	if err != nil {
+		return "", err
 	}
+	said, _ := result.Content[0].(*mcp.TextContent)
+	if result.IsError {
+		return "", fmt.Errorf("%s was refused: %v", name, said)
+	}
+	return said.Text, nil
+}
+
+func noteFinding(ctx context.Context, opts runner.SessionOptions, finding string, files ...string) error {
+	_, err := useTool(ctx, opts, "note_finding", map[string]any{"finding": finding, "files": files})
 	return err
 }
 

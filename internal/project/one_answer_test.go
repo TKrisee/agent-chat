@@ -1,6 +1,7 @@
 package project
 
 import (
+	"context"
 	"encoding/json"
 	"slices"
 	"strings"
@@ -54,6 +55,65 @@ func TestAQuestionCommandGetsOneAnswer(t *testing.T) {
 		if pending, err := db.PendingProjectInputs(ctx); err != nil || len(pending) != 0 {
 			t.Fatalf("/%s still waits: %v", skill, err)
 		}
+	}
+}
+
+// The Lead looks through the chat's files and sends the download, which is the
+// whole answer. The project's work doesn't notice.
+func TestApprovedIsAnsweredWithTheDownload(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	e, s := importedProject(t, nil, nil)
+	e.cfg.Skills = seedSkills(t)
+	db := e.cfg.Store
+	file, err := store.NewWorkerAttachment("door.png", imageFixturePNG(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := e.say(ctx, store.ChatPost{ProjectID: s.ProjectID, From: leadID(s.ProjectID), Text: "The door", Files: []store.WorkerAttachment{file}}); err != nil {
+		t.Fatal(err)
+	}
+	asked, err := db.Send(ctx, store.SendInput{ClientID: "approved", ChannelID: s.ChannelID, Skill: "approved"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.cfg.Runner = scriptedRunner(func(_ context.Context, opts runner.SessionOptions) (runner.Channel, error) {
+		return scriptedChannel(func(ctx context.Context, _ runner.TurnOptions) (*runner.Turn, error) {
+			log, err := useTool(ctx, opts, "read_chat", map[string]any{"files": true})
+			if err != nil {
+				return nil, err
+			}
+			_, path, _ := strings.Cut(log, "[attached: ")
+			path, _, _ = strings.Cut(path, "]")
+			if _, err := useTool(ctx, opts, "send_collection", map[string]any{"text": "What you approved.", "files": []any{map[string]any{"path": path, "name": "The front door"}}}); err != nil {
+				return nil, err
+			}
+			return jsonTurn(map[string]string{"answer": ""})
+		}), nil
+	})
+	if err := e.answerOnce(ctx, s, asked); err != nil {
+		t.Fatal(err)
+	}
+	messages, err := db.FilterMessages(ctx, s.ChannelID, "", false, 0, 20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if last := messages[len(messages)-1]; last.Text != "What you approved." || len(last.Collection) != 1 || last.Collection[0].Name != "The front door.png" {
+		t.Fatalf("no download in the chat: %+v", last)
+	}
+	// Without a download, silence isn't an answer.
+	e.cfg.Runner = &policyFixtureRunner{response: `{"answer":""}`}
+	if asked, err = db.Send(ctx, store.SendInput{ClientID: "again", ChannelID: s.ChannelID, Skill: "approved"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.answerOnce(ctx, s, asked); err != nil {
+		t.Fatal(err)
+	}
+	if messages, err = db.FilterMessages(ctx, s.ChannelID, "", false, 0, 20); err != nil || messages[len(messages)-1].Author.Kind != "app" {
+		t.Fatalf("the customer isn't told that nothing came: %+v %v", messages[len(messages)-1], err)
+	}
+	if pending, err := db.PendingProjectInputs(ctx); err != nil || len(pending) != 0 {
+		t.Fatalf("/approved still waits: %v %v", pending, err)
 	}
 }
 

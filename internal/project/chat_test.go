@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/TKrisee/slop-machine/internal/gittest"
+	"github.com/TKrisee/slop-machine/internal/mcpproxy"
 	"github.com/TKrisee/slop-machine/internal/platform"
 	"github.com/TKrisee/slop-machine/internal/runner"
 	"github.com/TKrisee/slop-machine/internal/store"
@@ -976,8 +977,8 @@ func TestTheCustomerGetsAnAnswerWhileTheLeadThinks(t *testing.T) {
 	at, turn := f.takeLead(f.state), &deafSteer{awake: make(chan struct{}), heard: make(chan string, 9)}
 	defer f.listen(at, turn)()
 	runEngine(t, f.Engine)
-	f.send("Where are these from?", "")
-	const answer = "Lead (about “Where are these from?”): It is made from your own pictures."
+	asked := f.send("Where are these from?", "")
+	answer := fmt.Sprintf("Lead (about #%d “Where are these from?”): It is made from your own pictures.", asked.Seq)
 	waitFor(t, "the answer", func() bool { return strings.Contains(f.read(), answer) })
 	if len(f.waiting()) != 1 {
 		t.Fatal("the busy Lead no longer gets the message")
@@ -1014,7 +1015,9 @@ func TestAnAnswerNamesTheMessageItIsTo(t *testing.T) {
 	f.answer = func(string) leadTurn { return leadTurn{Replies: []reply{{Text: "Blue it is.", On: wish.Seq}}} }
 	wish = f.send("Make it blue.", "")
 	runEngine(t, f.Engine)
-	waitFor(t, "the Lead's answer", func() bool { return strings.Contains(f.read(), "Lead (about “Make it blue.”): Blue it is.") })
+	waitFor(t, "the Lead's answer", func() bool {
+		return strings.Contains(f.read(), fmt.Sprintf("Lead (about #%d “Make it blue.”): Blue it is.", wish.Seq))
+	})
 }
 
 // The Lead and a worker react to messages of anyone, and read the reactions.
@@ -1128,7 +1131,7 @@ func TestAWorkerGetsTheAnswerToItsQuestion(t *testing.T) {
 		t.Fatal(err)
 	}
 	leave()
-	if len(turn.inputs) != 1 || !strings.Contains(turn.inputs[0], "(about “Is this door right?”): 👍") {
+	if len(turn.inputs) != 1 || !strings.Contains(turn.inputs[0], " “Is this door right?”): 👍") {
 		t.Fatalf("heard %q", turn.inputs)
 	}
 }
@@ -1375,5 +1378,72 @@ func TestShortUpdatesAreOneLineOfGuidance(t *testing.T) {
 	}
 	if after := e.chatGuidance(t.Context()); strings.Contains(before, "short updates") || !strings.Contains(after, "short updates") {
 		t.Fatalf("the setting doesn't reach the agents:\n%s", after)
+	}
+}
+
+// The Lead looks through the chat's files with what the customer said to
+// them, and sends a selection as one message with one download.
+func TestTheLeadCollectsWhatTheCustomerApproved(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	f := newChatFixture(t)
+	db, project := f.cfg.Store, f.state.ProjectID
+	runningWorker(t, f.Engine, f.state, "codex", "gpt-main")
+	picture := func(name string, ask ...string) store.Message {
+		file, err := store.NewWorkerAttachment(name, imageFixturePNG(t))
+		if err != nil {
+			t.Fatal(err)
+		}
+		message, _, err := f.say(ctx, store.ChatPost{ProjectID: project, From: f.worker("p-main"), Text: "Here is " + name, Files: []store.WorkerAttachment{file}, Ask: ask})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return message
+	}
+	old, asked := picture("door-1.png"), picture("door-2.png", "Looks good", "Change it")
+	f.send("I like the first one more.", "") // without Reply
+	if _, _, err := f.say(ctx, store.ChatPost{ProjectID: project, From: f.worker("p-main"), Text: "Something else."}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.QueueAnswer(ctx, asked.ID, "yes", "", "1"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.ReactMessage(ctx, old.ID, store.Reaction{Emoji: "👎"}, true); err != nil {
+		t.Fatal(err)
+	}
+	call := func(name string, args map[string]any) (string, error) {
+		tools := f.leadTools(f.state)
+		data, err := json.Marshal(args)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return tools[slices.IndexFunc(tools, func(tool mcpproxy.Internal) bool { return tool.Name == name })].Handle(ctx, data)
+	}
+	log, err := call("read_chat", map[string]any{"files": true})
+	if err != nil || strings.Contains(log, "Something else") || !strings.Contains(log, "[👎 from the customer]") || !strings.Contains(log, "I like the first one more.") ||
+		!strings.Contains(log, fmt.Sprintf("(about #%d “Here is door-2.png”): Looks good", asked.Seq)) {
+		t.Fatalf("the chat's files: %s %v", log, err)
+	}
+	if log, err = call("read_chat", map[string]any{"files": true, "before": asked.Seq}); err != nil || strings.Contains(log, "door-2.png") || !strings.Contains(log, "door-1.png") {
+		t.Fatalf("further back: %s %v", log, err)
+	}
+	send := func(path string) error {
+		_, err := call("send_collection", map[string]any{"text": "What you approved.", "files": []any{map[string]any{"path": path, "name": "The front door"}}})
+		return err
+	}
+	if err := send("/elsewhere/door.png"); err == nil {
+		t.Fatal("a file that isn't in the chat was collected")
+	}
+	if err := send(f.keptFile(project, asked.Attachments[0])); err != nil {
+		t.Fatal(err)
+	}
+	messages, err := db.FilterMessages(ctx, f.state.ChannelID, "", false, 0, 1)
+	if err != nil || len(messages) != 1 || len(messages[0].Collection) != 1 || len(messages[0].Attachments) != 0 {
+		t.Fatalf("the collection: %+v %v", messages, err)
+	}
+	want := asked.Attachments[0]
+	want.Name = "The front door.png"
+	if messages[0].Collection[0] != want || messages[0].Author.Kind != "lead" {
+		t.Fatalf("collected %+v by %+v, want %+v", messages[0].Collection[0], messages[0].Author, want)
 	}
 }

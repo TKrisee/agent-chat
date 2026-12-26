@@ -9,6 +9,7 @@ type messageInteraction struct {
 	Skill          string
 	TargetMemberID string
 	Action         *ProjectAction
+	Collection     []Attachment `json:",omitempty"`
 }
 
 func validateRouting(ctx context.Context, tx *sql.Tx, channel Channel, input SendInput) error {

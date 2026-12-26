@@ -180,6 +180,9 @@ pre{font:12.5px/1.5 var(--mono);background:var(--bg0);border:1px solid var(--lin
 .att-grid .att-btn img,.att-grid .att-btn video{display:block;width:100%;height:100%;max-width:none;max-height:none;object-fit:cover}
 .att-grid .att-btn:focus-visible{outline:2px solid var(--acc);outline-offset:-2px}
 .att-video::after{content:"";position:absolute;inset:0;margin:auto;width:44px;height:44px;border-radius:50%;background:rgba(0,0,0,.6) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='white'%3E%3Cpath d='M8 5v14l11-7z'/%3E%3C/svg%3E") center/24px no-repeat}
+.att-grid .att-more img,.att-grid .att-more video{filter:blur(8px);transform:scale(1.15)}
+.att-more span{position:absolute;inset:0;display:grid;place-items:center;background:rgba(0,0,0,.5);color:#fff;font-size:20px;font-weight:600}
+.att-all{display:flex;align-items:center;gap:10px;margin:8px 0 0;font-size:12.5px} .att-all .btn{text-decoration:none}
 .att-file{margin-top:8px;display:flex;align-items:center;gap:12px;width:420px;padding:10px 12px;border-radius:8px;background:var(--bg1);border:1px solid var(--line)}
 .att-file .fi{width:38px;height:46px;border-radius:6px;display:grid;place-items:center;font-size:10px;font-weight:800;color:#fff;flex:none}
 .fi.pdf{background:#d9534f}.fi.csv{background:#2e9d5b}.fi.zip{background:#8a6d3b}.fi.code{background:#4a6fd1}

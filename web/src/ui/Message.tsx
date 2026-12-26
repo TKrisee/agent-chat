@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
 import { Icon } from './icons';
 import { EmojiPicker } from './EmojiPicker';
+import { FirstPicture } from './FirstPicture';
 import type { Message as M, Card, ChannelKind, Engine, Project } from '../contract';
 import { bytes, fmt, partLabel, partPill, time } from './format';
 import { Markdown, isBlock } from './Markdown';
@@ -184,15 +185,21 @@ function AttachmentList({ m, onOpen }: { m: M; onOpen?: (index: number) => void 
   // Safari shows a video's first picture only when asked for a moment in it.
   const seen = all.filter(x => x.a.kind === 'image' || x.a.kind === 'video'), grid = seen.length > 1;
   const tiles = grid ? seen : seen.filter(x => x.a.kind === 'image');
+  // Of a large collection the chat shows the first ones; the last tile leads to the rest in the viewer.
+  const shown = tiles.length > 10 ? tiles.slice(0, 8) : tiles, more = tiles.length - shown.length;
   const played = all.filter(x => x.a.kind === 'audio' || (x.a.kind === 'video' && !grid));
   const others = all.filter(x => !tiles.includes(x) && !played.includes(x));
   const label = (kind: string) => kind === 'pdf' ? 'PDF' : kind === 'csv' ? 'CSV' : kind === 'archive' ? 'ZIP' : kind === 'code' ? '</>' : kind === 'text' ? 'TXT' : 'FILE';
   const cls = (kind: string) => kind === 'pdf' ? 'pdf' : kind === 'csv' ? 'csv' : kind === 'archive' ? 'zip' : 'code';
   return <>
     {tiles.length > 0 && <div class={grid ? 'att-grid' : ''}>
-      {tiles.map(({ a, i }) => <button key={a.id} type="button" class={`att-img att-btn${a.kind === 'video' ? ' att-video' : ''}`} title={a.name} onClick={() => onOpen?.(i)}>
-        {a.kind === 'video' ? <video src={`${a.url}#t=0.001`} preload="metadata" aria-label={a.name} /> : <img src={a.url} alt={a.name} loading="lazy" />}
-      </button>)}
+      {shown.map(({ a, i }, n) => {
+        const rest = more > 0 && n === shown.length - 1; // it is blurred, so it counts as one of the rest
+        return <button key={a.id} type="button" class={`att-img att-btn${rest ? ' att-more' : a.kind === 'video' ? ' att-video' : ''}`} title={rest ? 'Show the rest' : a.name} onClick={() => onOpen?.(i)}>
+          {a.kind === 'video' ? <FirstPicture url={a.url} label={a.name} /> : <img src={a.url} alt={a.name} loading="lazy" />}
+          {rest && <span>+{more + 1} more</span>}
+        </button>;
+      })}
     </div>}
     {played.map(({ a }) => <figure key={a.id} class="att-played">
       {a.kind === 'video' ? <video src={`${a.url}#t=0.001`} controls playsInline preload="metadata" aria-label={a.name} /> : <audio src={a.url} controls preload="metadata" aria-label={a.name} />}
@@ -267,10 +274,20 @@ function messageText(m: M, onChannel: (s: string) => void) {
     {block ? <Markdown text={text} chat onChannel={onChannel} /> : fmt(text, onChannel)}{m.edited && <span class="edited">(edited)</span>}</div>;
 }
 
+/** Files that were sent before, together, to pass on to others. */
+function Collection({ m, actions }: { m: M; actions: MessageActions }) {
+  return <>
+    <AttachmentList m={m} onOpen={actions.onOpenAttachment && (i => actions.onOpenAttachment!(m, i))} />
+    <p class="att-all"><a class="btn" download="" href={`/api/messages/${m.id}/collection`}>Download all</a>
+      <span class="muted">{m.attachments.length === 1 ? '1 file' : `${m.attachments.length} files`}, {bytes(m.attachments.reduce((sum, a) => sum + a.size, 0))}</span></p>
+  </>;
+}
+
 /** The files, the card and the details that come with a message. */
 function Enclosed({ m, actions, onChannel, onOpenPart }: { m: M; actions: MessageActions; onChannel: (s: string) => void; onOpenPart?: (partId: string) => (() => void) | undefined }) {
   return <>
     <AttachmentList m={m} onOpen={actions.onOpenAttachment && (i => actions.onOpenAttachment!(m, i))} />
+    {m.collection && <Collection m={{ ...m, attachments: m.collection }} actions={actions} />}
     {m.card && <CardView c={m.card} onChannel={onChannel} onAnswer={optionId => optionId ? actions.onAnswer?.(m, optionId) : actions.onReply?.(m)} onChooseFolder={actions.onChooseFolder && (() => actions.onChooseFolder?.(m))} onOpenPart={onOpenPart} onLaunch={m.card.type === 'delivery' ? actions.onLaunch : undefined} launch={actions.launch} project={actions.project} received={actions.answerReceived?.(m)} />}
     {m.detail && <details class="sys-detail"><summary>Details</summary><pre>{m.detail}</pre></details>}
   </>;

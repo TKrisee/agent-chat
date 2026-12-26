@@ -115,6 +115,7 @@ The launch link carries a one-time token in the `#t=` fragment. The app opens it
 
 - `POST /api/attachments`: multipart with `channelId` and `file`, at most 50 MB (`413` above). Returns `{ok, attachment}`.
 - `GET /api/attachments?projectId=…&before=…&limit=…` (default 50) returns `{attachments: ProjectFile[], nextBefore?}` for the project's Files tab.
+- `GET /api/messages/<id>/collection` sends the files of a message's `collection` as one zip archive. A collection is a selection of files from other messages that the lead sends to pass on; nothing is stored twice.
 - `GET /api/attachments/<id>` serves the file inline, or as a download with `download=1` or for types that aren't safe to show. Parts of it can be asked for with `Range`, which browsers do for a `video` and `audio`.
 
 ## Skills
@@ -183,4 +184,4 @@ The full types are in `web/src/contract.ts`. The parts other code relies on:
 - **OperatorChanges**: the lead's judgment of the operator's uncommitted files: `commit`, `commit_message`, `ask`, `question`.
 - **Tester**: `summary` (for the customer: what it tried, and what it could not try and why) and `needs` (a program the sandbox refused, or null).
 - **Reviewer**: `tried` (for the Lead), `message` (for the worker, in the chat; null when there is nothing to fix), `detail` and `files` (paths in the part's folder, attached to the message).
-- **Answer**: `answer`, the reply for `/status`, `/how`, `/why`, `/teach` and `/learn`; after `/learn` it can be empty.
+- **Answer**: `answer`, the reply for `/status`, `/how`, `/why`, `/teach`, `/learn` and `/approved`; after the last two it can be empty.

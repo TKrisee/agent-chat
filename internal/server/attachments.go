@@ -1,8 +1,10 @@
 package server
 
 import (
+	"archive/zip"
 	"bytes"
 	"errors"
+	"fmt"
 	"io"
 	"mime"
 	"mime/multipart"
@@ -26,6 +28,39 @@ func (s *Server) attachment(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Disposition", mime.FormatMediaType(disposition, map[string]string{"filename": a.Name}))
 	w.Header().Set("Content-Security-Policy", "sandbox; default-src 'none'; frame-ancestors 'self'")
 	http.ServeContent(w, r, a.Name, time.Time{}, bytes.NewReader(data))
+}
+
+// collection sends the files a message collects as one zip archive.
+func (s *Server) collection(w http.ResponseWriter, r *http.Request) {
+	message, err := s.Store.Message(r.Context(), r.PathValue("id"))
+	if err == nil && len(message.Collection) == 0 {
+		err = store.ErrNotFound
+	}
+	if err != nil {
+		s.writeStoreError(w, err)
+		return
+	}
+	w.Header().Set("Content-Type", "application/zip")
+	w.Header().Set("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": "Collection " + message.At.Local().Format("2006-01-02 15.04") + ".zip"}))
+	archive := zip.NewWriter(w)
+	for i, file := range message.Collection {
+		_, data, err := s.Store.AttachmentContent(r.Context(), file.ID)
+		if errors.Is(err, store.ErrNotFound) {
+			continue // its message was deleted
+		}
+		var part io.Writer
+		if err == nil { // pictures and videos are compressed already
+			part, err = archive.CreateHeader(&zip.FileHeader{Name: fmt.Sprintf("%02d %s", i+1, file.Name), Method: zip.Store, Modified: message.At})
+		}
+		if err == nil {
+			_, err = part.Write(data)
+		}
+		if err != nil {
+			s.Logger.Error("could not send a collection of files", "error", err)
+			panic(http.ErrAbortHandler) // so the browser doesn't keep half of it as whole
+		}
+	}
+	_ = archive.Close()
 }
 
 func (s *Server) listAttachments(w http.ResponseWriter, r *http.Request) {

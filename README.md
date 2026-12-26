@@ -132,6 +132,7 @@ Type `/` in the message box. Without the slash, a word such as "stop" is an ordi
 - `/how`, `/why` and `/teach` get the lead to explain, from the project's own history, how something works, why it was done that way, or the idea behind it. They change nothing.
 - `/correct` asks the lead to prevent a recurring project mistake with a checked fix.
 - `/eta` asks the lead how long the milestone still takes. It counts in the time agents need, with all that work side by side, and goes by how long they really took for earlier milestones in all your projects. The lead also says it on the start card, when a milestone begins and when a new plan changes it.
+- `/approved` gets you the latest pictures and videos you approved as one download, ready to [pass on](#pictures-and-videos-to-pass-on). Add words to narrow it, such as `/approved only the videos`.
 - `/model` opens the project settings. `/open` opens the delivered app.
 - Any active skill can be sent as `/skill-name` plus your text. Tag an agent to send it to that agent. Otherwise it goes to the lead. In the Shop it goes with your request. The menu lists the skills meant to be typed, such as `/ketchup`, `/sharpen` and `/tdd`.
 
@@ -145,6 +146,10 @@ Type `/` in the message box. Without the slash, a word such as "stop" is an ordi
 ### Messages
 
 You can attach up to 10 files of up to 50 MB each (paste them, use **+**, or drop them anywhere in the window), which the message box shows before you send them and the agents can open, reply to a message with or without a ping, edit or delete your own messages, react, pin, mark as unread and copy a link to a message. Desktop notifications for mentions and deliveries appear while the tab is in the background. Turn them off in **Settings** > **General**.
+
+### Pictures and videos to pass on
+
+Send `/approved`, or ask the lead in your own words. The command is answered beside the running work, also while the project is paused. The lead looks through everything the agents sent, takes the newest version you said yes to of each, by an answer on its card, an emoji or in words, and sends them as one message. **Download all** gives you one zip archive with a clear name for each file, ready to send to others. Of a large collection the chat shows the first few; the last, blurred one says how many more there are and opens them all, one by one. The message also says what is missing because you haven't approved it yet.
 
 ## Checks and proof
 

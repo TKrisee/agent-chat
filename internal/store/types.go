@@ -97,6 +97,7 @@ var appAuthor = Author{Kind: "app", ID: "app", Name: "App"}
 
 type ReplyRef struct {
 	MessageID     string `json:"messageId"`
+	Seq           int64  `json:"-"`
 	AuthorName    string `json:"authorName"`
 	AuthorKind    string `json:"authorKind"`
 	Excerpt       string `json:"excerpt"`
@@ -126,19 +127,21 @@ type MessageEdit struct {
 }
 
 type Message struct {
-	Skill            string         `json:"skill,omitempty"`
-	Detail           string         `json:"detail,omitempty"`
-	ID               string         `json:"id"`
-	ClientID         string         `json:"clientId,omitempty"`
-	ChannelID        string         `json:"channelId"`
-	Author           Author         `json:"author"`
-	At               time.Time      `json:"at"`
-	Kind             string         `json:"kind"`
-	Text             string         `json:"text"`
-	ReplyTo          *ReplyRef      `json:"replyTo,omitempty"`
-	Ping             bool           `json:"ping"`
-	MentionsMe       bool           `json:"mentionsMe"`
-	Attachments      []Attachment   `json:"attachments"`
+	Skill       string       `json:"skill,omitempty"`
+	Detail      string       `json:"detail,omitempty"`
+	ID          string       `json:"id"`
+	ClientID    string       `json:"clientId,omitempty"`
+	ChannelID   string       `json:"channelId"`
+	Author      Author       `json:"author"`
+	At          time.Time    `json:"at"`
+	Kind        string       `json:"kind"`
+	Text        string       `json:"text"`
+	ReplyTo     *ReplyRef    `json:"replyTo,omitempty"`
+	Ping        bool         `json:"ping"`
+	MentionsMe  bool         `json:"mentionsMe"`
+	Attachments []Attachment `json:"attachments"`
+	// Collection are files of other messages that this one gives as one download.
+	Collection       []Attachment   `json:"collection,omitempty"`
 	Reactions        []Reaction     `json:"reactions"`
 	Card             *MessageCard   `json:"card,omitempty"`
 	ProjectChannelID string         `json:"projectChannelId,omitempty"`

@@ -130,12 +130,24 @@ func (e *Engine) chatTools(projectID, member string) []mcpproxy.Internal {
 		Name: "read_chat", Description: "Look something up in the project chat: who takes part, and the latest messages.",
 		InputSchema: map[string]any{
 			"type": "object", "additionalProperties": false,
-			"properties": map[string]any{"find": text("Only messages that contain this text.")},
+			"properties": map[string]any{
+				"find":   text("Only messages that contain this text."),
+				"files":  map[string]any{"type": "boolean", "description": "Only the messages that came with pictures, videos or other files, and everything the customer wrote. The latest 100."},
+				"before": map[string]any{"type": "integer", "description": "With files: only messages before this number, to read further back."},
+			},
 		},
 		Handle: func(ctx context.Context, args json.RawMessage) (string, error) {
-			var in struct{ Find string }
+			var in struct {
+				Find   string
+				Files  bool
+				Before int64
+			}
 			if err := json.Unmarshal(args, &in); err != nil {
-				return "", errors.New("give the text to look for in find")
+				return "", errors.New("give the text to look for in find, or files as true and before as a number")
+			}
+			if in.Files {
+				messages, err := e.cfg.Store.FileLog(ctx, projectID, in.Before, 100)
+				return e.chatLines(ctx, projectID, messages, nil), err
 			}
 			members, err := e.chatMembers(ctx, projectID, member)
 			if err != nil {
@@ -188,16 +200,17 @@ func (e *Engine) chatMembers(ctx context.Context, projectID, reader string) (str
 // messages skip leaves out. With a member it is what was written to or by it.
 func (e *Engine) chatLog(ctx context.Context, projectID, member, find string, skip func(store.Message) bool) (string, error) {
 	messages, err := e.cfg.Store.ChatLog(ctx, projectID, member, find, 40)
-	if err != nil {
-		return "", err
-	}
+	return e.chatLines(ctx, projectID, messages, skip), err
+}
+
+func (e *Engine) chatLines(ctx context.Context, projectID string, messages []store.Message, skip func(store.Message) bool) string {
 	var lines []string
 	for _, message := range messages {
 		if skip == nil || !skip(message) {
 			lines = append(lines, e.chatLine(ctx, projectID, message, message.Text))
 		}
 	}
-	return strings.Join(lines, "\n"), nil
+	return strings.Join(lines, "\n")
 }
 
 // pressed says what a press on Stop, Pause or Resume means for the agents.
@@ -235,10 +248,13 @@ func (e *Engine) chatLine(ctx context.Context, projectID string, message store.M
 		from += " → " + to
 	}
 	if message.ReplyTo != nil {
-		from += fmt.Sprintf(" (about “%s”)", message.ReplyTo.Excerpt)
+		from += fmt.Sprintf(" (about #%d “%s”)", message.ReplyTo.Seq, message.ReplyTo.Excerpt)
 	}
 	e.keepFiles(ctx, projectID, message.Attachments)
 	text += e.attachedTo(projectID, message.Attachments)
+	if len(message.Collection) != 0 {
+		text += fmt.Sprintf(" [with %d files as one download]", len(message.Collection))
+	}
 	if message.Detail != "" {
 		text += " [detail: " + message.Detail + "]"
 	}
