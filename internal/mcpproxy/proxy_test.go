@@ -2,7 +2,6 @@ package mcpproxy
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -13,9 +12,10 @@ import (
 	"strconv"
 	"strings"
 	"sync/atomic"
-	"syscall"
 	"testing"
+	"time"
 
+	"github.com/TKrisee/slop-machine/internal/shell/shelltest"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
@@ -114,8 +114,10 @@ func TestScopedMCPProxyHTTPAndStdioIsolation(t *testing.T) {
 	if err := worker.Close(); err != nil {
 		t.Fatal(err)
 	}
-	if process, err := os.FindProcess(pid); err == nil && !errors.Is(process.Signal(syscall.Signal(0)), os.ErrProcessDone) {
-		t.Fatal("stdio process survived session revocation")
+	for deadline := time.Now().Add(10 * time.Second); shelltest.Running(pid); time.Sleep(20 * time.Millisecond) { // Windows lists it a little longer
+		if time.Now().After(deadline) {
+			t.Fatal("stdio process survived session revocation")
+		}
 	}
 	if _, err := workerClient.ListTools(t.Context(), nil); err == nil {
 		t.Fatal("revoked bearer was accepted")

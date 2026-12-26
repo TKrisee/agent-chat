@@ -994,7 +994,7 @@ func TestTheCustomerGetsAnAnswerWhileTheLeadThinks(t *testing.T) {
 	defer f.listen(at, turn)()
 	runEngine(t, f.Engine)
 	asked := f.send("Where are these from?", "")
-	answer := fmt.Sprintf("Lead (about #%d “Where are these from?”): It is made from your own pictures.", asked.Seq)
+	answer := fmt.Sprintf("Lead (about #%d from Customer “Where are these from?”): It is made from your own pictures.", asked.Seq)
 	waitFor(t, "the answer", func() bool { return strings.Contains(f.read(), answer) })
 	if len(f.waiting()) != 1 {
 		t.Fatal("the busy Lead no longer gets the message")
@@ -1032,7 +1032,7 @@ func TestAnAnswerNamesTheMessageItIsTo(t *testing.T) {
 	wish = f.send("Make it blue.", "")
 	runEngine(t, f.Engine)
 	waitFor(t, "the Lead's answer", func() bool {
-		return strings.Contains(f.read(), fmt.Sprintf("Lead (about #%d “Make it blue.”): Blue it is.", wish.Seq))
+		return strings.Contains(f.read(), fmt.Sprintf("Lead (about #%d from Customer “Make it blue.”): Blue it is.", wish.Seq))
 	})
 }
 
@@ -1437,7 +1437,7 @@ func TestTheLeadCollectsWhatTheCustomerApproved(t *testing.T) {
 	}
 	log, err := call("read_chat", map[string]any{"files": true})
 	if err != nil || strings.Contains(log, "Something else") || !strings.Contains(log, "[👎 from the customer]") || !strings.Contains(log, "I like the first one more.") ||
-		!strings.Contains(log, fmt.Sprintf("(about #%d “Here is door-2.png”): Looks good", asked.Seq)) {
+		!strings.Contains(log, fmt.Sprintf("(about #%d from %s “Here is door-2.png”): Looks good", asked.Seq, asked.Author.Name)) {
 		t.Fatalf("the chat's files: %s %v", log, err)
 	}
 	if log, err = call("read_chat", map[string]any{"files": true, "before": asked.Seq}); err != nil || strings.Contains(log, "door-2.png") || !strings.Contains(log, "door-1.png") {

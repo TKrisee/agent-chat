@@ -247,8 +247,12 @@ func (e *Engine) chatLine(ctx context.Context, projectID string, message store.M
 		}
 		from += " → " + to
 	}
-	if message.ReplyTo != nil {
-		from += fmt.Sprintf(" (about #%d “%s”)", message.ReplyTo.Seq, message.ReplyTo.Excerpt)
+	if about := message.ReplyTo; about != nil {
+		whose := about.AuthorName
+		if about.AuthorKind == "operator" {
+			whose = "Customer"
+		}
+		from += fmt.Sprintf(" (about #%d from %s “%s”)", about.Seq, whose, about.Excerpt)
 	}
 	e.keepFiles(ctx, projectID, message.Attachments)
 	text += e.attachedTo(projectID, message.Attachments)
