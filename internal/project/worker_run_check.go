@@ -75,7 +75,7 @@ func (c *workerCheckTool) run(ctx context.Context) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	return workerCheckOutput(c.last, took(began)), nil
+	return workerCheckOutput(c.last, c.request.Timeout, took(began)), nil
 }
 
 // updateTool lets a worker build on what the others finished since it began.
@@ -131,10 +131,13 @@ func (c *workerCheckTool) result(ctx context.Context) (checks.Result, error) {
 	return c.last, nil
 }
 
-func workerCheckOutput(result checks.Result, took string) string {
+func workerCheckOutput(result checks.Result, limit time.Duration, took string) string {
 	status := "Check did not complete successfully."
-	if result.Passed {
+	switch {
+	case result.Passed:
 		status = "Check passed."
+	case result.TimedOut:
+		status = fmt.Sprintf("Check stopped at its time limit of %s: something in it hangs or takes too long.", limit)
 	}
 	if result.ExitCode != nil {
 		status += fmt.Sprintf(" Exit status %d.", *result.ExitCode)

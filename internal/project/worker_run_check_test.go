@@ -87,6 +87,12 @@ func TestRunCheckRunsInTheWorkersFolderAndLeavesItAsItWas(t *testing.T) {
 	if _, err := c.result(ctx); err == nil || calls != 1 {
 		t.Fatal("proof lookup accepted changed files or reran the check")
 	}
+	e.cfg.Checks = retainedCheckFixture{run: func(req checks.Request) (checks.Result, error) {
+		return checks.Result{TreeID: req.TreeID, Command: req.Command, TimedOut: true}, nil
+	}}
+	if output, err := c.tool().Handle(ctx, []byte(`{}`)); err != nil || !strings.Contains(output, "its time limit of 30s") {
+		t.Fatalf("the worker doesn't hear that its check ran out of time: %q, %v", output, err)
+	}
 }
 
 type workerHostFixture struct {
