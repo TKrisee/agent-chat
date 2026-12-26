@@ -1,5 +1,5 @@
 import { Icon } from './icons';
-import { useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks';
+import { useEffect, useState } from 'preact/hooks';
 import type { Channel, Engine, Member, Message as M, Part, ProviderStatus, Snapshot } from '../contract';
 import { Composer } from './Composer';
 import { Doing } from './Doing';
@@ -28,9 +28,7 @@ export function PartThread({ channel, part, s, engine, onClose, actions, focus }
   const worker = members.find(m => m.id === workerId) ?? null;
   const [replyTo, setReplyTo] = useState<M | null>(null);
   const [target, setTarget] = useState<Member | null>(worker);
-  const content = useRef<HTMLDivElement>(null);
-  const { look, keep, jump } = usePlace(content, newestSeq(live, from, isWritten));
-  useLayoutEffect(keep, [messages.length]);
+  const { list, rows, look, leave, jump } = usePlace(newestSeq(live, from, isWritten));
   useEffect(() => { if (focus) void jump(focus.id, loadOlder); }, [focus]);
 
   return <main class="main part-thread" aria-label="Part thread">
@@ -39,15 +37,17 @@ export function PartThread({ channel, part, s, engine, onClose, actions, focus }
       <span class="t thread-title">{part.title}</span>
       <span class="pill">{part.status}</span>
     </div>
-    <div class="msgs" ref={content} onLoadCapture={keep} onLoadedMetadataCapture={keep} onScroll={e => {
+    <div class="msgs" ref={list} onWheel={leave} onTouchMove={leave} onScroll={e => {
       look();
       if (e.currentTarget.scrollTop < 40) void loadOlder();
     }}>
+      <div class="rows" ref={rows}>
       {messages.length === 0 && <p class="thread-empty">Worker reports and checks appear here.</p>}
       {messages.filter(hasRow).map(message => <MessageView key={message.id} m={message} me={s.me.initials}
         onChannel={() => undefined} onJump={id => void jump(id, loadOlder)}
         actions={{ ...actions, onReply: setReplyTo }} replying={replyTo?.id === message.id}
         recipientName={members.find(m => m.id === message.targetMemberId)?.name} />)}
+      </div>
     </div>
     <div class="typing typing-out" role="status">{channel && s.activity[channel.id] && <><i></i><i></i><i></i><Doing activity={s.activity[channel.id]} /></>}</div>
     {owner && <Composer engine={engine} channelId={owner.id} projectId={part.projectId} members={members.filter(m => m.kind === 'lead' || m === worker)}

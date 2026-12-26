@@ -1,5 +1,4 @@
-import { useEffect, useRef } from 'preact/hooks';
-import type { RefObject } from 'preact';
+import { useEffect, useLayoutEffect, useRef } from 'preact/hooks';
 
 export function jumpTo(id: string) {
   const el = document.getElementById(`msg-${id}`);
@@ -13,11 +12,12 @@ export function jumpTo(id: string) {
 }
 
 /** Keeps what the operator looks at where it is: the end of the list, the message they are being taken to, or the
- * first one in view. Pictures get their height only once they are loaded, and older messages come in above. Safari
+ * first one that starts in view. Pictures get their height only once they are loaded, and older messages come in above. Safari
  * doesn't make up for that by itself, so the style of the list turns it off in the others (`overflow-anchor`).
  * What the operator writes (`sent` is its number) takes them to the end. */
-export function usePlace(list: RefObject<HTMLElement>, sent: number) {
-  const place = useRef<{ at: 'end' | 'jump' | 'message'; held?: Element; y?: number }>({ at: 'end' });
+export function usePlace(sent: number) {
+  const list = useRef<HTMLDivElement>(null), rows = useRef<HTMLDivElement>(null);
+  const place = useRef<{ at: 'end' | 'jump' | 'message'; held?: string; y?: number }>({ at: 'end' });
   const top = useRef(0);
   /** What a jump goes to, until it is there and the pictures around it had time to load. */
   const target = useRef<{ id: string }>();
@@ -26,15 +26,16 @@ export function usePlace(list: RefObject<HTMLElement>, sent: number) {
     const view = list.current!.getBoundingClientRect(), box = x.getBoundingClientRect();
     return box.bottom > view.top && box.top < view.bottom;
   };
-  const y = () => place.current.held?.getBoundingClientRect().top ?? 0;
+  /** Where the held message is. By its ID: once older ones are loaded, it can be shown in the row of an earlier copy. */
+  const y = () => document.getElementById(place.current.held ?? '')?.getBoundingClientRect().top;
   /** Notes where the list and the held message are now. */
   const note = () => { top.current = list.current!.scrollTop; place.current.y = y(); };
   /** Takes back how far the held message moved, apart from what the operator scrolled since. */
   const hold = () => {
-    const el = list.current!, now = place.current;
-    if (!now.held?.isConnected) return;
-    now.y! -= el.scrollTop - top.current;
-    el.scrollTop += y() - now.y!;
+    const el = list.current!, now = place.current, at = y();
+    if (at === undefined || now.y === undefined) return;
+    now.y -= el.scrollTop - top.current;
+    el.scrollTop += at - now.y;
     top.current = el.scrollTop;
   };
   /** Notes the place after a scroll, and says whether it is the end. */
@@ -42,26 +43,34 @@ export function usePlace(list: RefObject<HTMLElement>, sent: number) {
     const el = list.current, now = place.current, to = aim();
     if (!el) return true; // closed
     const moved = el.scrollTop !== top.current;
-    if (!to) hold(); // a picture above can have its height before it says that it is loaded
+    if (!to) hold(); // what grew above since the list was last looked at isn't a scroll
     const end = el.scrollHeight - el.scrollTop - el.clientHeight < 80;
     const there = to && seen(to) ? to : undefined;
     if (now.at === 'jump' && target.current && !there) return end; // still on the way
     if (end && !there) place.current = { at: 'end' };
     else if (now.at !== 'end' || moved) { // a list that only grew is still at its end
-      place.current = { at: 'message', held: there ?? [...el.children].find(x => x.id && seen(x)) };
+      const inView = [...rows.current!.children].filter(x => x.id && seen(x)), edge = el.getBoundingClientRect().top;
+      place.current = { at: 'message', held: (there ?? inView.find(x => x.getBoundingClientRect().top >= edge) ?? inView[0])?.id };
     }
     note();
     return end || place.current.at === 'end';
   };
-  /** Goes back to the place after something changed its height. */
+  /** Goes back to the place after the rows or the list changed their height. */
   const keep = () => {
     const el = list.current, now = place.current, to = aim();
     if (!el) return;
     if (now.at === 'end') el.scrollTop = el.scrollHeight;
-    else if (to && (now.at === 'jump' || now.held === to)) to.scrollIntoView({ block: 'center' });
+    else if (to && (now.at === 'jump' || now.held === to.id)) to.scrollIntoView({ block: 'center' });
     else return hold();
     note();
   };
+  /** The operator scrolls away from what a jump took them to. */
+  const leave = () => { if (place.current.at !== 'jump') target.current = undefined; };
+  useLayoutEffect(() => {
+    const sizes = new ResizeObserver(keep);
+    sizes.observe(rows.current!); sizes.observe(list.current!);
+    return () => sizes.disconnect();
+  }, []);
   const toEnd = () => { place.current = { at: 'end' }; keep(); };
   const wrote = useRef(0);
   useEffect(() => {
@@ -80,5 +89,5 @@ export function usePlace(list: RefObject<HTMLElement>, sent: number) {
       else { over(); place.current = before; keep(); } // not in this list
     });
   };
-  return { look, keep, toEnd, jump };
+  return { list, rows, look, leave, toEnd, jump };
 }

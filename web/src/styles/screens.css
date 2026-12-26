@@ -1,6 +1,7 @@
 /* Settings, Skills, Search, Inbox and overlay screens (styles from mockups 07, 08, 09, 13 and 16). */
 /* Chat and thread layout */
 .msgs>.spacer{flex:1}
+.msgs>.rows{flex:none;display:flex;flex-direction:column}
 .m:hover{background:rgba(255,255,255,.025)}
 .flash{animation:flash 1.2s ease-out}
 @keyframes flash{0%{background:rgba(110,140,255,.25)}100%{background:transparent}}

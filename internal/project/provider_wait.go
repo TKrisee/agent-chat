@@ -68,11 +68,8 @@ func (e *Engine) waitForProvider(ctx context.Context, s *projectState, cause err
 	if !until.IsZero() {
 		message = "The AI allowance is used up for now. Work goes on by itself on " + localTime(until) + "."
 	}
-	s.pause(until, message)
-	s.mu.Lock()
 	// Only one whose usage shows the limit can be seen to be back.
-	s.Wait.Payload.Providers = slices.DeleteFunc(providers, e.providerBack(ctx))
-	s.mu.Unlock()
+	s.pause(until, message, slices.DeleteFunc(providers, e.providerBack(ctx))...)
 	return true, errors.Join(e.save(ctx, s), e.progress(ctx, s, "paused", message), e.post(ctx, s, message))
 }
 

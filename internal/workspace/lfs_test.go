@@ -40,6 +40,29 @@ func lfsProject(t *testing.T, asset string) (*Manager, Project) {
 	return m, attach(t, m, folder)
 }
 
+// The folder for a conflict gets the part's large files too, although their
+// dedup makes Git take the ones already there for changed.
+func TestAConflictComesWithThePartsLFSFiles(t *testing.T) {
+	t.Parallel()
+	requireGitLFS(t)
+	m, p := lfsProject(t, "map.asset")
+	a, b := prepare(t, m, p, ""), prepare(t, m, p, "")
+	gittest.Write(t, a.Path, "notes.txt", "first\n")
+	gittest.Write(t, b.Path, "notes.txt", "second\n")
+	gittest.Write(t, b.Path, "map.asset", "bigger map")
+	integrate(t, m, p, capture(t, m, a, "notes.txt"))
+	_, err := combine(t, m, p, capture(t, m, b, "map.asset", "notes.txt"))
+	var conflict *ConflictError
+	if !errors.As(err, &conflict) {
+		t.Fatalf("conflict: %v", err)
+	}
+	resolving, err := m.PrepareConflict(t.Context(), p, conflict)
+	if err != nil {
+		t.Fatal(err)
+	}
+	expectFile(t, resolving.Worktree.Path, "map.asset", "bigger map")
+}
+
 func TestLFSFilesReachWorkersAndAreDeliveredByGitLFS(t *testing.T) {
 	t.Parallel()
 	requireGitLFS(t)

@@ -1,5 +1,5 @@
 import { Fragment } from 'preact';
-import { useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks';
+import { useEffect, useRef, useState } from 'preact/hooks';
 import type { ControlAction, Engine, Member, Message as M, Snapshot } from '../contract';
 import { inOrder, newestSeq } from './older';
 import { useOlder } from './useOlder';
@@ -54,8 +54,7 @@ export function Chat({ s, engine, channelId, onChannel, onOpenChannel, onOpenPar
   }, [panel]);
   const [pins, setPins] = useState<M[]>();
   const [problem, setProblem] = useState('');
-  const list = useRef<HTMLDivElement>(null);
-  const { look, keep, toEnd, jump } = usePlace(list, newestSeq(live, live[0]?.seq, isWritten));
+  const { list, rows, look, leave, toEnd, jump } = usePlace(newestSeq(live, live[0]?.seq, isWritten));
   // The newest message when the operator scrolled up: a button leads back from there.
   const [left, setLeft] = useState<number | null>(null);
   // The unread divider sits where the operator's read position was when the chat opened.
@@ -74,7 +73,6 @@ export function Chat({ s, engine, channelId, onChannel, onOpenChannel, onOpenPar
   const replyCard = replyTo && live.find(m => m.id === replyTo.id)?.card;
   useEffect(() => { if (replyCard?.type === 'question' && replyCard.answered) setReplyTo(null); }, [replyCard]);
 
-  useLayoutEffect(keep, [msgs.length, activity?.text]);
   useEffect(() => {
     if (focus) void goTo(focus.id);
   }, [focus]);
@@ -168,12 +166,13 @@ export function Chat({ s, engine, channelId, onChannel, onOpenChannel, onOpenPar
         </div>
       </div>}
       {panel === 'model' && project && <div class="popover" ref={panelRef}><ProjectSettings s={s} engine={engine} project={project} onClose={() => setPanel('')} /></div>}
-      <div class="msgs" ref={list} onLoadCapture={keep} onLoadedMetadataCapture={keep} onScroll={e => {
+      <div class="msgs" ref={list} onWheel={leave} onTouchMove={leave} onScroll={e => {
         const end = look();
         setLeft(was => end ? null : was ?? [...msgs].reverse().find(m => m.seq)?.seq ?? 0);
         if (e.currentTarget.scrollTop < 40) void loadOlder();
       }}>
         <div class="spacer"></div>
+        <div class="rows" ref={rows}>
         {!noMore && msgs.length >= 100 && <button type="button" class="btn load-older" onClick={() => void loadOlder()}>Load older messages</button>}
         {shown.map(({ m, copies }, i) => {
           return <Fragment key={m.id}>
@@ -187,6 +186,7 @@ export function Chat({ s, engine, channelId, onChannel, onOpenChannel, onOpenPar
             recipientName={[m, ...copies].map(x => members.find(member => member.id === x.targetMemberId)?.name).filter(Boolean).join(', ') || undefined} />
           </Fragment>;
         })}
+        </div>
         {left !== null && <button type="button" class={`btn to-latest${arrived ? ' pri' : ''}`} onClick={toEnd}>
           <Icon name="chevron" size={14} /> {arrived ? `${arrived} new message${arrived === 1 ? '' : 's'}` : 'Latest messages'}</button>}
       </div>

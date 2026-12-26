@@ -165,7 +165,7 @@ func (e *Engine) parked(ctx context.Context, s *projectState) bool {
 // onHold reports that nothing of the project goes on: a Stop, a pause, or an
 // access card the whole project waits for.
 func (s *projectState) onHold() bool {
-	return s.Control != "" || s.Wait != nil && (!s.Wait.asks() || !s.until().IsZero() || len(s.Wait.Payload.Parts) == 0)
+	return s.Control != "" || s.Wait != nil && (!s.Wait.asks() || !s.until().IsZero() || len(s.Wait.Payload.Providers) != 0 || len(s.Wait.Payload.Parts) == 0)
 }
 
 // paused reports a failure, a provider limit or a full disk.
@@ -193,15 +193,15 @@ func (s *projectState) until() time.Time {
 	return s.Wait.Payload.Until
 }
 
-// pause holds the project until the operator resumes, or until a known
-// time. A card the operator is asked stays the wait: the whole project waits
-// for its answer then, or until the known time.
-func (s *projectState) pause(until time.Time, why string) {
+// pause holds the project until the operator resumes, or until a known time
+// or one of the providers is back. A card the operator is asked stays the
+// wait: the whole project waits for its answer then, or for those.
+func (s *projectState) pause(until time.Time, why string, providers ...string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if !s.Wait.asks() {
-		s.Wait = &operatorWait{Kind: waitPaused, Payload: waitPayload{Until: until, Why: why}}
-	} else if s.Wait.Payload.Until = until; until.IsZero() {
+		s.Wait = &operatorWait{Kind: waitPaused, Payload: waitPayload{Until: until, Why: why, Providers: providers}}
+	} else if s.Wait.Payload.Until, s.Wait.Payload.Providers = until, providers; until.IsZero() && len(providers) == 0 {
 		s.Wait.Payload.Parts = nil
 	}
 }

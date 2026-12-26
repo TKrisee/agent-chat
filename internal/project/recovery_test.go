@@ -171,6 +171,22 @@ func TestALimitTheUsageDoesNotShowWaitsForResume(t *testing.T) {
 	}
 }
 
+// Only the part an access card is for still waits once the allowance is back.
+func TestAnOpenCardKeepsItsPartsOverALimit(t *testing.T) {
+	t.Parallel()
+	ctx, back := t.Context(), false
+	engine, state, _ := checkedDelivery(t)
+	engine.cfg.Runner = changedPlan{limitedLead{}, &back}
+	state.Wait = &operatorWait{Kind: waitAccess, CardID: "card", Payload: waitPayload{Parts: []string{"p-main"}}}
+	if waits, err := engine.waitForProvider(ctx, state, &runner.LimitError{Provider: "claude"}); !waits || err != nil || !state.onHold() {
+		t.Fatalf("held %v: %v", state.onHold(), err)
+	}
+	back = true
+	if err := errors.Join(engine.wakeEarly(ctx, nil), engine.applyHanded(ctx, state)); err != nil || state.onHold() || len(state.Wait.Payload.Parts) != 1 {
+		t.Fatalf("held %v, wait %+v: %v", state.onHold(), state.Wait, err)
+	}
+}
+
 func workGoesOnOnceClaudeIsBack(t *testing.T, limited map[string]*modelOutcomeError, cause error, until time.Duration) {
 	ctx := t.Context()
 	engine, state, _ := checkedDelivery(t)

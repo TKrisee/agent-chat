@@ -141,9 +141,11 @@ func (m *Manager) PrepareConflict(ctx context.Context, p Project, conflict *Conf
 	if err != nil {
 		return Integration{}, err
 	}
-	_, err = m.gitIn(ctx, trees[0], nil, "read-tree", "-m", "-u", "HEAD", conflict.marks[""])
+	// The folder is new, so there is nothing in it to lose: with -m, Git would
+	// refuse files that the dedup of large files replaced.
+	_, err = m.gitIn(ctx, trees[0], nil, "read-tree", "--reset", "-u", "HEAD", conflict.marks[""])
 	for _, child := range trees[0].Submodules {
-		_, childErr := m.gitIn(ctx, child.Tree, nil, "read-tree", "-m", "-u", "HEAD", conflict.marks[child.Path])
+		_, childErr := m.gitIn(ctx, child.Tree, nil, "read-tree", "--reset", "-u", "HEAD", conflict.marks[child.Path])
 		err = errors.Join(err, childErr)
 	}
 	return Integration{Worktree: trees[0], Conflicts: conflict.Paths}, err

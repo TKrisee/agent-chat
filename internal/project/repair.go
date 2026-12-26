@@ -16,7 +16,8 @@ import (
 // it lacks. It hasn't failed.
 var errBlocked = errors.New("worker blocked")
 
-// stoppedNote begins the ID of the app's note to the Lead that a part stopped.
+// stoppedNote begins the ID of the app's note to the Lead that a part stopped,
+// or without a part's ID that nothing can go on before the Lead has looked.
 // The part waits until the Lead has handled the note, its one record.
 const stoppedNote = "stopped:"
 
@@ -24,8 +25,9 @@ const stoppedNote = "stopped:"
 // on.
 func (s *projectState) stopped(pending []store.Message) (parts []string) {
 	for _, part := range s.Plan.Parts {
-		if slices.ContainsFunc(pending, func(m store.Message) bool {
-			return m.ChannelID == s.ChannelID && strings.HasPrefix(m.ClientID, stoppedNote+part.ID+":")
+		_, done := s.Completed[part.ID]
+		if !done && slices.ContainsFunc(pending, func(m store.Message) bool {
+			return m.ChannelID == s.ChannelID && (strings.HasPrefix(m.ClientID, stoppedNote+part.ID+":") || strings.HasPrefix(m.ClientID, stoppedNote+":"))
 		}) {
 			parts = append(parts, part.ID)
 		}
