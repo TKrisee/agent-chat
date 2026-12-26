@@ -1,0 +1,74 @@
+name: Linux
+
+on:
+  push:
+    branches: [ci-linux]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env: # the oldest ones the README allows
+  CODEX: "@openai/codex@0.177.1"
+  CLAUDE: "@anthropic-ai/claude-code@2.1.353"
+
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-22.04, ubuntu-22.04-arm, ubuntu-26.04]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version: stable
+      - uses: actions/setup-node@v7
+        with:
+          node-version: lts/*
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - run: npm --prefix web ci
+      - run: npm install --global "$CODEX"
+      # Tests skip what needs a program that is missing.
+      - run: uname -r && which codex git-lfs lsof python3 systemd-inhibit
+      - run: go vet ./...
+      - run: make test
+        env:
+          GOFLAGS: -count=1
+
+  download:
+    strategy:
+      fail-fast: false
+      matrix:
+        # The oldest system: a program runs with the glibc it was built with or a newer one.
+        os: [ubuntu-22.04, ubuntu-22.04-arm]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0 # the version is the commit's tag
+      - uses: actions/setup-go@v7
+        with:
+          go-version: stable
+      - uses: actions/setup-node@v7
+        with:
+          node-version: lts/*
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - run: npm --prefix web ci
+      - run: make build tarball
+      - name: The glibc it needs
+        run: objdump -T bin/slop-machine | grep -o 'GLIBC_[0-9.]*' | sort -Vu | tail -n 1
+      - name: Open the download as a desktop does
+        run: packaging/linux/smoke-test bin/*.tar.gz
+      - uses: actions/upload-artifact@v7
+        with:
+          path: bin/*.tar.gz
+          archive: false
+          if-no-files-found: error

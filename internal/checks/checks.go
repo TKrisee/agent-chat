@@ -392,6 +392,11 @@ func closeHome(grants map[string]string, home string) error {
 			return err
 		}
 		for _, entry := range entries {
+			// The sandbox judges what a link leads to by its own place, and on
+			// Linux it doesn't start with a rule for the link itself.
+			if entry.Type() == os.ModeSymlink {
+				continue
+			}
 			path := filepath.Join(dir, entry.Name())
 			if _, granted := grants[path]; granted {
 				continue

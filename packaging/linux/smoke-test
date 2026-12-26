@@ -1,0 +1,65 @@
+#!/bin/bash
+# Opens the packed download as a new user's desktop does, and quits it: from
+# its folder, from the applications menu and at login. CODEX and CLAUDE name
+# the npm packages it has to find.
+set -euo pipefail
+archive=$(realpath "$1")
+HOME=$(mktemp -d "${RUNNER_TEMP:-$HOME}/slop-machine-test-XXXXXX")
+export HOME
+mkdir "$HOME/Art & Tools"
+cd "$HOME"
+tar -xzf "$archive" -C "Art & Tools"
+
+# The CLIs and Node.js are where only the settings of the user's shell lead to.
+cp /etc/skel/.profile /etc/skel/.bashrc .
+echo 'PATH=$HOME/npm/bin:$PATH' >>.bashrc
+npm install --silent --global --prefix "$HOME/npm" "$CODEX" "$CLAUDE"
+ln -s "$(command -v node)" npm/bin
+# The browser: it notes the links it gets.
+printf '#!/bin/sh\necho "$1" >>"$HOME/opened"\n' >npm/bin/xdg-open
+chmod +x npm/bin/xdg-open
+touch opened
+
+log=.local/state/slop-machine.log
+desktop() { env -i HOME="$HOME" SHELL=/bin/bash PATH=/usr/bin:/bin "$@"; }
+until_true() {
+	timeout 60 bash -c "until $1; do sleep 0.2; done" >/dev/null && return
+	echo "not in a minute: $1"
+	cat "$log"
+	exit 1
+}
+api() { curl -fsS -b cookies -c cookies -H "Origin: $app" "$@"; }
+# Signs in with a one-time link and looks whether agents can run, with both CLIs.
+sign_in() {
+	app=${1%%/#t=*}
+	api -X POST -H "Authorization: Bearer ${1##*#t=}" "$app/api/session"
+	api "$app/api/snapshot" | jq -ce '.agentProblem, (.settings.providers[] | {version, note}), (.agentRuns and (.settings.providers | length == 2 and all(.version != "" and .note == "")))'
+}
+opened() {
+	until_true "[ \$(wc -l <opened) = $1 ]"
+	sign_in "$(tail -n 1 opened)"
+}
+quit() {
+	api -X POST "$app/api/quit"
+	until_true '! pgrep -x slop-machine'
+}
+
+echo "== from its folder, and a second time"
+desktop "Art & Tools/slop-machine/open" --data-dir "$HOME/data" --no-browser
+until_true "grep '#t=' $log"
+sign_in "$(grep '#t=' "$log")"
+desktop "Art & Tools/slop-machine/open" --data-dir "$HOME/data"
+opened 1
+quit
+
+echo "== from the menu"
+desktop gio launch .local/share/applications/slop-machine.desktop
+opened 2
+quit
+
+echo "== at login, then from the menu"
+desktop gio launch "$(grep -l SlopMachine .config/autostart/*)"
+until_true "pgrep -x slop-machine"
+desktop gio launch .local/share/applications/slop-machine.desktop
+opened 3
+quit

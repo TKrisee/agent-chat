@@ -356,6 +356,8 @@ Checks run through `codex sandbox` with a permission profile written for each ru
 - lets the run read the computer except the home folder, apart from the toolchains `PATH` runs from there and the operator's Git data for its copy, which package managers and version scripts read (`Worktree.GitData`);
 - lets it write only its copy, its scratch folder, its TMPDIR and the project's package cache.
 
+A link in the home folder gets no rule: what it leads to is judged by its own place, and on Linux Codex's sandbox (`bubblewrap`) doesn't start with a rule for a link.
+
 On Windows that profile would need an administrator's setup of Codex's sandbox, so these runs get the write fence instead (see below) and can read the home folder.
 
 Each run gets a private home unless the project has **Use my home folder** on. Every command and check takes this switch and the one below as they are when it starts (`currentAccess`), so an Allow counts for the agents that are already at work. An agent's own sandboxed shell keeps the home its session began with. The run's environment is that home, its TMPDIR, the cache variables, and the operator's `PATH` and locale. As in the agents' own commands, Git settings in it make a push to a server fail (`checkscratch.Env`).
@@ -541,6 +543,7 @@ Store writes append to the `events` table with a sequence number and wake the re
 - `internal/update` reads the public release list and never installs anything.
 - `internal/platform` covers start on login, keep awake, free disk space (`AdmitWork`), file locks and process groups, for each OS.
 - `packaging/macos` is the Mac app around the program (`make app`). The Finder starts its script `open`, which gives the program the `PATH` of the operator's shell and ends. The program runs on its own then, so opening the app again is a second start. The login entry starts the program itself and names the app's bundle ID, which `Info.plist` and `login_darwin.go` share, so macOS can show the app's name and icon.
+- `packaging/linux` is the download for Linux (`make tarball`): a plain folder, because an AppImage runs from another temporary folder each time, and the login entry and the second start need one place. Its script `open` does what the one on macOS does, and writes the applications menu's entry with the folder it is in. `.github/workflows/linux.yml` tests, builds and packs it for amd64 and arm64 on the oldest Ubuntu GitHub has, and `smoke-test` there opens the packed one from its folder, the menu and the login entry.
 - `internal/gittest` makes real repositories for tests.
 
 ## Rules for changes

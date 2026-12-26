@@ -1,0 +1,20 @@
+#!/bin/sh
+# Opens Slop Machine and puts it in the applications menu, which opens it from
+# this folder again. The program runs on its own, so opening it once more
+# starts it a second time, which brings up the browser.
+here=$(cd "$(dirname "$0")" && pwd)
+menu=${XDG_DATA_HOME:-$HOME/.local/share}/applications
+logs=${XDG_STATE_HOME:-$HOME/.local/state}
+mkdir -p "$menu" "$logs"
+cat >"$menu/slop-machine.desktop" <<END
+[Desktop Entry]
+Type=Application
+Name=Slop Machine
+Comment=Say in a chat what you want built
+Exec="$here/open"
+Icon=$here/logo.svg
+Categories=Development;
+END
+# The menu's PATH can lack the operator's programs, such as codex and claude.
+path=$("${SHELL:-/bin/sh}" -lic env 2>/dev/null </dev/null | sed -n 's/^PATH=//p' | tail -n 1)
+PATH=${path:-$PATH} nohup "$here/slop-machine" "$@" >>"$logs/slop-machine.log" 2>&1 </dev/null &

@@ -10,6 +10,7 @@ Slop Machine is a local app for macOS, Linux and Windows. You say in a chat what
 - [Git LFS](https://git-lfs.com), if a repository keeps large files with it. Run `git lfs install` once, as you would to work by hand.
 - Codex CLI 0.177.1 or newer on the `PATH` the app starts with. The app also uses Codex's sandbox for checks.
 - Claude Code 2.1.353 or newer, if you want Claude agents. Its sandbox doesn't run on Windows, so Claude workers there need **Run outside the sandbox** (see [project settings](#access-cards-and-project-settings)).
+- On Linux, `bubblewrap` and `socat` from your package manager, which the CLIs' sandboxes use. Ubuntu 24.04 also needs a [permission for them](#on-linux).
 - The [GitHub CLI](https://cli.github.com) (`gh`), for GitHub pull requests. Slop Machine runs it with its own GitHub sign-in, not yours (see [Branches, pushing and pull requests](#branches-pushing-and-pull-requests)).
 - Programs your projects need, such as Node.js or Godot, can be missing: Slop Machine installs many of them itself, once you allow it (see [Missing programs](#missing-programs)). Others, such as Unity, you install yourself.
 
@@ -29,6 +30,8 @@ The app opens in your browser with a one-time sign-in link. Starting it a second
 
 On a Mac, `make app` then packs that build as `bin/Slop Machine.app`. Move it to your Applications folder and open it like any other app. It runs in the background, without a window or an icon in the Dock, and writes what it has to say to `~/Library/Logs/Slop Machine.log`. `make app SIGN="Developer ID Application: …"` signs it with your own certificate.
 
+On Linux, `make tarball` packs that build as `bin/slop-machine-<version>-linux-<amd64 or arm64>.tar.gz` (see [On Linux](#on-linux)).
+
 `make build` takes its version from the exact Git tag when it matches `vMAJOR.MINOR.PATCH`. To set one, run `make build VERSION=v1.0.0`. Other builds show "development build" under **Settings** > **About**. `make test` runs all tests.
 
 Options:
@@ -41,7 +44,21 @@ Options:
 
 `make build-service` builds a development binary without the browser app. Agents stay off in it unless you add `--enable-agent-runs`.
 
-Slop Machine keeps its data in a `SlopMachine` folder in your user settings folder (on macOS, `~/Library/Application Support/SlopMachine`), or in the `--data-dir` folder. Slop Machine reads only data this version wrote: it stops on a database from any other version and names the file, so move that folder aside and start again. While a part is being built, Claude Code also keeps its worker's session in its own folder (`~/.claude`), so that after you close and reopen the app the worker goes on where it was. The app deletes it with the worker's copy.
+Slop Machine keeps its data in a `SlopMachine` folder in your user settings folder (`~/Library/Application Support/SlopMachine` on macOS, `~/.config/SlopMachine` on Linux), or in the `--data-dir` folder. Slop Machine reads only data this version wrote: it stops on a database from any other version and names the file, so move that folder aside and start again. While a part is being built, Claude Code also keeps its worker's session in its own folder (`~/.claude`), so that after you close and reopen the app the worker goes on where it was. The app deletes it with the worker's copy.
+
+### On Linux
+
+Unpack the download where you want to keep it, and run `open` in its `slop-machine` folder: right-click it and choose **Run as a Program**, or type `./open` in a terminal. From then on Slop Machine is in your applications menu. It runs in the background and writes what it has to say to `~/.local/state/slop-machine.log`. For a new version, unpack that one and run its `open`: the menu then leads there, and you can delete the old folder.
+
+The download needs glibc 2.34 or newer, which Ubuntu 22.04, Debian 12, Fedora 35 and later ones have. The Git that comes with Ubuntu 22.04 and Debian 12 is too old, so install a newer one there. Commands outside the sandbox and the programs Slop Machine installs need Linux 6.2 or newer.
+
+Ubuntu 24.04 refuses the sandboxes until you allow them, once, in a terminal. Without that every check in the sandbox fails with "setting up uid map: Permission denied".
+
+```sh
+sudo apt install bubblewrap socat apparmor-profiles
+sudo install -m 0644 /usr/share/apparmor/extra-profiles/bwrap-userns-restrict /etc/apparmor.d/
+sudo apparmor_parser -r /etc/apparmor.d/bwrap-userns-restrict
+```
 
 ## The app at a glance
 

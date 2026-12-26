@@ -18,15 +18,27 @@ import (
 // outside the sandbox with the project's approval.
 func fixture(t *testing.T) (*Executor, Request, string) {
 	t.Helper()
-	root, err := filepath.EvalSymlinks(t.TempDir())
+	caches, err := os.UserCacheDir() // in no temp folder: every run can add files to /tmp
+	if err == nil {
+		err = os.MkdirAll(caches, 0o700)
+	}
 	if err != nil {
 		t.Fatal(err)
 	}
+	root, err := os.MkdirTemp(caches, "slop-machine-checks-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(root) })
+	if root, err = filepath.EvalSymlinks(root); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("XDG_CACHE_HOME", "") // the cache folder is the one of HOME
 	work := filepath.Join(root, "copy", "project")
 	if err := os.MkdirAll(work, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	executor, err := New(Config{DataDir: filepath.Join(root, "data")})
+	executor, err := New(Config{DataDir: filepath.Join(root, "data"), Programs: filepath.Dir(work)})
 	if err != nil {
 		t.Skip(err)
 	}
@@ -99,6 +111,25 @@ func TestOutsideCheckUsesTheHomeFolderOnlyWhenSwitchedOn(t *testing.T) {
 	req.UseHomeFolder = true
 	if result, err := executor.Run(t.Context(), req); err != nil || !result.Passed {
 		t.Fatalf("a check didn't get the home folder while it was on: %+v %v", result, err)
+	}
+}
+
+// The home folder has ordinary content, such as links to settings kept
+// elsewhere, some of them to nothing.
+func TestSandboxedCheckReadsNothingOfTheHomeFolder(t *testing.T) {
+	executor, req, root := fixture(t)
+	home, outside := filepath.Join(root, "operator-home"), filepath.Join(root, "outside")
+	secret := filepath.Join(home, "secret")
+	if err := errors.Join(os.MkdirAll(filepath.Join(home, ".ssh"), 0o700), os.WriteFile(secret, nil, 0o600),
+		os.Symlink(secret, filepath.Join(home, "link")), os.Symlink("nowhere", filepath.Join(home, "gone"))); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("HOME", home)
+	req.ChecksOutsideSandbox = false
+	req.Command = `echo x > here && echo x > "$HOME/x" && echo x > "$TMPDIR/x" && ! echo x > ` + strconv.Quote(outside) +
+		` && ! cat ` + strconv.Quote(secret) + ` && ! cat ` + strconv.Quote(filepath.Join(home, "link")) + ` && ! ls ` + strconv.Quote(filepath.Join(home, ".ssh"))
+	if result, err := executor.Run(t.Context(), req); err != nil || !result.Passed || result.OutsideSandbox {
+		t.Fatalf("sandboxed check: %+v %v", result, err)
 	}
 }
 
@@ -180,7 +211,6 @@ func TestWorkerCommandOutsideTheSandbox(t *testing.T) {
 	}
 	// Of the operator's own files it can write only the caches.
 	t.Setenv("HOME", filepath.Join(root, "operator"))
-	t.Setenv("XDG_CACHE_HOME", "")
 	caches, err := os.UserCacheDir()
 	if err == nil {
 		err = os.MkdirAll(caches, 0o700)
@@ -222,6 +252,10 @@ func TestProfileClosesTheHomeFolderUnlessItIsUsed(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	link := filepath.Join(home, ".vimrc")
+	if err := os.Symlink(filepath.Join(home, ".gitconfig"), link); err != nil {
+		t.Fatal(err)
+	}
 	t.Setenv("HOME", home)
 	t.Setenv("PATH", strings.Join([]string{node, own, "/usr/bin"}, string(os.PathListSeparator)))
 	box := sandbox{reads: []string{filepath.Join(root, "sibling")}}
@@ -244,9 +278,10 @@ func TestProfileClosesTheHomeFolderUnlessItIsUsed(t *testing.T) {
 			t.Errorf("profile is missing %s", line)
 		}
 	}
-	for _, open := range []string{home, filepath.Join(home, ".nvm"), filepath.Join(home, "data")} {
+	// On the way to a granted folder, and a link, whose file is closed itself.
+	for _, open := range []string{home, filepath.Join(home, ".nvm"), filepath.Join(home, "data"), link} {
 		if strings.Contains(string(profile), strconv.Quote(open)+" =") {
-			t.Errorf("profile closes %s, on the way to a granted folder", open)
+			t.Errorf("profile has a rule for %s", open)
 		}
 	}
 	profile, err = box.profile([]string{copy}, codex, true)

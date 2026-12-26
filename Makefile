@@ -1,4 +1,4 @@
-.PHONY: build debug app build-service test frontend
+.PHONY: build debug app tarball build-service test frontend
 
 VERSION ?= $(shell git describe --tags --exact-match 2>/dev/null)
 export VERSION
@@ -33,6 +33,11 @@ app:
 	plutil -replace CFBundleShortVersionString -string "$(or $(VERSION:v%=%),0)" "$(APP)/Contents/Info.plist"
 	codesign --force --options runtime --sign "$(or $(SIGN),-)" "$(APP)/Contents/MacOS/slop-machine"
 	codesign --force --options runtime --sign "$(or $(SIGN),-)" "$(APP)"
+
+# tarball packs the last build as the download for Linux.
+tarball:
+	tar -czf "bin/slop-machine-$(or $(VERSION),development)-linux-$(shell go env GOARCH).tar.gz" --transform 's|.*/||;s|^|slop-machine/|' --owner=0 --group=0 \
+		bin/slop-machine packaging/linux/open web/src/logo.svg THIRD_PARTY_NOTICES.md
 
 test:
 	go test ./...
