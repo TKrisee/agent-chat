@@ -31,7 +31,7 @@ type turnScope struct {
 	appTools []mcpproxy.Internal
 }
 
-var workerSkills = []string{"principle-prove-it-works", "principle-fix-root-causes", "principle-subtract-before-you-add", "report", "principle-test-behavior-not-implementation", "principle-attack-the-premise", "tdd", "web-pictures"}
+var workerSkills = []string{"principle-prove-it-works", "principle-fix-root-causes", "principle-subtract-before-you-add", "report", "principle-test-behavior-not-implementation", "principle-attack-the-premise", "tdd", "web-pictures", "web-videos"}
 
 // roleSkills are the skills every turn of a role may need.
 var roleSkills = map[string][]string{

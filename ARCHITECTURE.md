@@ -478,7 +478,7 @@ Neither CLI loads skills by itself: Claude Code starts with `--restricted` and `
 
 - The Lead chooses skills for others, so it gets the name and description of every active skill.
 - A worker gets the paths of the skills picked for its part, with the instruction to read and follow them.
-- Each role has skills it opens when they apply (`roleSkills`). `web-pictures` tells workers, the Reviewer and the Tester which browser starts inside the sandbox.
+- Each role has skills it opens when they apply (`roleSkills`). `web-pictures` tells workers, the Reviewer and the Tester which browser starts inside the sandbox. `web-videos` tells workers how to download a linked video and look through its pictures.
 
 The library folder is a read root, and the agent opens the files with its own read tools.
 
