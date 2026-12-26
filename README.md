@@ -25,7 +25,7 @@ make build
 ./bin/slop-machine
 ```
 
-The app opens in your browser with a one-time sign-in link. Starting it a second time makes the copy that is already running open your browser with a new link.
+The app opens in your browser with a one-time sign-in link. Starting it a second time makes the copy that is already running open your browser with a new link. When you start another version, the running one quits and the version you opened takes over.
 
 `make build` takes its version from the exact Git tag when it matches `vMAJOR.MINOR.PATCH`. To set one, run `make build VERSION=v1.0.0`. Other builds show "development build" under **Settings** > **About**. `make test` runs all tests.
 
@@ -369,8 +369,8 @@ The models and their efforts are the ones your CLIs offer. The lead model **Auto
 
 ## Updates, start on login, keep awake and storage
 
-- **Settings** > **About** shows the version, commit and CLI versions. With **Check for updates** on (default), the app checks GitHub for a new release a minute after starting and then twice a day, and offers a **Download** button with the release notes. **Check now** checks at once. It never installs anything.
-- **Start on login** (default on) adds the system's own login entry for the installed app: a launch agent on macOS, an autostart entry on Linux, a Run entry on Windows. The entry is renewed at each start and starts the app with the `PATH` of its last start, so the provider CLIs are found. A build or data folder in a temporary folder, such as a test run or a preview, is never registered.
+- **Settings** > **About** shows the version, commit and CLI versions. With **Check for updates** on (default), the app checks GitHub for a new release a minute after starting and then twice a day, and offers a **Download** button with the release notes. **Check now** checks at once. It never installs anything: open the new version yourself. The one that runs then quits, and the work goes on in the new one.
+- **Start on login** (default on) adds the system's own login entry for the installed app: a launch agent on macOS, an autostart entry on Linux, a Run entry on Windows. The entry is renewed at each start and starts the app in the background, without opening the browser, with the `PATH` of its last start, so the provider CLIs are found. An app started with `--enable-agent-runs=false` also starts that way at login. A build or data folder in a temporary folder, such as a test run or a preview, is never registered.
 - **Keep the computer awake while working** (default on) keeps the computer from idle sleep while agents work, using the system's own tool: `caffeinate` on macOS, `systemd-inhibit` on Linux, the power request on Windows. Closing the lid still sleeps.
 - **Settings** > **App & storage** sets the port (default 47800, used from the next start; another free port is used when it's taken). It shows how much space app data uses and sets the free-space floor (automatic by default). When free space falls below the floor, new work waits and the Shop shows "Waiting for free disk space".
 

@@ -2,4 +2,4 @@
 
 package main
 
-const defaultAgentRuns = false
+const fullApp = false

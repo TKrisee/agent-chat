@@ -11,13 +11,16 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+
+	"github.com/TKrisee/slop-machine/internal/server"
 )
 
 const (
 	launcherName = ".launcher.sock"
-	// A second start leaves this file before it connects. Only a program that
-	// may write in the data folder can, so not a worker's command behind the
-	// write fence: that could read the link from the browser's arguments.
+	// A second start leaves this file, with its build, before it connects. Only
+	// a program that may write in the data folder can, so not a worker's command
+	// behind the write fence: that could read the link from the browser's
+	// arguments.
 	openRequestName = ".open-request"
 )
 
@@ -57,18 +60,32 @@ func listenLauncher(directory string) (*net.UnixListener, error) {
 	return listener, nil
 }
 
-// serveLauncher opens the app for each second start that asks. The reply is an
-// empty line, or the error. It never holds the sign-in link: any program of
-// the operator can connect.
-func serveLauncher(listener *net.UnixListener, directory string, open func() error) {
+// handingOver is the running app's reply to another build.
+const handingOver = "handing over"
+
+// build tells two versions of the app apart.
+func build() string {
+	version, commit := server.AppVersion()
+	return version + " " + commit
+}
+
+// serveLauncher opens the app for each second start that asks. The version
+// the operator opens is the one that runs, so for another build this one
+// quits. The reply is an empty line, handingOver or the error. It never holds
+// the sign-in link: any program of the operator can connect.
+func serveLauncher(listener *net.UnixListener, directory, own string, open func() error, quit func()) {
 	for {
 		connection, err := listener.AcceptUnix()
 		if err != nil {
 			return
 		}
-		reply := ""
-		if os.Remove(filepath.Join(directory, openRequestName)) != nil {
+		reply, request := "", filepath.Join(directory, openRequestName)
+		other, err := os.ReadFile(request)
+		if err = errors.Join(err, os.Remove(request)); err != nil {
 			reply = "only a second start of Slop Machine can ask this"
+		} else if string(other) != own {
+			reply = handingOver
+			quit()
 		} else if err := open(); err != nil {
 			reply = err.Error()
 		}
@@ -80,12 +97,13 @@ func serveLauncher(listener *net.UnixListener, directory string, open func() err
 
 // requestOpen asks the running app to open itself in the browser. It waits
 // for an app that is still starting, and longer than openOnScreen may take.
-func requestOpen(ctx context.Context, directory string) error {
+// It reports whether that app is another build, which then quits.
+func requestOpen(ctx context.Context, directory, own string) (quits bool, err error) {
 	ctx, cancel := context.WithTimeout(ctx, 2*openTimeout)
 	defer cancel()
 	request := filepath.Join(directory, openRequestName)
-	if err := os.WriteFile(request, nil, 0600); err != nil {
-		return err
+	if err := os.WriteFile(request, []byte(own), 0600); err != nil {
+		return false, err
 	}
 	defer os.Remove(request)
 	path := filepath.Join(directory, launcherName)
@@ -98,16 +116,19 @@ func requestOpen(ctx context.Context, directory string) error {
 			_ = connection.SetReadDeadline(deadline)
 			reply, err := bufio.NewReader(io.LimitReader(connection, 1024)).ReadString('\n')
 			if err != nil {
-				return fmt.Errorf("read the running app's reply: %w", err)
+				return false, fmt.Errorf("read the running app's reply: %w", err)
 			}
-			if reply = strings.TrimSuffix(reply, "\n"); reply != "" {
-				return errors.New(reply)
+			switch reply = strings.TrimSuffix(reply, "\n"); reply {
+			case "":
+				return false, nil
+			case handingOver:
+				return true, nil
 			}
-			return nil
+			return false, errors.New(reply)
 		}
 		select {
 		case <-ctx.Done():
-			return ctx.Err()
+			return false, ctx.Err()
 		case <-time.After(50 * time.Millisecond):
 		}
 	}

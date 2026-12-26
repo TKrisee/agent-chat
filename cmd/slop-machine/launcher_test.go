@@ -1,7 +1,6 @@
 package main
 
 import (
-	"context"
 	"errors"
 	"io"
 	"net"
@@ -38,10 +37,10 @@ func TestLauncherUsesExistingLockedInstance(t *testing.T) {
 		t.Fatal(err)
 	}
 	done := make(chan struct{})
-	opens := make(chan error, 1)
+	opens, quits := make(chan error, 1), 0
 	go func() {
 		defer close(done)
-		serveLauncher(listener, directory, func() error { return <-opens })
+		serveLauncher(listener, directory, "v2", func() error { return <-opens }, func() { quits++; _ = lock.Close() })
 	}()
 	t.Cleanup(func() { _ = listener.Close(); <-done })
 	info, err := os.Lstat(filepath.Join(directory, launcherName))
@@ -52,12 +51,12 @@ func TestLauncherUsesExistingLockedInstance(t *testing.T) {
 		t.Fatalf("unexpected launcher socket mode: %v", info.Mode())
 	}
 	opens <- nil
-	if err := requestOpen(context.Background(), directory); err != nil || len(opens) != 0 {
+	if quit, err := requestOpen(t.Context(), directory, "v2"); err != nil || quit || len(opens) != 0 {
 		t.Fatalf("relaunch did not open the running instance: %v", err)
 	}
 	failure := errors.New("no browser found")
 	opens <- failure
-	if err := requestOpen(context.Background(), directory); err == nil || err.Error() != failure.Error() {
+	if _, err := requestOpen(t.Context(), directory, "v2"); err == nil || err.Error() != failure.Error() {
 		t.Fatalf("relaunch did not report the running instance's error: %v", err)
 	}
 	opens <- nil
@@ -69,4 +68,13 @@ func TestLauncherUsesExistingLockedInstance(t *testing.T) {
 	if reply, err := io.ReadAll(connection); err != nil || len(reply) < 2 || len(opens) != 1 {
 		t.Fatalf("a program that wrote no request opened the running instance: %q, %v", reply, err)
 	}
+	// The version the operator opens is the one that runs.
+	if quit, err := requestOpen(t.Context(), directory, "v3"); err != nil || !quit || len(opens) != 1 {
+		t.Fatalf("the running version did not make room for the opened one: %v %v", quit, err)
+	}
+	next, err := waitForLock(t.Context(), directory)
+	if err != nil || quits != 1 {
+		t.Fatalf("the opened version did not start after %d quits: %v", quits, err)
+	}
+	_ = next.Close()
 }

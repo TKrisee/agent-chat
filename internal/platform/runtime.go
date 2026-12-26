@@ -13,6 +13,7 @@ const GB uint64 = 1_000_000_000
 type Config struct {
 	Executable, DataDirectory string
 	ManageLogin               bool
+	AgentRuns                 bool // the login entry starts the app the same way
 }
 
 type Runtime struct {

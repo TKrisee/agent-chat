@@ -56,10 +56,15 @@ func TestStartOnLoginAddsAndRemovesTheSystemsEntry(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{"--login-launch", "--data-dir", "/fixture/bin"} {
+	for _, want := range []string{"--login-launch", "--data-dir", "--enable-agent-runs=false"} {
 		if !strings.Contains(string(written), want) {
 			t.Fatalf("login entry lacks %q:\n%s", want, written)
 		}
+	}
+	wanted := os.Getenv("PATH")
+	t.Setenv("PATH", "/usr/bin") // what a login session may give
+	if err := UseLoginPath(data); err != nil || os.Getenv("PATH") != wanted {
+		t.Fatalf("started at login with PATH %q, want %q: %v", os.Getenv("PATH"), wanted, err)
 	}
 	if err := runtime.SetLoginPreference(false); err != nil {
 		t.Fatal(err)

@@ -32,29 +32,25 @@ import (
 func main() {
 	dataDirectory := flag.String("data-dir", "", "data directory (default: user configuration directory/SlopMachine)")
 	noBrowser := flag.Bool("no-browser", false, "at start, print the one-use launch URL instead of opening a browser")
-	enableAgentRuns := flag.Bool("enable-agent-runs", defaultAgentRuns, "run agents on project requests in this app data directory")
-	manageLogin := flag.Bool("manage-login-item", false, "allow explicit Settings changes to manage this installed app's login item")
+	enableAgentRuns := flag.Bool("enable-agent-runs", fullApp, "run agents on project requests in this app data directory")
 	loginLaunch := flag.Bool("login-launch", false, "resume saved projects without opening a browser at login")
-	path := flag.String("path", "", "PATH to run with; Start on login saves the one the app had")
 
 	flag.Parse()
 	if flag.NArg() != 0 {
 		flag.Usage()
 		os.Exit(2)
 	}
-	if *path != "" {
-		os.Setenv("PATH", *path)
-	}
-
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
-	if err := runWithOptions(ctx, *dataDirectory, *noBrowser, *enableAgentRuns, *manageLogin, *loginLaunch, credential.NewSystem()); err != nil {
+	if err := runWithOptions(ctx, *dataDirectory, *noBrowser, *enableAgentRuns, *loginLaunch, credential.NewSystem()); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
 }
 
-func runWithOptions(ctx context.Context, dataDirectory string, noBrowser, enableAgentRuns, manageLogin, loginLaunch bool, credentials credential.Backend) error {
+func runWithOptions(ctx context.Context, dataDirectory string, noBrowser, enableAgentRuns, loginLaunch bool, credentials credential.Backend) error {
+	ctx, quit := context.WithCancel(ctx)
+	defer quit()
 	if dataDirectory == "" {
 		configDirectory, err := os.UserConfigDir()
 		if err != nil {
@@ -66,6 +62,11 @@ func runWithOptions(ctx context.Context, dataDirectory string, noBrowser, enable
 	if err != nil {
 		return err
 	}
+	if loginLaunch {
+		if err := platform.UseLoginPath(dataDirectory); err != nil {
+			slog.Warn("started at login without the last start's PATH", "error", err)
+		}
+	}
 	lock, err := lockDirectory(dataDirectory)
 	if errors.Is(err, errInstanceRunning) {
 		if loginLaunch {
@@ -75,12 +76,18 @@ func runWithOptions(ctx context.Context, dataDirectory string, noBrowser, enable
 			fmt.Println("Slop Machine is already running. Start it without --no-browser to open it in your browser.")
 			return nil
 		}
-		if err := requestOpen(ctx, dataDirectory); err != nil {
+		quits, err := requestOpen(ctx, dataDirectory, build())
+		if err != nil {
 			return fmt.Errorf("Slop Machine is already running but could not open your browser: %w", err)
 		}
-		return nil
-	}
-	if err != nil {
+		if !quits {
+			return nil
+		}
+		fmt.Println("Another version of Slop Machine is running. This one starts when that one has quit.")
+		if lock, err = waitForLock(ctx, dataDirectory); err != nil {
+			return err
+		}
+	} else if err != nil {
 		return err
 	}
 	defer lock.Close()
@@ -112,10 +119,10 @@ func runWithOptions(ctx context.Context, dataDirectory string, noBrowser, enable
 	proxy := mcpproxy.New(mcpproxy.Config{HTTPClient: oauth.HTTPClient})
 	defer proxy.Close()
 	executable, err := os.Executable()
-	if err != nil && manageLogin {
+	if err != nil {
 		return fmt.Errorf("resolve app executable: %w", err)
 	}
-	platformRuntime := platform.New(platform.Config{Executable: executable, DataDirectory: dataDirectory, ManageLogin: manageLogin})
+	platformRuntime := platform.New(platform.Config{Executable: executable, DataDirectory: dataDirectory, ManageLogin: fullApp, AgentRuns: enableAgentRuns})
 	defer platformRuntime.Close()
 	platformRuntime.KeepAwake(prefs.KeepAwake)
 	// The saved choice applies at every start, so a default-on login entry
@@ -194,13 +201,13 @@ func runWithOptions(ctx context.Context, dataDirectory string, noBrowser, enable
 	launcherDone := make(chan struct{})
 	go func() {
 		defer close(launcherDone)
-		serveLauncher(localLauncher, dataDirectory, func() error {
+		serveLauncher(localLauncher, dataDirectory, build(), func() error {
 			url, err := handler.LaunchURL()
 			if err != nil {
 				return err
 			}
 			return openOnScreen(serviceContext, url)
-		})
+		}, quit)
 	}()
 	defer func() {
 		_ = localLauncher.Close()
@@ -288,6 +295,23 @@ func openOnScreen(ctx context.Context, target string) error {
 }
 
 var errInstanceRunning = errors.New("Slop Machine is already running for this data directory")
+
+// waitForLock waits for the running app to quit: its agents' programs end first.
+func waitForLock(ctx context.Context, directory string) (*os.File, error) {
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
+	defer cancel()
+	for {
+		lock, err := lockDirectory(directory)
+		if !errors.Is(err, errInstanceRunning) {
+			return lock, err
+		}
+		select {
+		case <-ctx.Done():
+			return nil, fmt.Errorf("%w and did not quit", err)
+		case <-time.After(200 * time.Millisecond):
+		}
+	}
+}
 
 func lockDirectory(directory string) (*os.File, error) {
 	file, err := os.OpenFile(filepath.Join(directory, ".instance.lock"), os.O_CREATE|os.O_RDWR, 0600)

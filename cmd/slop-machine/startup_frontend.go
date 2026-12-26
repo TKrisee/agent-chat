@@ -2,4 +2,5 @@
 
 package main
 
-const defaultAgentRuns = true
+// fullApp is the build people use: it runs agents and starts on login.
+const fullApp = true

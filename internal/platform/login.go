@@ -35,9 +35,22 @@ func temporary(path string) bool {
 	return false
 }
 
+// loginPathName is the file with the PATH the app had at its last start. A
+// login session may give it a shorter one that lacks the provider CLIs, and
+// Windows allows an entry only 260 characters.
+const loginPathName = ".login-path"
+
+// UseLoginPath gives the app started at login the PATH of its last start.
+func UseLoginPath(dataDirectory string) error {
+	path, err := os.ReadFile(filepath.Join(dataDirectory, loginPathName))
+	if err != nil {
+		return err
+	}
+	return os.Setenv("PATH", string(path))
+}
+
 // login names one entry per data folder, so two installations don't share
-// it. The entry starts the app with the PATH it has now, because a login
-// session may start it with a shorter one that lacks the provider CLIs.
+// it.
 func (c Config) login() (loginItem, error) {
 	executable, err := filepath.EvalSymlinks(c.Executable)
 	if err != nil {
@@ -51,8 +64,8 @@ func (c Config) login() (loginItem, error) {
 		return nil, errTemporary
 	}
 	hash := sha256.Sum256([]byte(data))
-	return newLoginItem(fmt.Sprintf("com.agentchat.local.%x", hash[:8]), []string{executable, "--data-dir", data,
-		"--enable-agent-runs", "--manage-login-item", "--login-launch", "--path", os.Getenv("PATH")}), nil
+	return newLoginItem(fmt.Sprintf("com.agentchat.local.%x", hash[:8]), []string{executable, "--data-dir", data, "--login-launch",
+		fmt.Sprintf("--enable-agent-runs=%t", c.AgentRuns)}), nil
 }
 
 // setLogin applies the preference and returns the system's refusal. A build
@@ -66,6 +79,9 @@ func setLogin(config Config, enabled bool) error {
 		return err
 	}
 	if enabled {
+		if err := os.WriteFile(filepath.Join(config.DataDirectory, loginPathName), []byte(os.Getenv("PATH")), 0o600); err != nil {
+			return err
+		}
 		return item.Enable()
 	}
 	if item.IsEnabled() {
